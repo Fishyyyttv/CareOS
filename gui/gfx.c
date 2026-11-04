@@ -21,9 +21,13 @@ static u32 FB_BPP        = 32;
 static u32 *BACKBUFFER   = (u32*)0;
 static bool gfx_direct_mode = false;
 
-/* Present through the VMSVGA device when it is up (build flag GPU_PRESENT=1 for
- * now; Task 5 makes it a persisted setting). Flip-time stats feed the bench. */
-#ifdef GPU_PRESENT_DEFAULT
+/* Present through the VMSVGA device when it is up. On by default (Phase 0 bench
+ * said GO); build with GPU_PRESENT=0 for the CPU baseline, or boot with "nogpu"
+ * to skip the driver entirely. Flip-time stats feed the bench. */
+#ifndef GPU_PRESENT_DEFAULT
+#define GPU_PRESENT_DEFAULT 1
+#endif
+#if GPU_PRESENT_DEFAULT
 bool gfx_gpu_present = true;
 #else
 bool gfx_gpu_present = false;
@@ -94,7 +98,13 @@ void gfx_dirty(i32 x, i32 y, i32 w, i32 h) {
  * (The old __SSE2__ path was dead under -mno-sse2 and dropped up to three
  * pixels at the right edge of every dirty rect.) */
 void gfx_flip(void) {
-    if (!FRAMEBUFFER || !BACKBUFFER || gfx_direct_mode) { dirty_reset(); return; }
+    if (!FRAMEBUFFER || !BACKBUFFER || gfx_direct_mode) {
+        /* Direct mode draws straight into VRAM: VMSVGA still needs a full update. */
+        if (FRAMEBUFFER && gfx_direct_mode && gfx_gpu_present && gpu_active()) {
+            gpu_update_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); gpu_flush();
+        }
+        dirty_reset(); return;
+    }
     u8 *fb = (u8 *)FRAMEBUFFER;
     u64 t0 = perf_now_us();
     bool gpu = gfx_gpu_present && gpu_active();

@@ -397,6 +397,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     slog_u32("  MB2 magic  = ", (u32)magic);
     slog_u32("  MB2 mbi    = ", (u32)mbi_addr);
 
+    bool want_gpu = true;                      /* boot parameter "nogpu" is the kill switch */
     if (mbi_addr) {
         u32 *hdr = (u32*)(uintptr_t)mbi_addr;
         u32 total = hdr[0];
@@ -406,6 +407,11 @@ void kernel_main(u64 magic, u64 mbi_addr){
         while (offset < total) {
             mb2_tag_t *tag = (mb2_tag_t*)(mbi_addr + offset);
             if (tag->type == MB2_TAG_END) break;
+            if (tag->type == 1) {                      /* MB2 command line */
+                const char *cl = (const char *)tag + 8;
+                for (u32 k = 0; cl[k]; k++)
+                    if (cl[k] == 'n' && cl[k+1] == 'o' && cl[k+2] == 'g' && cl[k+3] == 'p' && cl[k+4] == 'u') want_gpu = false;
+            }
 
             if (tag->type == MB2_TAG_FRAMEBUFFER) {
                 mb2_tag_fb_t *fb = (mb2_tag_fb_t*)tag;
@@ -514,7 +520,8 @@ void kernel_main(u64 magic, u64 mbi_addr){
 
     slog_u32("  FB ready: bpp=", fb_bpp);
 
-    if (gpu_init((u32)fb_addr, fb_w, fb_h, fb_pitch)) slog_ok("GPU");
+    if (!want_gpu) serial_write("[gpu] disabled by nogpu boot parameter\n");
+    else if (gpu_init((u32)fb_addr, fb_w, fb_h, fb_pitch)) slog_ok("GPU");
 
     /* Stage 5: GUI */
     slog_stage(5, "GUI launch");
