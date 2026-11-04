@@ -51,14 +51,18 @@ void vesa_init(void) {
     g_cur_h = (u16)SCREEN_H;
 
     if (id < 0xB0C0 || id > 0xB0C5) {
-        serial_write("[VESA] BGA not present (id=");
-        char b[8]; kutoa(id, b, 16);
-        serial_write(b); serial_write("), using GRUB fb\n");
         g_bga_present = false;
-        return;
+        if (!gpu_active()) {
+            serial_write("[VESA] BGA not present (id=");
+            char b[8]; kutoa(id, b, 16);
+            serial_write(b); serial_write("), using GRUB fb\n");
+            return;
+        }
+        serial_write("[VESA] no BGA; mode changes go through VMSVGA\n");
+    } else {
+        g_bga_present = true;
+        serial_write("[VESA] BGA detected, running at GRUB resolution\n");
     }
-    g_bga_present = true;
-    serial_write("[VESA] BGA detected, running at GRUB resolution\n");
 
     /* Apply saved preference if different from current active resolution */
     const careos_settings_t *s = settings_get();
@@ -70,28 +74,47 @@ void vesa_init(void) {
 }
 
 int vesa_set_mode(u16 w, u16 h) {
-    if (!g_bga_present) return -1;
+    u32 pitch = (u32)w * 4u;
+    if (gpu_active()) {
+        /* An enabled VMSVGA device ignores the Bochs VBE ports: the scanout would
+         * stay at the old size while the GUI draws at the new one (sheared screen).
+         * Change the SVGA mode itself and take the pitch the device reports. */
+        if (!gpu_set_mode(w, h)) {
+            serial_write("[VESA] mode set refused by VMSVGA\n");
+            return -1;
+        }
+        pitch = gpu_pitch();
+        if (pitch < (u32)w * 4u) {
+            char pb[12]; kutoa(pitch, pb, 10);
+            serial_write("[VESA] VMSVGA reported a bad pitch ("); serial_write(pb);
+            serial_write("), restoring mode\n");
+            gpu_set_mode(g_cur_w, g_cur_h);
+            return -1;
+        }
+    } else {
+        if (!g_bga_present) return -1;
 
-    bga_write(BGA_REG_ENABLE, BGA_DISABLE);
-    bga_write(BGA_REG_XRES,   w);
-    bga_write(BGA_REG_YRES,   h);
-    bga_write(BGA_REG_BPP,    32);
-    bga_write(BGA_REG_VIRT_W, w);
-    bga_write(BGA_REG_VIRT_H, h);
-    bga_write(BGA_REG_ENABLE, BGA_ENABLE_LFB);
+        bga_write(BGA_REG_ENABLE, BGA_DISABLE);
+        bga_write(BGA_REG_XRES,   w);
+        bga_write(BGA_REG_YRES,   h);
+        bga_write(BGA_REG_BPP,    32);
+        bga_write(BGA_REG_VIRT_W, w);
+        bga_write(BGA_REG_VIRT_H, h);
+        bga_write(BGA_REG_ENABLE, BGA_ENABLE_LFB);
 
-    u16 rw = bga_read(BGA_REG_XRES);
-    u16 rh = bga_read(BGA_REG_YRES);
-    if (rw != w || rh != h) {
-        serial_write("[VESA] mode set failed\n");
-        return -1;
+        u16 rw = bga_read(BGA_REG_XRES);
+        u16 rh = bga_read(BGA_REG_YRES);
+        if (rw != w || rh != h) {
+            serial_write("[VESA] mode set failed\n");
+            return -1;
+        }
     }
 
     g_cur_w      = w;
     g_cur_h      = h;
     SCREEN_W     = (u32)w;
     SCREEN_H     = (u32)h;
-    SCREEN_PITCH = (u32)w * 4u;
+    SCREEN_PITCH = pitch;
     /* The larger mode extends the framebuffer past the range mapped at boot
      * (VirtualBox boots at GRUB's 640x480, too small for any write-combined
      * 2 MiB page); map the new extent so flips get write-combining. */

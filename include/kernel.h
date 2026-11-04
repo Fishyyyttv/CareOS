@@ -818,6 +818,7 @@ bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch);   /* false => stay on GRUB/
 bool gpu_active(void);
 u32  gpu_caps(void);
 u32  gpu_vram_bytes(void);
+u32  gpu_pitch(void);                                   /* device bytes-per-line, 0 if down */
 bool gpu_set_mode(u32 w, u32 h);
 void gpu_update_rect(i32 x, i32 y, i32 w, i32 h);
 bool gpu_copy_rect(i32 sx, i32 sy, i32 dx, i32 dy, i32 w, i32 h);

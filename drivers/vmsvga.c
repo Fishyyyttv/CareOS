@@ -45,17 +45,77 @@ static bool fallback(const char *why) {
     return false;
 }
 
+/* Give up on the device after init: leave SVGA mode so the display falls back
+ * to plain VGA scanout, and stop issuing commands. */
+static void gpu_disable(const char *why) {
+    reg_write(REG_ENABLE, 0);
+    fallback(why);
+}
+
 bool gpu_active(void)      { return g_up; }
 u32  gpu_caps(void)        { return g_caps; }
 u32  gpu_vram_bytes(void)  { return g_vram; }
+/* Bytes per row the device actually scans out (0 if the GPU is down). Callers
+ * must use this, never assume width * 4: VirtualBox keeps the previous mode's
+ * pitch unless the guest locks a new one (see gpu_set_mode). */
+u32 gpu_pitch(void) { return g_up ? reg_read(REG_BYTES_PER_LINE) : 0; }
 
+/* Program a packed w x h x 32 mode the way vmwgfx does: lock the pitch through
+ * the FIFO first (the device otherwise keeps the previous mode's pitch, which
+ * on VirtualBox is GRUB's 640x480 = 2560 and shears a wider screen), then the
+ * mode registers, then re-assert ENABLE. */
+#define FIFO_REG_CAPABILITIES 4
+#define FIFO_REG_PITCHLOCK    8
+#define FIFO_CAP_PITCHLOCK    (1u << 2)
+#define CAP_PITCHLOCK         0x00020000u
+#define REG_PITCHLOCK         32
+static void set_regs(u32 w, u32 h) {
+    if (g_caps & CAP_PITCHLOCK)                          /* same priority as vmw_kms_write_svga */
+        reg_write(REG_PITCHLOCK, w * 4u);
+    else if ((g_caps & CAP_EXTENDED_FIFO) && g_fifo.mem && (g_fifo.mem[FIFO_REG_CAPABILITIES] & FIFO_CAP_PITCHLOCK))
+        g_fifo.mem[FIFO_REG_PITCHLOCK] = w * 4u;
+    reg_write(REG_WIDTH, w); reg_write(REG_HEIGHT, h); reg_write(REG_BPP, 32);
+    reg_write(REG_ENABLE, 1);
+}
+
+/* Switch the SVGA scanout to w x h x 32. Refuses (mode unchanged) if the mode
+ * exceeds the device maximum or VRAM, or if the device does not take it. This
+ * is the only way the mode may change while the GPU is up: the Bochs VBE ports
+ * are ignored by an enabled SVGA device, so vesa_set_mode routes through here. */
 bool gpu_set_mode(u32 w, u32 h) {
     if (!g_up) return false;
     if (w == 0 || h == 0 || w > g_max_w || h > g_max_h) return false;
     if ((u64)w * h * 4u > g_vram) return false;          /* FIFO is in BAR2, not VRAM */
-    reg_write(REG_WIDTH, w); reg_write(REG_HEIGHT, h); reg_write(REG_BPP, 32);
+    u32 ow = g_w, oh = g_h;
+    set_regs(w, h);
+    /* VirtualBox recomputes the pitch on its FIFO thread: ring the doorbell and
+     * give it a bounded moment before judging. */
+    reg_write(REG_SYNC, 1);
+    for (u32 spin = 0; spin < 20000u && reg_read(REG_BYTES_PER_LINE) < w * 4u; spin++) { }
+    if (reg_read(REG_WIDTH) != w || reg_read(REG_HEIGHT) != h || reg_read(REG_BYTES_PER_LINE) < w * 4u) {
+        char b[12];
+        serial_write("[gpu] mode refused: want "); kutoa(w, b, 10); serial_write(b);
+        serial_write("x"); kutoa(h, b, 10); serial_write(b);
+        serial_write(" got "); kutoa(reg_read(REG_WIDTH), b, 10); serial_write(b);
+        serial_write("x"); kutoa(reg_read(REG_HEIGHT), b, 10); serial_write(b);
+        serial_write(" pitch="); kutoa(reg_read(REG_BYTES_PER_LINE), b, 10); serial_write(b);
+        serial_write(" fifocaps=0x"); kutoa(g_fifo.mem ? g_fifo.mem[FIFO_REG_CAPABILITIES] : 0, b, 16); serial_write(b);
+        serial_write("\n");
+        if (ow && oh) set_regs(ow, oh);                  /* put the old mode back */
+        return false;
+    }
     g_w = w; g_h = h;
     return true;
+}
+
+/* After any queued command: a FIFO that gave up (host wedged, garbage STOP)
+ * gets one doorbell; several in a row trip the fallback. */
+static u32 g_fifo_fails;
+static void note_fifo_result(void) {
+    if (!g_fifo.failed) { g_fifo_fails = 0; return; }
+    g_fifo.failed = false;
+    reg_write(REG_SYNC, 1);
+    if (++g_fifo_fails >= 8) gpu_disable("fifo wedged");
 }
 
 bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch) {
@@ -77,18 +137,30 @@ bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch) {
     g_max_w = reg_read(REG_MAX_WIDTH);
     g_max_h = reg_read(REG_MAX_HEIGHT);
     u32 fifo_size = reg_read(REG_MEM_SIZE);
-    if (fifo_size < 0x2800u) return fallback("FIFO too small");
+    u32 min_bytes = (g_caps & CAP_EXTENDED_FIFO) ? reg_read(REG_MEM_REGS) * 4u : SVGA_FIFO_HDR_BYTES;
+    /* QEMU needs >= 10 KiB of ring beyond the register area or it ignores the FIFO. */
+    if (min_bytes > fifo_size || fifo_size - min_bytes < 0x2800u) return fallback("FIFO too small");
+    u32 probe[4];                                         /* validate geometry without touching the device */
+    if (!svga_fifo_init(&g_fifo, probe, fifo_size, min_bytes)) return fallback("bad FIFO geometry");
     if (reg_read(REG_FB_START) != fb_addr) return fallback("framebuffer address differs from GRUB's");
     if (pitch != w * 4u) return fallback("framebuffer pitch differs from SVGA's");
     if ((u64)w * h * 4u > g_vram || w > g_max_w || h > g_max_h) return fallback("mode does not fit");
 
     paging_map_mmio(fifo_phys, fifo_size);
     g_up = true;                                          /* gpu_set_mode requires it */
-    gpu_set_mode(w, h);
+    g_w = w; g_h = h;
+    reg_write(REG_WIDTH, w); reg_write(REG_HEIGHT, h); reg_write(REG_BPP, 32);
     reg_write(REG_ENABLE, 1);
+    /* VirtualBox only reflects the mode in WIDTH/HEIGHT once the device is enabled. */
+    if (reg_read(REG_WIDTH) != w || reg_read(REG_HEIGHT) != h) {
+        gpu_disable("mode not accepted after enable");
+        return false;
+    }
     reg_write(REG_CONFIG_DONE, 0);
-    u32 min_bytes = (g_caps & CAP_EXTENDED_FIFO) ? reg_read(REG_MEM_REGS) * 4u : SVGA_FIFO_HDR_BYTES;
-    svga_fifo_init(&g_fifo, (volatile u32 *)(uintptr_t)fifo_phys, fifo_size, min_bytes);
+    if (!svga_fifo_init(&g_fifo, (volatile u32 *)(uintptr_t)fifo_phys, fifo_size, min_bytes)) {
+        gpu_disable("bad FIFO geometry");
+        return false;
+    }
     reg_write(REG_CONFIG_DONE, 1);
 
     char b[12];
@@ -100,7 +172,9 @@ bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch) {
 }
 
 void gpu_update_rect(i32 x, i32 y, i32 w, i32 h) {
-    if (g_up) svga_cmd_update(&g_fifo, x, y, w, h, g_w, g_h);
+    if (!g_up) return;
+    svga_cmd_update(&g_fifo, x, y, w, h, g_w, g_h);
+    note_fifo_result();
 }
 
 /* Doorbell: tell the host the FIFO has new commands. Once per frame. */
@@ -115,5 +189,8 @@ void gpu_sync(void) {
 /* GPU-side copy inside VRAM. The caller must keep the CPU backbuffer consistent
  * (copy the same region there); nothing in gui/ calls this yet. Needs RECT_COPY. */
 bool gpu_copy_rect(i32 sx, i32 sy, i32 dx, i32 dy, i32 w, i32 h) {
-    return g_up && svga_cmd_rect_copy(&g_fifo, g_caps, sx, sy, dx, dy, w, h, g_w, g_h);
+    if (!g_up) return false;
+    bool ok = svga_cmd_rect_copy(&g_fifo, g_caps, sx, sy, dx, dy, w, h, g_w, g_h);
+    note_fifo_result();
+    return ok;
 }
