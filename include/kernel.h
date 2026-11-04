@@ -820,6 +820,7 @@ u32  gpu_caps(void);
 u32  gpu_vram_bytes(void);
 bool gpu_set_mode(u32 w, u32 h);
 void gpu_update_rect(i32 x, i32 y, i32 w, i32 h);
+bool gpu_copy_rect(i32 sx, i32 sy, i32 dx, i32 dy, i32 w, i32 h);
 void gpu_flush(void);
 void gpu_sync(void);
 #endif /* KERNEL_H */

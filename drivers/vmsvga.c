@@ -111,3 +111,9 @@ void gpu_sync(void) {
     reg_write(REG_SYNC, 1);
     for (u32 spin = 0; spin < 1000000u && reg_read(REG_BUSY); spin++) { }
 }
+
+/* GPU-side copy inside VRAM. The caller must keep the CPU backbuffer consistent
+ * (copy the same region there); nothing in gui/ calls this yet. Needs RECT_COPY. */
+bool gpu_copy_rect(i32 sx, i32 sy, i32 dx, i32 dy, i32 w, i32 h) {
+    return g_up && svga_cmd_rect_copy(&g_fifo, g_caps, sx, sy, dx, dy, w, h, g_w, g_h);
+}
