@@ -17,7 +17,8 @@ param(
     [int]$Runs = 5,
     [string]$Vm = "CareOS-gpu-test",
     [int]$Vram = 128,
-    [int]$TimeoutSec = 300
+    [int]$TimeoutSec = 300,
+    [string[]]$Paths = @("cpu", "gpu")   # "cpu-on-vmsvga" = CPU-present ISO on the vmsvga controller
 )
 $ErrorActionPreference = "Continue"   # VBoxManage prints progress on stderr; we check exit codes instead
 $vbm = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
@@ -42,8 +43,8 @@ function Ensure-Vm {
 }
 
 function Set-Path($path) {
-    $ctl = if ($path -eq "gpu") { "vmsvga" } else { "vboxvga" }
-    $iso = Join-Path $IsoDir "bench-$path.iso"
+    $ctl = if ($path -eq "gpu" -or $path -match "vmsvga") { "vmsvga" } else { "vboxvga" }
+    $iso = Join-Path $IsoDir ("bench-" + ($path -split "-")[0] + ".iso")
     VBM modifyvm $Vm --graphicscontroller $ctl --vram $Vram --accelerate3d off
     VBM storageattach $Vm --storagectl IDE --port 1 --device 0 --type dvddrive --medium $iso
 }
@@ -86,7 +87,7 @@ $orig = $vi | Select-String -Pattern '^(graphicscontroller|vram|accelerate3d)='
 $orig | Out-File (Join-Path $OutDir "vm-original.txt") -Encoding utf8
 
 $rows = @()
-foreach ($path in @("cpu", "gpu")) {
+foreach ($path in $Paths) {
     Set-Path $path
     for ($i = 1; $i -le $Runs; $i++) {
         $row = Run-One $path $i
@@ -99,7 +100,7 @@ $rows | Export-Csv (Join-Path $OutDir "gpu-bench.csv") -NoTypeInformation
 
 "`n| path | median fps | median p95 ms | median flip mean us | median flip worst us | median distinct host frames |"
 "|---|---|---|---|---|---|"
-foreach ($path in @("cpu", "gpu")) {
+foreach ($path in $Paths) {
     $s = $rows | Where-Object { $_.path -eq $path }
     "| {0} | {1} | {2} | {3} | {4} | {5} |" -f $path, (Median ($s.fps | Where-Object { $_ -ne $null })), `
         (Median ($s.p95_ms | Where-Object { $_ -ne $null })), (Median ($s.flip_mean_us | Where-Object { $_ -ne $null })), `

@@ -25,3 +25,28 @@ updates": fps equal, p95 1 ms better, mean flip 8% faster, host sees every frame
 **Bug found on the way:** the first run showed 2 of 32 host frames. Cause: VirtualBox reports
 `EXTENDED_FIFO`, so FIFO words `[0, SVGA_REG_MEM_REGS)` belong to the device; the driver started commands at
 byte 16 and the host overwrote them. Fixed by setting `MIN = MEM_REGS*4` (1164 bytes on VirtualBox 7.2).
+
+## Follow-up findings (Task 9)
+
+- **The host refreshes without us.** CPU-present build on the `vmsvga` controller (driver up, zero UPDATE
+  commands sent): 21-22 of 22 distinct host frames, fps 53, flip mean ~14.5 ms. VirtualBox's VMSVGA polls VRAM,
+  so the UPDATE path is functionally optional on this host and gives no speedup. A build with no driver at all
+  (the owner's existing ISO) also displays correctly on `vmsvga`.
+- **Fallbacks verified:** new ISO on `vboxvga` (VirtualBox) and `-vga std` (QEMU) print
+  `[gpu] fallback: no device` and reach the desktop; `-vga vmware` (QEMU) and `vmsvga` (VirtualBox) print
+  `[gpu] vmsvga ok`. All 34 host unit tests pass.
+- **The `CareOS` VM was not modified.** Measurements used a separate `CareOS-gpu-test` VM. Switching your VM is
+  `VBoxManage modifyvm CareOS --graphicscontroller vmsvga --vram 128` (revert:
+  `--graphicscontroller vboxvga --vram 32`), but it brings no gain until the GMR work below exists.
+
+## Deferred (and why)
+
+- **RECT_COPY for drags** (`gpu_copy_rect` exists, not wired): the compositor redraws the whole scene each
+  frame, so there is no verbatim region move to accelerate without a damage-aware compositor.
+- **Hardware cursor:** only pays off if the M-08 glide is dropped or redraws are skipped on cursor-only moves.
+  That is a visible design decision for the owner.
+- **Live resize:** needs the host resize-hint protocol (`SVGA_CAP_DISPLAY_TOPOLOGY` registers) plus changes to
+  every consumer of `SCREEN_W`/`SCREEN_H`; not verifiable headlessly.
+- **The change that would actually speed things up:** render into ordinary cached guest memory and have the
+  host pull it via guest memory regions (GMR) and `BLIT_GMRFB_TO_SCREEN`, removing the ~15 ms CPU copy into VRAM.
+  The FIFO, capability and register plumbing from this build is the base for it.
