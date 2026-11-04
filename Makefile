@@ -487,7 +487,7 @@ test-elfs: tests/ring3_exit tests/ring3_fault tests/ring3_isolate_a tests/ring3_
 # adding HT_SRC_<name> := <sources under test> and appending <name> to
 # HOST_TESTS; the test file is tests/host/test_<name>.c.
 HOST_TEST_DIR := build/host
-HOST_CFLAGS   := -O1 -g -Wall -Wextra -Iinclude -Igui -Igui/pip -Iapps -Ikernel -DHOST_TEST \
+HOST_CFLAGS   := -O1 -g -Wall -Wextra -Iinclude -Idrivers -Igui -Igui/pip -Iapps -Ikernel -DHOST_TEST \
                  -fsanitize=address,undefined -fno-sanitize-recover=undefined \
                  -fno-omit-frame-pointer
 HT_SRC_qoi    := gui/image_qoi.c
@@ -510,6 +510,9 @@ HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h
 HOST_TESTS    += pip_raster pip_art pip_brain pip_assist
+HOST_TESTS    += svga_fifo
+HT_SRC_svga_fifo := drivers/svga_fifo.c
+$(HOST_TEST_DIR)/test_svga_fifo: drivers/svga_fifo.h
 HT_SRC_pip_assist := gui/pip/pip_assist.c apps/settings_index.c
 $(HOST_TEST_DIR)/test_pip_assist: gui/pip/pip_assist.h apps/settings_index.h
 HT_SRC_pip_brain := gui/pip/pip_brain.c

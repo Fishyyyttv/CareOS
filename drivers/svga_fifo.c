@@ -1,0 +1,55 @@
+/* drivers/svga_fifo.c -- VMSVGA command FIFO ring producer (pure; host-tested).
+ * The host consumes from STOP to NEXT_CMD, wrapping at MAX. A command that
+ * would cross MAX is staged in a bounce buffer and split across the wrap. */
+#include "svga_fifo.h"
+
+void svga_fifo_init(svga_fifo_t *f, volatile u32 *mem, u32 size_bytes) {
+    f->mem = mem;
+    f->min = SVGA_FIFO_HDR_BYTES;
+    f->max = size_bytes;
+    f->pending = 0;
+    f->bounced = false;
+    mem[SVGA_FIFO_MIN]      = f->min;
+    mem[SVGA_FIFO_MAX]      = f->max;
+    mem[SVGA_FIFO_NEXT_CMD] = f->min;
+    mem[SVGA_FIFO_STOP]     = f->min;
+}
+
+/* Free bytes between producer and consumer, keeping one word so a full ring
+ * is never confused with an empty one. */
+static u32 fifo_free(const svga_fifo_t *f, u32 next, u32 stop) {
+    u32 ring = f->max - f->min;
+    u32 used = next >= stop ? next - stop : ring - (stop - next);
+    return ring - used - 4;
+}
+
+u32 *svga_fifo_reserve(svga_fifo_t *f, u32 nbytes, u32 spin_limit) {
+    if (nbytes == 0 || nbytes > SVGA_FIFO_MAX_CMD || (nbytes & 3) || f->pending) return NULL;
+    u32 next = f->mem[SVGA_FIFO_NEXT_CMD];
+    while (fifo_free(f, next, f->mem[SVGA_FIFO_STOP]) < nbytes) {
+        if (spin_limit-- == 0) return NULL;
+    }
+    f->pending = nbytes;
+    f->bounced = next + nbytes > f->max;
+    if (f->bounced) return f->bounce;
+    return (u32 *)(uintptr_t)&f->mem[next / 4];
+}
+
+void svga_fifo_commit(svga_fifo_t *f, u32 nbytes) {
+    if (!f->pending || nbytes > f->pending) return;
+    u32 next = f->mem[SVGA_FIFO_NEXT_CMD];
+    if (f->bounced) {
+        u32 head = f->max - next;                  /* bytes that fit before MAX */
+        if (head > nbytes) head = nbytes;
+        for (u32 i = 0; i < head / 4; i++) f->mem[next / 4 + i] = f->bounce[i];
+        for (u32 i = 0; i < (nbytes - head) / 4; i++) f->mem[f->min / 4 + i] = f->bounce[head / 4 + i];
+        next = nbytes > head ? f->min + (nbytes - head) : next + head;
+    } else {
+        next += nbytes;
+    }
+    if (next >= f->max) next = f->min;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);       /* data before the NEXT_CMD publish */
+    f->mem[SVGA_FIFO_NEXT_CMD] = next;
+    f->pending = 0;
+    f->bounced = false;
+}
