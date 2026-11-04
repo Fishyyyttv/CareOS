@@ -812,4 +812,14 @@ extern gdt_ptr_t   gdt_ptr;
 #define GDT_USER_CODE_RPL3 0x1B   /* ring-3 code selector with RPL=3 — for iret frames */
 #define GDT_USER_DATA_RPL3 0x23   /* ring-3 data selector with RPL=3 — for iret frames and segment regs */
 
+
+/* -- VMSVGA graphics driver (drivers/vmsvga.c) ---------------------------- */
+bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch);   /* false => stay on GRUB/VBE fb */
+bool gpu_active(void);
+u32  gpu_caps(void);
+u32  gpu_vram_bytes(void);
+bool gpu_set_mode(u32 w, u32 h);
+void gpu_update_rect(i32 x, i32 y, i32 w, i32 h);
+void gpu_flush(void);
+void gpu_sync(void);
 #endif /* KERNEL_H */

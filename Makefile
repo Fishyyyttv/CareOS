@@ -141,6 +141,9 @@ C_SRC     := kernel/kernel.c       \
              drivers/rtc.c         \
              drivers/pci.c         \
              drivers/vesa.c        \
+             drivers/svga_fifo.c   \
+             drivers/svga_cmd.c    \
+             drivers/vmsvga.c      \
              drivers/speaker.c     \
              drivers/storage/ata.c \
              drivers/net/e1000.c   \

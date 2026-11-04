@@ -514,6 +514,8 @@ void kernel_main(u64 magic, u64 mbi_addr){
 
     slog_u32("  FB ready: bpp=", fb_bpp);
 
+    if (gpu_init((u32)fb_addr, fb_w, fb_h, fb_pitch)) slog_ok("GPU");
+
     /* Stage 5: GUI */
     slog_stage(5, "GUI launch");
     gfx_set_pixel_format(fb_r_pos, fb_g_pos, fb_b_pos);
