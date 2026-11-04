@@ -28,6 +28,8 @@
 #define REG_CONFIG_DONE   20
 #define REG_SYNC          21
 #define REG_BUSY          22
+#define REG_MEM_REGS      30
+#define CAP_EXTENDED_FIFO 0x00008000u
 
 static u16          g_io;
 static svga_fifo_t  g_fifo;
@@ -85,13 +87,15 @@ bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch) {
     gpu_set_mode(w, h);
     reg_write(REG_ENABLE, 1);
     reg_write(REG_CONFIG_DONE, 0);
-    svga_fifo_init(&g_fifo, (volatile u32 *)(uintptr_t)fifo_phys, fifo_size);
+    u32 min_bytes = (g_caps & CAP_EXTENDED_FIFO) ? reg_read(REG_MEM_REGS) * 4u : SVGA_FIFO_HDR_BYTES;
+    svga_fifo_init(&g_fifo, (volatile u32 *)(uintptr_t)fifo_phys, fifo_size, min_bytes);
     reg_write(REG_CONFIG_DONE, 1);
 
     char b[12];
     serial_write("[gpu] vmsvga ok caps=0x"); kutoa(g_caps, b, 16); serial_write(b);
     serial_write(" vram="); kutoa(g_vram >> 10, b, 10); serial_write(b);
-    serial_write("K fifo="); kutoa(fifo_size >> 10, b, 10); serial_write(b); serial_write("K\n");
+    serial_write("K fifo="); kutoa(fifo_size >> 10, b, 10); serial_write(b);
+    serial_write("K min="); kutoa(min_bytes, b, 10); serial_write(b); serial_write("\n");
     return true;
 }
 

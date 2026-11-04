@@ -234,6 +234,7 @@ void perf_bench_start(const char *url) {
     s_bench_closing = false;
     s_bench_t0 = timer_ms();
     s_bench = true;
+    gfx_flip_count = 0; gfx_flip_us_total = 0; gfx_flip_us_worst = 0;
     serial_write("[perf-bench] START\n");
 }
 
@@ -268,6 +269,10 @@ void perf_bench_step(void) {
                   (int)elapsed,
                   (int)fps, (int)(p95 / 1000u), (int)(s_bench_worst / 1000u),
                   (int)s_bench_over, (int)borrowed_alive, delta_text, pass ? "PASS" : "FAIL");
+        serial_write(line);
+        ksprintf(line, "[gpu-bench] path=%s flips=%d flip_mean_us=%d flip_worst_us=%d\n",
+                 (gfx_gpu_present && gpu_active()) ? "gpu" : "cpu", (int)gfx_flip_count,
+                 (int)(gfx_flip_count ? gfx_flip_us_total / gfx_flip_count : 0), (int)gfx_flip_us_worst);
         serial_write(line);
         notify_push("Benchmark", pass ? "PASS (>=30 fps)" : "FAIL (<30 fps)", pass ? COL_GREEN : COL_RED);
         return;

@@ -7,6 +7,7 @@
 #include "font.h"
 #include "blit.h"
 #include "shadow.h"
+#include "perf.h"
 #define GFX_TRANSPARENT 0xFFFFFFFF  /* internal skip-pixel sentinel */
 
 u32  SCREEN_W     = 1920;
@@ -19,6 +20,17 @@ u32  GFX_FONT_H = 13;
 static u32 FB_BPP        = 32;
 static u32 *BACKBUFFER   = (u32*)0;
 static bool gfx_direct_mode = false;
+
+/* Present through the VMSVGA device when it is up (build flag GPU_PRESENT=1 for
+ * now; Task 5 makes it a persisted setting). Flip-time stats feed the bench. */
+#ifdef GPU_PRESENT_DEFAULT
+bool gfx_gpu_present = true;
+#else
+bool gfx_gpu_present = false;
+#endif
+u32  gfx_flip_count = 0;
+u64  gfx_flip_us_total = 0;
+u32  gfx_flip_us_worst = 0;
 
 /* -- B-01: Per-channel bit shifts for the hardware pixel format ----------- */
 static u8 FB_R_SHIFT = 16;
@@ -84,16 +96,24 @@ void gfx_dirty(i32 x, i32 y, i32 w, i32 h) {
 void gfx_flip(void) {
     if (!FRAMEBUFFER || !BACKBUFFER || gfx_direct_mode) { dirty_reset(); return; }
     u8 *fb = (u8 *)FRAMEBUFFER;
+    u64 t0 = perf_now_us();
+    bool gpu = gfx_gpu_present && gpu_active();
     if (dirty_full || dirty_count == 0) {
         blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
                        0, 0, (i32)SCREEN_W, (i32)SCREEN_H, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
+        if (gpu) gpu_update_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
     } else {
         for (u32 i = 0; i < dirty_count; i++) {
             dirty_rect_t *d = &dirty_rects[i];
             blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
                            d->x, d->y, d->w, d->h, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
+            if (gpu) gpu_update_rect(d->x, d->y, d->w, d->h);
         }
     }
+    if (gpu) gpu_flush();                    /* one doorbell per frame, not per rect */
+    u32 us = (u32)(perf_now_us() - t0);
+    gfx_flip_count++; gfx_flip_us_total += us;
+    if (us > gfx_flip_us_worst) gfx_flip_us_worst = us;
     dirty_reset();
 }
 

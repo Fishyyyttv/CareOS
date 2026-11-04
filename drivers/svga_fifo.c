@@ -3,9 +3,10 @@
  * would cross MAX is staged in a bounce buffer and split across the wrap. */
 #include "svga_fifo.h"
 
-void svga_fifo_init(svga_fifo_t *f, volatile u32 *mem, u32 size_bytes) {
+void svga_fifo_init(svga_fifo_t *f, volatile u32 *mem, u32 size_bytes, u32 min_bytes) {
+    if (min_bytes < SVGA_FIFO_HDR_BYTES) min_bytes = SVGA_FIFO_HDR_BYTES;
     f->mem = mem;
-    f->min = SVGA_FIFO_HDR_BYTES;
+    f->min = min_bytes;
     f->max = size_bytes;
     f->pending = 0;
     f->bounced = false;

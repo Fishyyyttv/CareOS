@@ -5,7 +5,7 @@
 
 static u32 mem[64];
 static svga_fifo_t f;
-static void fresh(void) { memset(mem, 0, sizeof mem); svga_fifo_init(&f, mem, sizeof mem); }
+static void fresh(void) { memset(mem, 0, sizeof mem); svga_fifo_init(&f, mem, sizeof mem, SVGA_FIFO_HDR_BYTES); }
 #define W(i) mem[SVGA_FIFO_HDR_BYTES / 4 + (i)]
 #define EMITTED() (mem[SVGA_FIFO_NEXT_CMD] - SVGA_FIFO_HDR_BYTES)
 

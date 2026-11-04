@@ -5,7 +5,7 @@
 
 static u32 mem[64];                     /* 256-byte fake FIFO: header + ring */
 
-static void fresh(svga_fifo_t *f) { memset(mem, 0, sizeof mem); svga_fifo_init(f, mem, sizeof mem); }
+static void fresh(svga_fifo_t *f) { memset(mem, 0, sizeof mem); svga_fifo_init(f, mem, sizeof mem, SVGA_FIFO_HDR_BYTES); }
 
 static void test_fifo_reserve_commit_advances_next_cmd(void) {
     svga_fifo_t f; fresh(&f);
@@ -50,11 +50,27 @@ static void test_fifo_wrapped_command_bytes_in_order(void) {
     assert(mem[SVGA_FIFO_NEXT_CMD] == SVGA_FIFO_HDR_BYTES + 16);
 }
 
+static void test_fifo_min_leaves_device_registers_alone(void) {
+    /* EXTENDED_FIFO: the device owns words [0, min/4); commands must never land there. */
+    svga_fifo_t f; memset(mem, 0, sizeof mem); svga_fifo_init(&f, mem, sizeof mem, 64);
+    assert(mem[SVGA_FIFO_MIN] == 64 && mem[SVGA_FIFO_NEXT_CMD] == 64 && mem[SVGA_FIFO_STOP] == 64);
+    u32 *p = svga_fifo_reserve(&f, 24, 10);
+    assert(p == &mem[64 / 4]);
+    svga_fifo_commit(&f, 24);
+    for (int i = 0; i < 40; i++) {               /* wrap repeatedly, host draining */
+        p = svga_fifo_reserve(&f, 24, 10); assert(p && ((u32)(p - (u32 *)mem) >= 64 / 4 || p == f.bounce));
+        svga_fifo_commit(&f, 24);
+        mem[SVGA_FIFO_STOP] = mem[SVGA_FIFO_NEXT_CMD];
+        assert(mem[SVGA_FIFO_NEXT_CMD] >= 64);
+    }
+}
+
 int main(void) {
     test_fifo_reserve_commit_advances_next_cmd();
     test_fifo_wraps_at_max();
     test_fifo_full_returns_null_after_spin_limit();
     test_fifo_wrapped_command_bytes_in_order();
+    test_fifo_min_leaves_device_registers_alone();
     puts("svga_fifo: ok");
     return 0;
 }

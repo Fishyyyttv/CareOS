@@ -18,7 +18,9 @@ typedef struct {
     bool bounced;
 } svga_fifo_t;
 
-void  svga_fifo_init(svga_fifo_t *f, volatile u32 *mem, u32 size_bytes);
+/* min_bytes: first command byte. >= SVGA_FIFO_HDR_BYTES; with CAP_EXTENDED_FIFO it
+ * must be SVGA_REG_MEM_REGS * 4 so the device keeps its registers intact. */
+void  svga_fifo_init(svga_fifo_t *f, volatile u32 *mem, u32 size_bytes, u32 min_bytes);
 u32  *svga_fifo_reserve(svga_fifo_t *f, u32 nbytes, u32 spin_limit);
 void  svga_fifo_commit(svga_fifo_t *f, u32 nbytes);
 #endif
