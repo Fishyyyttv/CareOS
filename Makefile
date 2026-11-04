@@ -512,6 +512,9 @@ $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h
 HOST_TESTS    += pip_raster pip_art pip_brain pip_assist
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
+HOST_TESTS    += svga_cmd
+HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
+$(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
 $(HOST_TEST_DIR)/test_svga_fifo: drivers/svga_fifo.h
 HT_SRC_pip_assist := gui/pip/pip_assist.c apps/settings_index.c
 $(HOST_TEST_DIR)/test_pip_assist: gui/pip/pip_assist.h apps/settings_index.h
