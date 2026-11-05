@@ -1,0 +1,58 @@
+CARE 1.0
+name=bounce
+version=1.0.0
+description=Balls bounce around. Click to add one, Backspace to remove, up/down changes speed.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui
+---FILES---
+FILE main.cl
+# Bounce -- click to add a ball, backspace removes one, up/down change the speed.
+var balls = []
+var speed = 4
+
+func add_ball(x, y) {
+  if len(balls) >= 40 { return }
+  var colors = [rgb(255, 120, 80), rgb(120, 220, 160), rgb(120, 160, 255), rgb(255, 210, 100), rgb(230, 130, 230)]
+  push(balls, { x: x, y: y, vx: 2 + rand(4), vy: 2 + rand(4), r: 10 + rand(14), c: colors[rand(5)] })
+}
+
+func on_start() {
+  title("Bounce")
+  for i in range(5) { add_ball(60 + i * 50, 60 + i * 20) }
+}
+
+func on_click(x, y) { add_ball(x, y) }
+
+func on_key(k) {
+  if k == "up" { speed = min(speed + 1, 12) }
+  if k == "down" { speed = max(speed - 1, 1) }
+  if k == "backspace" && len(balls) > 0 { pop(balls) }
+}
+
+func on_tick(dt) {
+  var w = width()
+  var h = height()
+  for b in balls {
+    b.x += b.vx * speed * dt / 60
+    b.y += b.vy * speed * dt / 60
+    if b.x < b.r { b.x = b.r
+                   b.vx = abs(b.vx) }
+    if b.x > w - b.r { b.x = w - b.r
+                       b.vx = -abs(b.vx) }
+    if b.y < b.r { b.y = b.r
+                   b.vy = abs(b.vy) }
+    if b.y > h - b.r { b.y = h - b.r
+                       b.vy = -abs(b.vy) }
+  }
+}
+
+func on_draw() {
+  clear(rgb(16, 20, 36))
+  for b in balls { circle(b.x, b.y, b.r, b.c) }
+  text(14, 10, len(balls) + " balls   speed " + speed, rgb(200, 205, 230), 2)
+}
+---ENDFILE---
+---END---

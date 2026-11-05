@@ -310,6 +310,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     appdb_init();        slog_ok("App registry");
 
     carepkg_init();      slog_ok("CarePackage manager");
+    store_seed();
     serial_write("[boot] Initializing scheduler...\n");
     scheduler_init();    slog_ok("Scheduler");
     extern void web_selftest(u64 mbi);

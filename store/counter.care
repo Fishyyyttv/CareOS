@@ -1,0 +1,59 @@
+CARE 1.0
+name=counter
+version=1.0.0
+description=A tally counter that remembers its number. Click or press up/down.
+author=CareOS Team
+exec=main.cl
+icon=calc
+category=Utilities
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Counter -- click the big button or press up/down. The number is saved.
+var count = 0
+
+func inside(x, y, rx, ry, rw, rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+func change(by) {
+  count += by
+  save("count.txt", str(count))
+}
+
+func on_start() {
+  title("Counter")
+  var s = load("count.txt")
+  if s != nil { count = int(s) }
+}
+
+func on_key(k) {
+  if k == "up" { change(1) }
+  if k == "down" { change(-1) }
+  if k == "backspace" {
+    count = 0
+    change(0)
+  }
+}
+
+func on_click(x, y) {
+  if inside(x, y, 40, 110, 220, 64) { change(1) }
+  if inside(x, y, 40, 190, 104, 44) { change(-1) }
+  if inside(x, y, 156, 190, 104, 44) {
+    count = 0
+    change(0)
+  }
+}
+
+func on_draw() {
+  clear(rgb(22, 26, 44))
+  text(40, 24, "" + count, rgb(255, 255, 255), 4, 1)
+  rrect(40, 110, 220, 64, 16, rgb(255, 120, 80))
+  text(100, 127, "+ 1", rgb(255, 255, 255), 4, 1)
+  rrect(40, 190, 104, 44, 12, rgb(90, 110, 190))
+  text(84, 200, "- 1", rgb(255, 255, 255), 3, 1)
+  rrect(156, 190, 104, 44, 12, rgb(110, 118, 150))
+  text(176, 200, "Reset", rgb(255, 255, 255), 3, 1)
+}
+---ENDFILE---
+---END---

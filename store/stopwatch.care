@@ -1,0 +1,84 @@
+CARE 1.0
+name=stopwatch
+version=1.0.0
+description=Start, stop and record laps. Space starts, L laps, R resets.
+author=CareOS Team
+exec=main.cl
+icon=clock
+category=Utilities
+permissions=gui
+---FILES---
+FILE main.cl
+# Stopwatch -- space starts/stops, L records a lap, R resets.
+var running = false
+var elapsed = 0
+var laps = []
+
+func two(n) {
+  if n < 10 { return "0" + n }
+  return "" + n
+}
+
+func fmt(ms) {
+  var total = ms / 1000
+  return two(total / 60) + ":" + two(total % 60) + "." + ((ms % 1000) / 100)
+}
+
+func inside(x, y, rx, ry, rw, rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+func toggle() { running = !running }
+func lap() {
+  if running {
+    push(laps, elapsed)
+    if len(laps) > 6 { remove(laps, 0) }
+  }
+}
+func reset() {
+  running = false
+  elapsed = 0
+  laps = []
+}
+
+func on_start() { title("Stopwatch") }
+func on_tick(dt) { if running { elapsed += dt } }
+
+func on_key(k) {
+  if k == " " { toggle() }
+  if k == "l" { lap() }
+  if k == "r" { reset() }
+}
+
+func on_click(x, y) {
+  if inside(x, y, 30, 130, 120, 48) { toggle() }
+  if inside(x, y, 160, 130, 100, 48) { lap() }
+  if inside(x, y, 270, 130, 100, 48) { reset() }
+}
+
+func button(x, y, w, label, c) {
+  rrect(x, y, w, 48, 12, c)
+  text(x + 18, y + 13, label, rgb(255, 255, 255), 3, 1)
+}
+
+func on_draw() {
+  clear(rgb(22, 26, 44))
+  text(30, 24, fmt(elapsed), rgb(255, 255, 255), 4, 1)
+  var label = "Start"
+  var col = rgb(70, 190, 120)
+  if running {
+    label = "Stop"
+    col = rgb(230, 90, 80)
+  }
+  button(30, 130, 120, label, col)
+  button(160, 130, 100, "Lap", rgb(90, 110, 190))
+  button(270, 130, 100, "Reset", rgb(110, 118, 150))
+  var y = 200
+  var n = len(laps)
+  for i in range(n) {
+    text(30, y, "Lap " + (i + 1) + "   " + fmt(laps[i]), rgb(190, 198, 225), 2)
+    y += 24
+  }
+}
+---ENDFILE---
+---END---

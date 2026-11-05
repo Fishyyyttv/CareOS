@@ -759,6 +759,7 @@ static void run_matrix_screensaver(mouse_t *mouse) {
    Terminal if one isn't already open (Lock returns to an existing session). */
 static void enter_desktop(mouse_t *mouse) {
     rc_care_run_startup();
+    store_restore();                  /* this user's installed packages come back */
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
 #endif

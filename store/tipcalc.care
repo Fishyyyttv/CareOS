@@ -1,0 +1,56 @@
+CARE 1.0
+name=tipcalc
+version=1.0.0
+description=Type the bill, pick a tip, split it. Digits type, up/down tip, left/right people.
+author=CareOS Team
+exec=main.cl
+icon=calc
+category=Utilities
+permissions=gui
+---FILES---
+FILE main.cl
+# Tip calculator -- type the bill like a card machine (digits fill in from the right),
+# up/down change the tip %, left/right change how many people split it.
+var cents = 0
+var pct = 18
+var people = 1
+
+func two(n) {
+  if n < 10 { return "0" + n }
+  return "" + n
+}
+func money(c) { return "$" + (c / 100) + "." + two(c % 100) }
+
+func on_start() { title("Tip Calculator") }
+
+func on_key(k) {
+  if len(k) == 1 && k >= "0" && k <= "9" {
+    if cents < 10000000 { cents = cents * 10 + int(k) }
+  }
+  if k == "backspace" { cents = cents / 10 }
+  if k == "up" { pct = min(pct + 1, 100) }
+  if k == "down" { pct = max(pct - 1, 0) }
+  if k == "right" { people = min(people + 1, 20) }
+  if k == "left" { people = max(people - 1, 1) }
+  if k == "escape" { cents = 0 }
+}
+
+func row(y, label, value, big) {
+  text(30, y, label, rgb(150, 160, 200), 2)
+  var size = 3
+  if big { size = 4 }
+  text(190, y - 4, value, rgb(255, 255, 255), size, 1)
+}
+
+func on_draw() {
+  clear(rgb(22, 26, 44))
+  var tip = cents * pct / 100
+  var total = cents + tip
+  row(30, "Bill", money(cents), true)
+  row(86, "Tip " + pct + "%", money(tip), false)
+  row(130, "Total", money(total), false)
+  row(174, "Each (" + people + ")", money(total / people), true)
+  text(30, 240, "Type digits. Up/down: tip. Left/right: people. Esc: clear.", rgb(120, 130, 170), 1)
+}
+---ENDFILE---
+---END---

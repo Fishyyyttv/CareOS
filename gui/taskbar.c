@@ -49,7 +49,7 @@ static bool dock_hidden(void) { return g_hide_px >= DOCK_HIDE_TRAVEL; }
 
 /* Pinned apps, in the artboard's order (Pip's Home arrives with phase 4). */
 static const app_id_t pinned_apps[] = {
-    APP_TERMINAL, APP_FILES, APP_BROWSER, APP_NOTES, APP_EDITOR, APP_PKGMGR, APP_SETTINGS
+    APP_TERMINAL, APP_FILES, APP_BROWSER, APP_NOTES, APP_PKGMGR, APP_SETTINGS
 };
 #define PINNED_COUNT ((i32)(sizeof(pinned_apps) / sizeof(pinned_apps[0])))
 
@@ -61,7 +61,7 @@ static const char *taskbar_app_name(app_id_t app) {
         case APP_FILES:    return "Files";
         case APP_BROWSER:  return "Browser";
         case APP_NOTES:    return "Notes";
-        case APP_EDITOR:   return "Editor";
+        case APP_EDITOR:   return "CareStudio";
         case APP_SETTINGS: return "Settings";
         case APP_SYSMON:   return "Monitor";
         case APP_CALC:     return "Calculator";

@@ -8,6 +8,7 @@
  * a status bar. Draw records every clickable rect per window, and clicks
  * look the point up there. */
 #include "apps_common.h"
+#include "appdb.h"
 #include "image.h"
 #include "icon.h"
 #include "ui.h"
@@ -255,7 +256,12 @@ static void fm_back(window_t *w, bool forward) {
 static void fm_up(window_t *w) { if (w->fm_dir && w->fm_dir->parent) fm_go(w, w->fm_dir->parent, true); }
 
 static void fm_open_file(fs_node_t *ch) {
-    window_t *ew = wm_open(APP_EDITOR, "Editor", 60, 40, (i32)SCREEN_W * 65 / 100, (i32)SCREEN_H * 70 / 100);
+    if (!appdb_find("carestudio")) {                        /* the editor is a store package now */
+        notify_push("CareStudio", "Install it from Packages to edit code files.", COL_ACCENT);
+        wm_open(APP_PKGMGR, "Packages", 60, 40, (i32)SCREEN_W * 60 / 100, (i32)SCREEN_H * 70 / 100);
+        return;
+    }
+    window_t *ew = wm_open(APP_EDITOR, "CareStudio", 60, 40, (i32)SCREEN_W * 65 / 100, (i32)SCREEN_H * 70 / 100);
     if (!ew) return;
     vfs_get_path(ch, ew->editor_path, FS_PATH_MAX);        /* full path, or a save lands in / */
     win_clear(ew);

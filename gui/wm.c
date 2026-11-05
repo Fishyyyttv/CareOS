@@ -19,6 +19,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "appdb.h"
 #include "ui.h"
 #include "image.h"
 #include "icon.h"
@@ -389,6 +390,11 @@ static void wm_start_restore(window_t *w) {
 /* -- Open window -- SINGLE init path -------------------------------------- */
 window_t *wm_open(app_id_t app, const char *title,
                   i32 x, i32 y, i32 w, i32 h) {
+    /* The code editor ships as the CareStudio package, not as part of the base system. */
+    if (app == APP_EDITOR && !appdb_find("carestudio")) {
+        notify_push("CareStudio", "It isn't installed yet. Get it from Packages.", COL_ACCENT);
+        app = APP_PKGMGR; title = "Packages";
+    }
     {   /* Never open an app smaller than it can lay out. */
         i32 mnw, mnh; app_min_size(app, &mnw, &mnh);
         if (w < mnw) w = mnw;

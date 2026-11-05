@@ -95,7 +95,7 @@ static void store_scan(pstate_t *s) {
     char home[64], dl[80];
     app_home_path(home);
     kstrcpy(dl, home); kstrcat(dl, "/Downloads");
-    scan_dir(s, dl); scan_dir(s, home); scan_dir(s, "/tmp");
+    scan_dir(s, "/system/store"); scan_dir(s, dl); scan_dir(s, home); scan_dir(s, "/tmp");
     for (u32 i = 0; i < s->navail; i++) {
         char v[16];
         s->avail[i].rel = store_relation(installed_version(s->avail[i].m.name, v), s->avail[i].m.version);
@@ -294,10 +294,10 @@ void app_pkgmgr_draw(window_t *w){
         i32 hh = 180;
         gfx_rect_rounded(mx, my, mw, hh, 24, rgb(0x15, 0x1b, 0x2e));
         if (mw >= 640) ui_care_logo(mx + mw - 34 - 96, my + 22, 96);
-        gfx_str_role(mx + 34, my + 30, "PACKAGES ON THIS COMPUTER", rgb(0xff, 0x9a, 0x76), FONT_ROLE_UI, 0, FONT_W_BOLD);
-        gfx_str_role_fit(mx + 34, my + 30 + lh(0) + 8, mw - 220, "Add apps with .care packages.", rgb(0xee, 0xf1, 0xfa), FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+        gfx_str_role(mx + 34, my + 30, "APP STORE", rgb(0xff, 0x9a, 0x76), FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_str_role_fit(mx + 34, my + 30 + lh(0) + 8, mw - 220, "Apps for CareOS.", rgb(0xee, 0xf1, 0xfa), FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
         gfx_str_role_wrap(mx + 34, my + 30 + lh(0) + 8 + gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 6, mw - 260,
-                          "There's no online store yet. Any .care file in Downloads, your home folder or /tmp shows up here, ready to install.",
+                          "Everything in CareOS's built-in catalog is here, ready to install. Any .care file in Downloads, your home folder or /tmp shows up too.",
                           rgb(0xd5, 0xda, 0xea), FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
         i32 bw = gfx_str_role_width("See installed", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
         pill(mx + 34 + bw, my + hh - 26 - 34, "See installed", rgb(0xff, 0xff, 0xff), rgb(0x16, 0x1a, 0x2b));

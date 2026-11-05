@@ -41,7 +41,7 @@ static const char *app_label(app_id_t app) {
     case APP_CALC:     return "Calculator";case APP_ABOUT:    return "About";
     case APP_HELP:     return "Help";      case APP_BROWSER:  return "Browser";
     case APP_SETTINGS: return "Settings";  case APP_PKGMGR:   return "Packages";
-    case APP_EDITOR:   return "Editor";    case APP_PAINT:    return "Paint";
+    case APP_EDITOR:   return "CareStudio";    case APP_PAINT:    return "Paint";
     case APP_CLOCK:    return "Clock";     case APP_NETMON:   return "NetMon";
     case APP_USERS:    return "Users";     case APP_MAZE:     return "Maze";
     case APP_3D:       return "Wolf3D";    case APP_DOOM:     return "Doom";

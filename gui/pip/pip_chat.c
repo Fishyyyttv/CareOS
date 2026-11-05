@@ -59,7 +59,7 @@ static const struct { app_id_t app; const char *title; } APPMAP[PA_COUNT] = {
     [PA_CALC]     = { APP_CALC, "Calculator" },     [PA_ABOUT]  = { APP_ABOUT, "About" },
     [PA_HELP]     = { APP_HELP, "Help" },           [PA_BROWSER] = { APP_BROWSER, "Browser" },
     [PA_SETTINGS] = { APP_SETTINGS, "Settings" },   [PA_PKGMGR] = { APP_PKGMGR, "Packages" },
-    [PA_EDITOR]   = { APP_EDITOR, "Editor" },       [PA_PAINT]  = { APP_PAINT, "Paint" },
+    [PA_EDITOR]   = { APP_EDITOR, "CareStudio" },       [PA_PAINT]  = { APP_PAINT, "Paint" },
     [PA_CLOCK]    = { APP_CLOCK, "Clock" },         [PA_NETMON] = { APP_NETMON, "Network Monitor" },
     [PA_USERS]    = { APP_USERS, "Users" },         [PA_MAZE]   = { APP_MAZE, "Maze" },
     [PA_3D]       = { APP_3D, "3D Demo" },          [PA_DOOM]   = { APP_DOOM, "DOOM" },

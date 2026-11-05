@@ -207,7 +207,9 @@ static void pkg_appdb_publish(const care_pkg_t *e) {
     /* install_path and exec are both FS_PATH_MAX (256) wide, so the joined path
      * can outrun a.exec's 128 bytes. Reject rather than kstrcat past the end —
      * a truncated path resolves to nothing anyway, and this way it says so. */
-    if (e->exec[0]) {
+    if (!kstrncmp(e->exec, "builtin:", 8)) {
+        kstrncpy(a.exec, e->exec, APPDB_EXEC_MAX - 1);          /* trusted at install time (see pkg_install_node) */
+    } else if (e->exec[0]) {
         u32 need = (u32)kstrlen(e->install_path) + 1 + (u32)kstrlen(e->exec);
         if (need < APPDB_EXEC_MAX) {
             kstrcpy(a.exec, e->install_path);
@@ -377,6 +379,16 @@ static int pkg_install_node(fs_node_t *node) {
         if (mf) vfs_write(mf, vfs_file_str(node), node->size);
     }
 
+    /* A "builtin:<token>" exec launches code that already ships inside CareOS. Only packages from the
+     * OS's own catalog may ask for it; a downloaded package claiming it is installed without an exec. */
+    if (!kstrncmp(tmp.exec, "builtin:", 8)) {
+        char src[FS_PATH_MAX]; vfs_get_path(node, src, sizeof src);
+        if (kstrncmp(src, "/system/store/", 14) != 0) {
+            terminal_write("carepkg: ignoring builtin exec from an untrusted package: "); terminal_writeln(tmp.name);
+            tmp.exec[0] = '0';
+        }
+    }
+
     /* Register */
     tmp.installed    = true;
     tmp.install_tick = timer_get_ticks();
@@ -400,7 +412,9 @@ static int pkg_install(const char *path) {
         terminal_write("carepkg: not found: "); terminal_writeln(path);
         return -1;
     }
-    return pkg_install_node(node);
+    int rc = pkg_install_node(node);
+    if (rc == 0 && pkg_count) store_remember(registry[pkg_count - 1].name, path);   /* survives a reboot */
+    return rc;
 }
 
 /* ── Uninstall ────────────────────────────────────────────────────────────── */
@@ -422,6 +436,7 @@ static int pkg_remove(const char *name) {
     terminal_write("[care] Removed: "); terminal_writeln(name);
     carepkg_db_save();
     if (appdb_remove(name) == 0) appdb_save();
+    store_forget(name);
     return 0;
 }
 

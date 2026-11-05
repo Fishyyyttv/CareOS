@@ -148,6 +148,8 @@ C_SRC     := kernel/kernel.c       \
              kernel/ext2.c         \
              kernel/pipe.c         \
              kernel/carevm.c       \
+             kernel/store_list.c   \
+             kernel/store.c        \
              kernel/care_lang.c    \
              kernel/rc_care.c      \
              drivers/vga.c         \
@@ -282,6 +284,11 @@ DOOM_OBJ  := $(DOOM_SRC:.c=.o)
 # on disk. gui/resource_boot.c publishes it into the VFS at gui_init().
 ICON_ARCHIVE := assets/careos-icons.cra
 
+# The app store catalog: every .care file in store/, concatenated and linked in
+# (like DOOM1.WAD). kernel/store.c unpacks it to /system/store at boot.
+STORE_PKGS   := $(sort $(wildcard store/*.care))
+STORE_BUNDLE := store/catalog.bundle
+
 # apps/ objects are built with FP_CFLAGS (see above). Changing this set
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
@@ -294,7 +301,7 @@ $(filter web/third_party/musl-math/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/mu
 web/engine/js.o: web/engine/js_prelude.h
 web/engine/js_prelude.h: web/engine/prelude.js web/host/gen_prelude.sh
 	bash web/host/gen_prelude.sh
-ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o
+ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o
 
 .PHONY: all run run-1080p run-kvm run-whpx run-nowindow debug clean clean-all help disk reset-disk test-elfs format-disk host-test
 
@@ -457,6 +464,16 @@ tests/ring3_isolate_b.bin.o: tests/ring3_isolate_b
 #                     image_decode_cri(), so nothing may write to it.
 #   --add-section     supplies the empty .note.GNU-stack that modern ld wants;
 #                     without it the link warns that the stack is executable.
+$(STORE_BUNDLE): $(STORE_PKGS)
+	@echo "  BUNDLE $(words $(STORE_PKGS)) store packages"
+	cat $(STORE_PKGS) > $@
+
+$(STORE_BUNDLE).o: $(STORE_BUNDLE)
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+	        --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+	        --add-section .note.GNU-stack=/dev/null \
+	        $(STORE_BUNDLE) $@
+
 $(ICON_ARCHIVE).o: $(ICON_ARCHIVE)
 	@echo "  EMBED $(ICON_ARCHIVE) ($$(du -h $(ICON_ARCHIVE) | cut -f1))"
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
@@ -535,6 +552,12 @@ HOST_TESTS    += svga_cmd
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
 $(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
 $(HOST_TEST_DIR)/test_svga_fifo: drivers/svga_fifo.h
+HOST_TESTS    += store_catalog
+HT_SRC_store_catalog := kernel/carevm.c
+$(HOST_TEST_DIR)/test_store_catalog: kernel/carevm.h $(wildcard store/*.care) apps/app_script.c
+HOST_TESTS    += store_list
+HT_SRC_store_list := kernel/store_list.c
+$(HOST_TEST_DIR)/test_store_list: kernel/store_list.h
 HOST_TESTS    += carevm
 HT_SRC_carevm := kernel/carevm.c
 $(HOST_TEST_DIR)/test_carevm: kernel/carevm.h

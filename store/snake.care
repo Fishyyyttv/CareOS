@@ -1,0 +1,135 @@
+CARE 1.0
+name=snake
+version=1.0.0
+description=Classic snake. Arrow keys steer; eat the green dots.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Snake -- arrow keys steer, space restarts. Eat the green dots.
+var cell = 22
+var cols = 24
+var rows = 16
+var snake = []
+var dir_x = 1
+var dir_y = 0
+var next_x = 1
+var next_y = 0
+var food_x = 5
+var food_y = 5
+var timer = 0
+var speed = 130
+var alive = true
+var score = 0
+var best = 0
+
+func place_food() {
+  food_x = rand(cols)
+  food_y = rand(rows)
+  for p in snake {
+    if p[0] == food_x && p[1] == food_y {
+      place_food()
+      return
+    }
+  }
+}
+
+func reset() {
+  snake = [[5, 8], [4, 8], [3, 8]]
+  dir_x = 1
+  dir_y = 0
+  next_x = 1
+  next_y = 0
+  alive = true
+  score = 0
+  timer = 0
+  place_food()
+}
+
+func die() {
+  alive = false
+  if score > best {
+    best = score
+    save("best.txt", str(best))
+  }
+}
+
+func step() {
+  dir_x = next_x
+  dir_y = next_y
+  var nx = snake[0][0] + dir_x
+  var ny = snake[0][1] + dir_y
+  if nx < 0 || nx >= cols || ny < 0 || ny >= rows {
+    die()
+    return
+  }
+  for p in snake {
+    if p[0] == nx && p[1] == ny {
+      die()
+      return
+    }
+  }
+  insert(snake, 0, [nx, ny])
+  if nx == food_x && ny == food_y {
+    score += 1
+    place_food()
+  } else {
+    pop(snake)
+  }
+}
+
+func on_start() {
+  title("Snake")
+  var b = load("best.txt")
+  if b != nil { best = int(b) }
+  reset()
+}
+
+func on_key(k) {
+  if !alive {
+    if k == " " || k == "enter" { reset() }
+    return
+  }
+  if k == "up" && dir_y == 0 { next_x = 0
+                               next_y = -1 }
+  if k == "down" && dir_y == 0 { next_x = 0
+                                 next_y = 1 }
+  if k == "left" && dir_x == 0 { next_x = -1
+                                 next_y = 0 }
+  if k == "right" && dir_x == 0 { next_x = 1
+                                  next_y = 0 }
+}
+
+func on_tick(dt) {
+  if !alive { return }
+  timer += dt
+  if timer < speed { return }
+  timer -= speed
+  step()
+}
+
+func on_draw() {
+  clear(rgb(18, 22, 38))
+  var ox = (width() - cols * cell) / 2
+  var oy = 56
+  text(ox, 14, "Snake   score " + score + "   best " + best, rgb(230, 235, 255), 3, 1)
+  rect(ox, oy, cols * cell, rows * cell, rgb(26, 32, 56))
+  rrect(ox + food_x * cell + 3, oy + food_y * cell + 3, cell - 6, cell - 6, 8, rgb(120, 230, 150))
+  var i = 0
+  for p in snake {
+    var c = rgb(255, 130, 90)
+    if i == 0 { c = rgb(255, 180, 120) }
+    rrect(ox + p[0] * cell + 1, oy + p[1] * cell + 1, cell - 2, cell - 2, 6, c)
+    i += 1
+  }
+  if !alive {
+    rrect(ox + 110, oy + 120, 300, 80, 16, rgb(10, 12, 24))
+    text(ox + 150, oy + 134, "Game over", rgb(255, 255, 255), 4, 1)
+    text(ox + 150, oy + 170, "Space to play again", rgb(180, 190, 220), 2)
+  }
+}
+---ENDFILE---
+---END---

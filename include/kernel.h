@@ -711,6 +711,10 @@ bool net_is_up(void);
 u32  net_get_ip(void);
 void pci_list_devices(void);
 bool carepkg_is_installed(const char *name);
+void store_seed(void);                                   /* embedded catalog -> /system/store */
+void store_remember(const char *name, const char *path); /* ~/.store: reinstall at next login */
+void store_forget(const char *name);
+void store_restore(void);
 int  carepkg_install(const char *pkg_path);
 int  carepkg_remove(const char *name);
 bool carepkg_get_info(u32 idx, char *name, char *version, char *desc, char *category, bool *installed);

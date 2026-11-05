@@ -35,7 +35,7 @@ typedef struct {
 /* exec "builtin:<token>" -> window to open. */
 static const launcher_token_t launcher_apps[] = {
     { "terminal",   APP_TERMINAL }, { "files",    APP_FILES    },
-    { "editor",     APP_EDITOR   }, { "browser",  APP_BROWSER  },
+    { "studio",     APP_EDITOR   }, { "browser",  APP_BROWSER  },
     { "netmon",     APP_NETMON   }, { "settings", APP_SETTINGS },
     { "sysmon",     APP_SYSMON   }, { "users",    APP_USERS    },
     { "packages",   APP_PKGMGR   }, { "calculator", APP_CALC   },

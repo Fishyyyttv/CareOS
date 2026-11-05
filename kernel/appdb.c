@@ -37,7 +37,6 @@ typedef struct {
 static const appdb_builtin_t appdb_builtins[] = {
     { "terminal",   "Terminal",   "Productivity", "terminal", "gui,fs.read,fs.write" },
     { "files",      "Files",      "Productivity", "files",    "gui,fs.read,fs.write" },
-    { "editor",     "Editor",     "Productivity", "editor",   "gui,fs.read,fs.write" },
     { "browser",    "Browser",    "Internet",     "browser",  "gui,net"              },
     { "netmon",     "NetMon",     "Internet",     "netmon",   "gui,net"              },
     { "settings",   "Settings",   "System",       "settings", "gui,fs.write"         },
