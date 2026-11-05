@@ -32,6 +32,17 @@ bool gfx_gpu_present = true;
 #else
 bool gfx_gpu_present = false;
 #endif
+
+/* With VMSVGA up, register the backbuffer as a guest memory region and let the
+ * host pull dirty rects from it (BLIT_GMRFB_TO_SCREEN) instead of the CPU
+ * copying them into VRAM. Falls back to the CPU copy when the device lacks GMR2
+ * or a blit fails. Build with GMR_PRESENT=0 or boot with "nogmr" to disable. */
+#ifndef GMR_PRESENT_DEFAULT
+#define GMR_PRESENT_DEFAULT 1
+#endif
+bool gfx_gmr_present = GMR_PRESENT_DEFAULT;
+static bool gmr_tried = false, gmr_on = false;
+
 u32  gfx_flip_count = 0;
 u64  gfx_flip_us_total = 0;
 u32  gfx_flip_us_worst = 0;
@@ -92,6 +103,28 @@ void gfx_dirty(i32 x, i32 y, i32 w, i32 h) {
     dirty_rects[dirty_count++] = (dirty_rect_t){x, y, w, h};
 }
 
+/* Bind lazily: the first flips run before gpu_init(), and gfx_init() resets this. */
+static void gmr_try_bind(void) {
+    if (gmr_tried || !gfx_gpu_present || !gfx_gmr_present || !gpu_active()) return;
+    gmr_tried = true;
+    if (!BACKBUFFER || gfx_direct_mode || FB_BPP != 32 ||
+        FB_R_SHIFT != 16 || FB_G_SHIFT != 8 || FB_B_SHIFT != 0) {
+        serial_write("[gpu] gmr present: unsupported framebuffer layout\n");
+        return;
+    }
+    gmr_on = gpu_gmr_bind(BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4u, SCREEN_W * 4u);
+    serial_write(gmr_on ? "[gpu] gmr present on\n" : "[gpu] gmr present off (CPU copy)\n");
+}
+
+/* Present one rect: the host pulls it from the GMR when bound, otherwise (or if
+ * the blit could not be queued) the CPU copies it into VRAM. */
+static void present_rect(u8 *fb, i32 x, i32 y, i32 w, i32 h, bool gpu, bool gmr) {
+    if (gmr && gpu_blit_rect(x, y, w, h)) return;
+    blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
+                   x, y, w, h, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
+    if (gpu) gpu_update_rect(x, y, w, h);
+}
+
 /* Present the backbuffer. Rows go through blit_copy_rows, which honours the
  * framebuffer's real pitch (padded modes used to skew), 24 bpp, and non-RGB
  * channel order; the native 32 bpp RGB case is still one memcpy per row.
@@ -106,18 +139,24 @@ void gfx_flip(void) {
         dirty_reset(); return;
     }
     u8 *fb = (u8 *)FRAMEBUFFER;
+    gmr_try_bind();
+#ifdef GMR_DIAG
+    if (gmr_on) {                           /* known gradient: x -> red, y -> green */
+        for (u32 y = 0; y < SCREEN_H; y++)
+            for (u32 x = 0; x < SCREEN_W; x++)
+                BACKBUFFER[y * SCREEN_W + x] = ((x * 255u / SCREEN_W) << 16) | ((y * 255u / SCREEN_H) << 8) | 0x40u;
+        dirty_full = true;
+    }
+#endif
     u64 t0 = perf_now_us();
     bool gpu = gfx_gpu_present && gpu_active();
+    bool gmr = gmr_on && gpu_gmr_active();
     if (dirty_full || dirty_count == 0) {
-        blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
-                       0, 0, (i32)SCREEN_W, (i32)SCREEN_H, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
-        if (gpu) gpu_update_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+        present_rect(fb, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H, gpu, gmr);
     } else {
         for (u32 i = 0; i < dirty_count; i++) {
             dirty_rect_t *d = &dirty_rects[i];
-            blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
-                           d->x, d->y, d->w, d->h, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
-            if (gpu) gpu_update_rect(d->x, d->y, d->w, d->h);
+            present_rect(fb, d->x, d->y, d->w, d->h, gpu, gmr);
         }
     }
     if (gpu) gpu_flush();                    /* one doorbell per frame, not per rect */
@@ -280,6 +319,8 @@ void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch) {
      * the previous screen-sized buffers first; they used to leak three full
      * frames per mode switch (~25 MB at 1080p, and ~3.7 MB at every VirtualBox
      * boot, which switches from GRUB's 640x480). */
+    if (gmr_on) { gpu_gmr_unbind(); gmr_on = false; }   /* host must stop reading it first */
+    gmr_tried = false;
     if (BACKBUFFER && !gfx_direct_mode) kfree(BACKBUFFER);
     if (WALLPAPER_CACHE) kfree(WALLPAPER_CACHE);
     if (DESKTOP_CACHE)   kfree(DESKTOP_CACHE);

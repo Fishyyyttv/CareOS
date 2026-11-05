@@ -411,6 +411,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
                 const char *cl = (const char *)tag + 8;
                 for (u32 k = 0; cl[k]; k++)
                     if (cl[k] == 'n' && cl[k+1] == 'o' && cl[k+2] == 'g' && cl[k+3] == 'p' && cl[k+4] == 'u') want_gpu = false;
+                    else if (cl[k] == 'n' && cl[k+1] == 'o' && cl[k+2] == 'g' && cl[k+3] == 'm' && cl[k+4] == 'r') gfx_gmr_present = false;
             }
 
             if (tag->type == MB2_TAG_FRAMEBUFFER) {

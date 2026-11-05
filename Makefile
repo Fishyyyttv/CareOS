@@ -17,6 +17,9 @@ QA_AUTOLOGIN ?= 0
 PERF_BENCH   ?= 0
 QA_LAYOUT    ?= 0
 GPU_PRESENT  ?= 1
+GMR_PRESENT  ?= 1
+GMR_SCREEN   ?= 0
+GMR_DIAG     ?= 0
 BUILD_DEFS :=
 ifeq ($(SMOKE),0)
 BUILD_DEFS += -DCAREOS_SKIP_SMOKE_TESTS
@@ -25,6 +28,11 @@ ifeq ($(QA_AUTOLOGIN),1)
 BUILD_DEFS += -DCAREOS_QA_AUTOLOGIN
 endif
 BUILD_DEFS += -DGPU_PRESENT_DEFAULT=$(GPU_PRESENT)
+BUILD_DEFS += -DGMR_PRESENT_DEFAULT=$(GMR_PRESENT)
+BUILD_DEFS += -DGMR_SCREEN_ID=$(GMR_SCREEN)u
+ifeq ($(GMR_DIAG),1)
+BUILD_DEFS += -DGMR_DIAG
+endif
 ifeq ($(PERF_BENCH),1)
 BUILD_DEFS += -DCAREOS_PERF_BENCH_AT_BOOT
 endif
@@ -328,7 +336,7 @@ web/font_mono_bold.o: fonts/IBMPlexMono-Bold.ttf
 # Rebuild objects that read BUILD_DEFS whenever the flag set changes.
 .build-defs: FORCE
 	@echo '$(BUILD_DEFS)' | cmp -s - $@ || echo '$(BUILD_DEFS)' > $@
-kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o: .build-defs
+kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o: .build-defs
 .PHONY: FORCE
 FORCE:
 

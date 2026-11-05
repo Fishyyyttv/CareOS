@@ -10,7 +10,7 @@
 bool svga_fifo_init(svga_fifo_t *f, volatile u32 *mem, u32 size_bytes, u32 min_bytes) {
     if (min_bytes < SVGA_FIFO_HDR_BYTES) min_bytes = SVGA_FIFO_HDR_BYTES;
     if ((min_bytes & 3) || (size_bytes & 3)) return false;
-    if (min_bytes >= size_bytes || size_bytes - min_bytes < 2 * SVGA_FIFO_MAX_CMD) return false;
+    if (min_bytes >= size_bytes || size_bytes - min_bytes < SVGA_FIFO_MIN_RING) return false;
     f->mem = mem;
     f->min = min_bytes;
     f->max = size_bytes;
@@ -39,6 +39,7 @@ static u32 fifo_free(const svga_fifo_t *f, u32 next, u32 stop) {
 
 u32 *svga_fifo_reserve(svga_fifo_t *f, u32 nbytes, u32 spin_limit) {
     if (nbytes == 0 || nbytes > SVGA_FIFO_MAX_CMD || (nbytes & 3) || f->pending) return NULL;
+    if (nbytes + 4 > f->max - f->min) return NULL;       /* can never fit this ring; not a wedged device */
     u32 next = f->next;
     for (;;) {
         u32 stop = f->mem[SVGA_FIFO_STOP];

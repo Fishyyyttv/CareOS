@@ -47,16 +47,6 @@ bool svga_cmd_define_gmr2(svga_fifo_t *f, u32 id, u32 num_pages) {
     return true;
 }
 
-bool svga_cmd_remap_gmr2(svga_fifo_t *f, u32 id, u32 offset_pages, const u32 *ppn, u32 n) {
-    if (n == 0 || n > SVGA_GMR_REMAP_MAX_PAGES) return false;
-    u32 bytes = 20 + 4 * n;
-    u32 *c = svga_fifo_reserve(f, bytes, CMD_SPIN);
-    if (!c) return false;
-    c[0] = SVGA_CMD_REMAP_GMR2; c[1] = id; c[2] = 0 /* PPN32 */; c[3] = offset_pages; c[4] = n;
-    for (u32 i = 0; i < n; i++) c[5 + i] = ppn[i];
-    svga_fifo_commit(f, bytes);
-    return true;
-}
 
 bool svga_cmd_define_gmrfb(svga_fifo_t *f, u32 gmr_id, u32 offset, u32 bytes_per_line) {
     u32 *c = svga_fifo_reserve(f, 20, CMD_SPIN);
@@ -78,5 +68,16 @@ bool svga_cmd_blit_gmrfb(svga_fifo_t *f, i32 x, i32 y, i32 w, i32 h, u32 screen_
     c[3] = (u32)x; c[4] = (u32)y; c[5] = (u32)(x + w); c[6] = (u32)(y + h);
     c[7] = screen_id;
     svga_fifo_commit(f, 32);
+    return true;
+}
+
+bool svga_cmd_remap_gmr2_contig(svga_fifo_t *f, u32 id, u32 first_ppn, u32 n) {
+    if (n == 0 || n > SVGA_GMR_MAX_PAGES) return false;
+    u32 bytes = 20 + 4 * n;
+    u32 *c = svga_fifo_reserve(f, bytes, CMD_SPIN);
+    if (!c) return false;
+    c[0] = SVGA_CMD_REMAP_GMR2; c[1] = id; c[2] = 0 /* PPN32 */; c[3] = 0; c[4] = n;
+    for (u32 i = 0; i < n; i++) c[5 + i] = first_ppn + i;
+    svga_fifo_commit(f, bytes);
     return true;
 }

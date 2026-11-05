@@ -194,3 +194,56 @@ bool gpu_copy_rect(i32 sx, i32 sy, i32 dx, i32 dy, i32 w, i32 h) {
     note_fifo_result();
     return ok;
 }
+
+/* ---- Guest memory region (GMR) present path ----
+ * The CPU backbuffer is registered as GMR 0 so the host can read it directly
+ * (BLIT_GMRFB_TO_SCREEN) instead of the guest copying it into VRAM. The kernel
+ * is identity-mapped, so a heap pointer is also its physical address. */
+#define REG_GMR_MAX_IDS     43
+#define REG_GMRS_MAX_PAGES  46
+#define GMR_ID              0u
+static bool g_gmr;
+#ifndef GMR_SCREEN_ID
+#define GMR_SCREEN_ID 0u
+#endif
+static u32  g_blit_screen = GMR_SCREEN_ID;
+
+bool gpu_gmr_active(void) { return g_up && g_gmr; }
+
+void gpu_gmr_unbind(void) {
+    if (g_up && g_gmr) {
+        svga_cmd_define_gmr2(&g_fifo, GMR_ID, 0);            /* zero pages frees it */
+        note_fifo_result();
+        reg_write(REG_SYNC, 1);
+    }
+    g_gmr = false;
+}
+
+bool gpu_gmr_bind(void *buf, size_t bytes, u32 pitch) {
+    if (!g_up || !buf || !bytes) return false;
+    if (g_gmr) gpu_gmr_unbind();
+    if (!(g_caps & SVGA_CAP_GMR2) || reg_read(REG_GMR_MAX_IDS) < 1) return false;
+    u64 phys = (u64)(uintptr_t)buf;
+    u64 first = phys >> 12, last = (phys + bytes - 1) >> 12;
+    u32 pages = (u32)(last - first + 1);
+    if (last > 0xFFFFFFFFull || pages > reg_read(REG_GMRS_MAX_PAGES)) return false;
+
+    if (!svga_cmd_define_gmr2(&g_fifo, GMR_ID, pages)) return false;
+    bool ok = svga_cmd_remap_gmr2_contig(&g_fifo, GMR_ID, (u32)first, pages);
+    reg_write(REG_SYNC, 1);                                  /* let the host take the page list */
+    ok = ok && svga_cmd_define_gmrfb(&g_fifo, GMR_ID, (u32)(phys & 0xFFFu), pitch);
+    note_fifo_result();
+    reg_write(REG_SYNC, 1);
+    if (!ok || !g_up) { g_gmr = true; gpu_gmr_unbind(); return false; }
+    g_gmr = true;
+    return true;
+}
+
+/* Queue one blit; false only if the FIFO gave up (caller should CPU-copy this frame). */
+bool gpu_blit_rect(i32 x, i32 y, i32 w, i32 h) {
+    if (!g_up || !g_gmr) return false;
+    bool ok = svga_cmd_blit_gmrfb(&g_fifo, x, y, w, h, g_blit_screen, g_w, g_h);
+    bool dead = g_fifo.failed;
+    note_fifo_result();
+    return ok || !dead;
+}

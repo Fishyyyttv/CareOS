@@ -536,6 +536,7 @@ void theme_set_glass(u32 pct, bool reduce);   /* Settings > Appearance */
 void gui_set_brightness_live(u32 pct);         /* software dim, not saved */
 void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch);
 extern bool gfx_gpu_present;                        /* present via VMSVGA when up */
+extern bool gfx_gmr_present;                        /* present via GMR blits when bound */
 extern u32  gfx_flip_count, gfx_flip_us_worst;      /* flip stats (reset by perf-bench) */
 extern u64  gfx_flip_us_total;
 void gfx_set_pixel_format(u8 r_shift, u8 g_shift, u8 b_shift); /* B-01 */

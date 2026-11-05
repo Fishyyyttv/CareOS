@@ -49,22 +49,32 @@ static void test_define_gmr2(void) {
     assert(svga_cmd_define_gmr2(&f, 0, 2025));
     assert(EMITTED() == 12 && W(0) == SVGA_CMD_DEFINE_GMR2 && W(1) == 0 && W(2) == 2025);
 }
-static void test_remap_gmr2_chunk(void) {
-    fresh();
-    u32 ppn[3] = { 0x400, 0x401, 0x402 };
-    assert(svga_cmd_remap_gmr2(&f, 0, 22, ppn, 3));
-    assert(EMITTED() == 20 + 12);
-    assert(W(0) == SVGA_CMD_REMAP_GMR2 && W(1) == 0 && W(2) == 0 /* PPN32 */);
-    assert(W(3) == 22 && W(4) == 3 && W(5) == 0x400 && W(6) == 0x401 && W(7) == 0x402);
+static u32 bigmem[16384];                  /* 64 KiB fake FIFO for large commands */
+static void test_remap_gmr2_contiguous_single_command(void) {
+    memset(bigmem, 0, sizeof bigmem);
+    svga_fifo_t b; assert(svga_fifo_init(&b, bigmem, sizeof bigmem, SVGA_FIFO_HDR_BYTES));
+    assert(svga_cmd_remap_gmr2_contig(&b, 0, 0x400, 2026));            /* 1080p backbuffer */
+    u32 *c = &bigmem[SVGA_FIFO_HDR_BYTES / 4];
+    assert(bigmem[SVGA_FIFO_NEXT_CMD] - SVGA_FIFO_HDR_BYTES == 20 + 4 * 2026);
+    assert(c[0] == SVGA_CMD_REMAP_GMR2 && c[1] == 0 && c[2] == 0 /* PPN32 */ && c[3] == 0 && c[4] == 2026);
+    assert(c[5] == 0x400 && c[5 + 1000] == 0x400 + 1000 && c[5 + 2025] == 0x400 + 2025);
+}
+static void test_remap_gmr2_wraps_ring(void) {
+    memset(bigmem, 0, sizeof bigmem);
+    svga_fifo_t b; assert(svga_fifo_init(&b, bigmem, sizeof bigmem, SVGA_FIFO_HDR_BYTES));
+    b.next = sizeof bigmem - 100; bigmem[SVGA_FIFO_NEXT_CMD] = b.next; bigmem[SVGA_FIFO_STOP] = b.next;
+    assert(svga_cmd_remap_gmr2_contig(&b, 0, 7, 100));                  /* straddles MAX */
+    assert(bigmem[(sizeof bigmem - 100) / 4] == SVGA_CMD_REMAP_GMR2);
+    u32 total = 20 + 4 * 100, head = 100;
+    assert(bigmem[SVGA_FIFO_NEXT_CMD] == SVGA_FIFO_HDR_BYTES + (total - head));
+    assert(bigmem[SVGA_FIFO_HDR_BYTES / 4 + (total - head) / 4 - 1] == 7 + 99);   /* last ppn after the wrap */
 }
 static void test_remap_gmr2_rejects_bad_counts(void) {
     fresh();
-    u32 ppn[12] = {0};
-    assert(!svga_cmd_remap_gmr2(&f, 0, 0, ppn, 0));
-    assert(!svga_cmd_remap_gmr2(&f, 0, 0, ppn, SVGA_GMR_REMAP_MAX_PAGES + 1));
-    assert(EMITTED() == 0);
-    assert(svga_cmd_remap_gmr2(&f, 0, 0, ppn, SVGA_GMR_REMAP_MAX_PAGES));
-    assert(EMITTED() == 64);
+    assert(!svga_cmd_remap_gmr2_contig(&f, 0, 1, 0));
+    assert(!svga_cmd_remap_gmr2_contig(&f, 0, 1, SVGA_GMR_MAX_PAGES + 1));
+    assert(!svga_cmd_remap_gmr2_contig(&f, 0, 1, 100));                 /* 64-word test ring is too small */
+    assert(EMITTED() == 0 && !f.failed);                                /* too big is not a wedged device */
 }
 static void test_define_gmrfb(void) {
     fresh();
@@ -96,7 +106,8 @@ int main(void) {
     test_rect_copy_requires_cap();
     test_rect_copy_clamps_both_rects();
     test_define_gmr2();
-    test_remap_gmr2_chunk();
+    test_remap_gmr2_contiguous_single_command();
+    test_remap_gmr2_wraps_ring();
     test_remap_gmr2_rejects_bad_counts();
     test_define_gmrfb();
     test_blit_gmrfb_clamps();

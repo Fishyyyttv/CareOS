@@ -824,4 +824,8 @@ void gpu_update_rect(i32 x, i32 y, i32 w, i32 h);
 bool gpu_copy_rect(i32 sx, i32 sy, i32 dx, i32 dy, i32 w, i32 h);
 void gpu_flush(void);
 void gpu_sync(void);
+bool gpu_gmr_bind(void *buf, size_t bytes, u32 pitch);   /* register the CPU backbuffer as GMR 0 */
+void gpu_gmr_unbind(void);
+bool gpu_gmr_active(void);
+bool gpu_blit_rect(i32 x, i32 y, i32 w, i32 h);        /* host pulls the rect from the GMR */
 #endif /* KERNEL_H */

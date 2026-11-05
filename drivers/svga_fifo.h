@@ -8,7 +8,8 @@
 #define SVGA_FIFO_NEXT_CMD 2
 #define SVGA_FIFO_STOP     3
 #define SVGA_FIFO_HDR_BYTES 16
-#define SVGA_FIFO_MAX_CMD  64  /* largest command this producer accepts */
+#define SVGA_FIFO_MAX_CMD  16384 /* largest command this producer accepts (a GMR page list) */
+#define SVGA_FIFO_MIN_RING 128   /* smallest ring init accepts */
 
 typedef struct {
     volatile u32 *mem;
