@@ -529,6 +529,9 @@ HOST_TESTS    += svga_cmd
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
 $(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
 $(HOST_TEST_DIR)/test_svga_fifo: drivers/svga_fifo.h
+HOST_TESTS    += carevm
+HT_SRC_carevm := kernel/carevm.c
+$(HOST_TEST_DIR)/test_carevm: kernel/carevm.h
 HT_SRC_pip_assist := gui/pip/pip_assist.c apps/settings_index.c
 $(HOST_TEST_DIR)/test_pip_assist: gui/pip/pip_assist.h apps/settings_index.h
 HT_SRC_pip_brain := gui/pip/pip_brain.c
