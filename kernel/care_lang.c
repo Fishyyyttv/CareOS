@@ -255,3 +255,20 @@ void care_lang_selftest(void) {
     bool ok = rc == 0 && kstrcmp(out, "0,1,1,2,3,5 CARE6\n") == 0;
     serial_write(ok ? "[care] language self-test ok\n" : "[care] language self-test FAILED\n");
 }
+
+/* Syntax check only: parses src and reports the first error, runs nothing. */
+int care_lang_check(const char *src, u32 len) {
+    g_cl_err_line = 0; g_cl_err_msg[0] = '\0';
+    if (!src || len == 0) return -1;
+    cv_vm *vm = cv_new(0);
+    if (!vm) return -1;
+    care_lang_register_host(vm);
+    bool ok = cv_load(vm, src, len);
+    if (!ok) {
+        g_cl_err_line = cv_error_line(vm);
+        kstrncpy(g_cl_err_msg, cv_error(vm), sizeof g_cl_err_msg - 1);
+        g_cl_err_msg[sizeof g_cl_err_msg - 1] = '\0';
+    }
+    cv_free(vm);
+    return ok ? 0 : -1;
+}

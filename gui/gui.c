@@ -807,6 +807,27 @@ static void enter_desktop(mouse_t *mouse) {
 
     if (!wm_find_app(APP_TERMINAL))
         wm_open(APP_TERMINAL, "Terminal", (sw - tw) / 2, (sh - th) / 2 - 24, tw, th);
+#ifdef CAREOS_QA_STORE
+    {   /* QA only (make QA_STORE=1|2): 1 = open the store; 2 = also install CareStudio + Snake and open them */
+        i32 qw = sw * 46 / 100, qh = sh * 60 / 100;
+#if CAREOS_QA_STORE >= 2
+        carepkg_install("/system/store/carestudio.care");
+        carepkg_install("/system/store/snake.care");
+#if CAREOS_QA_STORE >= 3
+        wm_open(APP_EDITOR, "CareStudio", 20, 50, sw - 40, sh - 140);
+#else
+        wm_open(APP_EDITOR, "CareStudio", sw - qw - 12, 50, qw, qh);
+#endif
+#if CAREOS_QA_STORE < 3
+        { fs_node_t *f = vfs_resolve_path("/apps/snake/main.cl");
+          if (f) app_script_open_src("Snake", "snake", vfs_file_str(f), f->size, app_script_parse_perms("gui,fs.read,fs.write")); }
+#endif
+#else
+        wm_open(APP_PKGMGR, "Packages", 20, 50, sw - 40, sh - 140);
+#endif
+        (void)qw; (void)qh;
+    }
+#endif
     notify_push("CareOS", "Desktop ready.", COL_PRIMARY);
     speaker_startup(); /* Audible startup melody */
     desktop_fade_in(mouse);

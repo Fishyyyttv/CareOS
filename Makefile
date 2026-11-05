@@ -17,6 +17,8 @@ QA_AUTOLOGIN ?= 0
 PERF_BENCH   ?= 0
 QA_LAYOUT    ?= 0
 QA_SCRIPTAPP ?= 0
+QA_STORE     ?= 0
+QA_LESSON    ?= 0
 GPU_PRESENT  ?= 1
 GMR_PRESENT  ?= 1
 GMR_SCREEN   ?= 0
@@ -24,6 +26,12 @@ GMR_DIAG     ?= 0
 BUILD_DEFS :=
 ifeq ($(SMOKE),0)
 BUILD_DEFS += -DCAREOS_SKIP_SMOKE_TESTS
+endif
+ifneq ($(QA_LESSON),0)
+BUILD_DEFS += -DCAREOS_QA_LESSON=$(QA_LESSON)
+endif
+ifneq ($(QA_STORE),0)
+BUILD_DEFS += -DCAREOS_QA_STORE=$(QA_STORE)
 endif
 ifeq ($(QA_SCRIPTAPP),1)
 BUILD_DEFS += -DCAREOS_QA_SCRIPTAPP
@@ -349,7 +357,7 @@ web/font_mono_bold.o: fonts/IBMPlexMono-Bold.ttf
 # Rebuild objects that read BUILD_DEFS whenever the flag set changes.
 .build-defs: FORCE
 	@echo '$(BUILD_DEFS)' | cmp -s - $@ || echo '$(BUILD_DEFS)' > $@
-kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o: .build-defs
+kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o apps/app_editor.o: .build-defs
 .PHONY: FORCE
 FORCE:
 

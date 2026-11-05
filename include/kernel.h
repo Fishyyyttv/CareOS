@@ -384,7 +384,9 @@ const char *care_lang_builtin_name(u32 i);
 const char *care_lang_builtin_sig(u32 i);      /* e.g. "sys_alert(text)" */
 u32 care_lang_pip_calls(void);                /* pip_mood/pip_say calls so far */
 u32 care_lang_last_error_line(void);           /* 0 = last run was clean */
+const char *care_lang_last_error(void);       /* message that goes with the line above */
 void care_lang_selftest(void);               /* boot-time proof the interpreter works in the kernel */
+int  care_lang_check(const char *src, u32 len);        /* parse only: 0 ok, -1 error (see last_error*) */
 
 /* -- Startup scripts (rc.care) --------------------------------------------- */
 void rc_care_run_startup(void);

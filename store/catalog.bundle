@@ -1,0 +1,717 @@
+CARE 1.0
+name=bounce
+version=1.0.0
+description=Balls bounce around. Click to add one, Backspace to remove, up/down changes speed.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui
+---FILES---
+FILE main.cl
+# Bounce -- click to add a ball, backspace removes one, up/down change the speed.
+var balls = []
+var speed = 4
+
+func add_ball(x, y) {
+  if len(balls) >= 40 { return }
+  var colors = [rgb(255, 120, 80), rgb(120, 220, 160), rgb(120, 160, 255), rgb(255, 210, 100), rgb(230, 130, 230)]
+  push(balls, { x: x, y: y, vx: 2 + rand(4), vy: 2 + rand(4), r: 10 + rand(14), c: colors[rand(5)] })
+}
+
+func on_start() {
+  title("Bounce")
+  for i in range(5) { add_ball(60 + i * 50, 60 + i * 20) }
+}
+
+func on_click(x, y) { add_ball(x, y) }
+
+func on_key(k) {
+  if k == "up" { speed = min(speed + 1, 12) }
+  if k == "down" { speed = max(speed - 1, 1) }
+  if k == "backspace" && len(balls) > 0 { pop(balls) }
+}
+
+func on_tick(dt) {
+  var w = width()
+  var h = height()
+  for b in balls {
+    b.x += b.vx * speed * dt / 60
+    b.y += b.vy * speed * dt / 60
+    if b.x < b.r { b.x = b.r
+                   b.vx = abs(b.vx) }
+    if b.x > w - b.r { b.x = w - b.r
+                       b.vx = -abs(b.vx) }
+    if b.y < b.r { b.y = b.r
+                   b.vy = abs(b.vy) }
+    if b.y > h - b.r { b.y = h - b.r
+                       b.vy = -abs(b.vy) }
+  }
+}
+
+func on_draw() {
+  clear(rgb(16, 20, 36))
+  for b in balls { circle(b.x, b.y, b.r, b.c) }
+  text(14, 10, len(balls) + " balls   speed " + speed, rgb(200, 205, 230), 2)
+}
+---ENDFILE---
+---END---
+CARE 1.0
+name=carestudio
+version=1.0.0
+description=Write and run CareOS apps. Includes ten short lessons.
+author=CareOS Team
+exec=builtin:studio
+icon=editor
+category=Developer
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE lessons/00-start-here.txt
+Welcome to CareStudio
+=====================
+
+CareStudio is where you make CareOS apps. The lessons in this folder teach
+the Care language one idea at a time. Every lesson is a real program:
+open it, read the comments (lines starting with #), then press Run.
+
+  01-hello          print words and numbers
+  02-decisions      if / else
+  03-loops          while and for
+  04-functions      reuse your code
+  05-lists-maps     collect things
+  06-first-window   your first app, in a window
+  07-click-me       buttons that do things
+  08-keys-and-motion  keyboard and animation
+  09-saving         remember things between runs
+  10-share-it       turn your app into a package
+
+Change a number, press Run again, see what happens. That is how everyone
+learns this. If a lesson stops with an error, the message names the line.
+---ENDFILE---
+FILE lessons/01-hello.cl
+# Lesson 1: Hello
+# A program is a list of instructions. Run goes from the top to the bottom.
+# Lines that start with # are comments: notes for people, ignored by CareOS.
+
+# print shows something in the Output panel.
+print "Hello from CareStudio!"
+
+# A variable is a name for a value. Make one with var.
+var name = "Ada"
+var age = 12
+
+# + joins text. Numbers join in too.
+print "Hi " + name + ", you are " + age + "."
+
+# Do arithmetic with + - * / and % (the remainder after dividing).
+print age * 2
+print 17 % 5
+
+# Try it: change the name and the age, then press Run.
+---ENDFILE---
+FILE lessons/02-decisions.cl
+# Lesson 2: Decisions
+# if runs its block only when the condition is true.
+
+var score = 85
+
+if score >= 90 {
+  print "Grade A"
+} else if score >= 80 {
+  print "Grade B"
+} else {
+  print "Keep going!"
+}
+
+# Compare with ==  !=  <  >  <=  >=
+# Combine with && (and), || (or) and ! (not).
+var hungry = true
+var has_snack = false
+if hungry && !has_snack {
+  print "Time to find a snack."
+}
+
+# Try it: change score to 95, then to 40.
+---ENDFILE---
+FILE lessons/03-loops.cl
+# Lesson 3: Loops
+# A loop repeats a block.
+
+# while repeats as long as its condition is true.
+var n = 1
+while n <= 3 {
+  print "while: " + n
+  n = n + 1
+}
+
+# for ... in range(count) is the easy way to count: 0, 1, 2, 3, 4.
+for i in range(5) {
+  print "for: " + i
+}
+
+# range(start, stop, step) counts any way you like.
+for i in range(10, 0, -3) {
+  print "countdown: " + i
+}
+
+# break leaves a loop early, continue skips to the next round.
+for i in range(10) {
+  if i == 2 { continue }
+  if i == 5 { break }
+  print "i is " + i
+}
+
+# Try it: make the first loop count to 10.
+---ENDFILE---
+FILE lessons/04-functions.cl
+# Lesson 4: Functions
+# A function is a named block of code you can use again and again.
+
+func greet(name) {
+  return "Hello, " + name + "!"
+}
+
+print greet("Ada")
+print greet("Grace")
+
+# Functions can take several values and give one back with return.
+func area(w, h) {
+  return w * h
+}
+print "The area is " + area(6, 7)
+
+# A function can call itself. This one adds 1 + 2 + ... + n.
+func total(n) {
+  if n == 0 { return 0 }
+  return n + total(n - 1)
+}
+print total(10)
+
+# Try it: write a function that doubles a number.
+---ENDFILE---
+FILE lessons/05-lists-maps.cl
+# Lesson 5: Lists and maps
+# A list holds many values in order. Count from 0.
+
+var fruits = ["apple", "banana", "cherry"]
+print fruits[0]
+push(fruits, "mango")
+print "I have " + len(fruits) + " fruits"
+
+for f in fruits {
+  print "- " + f
+}
+
+# A map holds values by name.
+var pet = { name: "Pip", mood: "happy", legs: 4 }
+print pet.name + " is " + pet.mood
+pet.mood = "sleepy"
+print pet.name + " is now " + pet.mood
+
+# Handy helpers: join, split, upper, lower, replace, contains, sort.
+print join(fruits, ", ")
+print upper("loud")
+print split("a,b,c", ",")
+var nums = [5, 3, 9, 1]
+sort(nums)
+print nums
+
+# Try it: add your own fruit, then sort the list.
+---ENDFILE---
+FILE lessons/06-first-window.cl
+# Lesson 6: Your first window
+# So far the program ran once and stopped. An app is different: CareOS keeps
+# it open and calls your functions. Name a function on_draw and CareOS calls
+# it for every frame so you can draw.
+#
+# Run this one: it opens a window instead of printing.
+
+func on_start() {
+  title("My First App")      # the window title
+}
+
+func on_draw() {
+  clear(rgb(24, 28, 48))     # paint the background. rgb(red, green, blue), 0-255
+  text(30, 30, "Hello, window!", rgb(255, 255, 255), 4, 1)
+  rrect(30, 90, 220, 60, 14, rgb(255, 120, 80))      # x, y, width, height, roundness, colour
+  text(60, 105, "A button?", rgb(255, 255, 255), 3, 1)
+  circle(width() - 60, 60, 24, rgb(120, 220, 160))   # width() is the window's width
+  line(30, 190, width() - 30, 190, rgb(90, 100, 140))
+}
+
+# Positions count in pixels from the window's top-left corner.
+# Try it: change the colours, move things, add another circle.
+---ENDFILE---
+FILE lessons/07-click-me.cl
+# Lesson 7: Click me
+# on_click(x, y) runs when the mouse is clicked inside the window.
+# x and y say where, counted from the window's top-left.
+
+var count = 0
+
+func inside(x, y, rx, ry, rw, rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+func on_start() { title("Clicker") }
+
+func on_click(x, y) {
+  if inside(x, y, 40, 100, 200, 60) {
+    count += 1                      # += adds to a variable
+    if count == 10 { alert("Ten clicks!") }
+  }
+}
+
+func on_draw() {
+  clear(rgb(24, 28, 48))
+  text(40, 30, "Clicks: " + count, rgb(255, 255, 255), 4, 1)
+  rrect(40, 100, 200, 60, 14, rgb(255, 120, 80))
+  text(76, 116, "Click me", rgb(255, 255, 255), 3, 1)
+}
+
+# Try it: make the button turn green after 5 clicks.
+---ENDFILE---
+FILE lessons/08-keys-and-motion.cl
+# Lesson 8: Keys and motion
+# on_key(name) runs for each key press: "a", "b", " " (space), "enter",
+# "up", "down", "left", "right", "escape" ...
+# on_tick(ms) runs every frame with the milliseconds since the last one.
+# Moving things by speed * ms keeps them smooth on any computer.
+
+var x = 100
+var y = 100
+var dx = 0
+var dy = 0
+
+func on_start() { title("Move the ball") }
+
+func on_key(k) {
+  if k == "left" { dx = -1 }
+  if k == "right" { dx = 1 }
+  if k == "up" { dy = -1 }
+  if k == "down" { dy = 1 }
+  if k == " " { dx = 0
+                dy = 0 }
+}
+
+func on_tick(ms) {
+  x += dx * ms / 3             # numbers here are whole numbers, so we divide last
+  y += dy * ms / 3
+  x = clamp(x, 20, width() - 20)
+  y = clamp(y, 20, height() - 20)
+}
+
+func on_draw() {
+  clear(rgb(18, 22, 38))
+  circle(x, y, 20, rgb(120, 220, 160))
+  text(16, 12, "Arrow keys move, space stops", rgb(200, 205, 230), 2)
+}
+
+# Try it: make the ball bigger, or change its colour when it hits a wall.
+---ENDFILE---
+FILE lessons/09-saving.cl
+# Lesson 9: Saving
+# Apps can keep files of their own, in a private folder. save(name, text)
+# writes one. load(name) reads it back, or gives nil if it is not there.
+#
+# This only works because the app says so in its package: permissions
+# fs.read lets it load, fs.write lets it save. (CareStudio gives your test
+# runs both.) An app with no permission for it gets an error, not your files.
+
+var runs = 0
+
+func on_start() {
+  title("Remember me")
+  var old = load("runs.txt")
+  if old != nil {
+    runs = int(old)             # int() turns text into a number
+  }
+  runs += 1
+  save("runs.txt", str(runs))   # str() turns a number into text
+}
+
+func on_draw() {
+  clear(rgb(24, 28, 48))
+  text(30, 30, "You have opened this app", rgb(220, 225, 245), 3)
+  text(30, 70, runs + " time(s)", rgb(255, 160, 120), 5, 1)
+  text(30, 150, "Close it and Run again!", rgb(150, 160, 200), 2)
+}
+
+# Try it: also save the date, or a high score.
+---ENDFILE---
+FILE lessons/10-share-it.cl
+# Lesson 10: Share it
+# A package is a text file with the extension .care. It holds your app's
+# details and its code, and anyone can install it from Packages.
+#
+# Here is the whole recipe. Put this in a file called myapp.care:
+#
+#   CARE 1.0
+#   name=myapp
+#   version=1.0.0
+#   description=What my app does
+#   author=Your name
+#   exec=main.cl
+#   icon=generic
+#   category=Games
+#   permissions=gui
+#   ---FILES---
+#   FILE main.cl
+#   ...paste your script here...
+#   ---ENDFILE---
+#   ---END---
+#
+# permissions lists what the app may do:
+#   gui        open a window and draw (always needed)
+#   fs.read    read its own saved files
+#   fs.write   write its own saved files
+#
+# Copy myapp.care into Downloads and it shows up in Packages, ready to install.
+#
+# Below is a tiny app to start from. Run it, then make it yours.
+
+var hue = 0
+
+func on_start() { title("My App") }
+func on_tick(ms) { hue = (hue + ms / 20) % 256 }
+func on_draw() {
+  clear(rgb(20, 24, 40))
+  circle(width() / 2, height() / 2, 60 + hue / 8, rgb(255 - hue, 120, hue))
+  text(20, 16, "Make it yours", rgb(230, 235, 255), 3, 1)
+}
+---ENDFILE---
+---END---
+CARE 1.0
+name=counter
+version=1.0.0
+description=A tally counter that remembers its number. Click or press up/down.
+author=CareOS Team
+exec=main.cl
+icon=calc
+category=Utilities
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Counter -- click the big button or press up/down. The number is saved.
+var count = 0
+
+func inside(x, y, rx, ry, rw, rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+func change(by) {
+  count += by
+  save("count.txt", str(count))
+}
+
+func on_start() {
+  title("Counter")
+  var s = load("count.txt")
+  if s != nil { count = int(s) }
+}
+
+func on_key(k) {
+  if k == "up" { change(1) }
+  if k == "down" { change(-1) }
+  if k == "backspace" {
+    count = 0
+    change(0)
+  }
+}
+
+func on_click(x, y) {
+  if inside(x, y, 40, 110, 220, 64) { change(1) }
+  if inside(x, y, 40, 190, 104, 44) { change(-1) }
+  if inside(x, y, 156, 190, 104, 44) {
+    count = 0
+    change(0)
+  }
+}
+
+func on_draw() {
+  clear(rgb(22, 26, 44))
+  text(40, 24, "" + count, rgb(255, 255, 255), 4, 1)
+  rrect(40, 110, 220, 64, 16, rgb(255, 120, 80))
+  text(100, 127, "+ 1", rgb(255, 255, 255), 4, 1)
+  rrect(40, 190, 104, 44, 12, rgb(90, 110, 190))
+  text(84, 200, "- 1", rgb(255, 255, 255), 3, 1)
+  rrect(156, 190, 104, 44, 12, rgb(110, 118, 150))
+  text(176, 200, "Reset", rgb(255, 255, 255), 3, 1)
+}
+---ENDFILE---
+---END---
+CARE 1.0
+name=snake
+version=1.0.0
+description=Classic snake. Arrow keys steer; eat the green dots.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Snake -- arrow keys steer, space restarts. Eat the green dots.
+var cell = 22
+var cols = 24
+var rows = 16
+var snake = []
+var dir_x = 1
+var dir_y = 0
+var next_x = 1
+var next_y = 0
+var food_x = 5
+var food_y = 5
+var timer = 0
+var speed = 130
+var alive = true
+var score = 0
+var best = 0
+
+func place_food() {
+  food_x = rand(cols)
+  food_y = rand(rows)
+  for p in snake {
+    if p[0] == food_x && p[1] == food_y {
+      place_food()
+      return
+    }
+  }
+}
+
+func reset() {
+  snake = [[5, 8], [4, 8], [3, 8]]
+  dir_x = 1
+  dir_y = 0
+  next_x = 1
+  next_y = 0
+  alive = true
+  score = 0
+  timer = 0
+  place_food()
+}
+
+func die() {
+  alive = false
+  if score > best {
+    best = score
+    save("best.txt", str(best))
+  }
+}
+
+func step() {
+  dir_x = next_x
+  dir_y = next_y
+  var nx = snake[0][0] + dir_x
+  var ny = snake[0][1] + dir_y
+  if nx < 0 || nx >= cols || ny < 0 || ny >= rows {
+    die()
+    return
+  }
+  for p in snake {
+    if p[0] == nx && p[1] == ny {
+      die()
+      return
+    }
+  }
+  insert(snake, 0, [nx, ny])
+  if nx == food_x && ny == food_y {
+    score += 1
+    place_food()
+  } else {
+    pop(snake)
+  }
+}
+
+func on_start() {
+  title("Snake")
+  var b = load("best.txt")
+  if b != nil { best = int(b) }
+  reset()
+}
+
+func on_key(k) {
+  if !alive {
+    if k == " " || k == "enter" { reset() }
+    return
+  }
+  if k == "up" && dir_y == 0 { next_x = 0
+                               next_y = -1 }
+  if k == "down" && dir_y == 0 { next_x = 0
+                                 next_y = 1 }
+  if k == "left" && dir_x == 0 { next_x = -1
+                                 next_y = 0 }
+  if k == "right" && dir_x == 0 { next_x = 1
+                                  next_y = 0 }
+}
+
+func on_tick(dt) {
+  if !alive { return }
+  timer += dt
+  if timer < speed { return }
+  timer -= speed
+  step()
+}
+
+func on_draw() {
+  clear(rgb(18, 22, 38))
+  var ox = (width() - cols * cell) / 2
+  var oy = 56
+  text(ox, 14, "Snake   score " + score + "   best " + best, rgb(230, 235, 255), 3, 1)
+  rect(ox, oy, cols * cell, rows * cell, rgb(26, 32, 56))
+  rrect(ox + food_x * cell + 3, oy + food_y * cell + 3, cell - 6, cell - 6, 8, rgb(120, 230, 150))
+  var i = 0
+  for p in snake {
+    var c = rgb(255, 130, 90)
+    if i == 0 { c = rgb(255, 180, 120) }
+    rrect(ox + p[0] * cell + 1, oy + p[1] * cell + 1, cell - 2, cell - 2, 6, c)
+    i += 1
+  }
+  if !alive {
+    rrect(ox + 110, oy + 120, 300, 80, 16, rgb(10, 12, 24))
+    text(ox + 150, oy + 134, "Game over", rgb(255, 255, 255), 4, 1)
+    text(ox + 150, oy + 170, "Space to play again", rgb(180, 190, 220), 2)
+  }
+}
+---ENDFILE---
+---END---
+CARE 1.0
+name=stopwatch
+version=1.0.0
+description=Start, stop and record laps. Space starts, L laps, R resets.
+author=CareOS Team
+exec=main.cl
+icon=clock
+category=Utilities
+permissions=gui
+---FILES---
+FILE main.cl
+# Stopwatch -- space starts/stops, L records a lap, R resets.
+var running = false
+var elapsed = 0
+var laps = []
+
+func two(n) {
+  if n < 10 { return "0" + n }
+  return "" + n
+}
+
+func fmt(ms) {
+  var total = ms / 1000
+  return two(total / 60) + ":" + two(total % 60) + "." + ((ms % 1000) / 100)
+}
+
+func inside(x, y, rx, ry, rw, rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+func toggle() { running = !running }
+func lap() {
+  if running {
+    push(laps, elapsed)
+    if len(laps) > 6 { remove(laps, 0) }
+  }
+}
+func reset() {
+  running = false
+  elapsed = 0
+  laps = []
+}
+
+func on_start() { title("Stopwatch") }
+func on_tick(dt) { if running { elapsed += dt } }
+
+func on_key(k) {
+  if k == " " { toggle() }
+  if k == "l" { lap() }
+  if k == "r" { reset() }
+}
+
+func on_click(x, y) {
+  if inside(x, y, 30, 130, 120, 48) { toggle() }
+  if inside(x, y, 160, 130, 100, 48) { lap() }
+  if inside(x, y, 270, 130, 100, 48) { reset() }
+}
+
+func button(x, y, w, label, c) {
+  rrect(x, y, w, 48, 12, c)
+  text(x + 18, y + 13, label, rgb(255, 255, 255), 3, 1)
+}
+
+func on_draw() {
+  clear(rgb(22, 26, 44))
+  text(30, 24, fmt(elapsed), rgb(255, 255, 255), 4, 1)
+  var label = "Start"
+  var col = rgb(70, 190, 120)
+  if running {
+    label = "Stop"
+    col = rgb(230, 90, 80)
+  }
+  button(30, 130, 120, label, col)
+  button(160, 130, 100, "Lap", rgb(90, 110, 190))
+  button(270, 130, 100, "Reset", rgb(110, 118, 150))
+  var y = 200
+  var n = len(laps)
+  for i in range(n) {
+    text(30, y, "Lap " + (i + 1) + "   " + fmt(laps[i]), rgb(190, 198, 225), 2)
+    y += 24
+  }
+}
+---ENDFILE---
+---END---
+CARE 1.0
+name=tipcalc
+version=1.0.0
+description=Type the bill, pick a tip, split it. Digits type, up/down tip, left/right people.
+author=CareOS Team
+exec=main.cl
+icon=calc
+category=Utilities
+permissions=gui
+---FILES---
+FILE main.cl
+# Tip calculator -- type the bill like a card machine (digits fill in from the right),
+# up/down change the tip %, left/right change how many people split it.
+var cents = 0
+var pct = 18
+var people = 1
+
+func two(n) {
+  if n < 10 { return "0" + n }
+  return "" + n
+}
+func money(c) { return "$" + (c / 100) + "." + two(c % 100) }
+
+func on_start() { title("Tip Calculator") }
+
+func on_key(k) {
+  if len(k) == 1 && k >= "0" && k <= "9" {
+    if cents < 10000000 { cents = cents * 10 + int(k) }
+  }
+  if k == "backspace" { cents = cents / 10 }
+  if k == "up" { pct = min(pct + 1, 100) }
+  if k == "down" { pct = max(pct - 1, 0) }
+  if k == "right" { people = min(people + 1, 20) }
+  if k == "left" { people = max(people - 1, 1) }
+  if k == "escape" { cents = 0 }
+}
+
+func row(y, label, value, big) {
+  text(30, y, label, rgb(150, 160, 200), 2)
+  var size = 3
+  if big { size = 4 }
+  text(190, y - 4, value, rgb(255, 255, 255), size, 1)
+}
+
+func on_draw() {
+  clear(rgb(22, 26, 44))
+  var tip = cents * pct / 100
+  var total = cents + tip
+  row(30, "Bill", money(cents), true)
+  row(86, "Tip " + pct + "%", money(tip), false)
+  row(130, "Total", money(total), false)
+  row(174, "Each (" + people + ")", money(total / people), true)
+  text(30, 240, "Type digits. Up/down: tip. Left/right: people. Esc: clear.", rgb(120, 130, 170), 1)
+}
+---ENDFILE---
+---END---

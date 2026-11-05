@@ -4,7 +4,7 @@
  * for up to four files, a Mono 14 code view with Care / C syntax colours
  * (apps/care_syntax.c) and a real caret, an Output panel for Run, a Care
  * language docs panel built from care_lang's own built-in table, and a
- * status bar. The title-bar toolbar shows "<folder> · Editor" and Run.
+ * status bar. The title-bar toolbar shows "<folder> · CareStudio" and Run.
  *
  * w->text_buf holds the active tab; the others keep their text in their
  * tab slot. w->tab: 0 normal, 1 find, 2 replace, 3 open/save path. */
@@ -35,6 +35,7 @@ typedef struct {
     char   out[EOUT];
     bool   out_open, ran, ok;
     u32    run_ms, err_line;
+    u32    run_iid;                 /* instance id of the app window Run last opened */
     char   ran_path[FS_PATH_MAX];
     bool   docs;
     bool   close_armed; u32 close_ms;
@@ -120,7 +121,7 @@ static void set_explorer_dir(estate_t *s, const char *file_path) {
  * directory, appends /untitled.cl. Updates the tab and closes the dialog. */
 static void editor_save_to_path(window_t *w, const char *path) {
     estate_t *s = est(w);
-    if (!path[0]) { notify_push("Editor","No path",g_theme->error); return; }
+    if (!path[0]) { notify_push("CareStudio","No path",g_theme->error); return; }
     char sp[FS_PATH_MAX];
     kstrncpy(sp,path,FS_PATH_MAX-1); sp[FS_PATH_MAX-1]='\0';
     fs_node_t *target = vfs_resolve_path(sp);
@@ -131,18 +132,18 @@ static void editor_save_to_path(window_t *w, const char *path) {
     if (!target) {
         char dir_p[FS_PATH_MAX], name_p[FS_NAME_MAX];
         editor_split_path(sp, dir_p, sizeof(dir_p), name_p, sizeof(name_p));
-        if (!name_p[0]) { notify_push("Editor","Invalid path",g_theme->error); return; }
+        if (!name_p[0]) { notify_push("CareStudio","Invalid path",g_theme->error); return; }
         fs_node_t *parent = dir_p[0] ? vfs_resolve_path(dir_p) : vfs_root();
-        if (!parent || parent->type!=FS_DIR) { notify_push("Editor","That folder doesn't exist",g_theme->error); return; }
+        if (!parent || parent->type!=FS_DIR) { notify_push("CareStudio","That folder doesn't exist",g_theme->error); return; }
         target = vfs_mkfile(parent, name_p);
     }
-    if (!target) { notify_push("Editor","Can't create a file there",g_theme->error); return; }
-    if (vfs_write(target, w->text_buf, w->text_len) < 0) { notify_push("Editor","Saving failed -- is the disk full?",g_theme->error); return; }
+    if (!target) { notify_push("CareStudio","Can't create a file there",g_theme->error); return; }
+    if (vfs_write(target, w->text_buf, w->text_len) < 0) { notify_push("CareStudio","Saving failed -- is the disk full?",g_theme->error); return; }
     kstrncpy(w->editor_path,sp,FS_PATH_MAX-1); w->editor_path[FS_PATH_MAX-1]='\0';
     w->editor_modified = false;
     w->tab = 0;
     if (s) { kstrcpy(s->tabs[s->cur].path, w->editor_path); s->tabs[s->cur].modified = false; set_explorer_dir(s, w->editor_path); }
-    notify_push("Editor","Saved",g_theme->success);
+    notify_push("CareStudio","Saved",g_theme->success);
 }
 
 /* Load a whole file into the active text. Files too big to hold entirely
@@ -152,7 +153,7 @@ static bool editor_load(window_t *w, fs_node_t *f) {
     u32 len = f->size;
     const char *src = vfs_file_str(f);
     if (len + 1 > WIN_TEXT_MAX || !win_reserve(w, len + 1)) {
-        notify_push("Editor", "File too large to edit (limit 1 MB)", g_theme->warning);
+        notify_push("CareStudio", "File too large to edit (limit 1 MB)", g_theme->warning);
         return false;
     }
     if (len) kmemcpy(w->text_buf, src, len);
@@ -197,7 +198,7 @@ static void tab_open_file(window_t *w, estate_t *s, fs_node_t *f) {
     bool reuse = !c->path[0] && !w->editor_modified;
     if (!reuse) {
         if (s->ntabs < ETABS) { tab_park(w, s); s->cur = s->ntabs++; kmemset(&s->tabs[s->cur], 0, sizeof(etab_t)); }
-        else if (w->editor_modified) { notify_push("Editor", "Save or close a tab first (4 tabs max)", g_theme->warning); return; }
+        else if (w->editor_modified) { notify_push("CareStudio", "Save or close a tab first (4 tabs max)", g_theme->warning); return; }
     }
     if (!editor_load(w, f)) return;
     kstrcpy(s->tabs[s->cur].path, path);
@@ -210,7 +211,7 @@ static void tab_close(window_t *w, estate_t *s, u32 i) {
     if (i != s->cur) tab_switch(w, s, i);
     if (w->editor_modified && !(s->close_armed && timer_ms() - s->close_ms < 3000)) {
         s->close_armed = true; s->close_ms = timer_ms();
-        notify_push("Editor", "Unsaved changes -- click x again to discard", g_theme->warning);
+        notify_push("CareStudio", "Unsaved changes -- click x again to discard", g_theme->warning);
         return;
     }
     s->close_armed = false;
@@ -227,9 +228,38 @@ static void tab_close(window_t *w, estate_t *s, u32 i) {
 }
 
 /* -- Run --------------------------------------------------------------------------- */
+/* A script that defines func on_start / on_draw / on_tick / on_key / on_click ... is an app. */
+static bool looks_like_app(const char *t, u32 n) {
+    for (u32 i = 0; i + 8 <= n; i++)
+        if (t[i] == 'f' && !kstrncmp(t + i, "func on_", 8)) return true;
+    return false;
+}
+
 static void editor_run(window_t *w, estate_t *s) {
-    if (tab_lang(&s->tabs[s->cur]) != CS_LANG_CARE) { notify_push("Editor", "Only Care scripts (.cl) can run", g_theme->warning); return; }
+    if (tab_lang(&s->tabs[s->cur]) != CS_LANG_CARE) { notify_push("CareStudio", "Only Care scripts (.cl) can run", g_theme->warning); return; }
     u32 t0 = timer_ms(), pip0 = care_lang_pip_calls();
+    if (looks_like_app(w->text_buf, w->text_len)) {          /* defines on_draw / on_click / ... : run it as an app window */
+        s->ran = true; s->out_open = true;
+        kstrcpy(s->ran_path, s->tabs[s->cur].path);
+        if (care_lang_check(w->text_buf, w->text_len) != 0) {
+            char nb[16]; kutoa(care_lang_last_error_line(), nb, 10);
+            kstrcpy(s->out, "error, line "); kstrcat(s->out, nb); kstrcat(s->out, ": "); kstrcat(s->out, care_lang_last_error()); kstrcat(s->out, "\n");
+            s->ok = false; s->err_line = care_lang_last_error_line();
+            pip_event(PE_RUN_FAIL);
+        } else {
+            window_t *old = wm_find_instance(s->run_iid);   /* one test window at a time: replace the last one */
+            if (old && old->app == APP_SCRIPT) wm_close(old);
+            window_t *rw = app_script_open_src(tab_name(&s->tabs[s->cur]), "studio-run", w->text_buf, w->text_len,
+                                               app_script_parse_perms("gui,fs.read,fs.write"));
+            s->run_iid = rw ? rw->instance_id : 0;
+            kstrcpy(s->out, rw ? "Running as an app window. Close it, change the code, Run again.\n(Test runs may save files to ~/.apps/studio-run)\n"
+                               : "Couldn't open the app window.\n");
+            s->ok = rw != 0; s->err_line = 0;
+            pip_event(s->ok ? PE_RUN_OK : PE_RUN_FAIL);
+        }
+        s->run_ms = timer_ms() - t0;
+        return;
+    }
     int rc = w->text_len ? care_lang_exec_buf(w->text_buf, w->text_len, s->out, EOUT) : -1;
     if (!w->text_len) kstrcpy(s->out, "(the file is empty)\n");
     s->run_ms = timer_ms() - t0;
@@ -251,7 +281,7 @@ static void editor_find(window_t *w) {
             if (kmemcmp(w->text_buf + i, w->input_buf, nlen) == 0) { w->cursor_pos = i; return; }
         }
     }
-    notify_push("Editor", "Not found", g_theme->warning);
+    notify_push("CareStudio", "Not found", g_theme->warning);
 }
 
 static void editor_replace_first(window_t *w) {
@@ -263,7 +293,7 @@ static void editor_replace_first(window_t *w) {
     u32 found_at = w->text_len;
     for (u32 i = 0; i + flen <= w->text_len; i++)
         if (kmemcmp(w->text_buf + i, find, flen) == 0) { found_at = i; break; }
-    if (found_at == w->text_len) { notify_push("Editor", "Not found", g_theme->warning); return; }
+    if (found_at == w->text_len) { notify_push("CareStudio", "Not found", g_theme->warning); return; }
     u32 new_len = w->text_len - flen + rlen;
     if (!win_reserve(w, new_len + 1)) return;
     u32 tail_start = found_at + flen;
@@ -330,6 +360,17 @@ void app_editor_init(window_t *w){
     w->editor_modified = false;
     estate_t *s = est(w);
     if (s) { app_home_path(s->dir); if (!vfs_resolve_path(s->dir)) kstrcpy(s->dir, "/"); }
+    /* CareStudio ships ten lessons: start on the first one, with the lessons folder in the Explorer. */
+    static const char *const FIRST[] = { "01-hello.cl", "02-decisions.cl", "03-loops.cl", "04-functions.cl", "05-lists-maps.cl",
+        "06-first-window.cl", "07-click-me.cl", "08-keys-and-motion.cl", "09-saving.cl", "10-share-it.cl" };
+#ifdef CAREOS_QA_LESSON
+    const char *first = FIRST[(CAREOS_QA_LESSON) - 1];             /* QA only: open a chosen lesson instead of the first */
+#else
+    const char *first = FIRST[0];
+#endif
+    char lpath[96]; kstrcpy(lpath, "/apps/carestudio/lessons/"); kstrcat(lpath, first);
+    fs_node_t *lesson = vfs_resolve_path(lpath);
+    if (s && lesson && lesson->type == FS_FILE) tab_open_file(w, s, lesson);
 }
 
 void app_editor_close(window_t *w) {
@@ -348,7 +389,7 @@ bool app_editor_toolbar(window_t *w, rect_t bar) {
     const char *d = s->dir[0] ? base_name(s->dir) : "";
     if (!d[0]) d = "/";
     kstrncpy(title, d, 60); title[60] = '\0';
-    kstrcat(title, " - Editor");
+    kstrcat(title, " - CareStudio");
     bool can_run = tab_lang(&s->tabs[s->cur]) == CS_LANG_CARE;
     i32 rw = can_run ? gfx_str_role_width("Run", FONT_ROLE_UI, 2, FONT_W_BOLD) + 44 : 0;
     i32 tw = gfx_str_role_width(title, FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -437,6 +478,22 @@ static void draw_explorer(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 
     }
 }
 
+/* Name lists for the docs panel, built once: what an app window adds, and the language's own. */
+static char docs_app[700], docs_lang[900];
+static void docs_prepare(void) {
+    if (docs_app[0]) return;
+    for (u32 pass = 0; pass < 2; pass++) {
+        char *out = pass ? docs_lang : docs_app; u32 cap = pass ? sizeof docs_lang : sizeof docs_app;
+        u32 n = pass ? care_lang_builtin_count() : app_script_native_count();
+        out[0] = '\0';
+        for (u32 i = 0; i < n; i++) {
+            const char *nm = pass ? care_lang_builtin_name(i) : app_script_native_name(i);
+            if (kstrlen(out) + kstrlen(nm) + 3 >= cap) break;
+            kstrcat(out, nm); kstrcat(out, "  ");
+        }
+    }
+}
+
 static void draw_docs(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 h) {
     (void)s;
     gfx_rect(x, y, wd, h, p->side);
@@ -444,23 +501,31 @@ static void draw_docs(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 h)
     i32 ix = x + 16, iw = wd - 32, iy = y + 16;
     gfx_str_role(ix, iy, "CARE LANGUAGE DOCS", p->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
     iy += lh(0) + 12;
-    static const char *const cards[4][2] = {
-        { "Basics",       "var x = 10;\nvar who = \"Pip\";\nprint who + \"!\";" },
-        { "Functions",    "func add(a, b) {\n  return a + b;\n}" },
-        { "Control flow", "if (x > 5) { ... }\nelse { ... }\nwhile (x > 0) { ... }" },
-        { "Talk to Pip",  "pip_mood(\"happy\");\npip_say(\"hi!\");" },
+    static const char *const cards[5][2] = {
+        { "Make an app", "func on_draw() {\n  clear(0x141828)\n  text(20, 20, \"Hi\", 0xFFFFFF)\n}\nfunc on_click(x, y) { ... }\nfunc on_key(k) { ... }" },
+        { "Basics",       "var x = 10\nvar who = \"Pip\"\nprint who + \"!\"" },
+        { "Functions",    "func add(a, b) {\n  return a + b\n}" },
+        { "Control flow", "if x > 5 { ... }\nelse { ... }\nwhile x > 0 { ... }\nfor i in range(9) { ... }" },
+        { "Lists, maps",  "var l = [1, 2]\npush(l, 3)\nvar m = {a: 1}\nprint m.a" },
     };
+    docs_prepare();
     i32 mlh = gfx_role_line_h(FONT_ROLE_MONO, 0) + 3;
+    i32 mcw = gfx_str_role_width("m", FONT_ROLE_MONO, 0, FONT_W_REGULAR);
     gfx_set_clip(x, y, wd, h);
-    for (u32 c = 0; c < 5 && iy < y + h - 40; c++) {
+    for (u32 c = 0; c < 7 && iy < y + h - 40; c++) {
+        bool names = c >= 5;
+        const char *ntext = c == 5 ? docs_app : docs_lang;
         u32 lines = 0;
-        if (c < 4) { lines = 1; for (const char *q = cards[c][1]; *q; q++) if (*q == '\n') lines++; }
-        else lines = care_lang_builtin_count();
+        if (!names) { lines = 1; for (const char *q = cards[c][1]; *q; q++) if (*q == '\n') lines++; }
+        else {
+            u32 per = (mcw > 0 && iw - 28 > mcw) ? (u32)((iw - 28) / mcw) : 20;
+            lines = (u32)kstrlen(ntext) / per + 1;
+        }
         i32 chh = 14 + lh(2) + 6 + (i32)lines * mlh + 12;
         gfx_rect_rounded(ix, iy, iw, chh, 14, p->card);
-        gfx_str_role(ix + 14, iy + 14, c < 4 ? cards[c][0] : "Built-ins", p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_str_role(ix + 14, iy + 14, !names ? cards[c][0] : (c == 5 ? "Inside an app window" : "Built-ins"), p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         i32 ty = iy + 14 + lh(2) + 6;
-        if (c < 4) {
+        if (!names) {
             const char *q = cards[c][1];
             while (*q) {
                 const char *e = q; while (*e && *e != '\n') e++;
@@ -477,10 +542,7 @@ static void draw_docs(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 h)
                 q = *e ? e + 1 : e;
             }
         } else {
-            for (u32 b = 0; b < care_lang_builtin_count(); b++) {
-                gfx_str_role_fit(ix + 14, ty, iw - 28, care_lang_builtin_sig(b), p->builtin, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
-                ty += mlh;
-            }
+            gfx_str_role_wrap(ix + 14, ty, iw - 28, ntext, p->builtin, FONT_ROLE_MONO, 0, FONT_W_REGULAR, 3);
         }
         iy += chh + 12;
     }
@@ -749,7 +811,7 @@ void app_editor_key(window_t *w, char c){
                 else {
                     fs_node_t *f = vfs_resolve_path(w->input_buf);
                     if (f && f->type == FS_FILE && s) { tab_open_file(w, s, f); w->tab = 0; }
-                    else notify_push("Editor", "File not found", g_theme->error);
+                    else notify_push("CareStudio", "File not found", g_theme->error);
                 }
                 s_save_mode = false;
             }

@@ -246,9 +246,30 @@ static void pkg_write_section(fs_node_t *app_dir, const char *fname,
     if (!fname[0] || !app_dir) return;
     if (binary) len = b64_decode_inplace(content, len);
 
-    fs_node_t *f = vfs_find(app_dir, fname);
-    if (!f) f = vfs_mkfile(app_dir, fname);
-    if (f) vfs_write(f, content, len);
+    /* "lessons/01-hello.cl" is a file in a "lessons" folder. Every component is a plain name:
+     * empty ones (a leading or doubled "/"), "." and ".." are refused, so a package can never
+     * write outside its own /apps/<name>/ folder. */
+    fs_node_t *dir = app_dir;
+    const char *p = fname;
+    for (;;) {
+        const char *sl = p;
+        while (*sl && *sl != '/') sl++;
+        u32 n = (u32)(sl - p);
+        if (n == 0 || n >= FS_NAME_MAX || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return;
+        char part[FS_NAME_MAX];
+        kmemcpy(part, p, n); part[n] = '\0';
+        if (!*sl) {                                            /* last component: the file itself */
+            fs_node_t *f = vfs_find(dir, part);
+            if (!f) f = vfs_mkfile(dir, part);
+            if (f) vfs_write(f, content, len);
+            return;
+        }
+        fs_node_t *d = vfs_find(dir, part);
+        if (!d) d = vfs_mkdir(dir, part);
+        if (!d || d->type != FS_DIR) return;
+        dir = d;
+        p = sl + 1;
+    }
 }
 
 /* ── Parse & install a .care/.cpk file ──────────────────────────────────────── */

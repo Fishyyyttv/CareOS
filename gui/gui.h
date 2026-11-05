@@ -630,6 +630,7 @@ void gfx_str_bg_none(i32 x, i32 y, const char *s, u32 fg); /* transparent bg */
 void      wm_init(void);
 void      app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h);
 window_t *wm_open(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h);
+window_t *wm_find_instance(u32 id);
 void      wm_close(window_t *w);
 void      wm_focus(window_t *w);
 void      wm_draw_all(void);
@@ -734,6 +735,9 @@ void app_script_click(window_t *w, i32 x, i32 y, mouse_t *m);
 void app_script_key(window_t *w, char c);
 window_t *app_script_open_src(const char *title, const char *id, const char *src, u32 len, u32 perms);
 u32  app_script_parse_perms(const char *list);
+u32  app_script_native_count(void);
+const char *app_script_native_name(u32 i);
+const char *app_script_native_sig(u32 i);
 void app_editor_init(window_t *w);
 void app_editor_draw(window_t *w);
 void app_editor_key(window_t *w, char c);

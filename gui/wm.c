@@ -1454,3 +1454,11 @@ bool wm_pointer_owner(i32 x, i32 y) {
 void desktop_clear_hover(void) {
     for (int i = 0; i < ICON_COUNT; i++) icons[i].hover = false;
 }
+
+/* The open window with this instance id, or NULL (slot addresses are reused; ids are not). */
+window_t *wm_find_instance(u32 id) {
+    if (!id) return NULL;
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && windows[i].instance_id == id) return &windows[i];
+    return NULL;
+}

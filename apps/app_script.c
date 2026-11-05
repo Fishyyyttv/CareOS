@@ -371,3 +371,8 @@ void app_script_qa_autostart(void) {
     open_at("Broken", "qa-broken", BAD, (u32)sizeof BAD - 1, P_GUI, 8, 500, 440, 300);
 }
 #endif
+
+/* For CareStudio's docs panel: the names an app window gets on top of the language's own. */
+u32 app_script_native_count(void) { return (u32)(sizeof NATIVES / sizeof NATIVES[0]); }
+const char *app_script_native_name(u32 i) { return i < app_script_native_count() ? NATIVES[i].name : ""; }
+const char *app_script_native_sig(u32 i)  { return i < app_script_native_count() ? NATIVES[i].sig : ""; }
