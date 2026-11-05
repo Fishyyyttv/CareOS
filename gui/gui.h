@@ -209,7 +209,7 @@ typedef enum {
     APP_SYSMON, APP_CALC, APP_ABOUT, APP_HELP,
     APP_BROWSER, APP_SETTINGS, APP_PKGMGR,
     APP_EDITOR, APP_PAINT, APP_CLOCK, APP_NETMON, APP_USERS, APP_MAZE, APP_3D, APP_DOOM,
-    APP_PIP
+    APP_PIP, APP_SCRIPT
 } app_id_t;
 
 
@@ -727,6 +727,13 @@ void app_pip_draw(window_t *w);
 void app_pip_click(window_t *w, i32 x, i32 y);
 void app_pip_key(window_t *w, char c);
 
+void app_script_init(window_t *w);
+void app_script_close(window_t *w);
+void app_script_draw(window_t *w);
+void app_script_click(window_t *w, i32 x, i32 y, mouse_t *m);
+void app_script_key(window_t *w, char c);
+window_t *app_script_open_src(const char *title, const char *id, const char *src, u32 len, u32 perms);
+u32  app_script_parse_perms(const char *list);
 void app_editor_init(window_t *w);
 void app_editor_draw(window_t *w);
 void app_editor_key(window_t *w, char c);

@@ -352,6 +352,7 @@ static void wm_finish_close(window_t *w) {
     if (w->app == APP_FILES) app_files_close(w);
     if (w->app == APP_NOTES) app_notes_close(w);   /* saves before the state goes */
     if (w->app == APP_EDITOR) app_editor_close(w);
+    if (w->app == APP_SCRIPT) app_script_close(w);
     if (w->app_state) { kfree(w->app_state); w->app_state = NULL; }
     if (w->app == APP_BROWSER) {
         browser_fetch_cancel(w->instance_id);
@@ -396,7 +397,7 @@ window_t *wm_open(app_id_t app, const char *title,
 
     /* If app already open -- restore + focus, no re-init */
     for (int i = 0; i < MAX_WINDOWS; i++) {
-        if (windows[i].active && windows[i].app == app && app != APP_NONE) {
+        if (windows[i].active && windows[i].app == app && app != APP_NONE && app != APP_SCRIPT) {   /* script apps run many at once */
             windows[i].desktop = g_current_desktop;
             if (windows[i].minimized) wm_start_restore(&windows[i]); /* grow from dock */
             else                      wm_focus(&windows[i]);
@@ -494,6 +495,7 @@ window_t *wm_open(app_id_t app, const char *title,
         case APP_BROWSER:  app_browser_init(win);  break;
         case APP_PKGMGR:   app_pkgmgr_init(win);  break;
         case APP_EDITOR:   app_editor_init(win);   break;
+        case APP_SCRIPT:   app_script_init(win);   break;
         case APP_PAINT:    app_paint_init(win);    break;
         case APP_USERS:    app_users_init(win);    break;
         case APP_MAZE:     app_maze_init(win);     break;
@@ -974,6 +976,7 @@ static void draw_window(window_t *w) {
     case APP_BROWSER:  app_browser_draw(w);  break;
     case APP_PKGMGR:   app_pkgmgr_draw(w);  break;
     case APP_EDITOR:   app_editor_draw(w);   break;
+    case APP_SCRIPT:   app_script_draw(w);   break;
     case APP_PAINT:    app_paint_draw(w);    break;
     case APP_CLOCK:    app_clock_draw(w);    break;
     case APP_NETMON:   app_netmon_draw(w);   break;
@@ -1301,6 +1304,7 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_BROWSER:  app_browser_click(hit, m->x, m->y);     break;
         case APP_PKGMGR:   app_pkgmgr_click(hit, m->x, m->y);     break;
         case APP_EDITOR:   app_editor_click(hit, m->x, m->y, m);   break;
+        case APP_SCRIPT:   app_script_click(hit, m->x, m->y, m);   break;
         case APP_PAINT:    app_paint_click(hit, m->x, m->y, m);    break;
         case APP_USERS:    app_users_click(hit, m->x, m->y);       break;
         case APP_NOTES:    app_notes_click(hit, m->x, m->y);       break;
@@ -1317,6 +1321,7 @@ void wm_handle_key(char c, window_t *w) {
     case APP_TERMINAL: app_terminal_key(w, c); break;
     case APP_NOTES:    app_notes_key(w, c);    break;
     case APP_EDITOR:   app_editor_key(w, c);   break;
+    case APP_SCRIPT:   app_script_key(w, c);   break;
     case APP_SETTINGS: app_settings_key(w, c); break;
     case APP_BROWSER:  app_browser_key(w, c);  break;
     case APP_PKGMGR:   app_pkgmgr_key(w, c);  break;

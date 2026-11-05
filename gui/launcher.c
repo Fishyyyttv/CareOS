@@ -238,6 +238,14 @@ static void launcher_open_entry(const app_entry_t *entry) {
         wm_open(app, entry->name, (scrw - ww) / 2, (scrh - wh) / 2, ww, wh);
         return;
     }
+    /* A package whose exec is a .cl file is a script app: it gets a window. */
+    u32 el = (u32)kstrlen(entry->exec);
+    if (el > 3 && !kstrcmp(entry->exec + el - 3, ".cl")) {
+        fs_node_t *f = vfs_resolve_path(entry->exec);
+        if (!f || f->type != FS_FILE) { notify_push(entry->name, "Its script is missing", COL_RED); return; }
+        app_script_open_src(entry->name, entry->id, vfs_file_str(f), f->size, app_script_parse_perms(entry->permissions));
+        return;
+    }
     char out[512];
     if (appdb_launch(entry, out, sizeof(out)) != 0) {
         notify_push(entry->name, "Failed to launch", COL_RED);

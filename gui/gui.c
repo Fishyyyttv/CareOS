@@ -759,6 +759,9 @@ static void run_matrix_screensaver(mouse_t *mouse) {
    Terminal if one isn't already open (Lock returns to an existing session). */
 static void enter_desktop(mouse_t *mouse) {
     rc_care_run_startup();
+#ifdef CAREOS_QA_SCRIPTAPP
+    { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
+#endif
     {
         const careos_settings_t *cfg = settings_get();
         s_brightness = (int)cfg->brightness_pct;
