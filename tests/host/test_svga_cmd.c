@@ -44,12 +44,63 @@ static void test_rect_copy_clamps_both_rects(void) {
     assert(W(5) == 10);
 }
 
+static void test_define_gmr2(void) {
+    fresh();
+    assert(svga_cmd_define_gmr2(&f, 0, 2025));
+    assert(EMITTED() == 12 && W(0) == SVGA_CMD_DEFINE_GMR2 && W(1) == 0 && W(2) == 2025);
+}
+static void test_remap_gmr2_chunk(void) {
+    fresh();
+    u32 ppn[3] = { 0x400, 0x401, 0x402 };
+    assert(svga_cmd_remap_gmr2(&f, 0, 22, ppn, 3));
+    assert(EMITTED() == 20 + 12);
+    assert(W(0) == SVGA_CMD_REMAP_GMR2 && W(1) == 0 && W(2) == 0 /* PPN32 */);
+    assert(W(3) == 22 && W(4) == 3 && W(5) == 0x400 && W(6) == 0x401 && W(7) == 0x402);
+}
+static void test_remap_gmr2_rejects_bad_counts(void) {
+    fresh();
+    u32 ppn[12] = {0};
+    assert(!svga_cmd_remap_gmr2(&f, 0, 0, ppn, 0));
+    assert(!svga_cmd_remap_gmr2(&f, 0, 0, ppn, SVGA_GMR_REMAP_MAX_PAGES + 1));
+    assert(EMITTED() == 0);
+    assert(svga_cmd_remap_gmr2(&f, 0, 0, ppn, SVGA_GMR_REMAP_MAX_PAGES));
+    assert(EMITTED() == 64);
+}
+static void test_define_gmrfb(void) {
+    fresh();
+    assert(svga_cmd_define_gmrfb(&f, 0, 0x30, 7680));
+    assert(EMITTED() == 20 && W(0) == SVGA_CMD_DEFINE_GMRFB);
+    assert(W(1) == 0 && W(2) == 0x30 && W(3) == 7680 && W(4) == (32u | (24u << 8)));
+}
+static void test_blit_gmrfb_clamps(void) {
+    fresh();
+    assert(svga_cmd_blit_gmrfb(&f, -5, 10, 30, 20, 0, 100, 100));
+    assert(EMITTED() == 32 && W(0) == SVGA_CMD_BLIT_GMRFB_TO_SCREEN);
+    assert(W(1) == 0 && W(2) == 10);                     /* srcOrigin follows the clip */
+    assert(W(3) == 0 && W(4) == 10 && W(5) == 25 && W(6) == 30 && W(7) == 0);
+    fresh();
+    assert(svga_cmd_blit_gmrfb(&f, 90, 90, 50, 50, 0xFFFFFFFFu, 100, 100));
+    assert(W(1) == 90 && W(2) == 90 && W(5) == 100 && W(6) == 100 && W(7) == 0xFFFFFFFFu);
+}
+static void test_blit_gmrfb_offscreen_emits_nothing(void) {
+    fresh();
+    assert(!svga_cmd_blit_gmrfb(&f, 100, 0, 10, 10, 0, 100, 100));
+    assert(!svga_cmd_blit_gmrfb(&f, 0, 0, 0, 10, 0, 100, 100));
+    assert(EMITTED() == 0);
+}
+
 int main(void) {
     test_update_clamps_to_screen();
     test_update_zero_size_emits_nothing();
     test_update_offscreen_emits_nothing();
     test_rect_copy_requires_cap();
     test_rect_copy_clamps_both_rects();
+    test_define_gmr2();
+    test_remap_gmr2_chunk();
+    test_remap_gmr2_rejects_bad_counts();
+    test_define_gmrfb();
+    test_blit_gmrfb_clamps();
+    test_blit_gmrfb_offscreen_emits_nothing();
     puts("svga_cmd: ok");
     return 0;
 }
