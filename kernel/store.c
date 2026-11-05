@@ -51,7 +51,10 @@ static fs_node_t *list_node(bool create) {
 
 void store_remember(const char *name, const char *path) {
     fs_node_t *f = list_node(true);
-    if (!f) return;
+    if (!f) {                                        /* guests and anyone without a home folder: installs last until reboot */
+        serial_write("[store] no home folder: install not remembered across reboots\n");
+        return;
+    }
     char buf[LIST_CAP]; u32 len = f->size < LIST_CAP ? f->size : 0;
     if (len) kmemcpy(buf, vfs_file_str(f), len);
     u32 nl = store_list_set(buf, len, sizeof buf, name, path);

@@ -108,6 +108,29 @@ static void test_callbacks_and_gc(void) {
     assert(cv_call(vm, "peek", 0, 0, &r) && r.t == CV_LIST);
     cv_free(vm);
 }
+/* A script that keeps a little more alive every frame must be stopped, not allowed to eat the kernel heap. */
+static void test_live_memory_is_capped_across_calls(void) {
+    cv_vm *vm = cv_new(0);
+    const char *src = "var keep = [];\nfunc grow() { var s = \"0123456789\"; var i = 0; while i < 14 { s = s + s; i += 1; } push(keep, s); }\n";   /* ~160 KB a call */
+    assert(cv_load(vm, src, (u32)strlen(src)) && cv_run(vm));
+    cv_set_limits(vm, 0, 2u << 20);                       /* the per-call budget an app gets */
+    int calls = 0; bool ok = true;
+    while (ok && calls < 2000) { ok = cv_call(vm, "grow", 0, 0, 0); if (ok) calls++; }
+    assert(!ok && calls > 10 && calls < 1000);            /* it ran for a while, then was stopped */
+    assert(strstr(cv_error(vm), "out of memory"));
+    cv_free(vm);
+}
+/* "1+1+1+..." is a tree as deep as the expression is long; evaluating it must not overflow the C stack. */
+static void test_very_long_expressions_do_not_overflow_the_stack(void) {
+    static char big[200000]; u32 n = (u32)sprintf(big, "var x = 1");
+    for (int i = 0; i < 60000; i++) { big[n++] = '+'; big[n++] = '1'; }
+    big[n++] = ';'; big[n] = 0;
+    assert(fails(big, "too deep"));
+    n = (u32)sprintf(big, "var l = [[1]]; var x = l");
+    for (int i = 0; i < 30000; i++) { memcpy(big + n, "[0]", 3); n += 3; }
+    big[n++] = ';'; big[n] = 0;
+    assert(fails(big, "too deep") || fails(big, "cannot be indexed") || fails(big, "out of range"));
+}
 static bool dbl(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) { if (n != 1 || a[0].t != CV_INT) return cv_fail(vm, "dbl needs a number"); *r = cv_int(a[0].i * 2); return true; }
 static void test_host_natives(void) {
     cv_vm *vm = cv_new(0); cv_set_print(vm, sink, 0); outn = 0; out[0] = 0;
@@ -129,6 +152,8 @@ int main(void) {
     test_errors_carry_line_numbers();
     test_limits_stop_runaway_scripts();
     test_callbacks_and_gc();
+    test_live_memory_is_capped_across_calls();
+    test_very_long_expressions_do_not_overflow_the_stack();
     test_host_natives();
     puts("carevm: ok");
     return 0;

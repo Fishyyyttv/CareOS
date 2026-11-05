@@ -7,6 +7,8 @@
 #define DEF_BYTES      (4u << 20)
 #define MAX_LIST       200000u
 #define MAX_NATIVES    96
+#define LIVE_MAX       (24u << 20)   /* bytes a script may keep alive between calls */
+#define EVAL_DEPTH_MAX 1200          /* nested expression evaluation: keeps long a+b+c+... off the C stack */
 #define MAX_FUNCS      128
 #define ERR_MAX        120
 
@@ -56,7 +58,7 @@ struct cv_vm {
     func_t funcs[MAX_FUNCS]; u32 nfuncs;
     frame *globals, *cur; u32 depth;
     cv_obj *objs; u32 live_bytes, call_bytes, byte_limit;
-    u32 steps, step_limit;
+    u32 steps, step_limit, edepth;
     bool failed; char err[ERR_MAX]; u32 err_line;
     cv_val ret;
     void (*sink)(void *, const char *, u32); void *sink_user;
@@ -91,7 +93,7 @@ bool cv_truthy(cv_val v) {
 }
 
 static bool charge(cv_vm *vm, u32 bytes) {
-    if (vm->call_bytes + bytes > vm->byte_limit) { set_err(vm, 0, "out of memory", 0); return false; }
+    if (vm->call_bytes + bytes > vm->byte_limit || vm->live_bytes + bytes > LIVE_MAX) { set_err(vm, 0, "out of memory", 0); return false; }
     vm->call_bytes += bytes; vm->live_bytes += bytes;
     return true;
 }
@@ -835,7 +837,7 @@ static cv_val call_named(cv_vm *vm, node *n, const char *name, cv_val *args, u32
     return cv_nil();
 }
 
-static cv_val eval(cv_vm *vm, node *n) {
+static cv_val eval_node(cv_vm *vm, node *n) {
     if (vm->failed || !tick(vm, n->line)) return cv_nil();
     switch (n->k) {
     case N_NUM: return cv_int(n->ival);
@@ -894,6 +896,14 @@ static cv_val eval(cv_vm *vm, node *n) {
     }
     default: set_err(vm, n->line, "bad expression", 0); return cv_nil();
     }
+}
+
+static cv_val eval(cv_vm *vm, node *n) {
+    if (vm->edepth >= EVAL_DEPTH_MAX) { set_err(vm, n->line, "expression too deep", 0); return cv_nil(); }
+    vm->edepth++;
+    cv_val v = eval_node(vm, n);
+    vm->edepth--;
+    return v;
 }
 
 static void assign_var(cv_vm *vm, const char *name, cv_val v, bool declare) {
@@ -1026,7 +1036,7 @@ static void gc(cv_vm *vm) {
     vm->live_bytes = live;
 }
 
-static void begin_call(cv_vm *vm) { vm->steps = 0; vm->call_bytes = 0; vm->failed = false; vm->err[0] = 0; vm->err_line = 0; }
+static void begin_call(cv_vm *vm) { vm->steps = 0; vm->edepth = 0; vm->call_bytes = 0; vm->failed = false; vm->err[0] = 0; vm->err_line = 0; }
 
 bool cv_run(cv_vm *vm) {
     if (!vm->program) return false;

@@ -357,7 +357,7 @@ web/font_mono_bold.o: fonts/IBMPlexMono-Bold.ttf
 # Rebuild objects that read BUILD_DEFS whenever the flag set changes.
 .build-defs: FORCE
 	@echo '$(BUILD_DEFS)' | cmp -s - $@ || echo '$(BUILD_DEFS)' > $@
-kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o apps/app_editor.o: .build-defs
+kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o apps/app_editor.o gui/session/login.o gui/pip/pip.o gui/pip/pip_desktop.o: .build-defs
 .PHONY: FORCE
 FORCE:
 

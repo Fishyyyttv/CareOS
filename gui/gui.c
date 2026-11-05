@@ -811,6 +811,8 @@ static void enter_desktop(mouse_t *mouse) {
     {   /* QA only (make QA_STORE=1|2): 1 = open the store; 2 = also install CareStudio + Snake and open them */
         i32 qw = sw * 46 / 100, qh = sh * 60 / 100;
 #if CAREOS_QA_STORE >= 2
+        { fs_node_t *qh = vfs_resolve_path("/home");            /* give the QA user a home so installs can be remembered */
+          if (qh && !vfs_find(qh, user_current_name())) vfs_mkdir(qh, user_current_name()); }
         carepkg_install("/system/store/carestudio.care");
         carepkg_install("/system/store/snake.care");
 #if CAREOS_QA_STORE >= 3

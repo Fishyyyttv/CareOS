@@ -36,3 +36,4 @@ shots/
 doomgeneric/
 build/
 .build-defs
+store/catalog.bundle
