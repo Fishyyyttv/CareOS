@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "hue.h"
 #include "font.h"
 #include "blit.h"
 #include "shadow.h"
@@ -1235,4 +1236,10 @@ void gfx_blit_argb_scaled(i32 cx, i32 cy, const u32 *src, i32 w, i32 h, u32 scal
         }
     }
     if (x1 > x0 && y1 > y0) gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+}
+
+/* Rotate the hue of everything on the back buffer (used to tint each desktop's wallpaper). */
+void gfx_hue_rotate_screen(u32 degrees) {
+    if (!BACKBUFFER || degrees % 360 == 0) return;
+    hue_rotate_px(BACKBUFFER, (u32)(SCREEN_W * SCREEN_H), degrees);
 }

@@ -551,6 +551,8 @@ void gfx_clear(u32 color);
  * cache exists (draw the wallpaper normally, then capture()). Invalidate on any
  * theme/accent/wallpaper change. */
 void gfx_wallpaper_cache_invalidate(void);
+void gfx_hue_rotate_screen(u32 degrees);
+bool wm_desktop_switch_pending(u32 *from);   /* true once per desktop switch, with the desktop we left */
 bool gfx_wallpaper_cache_blit(void);
 void gfx_wallpaper_cache_capture(void);
 /* Parallax variant of the cache blit: shifts the cached backdrop a few px

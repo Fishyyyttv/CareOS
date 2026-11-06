@@ -7,6 +7,7 @@ void motion_params(motion_preset_t p, i32 *k, i32 *c) {
     case MOTION_STANDARD: *k =  620; *c = 50; break;
     case MOTION_WINDOW:   *k =  260; *c = 26; break;   /* zeta ~0.8 */
     case MOTION_SPATIAL:  *k =  180; *c = 20; break;   /* zeta ~0.75 */
+    case MOTION_SLIDE:    *k =  300; *c = 35; break;
     case MOTION_EXIT:
     default:              *k =  800; *c = 57; break;
     }

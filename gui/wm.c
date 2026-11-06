@@ -44,6 +44,8 @@ bool g_clipboard_is_cut = false;
 /* -- Multi-desktop -------------------------------------------------------- */
 u32  g_current_desktop = 0;
 static desks_t g_desks = { 1, { "Desktop 1" } };
+static bool s_desk_pending = false;     /* a switch the frame loop has not shown yet */
+static u32  s_desk_from = 0;
 
 /* Is w shown on the current workspace? (0xFF = sticky, on every workspace.)
  * Every focus/input path uses this: windows on other workspaces used to stay
@@ -1459,6 +1461,8 @@ void wm_desktops_load(void) {
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].active && windows[i].desktop != 0xFF && windows[i].desktop >= g_desks.count) windows[i].desktop = 0;
     if (g_current_desktop >= g_desks.count) g_current_desktop = 0;
+    gfx_wallpaper_cache_invalidate();
+    gfx_desktop_cache_invalidate();
 }
 
 u32 wm_desktop_count(void) { return g_desks.count; }
@@ -1491,6 +1495,8 @@ bool wm_desktop_delete(u32 d) {
     else if (cur > d) cur--;
     desks_save();
     g_current_desktop = cur;
+    gfx_wallpaper_cache_invalidate();               /* desktops renumbered, so their tints moved */
+    gfx_desktop_cache_invalidate();
     wm_switch_desktop(cur);
     return true;
 }
@@ -1501,8 +1507,19 @@ void wm_desktop_move_window(window_t *w, u32 d) {
     if (d != g_current_desktop) { w->focused = false; wm_refocus_after(w); }
 }
 
+bool wm_desktop_switch_pending(u32 *from) {
+    if (!s_desk_pending) return false;
+    s_desk_pending = false;
+    *from = s_desk_from;
+    return true;
+}
+
 void wm_switch_desktop(u32 d) {
     if (d >= g_desks.count) return;
+    if (d != g_current_desktop) {
+        if (!s_desk_pending) s_desk_from = g_current_desktop;   /* two quick switches slide from where the eye was */
+        s_desk_pending = true;
+    }
     g_current_desktop = d;
     window_t *top = NULL; u32 bz = 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {

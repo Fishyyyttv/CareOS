@@ -52,7 +52,7 @@ u32 desks_step(const desks_t *d, u32 cur, int dir) {
     return cur;
 }
 
-u32 desks_hue(u32 i) { return (i * 47u) % 360u; }
+u32 desks_hue(u32 i) { return (i * 45u) % 360u; }
 
 u32 desks_serialize(const desks_t *d, char *out, u32 cap) {
     u32 n = 0;

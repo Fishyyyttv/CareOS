@@ -754,6 +754,103 @@ static void run_matrix_screensaver(mouse_t *mouse) {
     }
 }
 
+/* -- Desktop scene -----------------------------------------------------------
+ * One desktop's content: wallpaper, sidebar and widgets (cached) with its
+ * windows on top. The dock, top bar and overlays are drawn by the caller, so a
+ * desktop switch can slide just the scene while the chrome stays put. */
+static void render_scene(mouse_t *mouse, u32 now) {
+    /* The desktop backdrop (wallpaper + frosted sidebar + widget panels) is
+     * expensive to composite -- a per-frame blur and soft shadow. It only
+     * changes when the chrome does: the clock/meters tick (~2 Hz here), the
+     * pointer hovers the sidebar or widgets, or the theme changes. Cache the
+     * composited backdrop and blit it (one memcpy) on every other frame;
+     * windows/taskbar/cursor still draw on top at full rate. This is what makes
+     * dragging and typing smooth instead of paying ~700 Mcyc of blur each frame. */
+    static u32 last_backdrop_ms = 0;
+    /* Rebuild only when the layer would look different: at once for hover, hero
+     * visibility, theme or a widget drag; at most once a second for the clock and
+     * meters. A timer-driven rebuild every 500 ms used to put a slow frame into
+     * every half second. */
+    static u32 last_instant = 0xFFFFFFFFu, last_slow = 0xFFFFFFFFu;
+    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
+    u32 slow = widgets_layer_key();
+    bool rebuild = widgets_dragging() || instant != last_instant ||
+                   (slow != last_slow && now - last_backdrop_ms >= 1000);
+    last_instant = instant;
+    if (rebuild) last_slow = slow;
+
+    if (rebuild || !gfx_desktop_cache_blit()) {
+        if (!gfx_wallpaper_cache_blit()) {
+            draw_elite_wallpaper();
+            gfx_hue_rotate_screen(desks_hue(g_current_desktop));   /* each desktop has its own tint */
+            gfx_wallpaper_cache_capture();
+        }
+        desktop_draw();
+        widgets_draw(mouse);
+        gfx_desktop_cache_capture();
+        last_backdrop_ms = now;
+    }
+    wm_draw_all();
+}
+
+/* -- Desktop slide -------------------------------------------------------------
+ * Switching desktops renders the old and the new scene into two snapshots, then
+ * slides them sideways on a critically damped spring (no overshoot: a slide that
+ * overshoots would uncover the edge). The snapshots live only for the slide. */
+static struct { bool active; spring_t sp; u32 *from, *to; i32 dir; u32 last_ms; } s_slide;
+
+static void slide_end(void) {
+    if (s_slide.from) kfree(s_slide.from);
+    if (s_slide.to) kfree(s_slide.to);
+    s_slide.from = s_slide.to = NULL;
+    s_slide.active = false;
+}
+
+static u32 *scene_snapshot(mouse_t *mouse, u32 now) {
+    size_t n = (size_t)SCREEN_W * SCREEN_H;
+    u32 *px = (u32 *)kmalloc(n * 4);
+    if (!px) return NULL;
+    render_scene(mouse, now);
+    gfx_snapshot_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, px);
+    return px;
+}
+
+static void scene_slide_begin(mouse_t *mouse, u32 now) {
+    u32 from, to = g_current_desktop;
+    if (!wm_desktop_switch_pending(&from)) return;
+    if (s_slide.active) slide_end();
+    g_current_desktop = from;                       /* old scene, from its still-valid caches */
+    u32 *a = scene_snapshot(mouse, now);
+    g_current_desktop = to;
+    gfx_wallpaper_cache_invalidate();               /* the new desktop has its own tint */
+    gfx_desktop_cache_invalidate();
+    u32 *b = scene_snapshot(mouse, now);            /* leaves the new scene drawn and cached */
+    if (!a || !b) { if (a) kfree(a); if (b) kfree(b); return; }   /* no memory: switch without sliding */
+    s_slide.from = a; s_slide.to = b;
+    s_slide.dir = to > from ? 1 : -1;
+    s_slide.last_ms = now;
+    motion_init(&s_slide.sp, 0, MOTION_SLIDE);
+    spring_set_target(&s_slide.sp, SPRING_ONE);
+    s_slide.active = true;
+}
+
+static bool scene_slide_active(void) { return s_slide.active; }
+
+static void scene_slide_draw(void) {
+    u32 now = timer_ms();
+    u32 dt = now - s_slide.last_ms;
+    s_slide.last_ms = now;
+    spring_step(&s_slide.sp, motion_scale(dt));
+    i32 p = s_slide.sp.pos < 0 ? 0 : s_slide.sp.pos > SPRING_ONE ? SPRING_ONE : s_slide.sp.pos;
+    i32 w = (i32)SCREEN_W, h = (i32)SCREEN_H;
+    i32 off = (i32)(((i64)w * p) / SPRING_ONE);
+    i32 ax = s_slide.dir > 0 ? -off : off;
+    i32 bx = s_slide.dir > 0 ? w - off : off - w;
+    gfx_blit_argb(ax, 0, s_slide.from, w, h, 0, 0, w, h);
+    gfx_blit_argb(bx, 0, s_slide.to, w, h, 0, 0, w, h);
+    if (spring_settled(&s_slide.sp)) slide_end();
+}
+
 /* Post-login desktop setup, shared between the initial boot-to-desktop path
    and re-entry after Lock / Log Out / Switch User. Only opens a fresh
    Terminal if one isn't already open (Lock returns to an existing session). */
@@ -1021,6 +1118,7 @@ void gui_run(void) {
              * gate produced. */
             if (wm_animate_all()) activity = true;
             if (launcher_animating()) activity = true;
+            if (scene_slide_active()) activity = true;
             if (taskbar_animate(&mouse)) activity = true;
             if (app_doom_new_frame()) activity = true;
 
@@ -1167,39 +1265,9 @@ void gui_run(void) {
                 s_last_frame_start = frame_now;
                 perf_frame_begin();
                 ui_frame_begin();
-                /* The desktop backdrop (wallpaper + frosted sidebar + widget
-                 * panels) is expensive to composite -- a per-frame blur and soft
-                 * shadow. It only changes when the chrome does: the clock/meters
-                 * tick (~2 Hz here), the pointer hovers the sidebar or widgets,
-                 * or the theme changes. Cache the composited backdrop and blit it
-                 * (one memcpy) on every other frame; windows/taskbar/cursor still
-                 * draw on top at full rate. This is what makes dragging and
-                 * typing smooth instead of paying ~700 Mcyc of blur each frame. */
-                static u32 last_backdrop_ms = 0;
-                /* Rebuild only when the layer would look different: at once for
-                 * hover, hero visibility, theme or a widget drag; at most once a
-                 * second for the clock and meters. A timer-driven rebuild every
-                 * 500 ms used to put a slow frame into every half second. */
-                static u32 last_instant = 0xFFFFFFFFu, last_slow = 0xFFFFFFFFu;
-                u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
-                u32 slow = widgets_layer_key();
-                bool rebuild = widgets_dragging() || instant != last_instant ||
-                               (slow != last_slow && now - last_backdrop_ms >= 1000);
-                last_instant = instant;
-                if (rebuild) last_slow = slow;
-
-                if (rebuild || !gfx_desktop_cache_blit()) {
-                    if (!gfx_wallpaper_cache_blit()) {
-                        draw_elite_wallpaper();
-                        gfx_wallpaper_cache_capture();
-                    }
-                    desktop_draw();
-                    widgets_draw(&mouse);
-                    gfx_desktop_cache_capture();
-                    last_backdrop_ms = now;
-                }
-
-                wm_draw_all();
+                scene_slide_begin(&mouse, now);                      /* a desktop switch starts its slide here */
+                if (scene_slide_active()) scene_slide_draw();
+                else render_scene(&mouse, now);
                 taskbar_draw();
                 pip_desktop_draw();
                 draw_top_bar(&mouse);

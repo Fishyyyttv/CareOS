@@ -14,7 +14,8 @@ typedef enum {
     MOTION_STANDARD,   /* ~250 ms, critically damped: menus, popovers, fades       */
     MOTION_WINDOW,     /* ~300 ms, ~2 % overshoot: windows opening / restoring      */
     MOTION_SPATIAL,    /* ~450 ms, ~3 % overshoot: desktop slides, overview         */
-    MOTION_EXIT        /* ~200 ms, critically damped: closing, minimising           */
+    MOTION_EXIT,       /* ~200 ms, critically damped: closing, minimising           */
+    MOTION_SLIDE       /* ~350 ms, critically damped, no overshoot: whole-screen slides */
 } motion_preset_t;
 
 void motion_params(motion_preset_t p, i32 *k, i32 *c);
