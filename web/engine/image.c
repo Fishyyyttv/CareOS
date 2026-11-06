@@ -12,6 +12,7 @@
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "../third_party/stb_image.h"
+#include "../third_party/webp/src/webp/decode.h"
 
 #define IMG_MAX_PIXELS (4096 * 4096)
 #define IMG_MAX_COUNT  160
@@ -50,10 +51,19 @@ bool img_load(page_t *pg, web_img_t *im) {
     else if (g_web.fetch) data = g_web.fetch(g_web.ctx, im->url, &len, NULL, 0);
     if (!data || len == 0) { free(data); im->state = 2; return false; }
     int w, h, comp;
-    if (!stbi_info_from_memory(data, (int)len, &w, &h, &comp) || (size_t)w * h > IMG_MAX_PIXELS) {
-        free(data); im->state = 2; return false;
+    unsigned char *rgba = NULL;
+    if (len > 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) {
+        /* WebP (lossy, lossless, alpha): most CDNs serve it by default now */
+        if (!WebPGetInfo(data, len, &w, &h) || w <= 0 || h <= 0 || (size_t)w * h > IMG_MAX_PIXELS) {
+            free(data); im->state = 2; return false;
+        }
+        rgba = WebPDecodeRGBA(data, len, &w, &h);     /* malloc'd; freed like stb's */
+    } else {
+        if (!stbi_info_from_memory(data, (int)len, &w, &h, &comp) || (size_t)w * h > IMG_MAX_PIXELS) {
+            free(data); im->state = 2; return false;
+        }
+        rgba = stbi_load_from_memory(data, (int)len, &w, &h, &comp, 4);
     }
-    unsigned char *rgba = stbi_load_from_memory(data, (int)len, &w, &h, &comp, 4);
     free(data);
     if (!rgba) { im->state = 2; return false; }
     /* Very large images are halved (box filter) until they fit the per-image

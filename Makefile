@@ -274,6 +274,7 @@ C_OBJ     := $(C_SRC:.c=.o)
 DOOM_OBJ  := $(DOOM_SRC:.c=.o)
 WEB_SRC   := $(wildcard web/engine/*.c) $(shell find web/third_party/lexbor -name '*.c')
 WEB_SRC   += $(addprefix web/third_party/quickjs/,quickjs.c libregexp.c libunicode.c dtoa.c)
+WEB_SRC   += $(shell find web/third_party/webp/src -name '*.c')
 WEB_SRC   := $(filter-out web/engine/math.c,$(WEB_SRC)) $(wildcard web/third_party/musl-math/*.c)
 WEB_OBJ   := $(WEB_SRC:.c=.o)
 WEB_FONT_SRC := fonts/IBMPlexSans-Regular.ttf fonts/IBMPlexSans-Bold.ttf \
@@ -305,6 +306,7 @@ $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
+$(filter web/third_party/webp/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/webp -U__SSE2__ -U__SSE4_1__ -U__AVX2__ -w
 $(filter web/third_party/musl-math/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/musl-math -Dhidden= -ffp-contract=off
 web/engine/js.o: web/engine/js_prelude.h
 web/engine/js_prelude.h: web/engine/prelude.js web/host/gen_prelude.sh

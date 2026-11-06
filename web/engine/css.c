@@ -930,7 +930,7 @@ static u8 clamp255(float v) { return v < 0 ? 0 : v > 255 ? 255 : (u8)(v + 0.5f);
 /* ---- modern color spaces: lab/lch/oklab/oklch/hwb/color()/color-mix() ---- */
 static float c_gamma(float l) {            /* linear -> sRGB, 0..1 */
     if (l <= 0.0031308f) return 12.92f * l;
-    return 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
+    return 1.055f * (float)pow((double)l, 1.0 / 2.4) - 0.055f;
 }
 static u32 pack_lin(float r, float g, float b, float a) {
     float rr = c_gamma(r), gg = c_gamma(g), bb = c_gamma(b);
@@ -1051,12 +1051,12 @@ static bool parse_modern_color(const char *fn, size_t fl, const char *a, const c
     if (w_ieqn(fn, fl, "oklab")) { *out = oklab_to_rgb(comp(t[0], u[0], 1.0f), comp(t[1], u[1], 0.4f), comp(t[2], u[2], 0.4f), alpha); return true; }
     if (w_ieqn(fn, fl, "oklch")) {
         float L = comp(t[0], u[0], 1.0f), C = comp(t[1], u[1], 0.4f), H = hue_comp(t[2], u[2]) * 0.01745329f;
-        *out = oklab_to_rgb(L, C * cosf(H), C * sinf(H), alpha); return true;
+        *out = oklab_to_rgb(L, C * (float)cos((double)H), C * (float)sin((double)H), alpha); return true;
     }
     if (w_ieqn(fn, fl, "lab")) { *out = lab_to_rgb(comp(t[0], u[0], 100.0f), comp(t[1], u[1], 125.0f), comp(t[2], u[2], 125.0f), alpha); return true; }
     if (w_ieqn(fn, fl, "lch")) {
         float L = comp(t[0], u[0], 100.0f), C = comp(t[1], u[1], 150.0f), H = hue_comp(t[2], u[2]) * 0.01745329f;
-        *out = lab_to_rgb(L, C * cosf(H), C * sinf(H), alpha); return true;
+        *out = lab_to_rgb(L, C * (float)cos((double)H), C * (float)sin((double)H), alpha); return true;
     }
     if (w_ieqn(fn, fl, "hwb")) {
         float h = fmodf(hue_comp(t[0], u[0]), 360.0f) / 360.0f; if (h < 0) h += 1;

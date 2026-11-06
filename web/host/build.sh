@@ -16,6 +16,12 @@ for f in $(cd "$ROOT/third_party" && find lexbor -name '*.c'); do
   if [ ! -f "$o" ] || [ "$ROOT/third_party/$f" -nt "$o" ]; then gcc $CF -c "$ROOT/third_party/$f" -o "$o"; fi
 done
 
+WF="-O2 -g $EXTRA_CFLAGS -w -I$ROOT/third_party/webp -U__SSE2__ -U__SSE4_1__ -U__AVX2__ -U__ARM_NEON"
+for f in $(cd "$ROOT/third_party/webp" && find src -name "*.c"); do
+  o="$OUT/webp/$(echo $f | tr / _).o"; mkdir -p "$OUT/webp"
+  if [ ! -f "$o" ] || [ "$ROOT/third_party/webp/$f" -nt "$o" ]; then gcc $WF -c "$ROOT/third_party/webp/$f" -o "$o"; fi
+done
+
 QF="-O2 -g $EXTRA_CFLAGS -D_GNU_SOURCE -w"
 for f in quickjs.c libregexp.c libunicode.c dtoa.c; do
   o="$OUT/quickjs/${f%.c}.o"
@@ -28,5 +34,5 @@ for f in "$ROOT"/engine/*.c; do
   gcc $EF -c "$f" -o "$OUT/engine/$(basename $f .c).o"
 done
 
-gcc $EF -I"$ROOT/engine" "$ROOT/host/webrender.c" $(ls "$OUT"/engine/*.o | grep -v /math.o) "$OUT"/quickjs/*.o "$OUT"/lexbor/*.o -lm -o "$OUT/webrender"
+gcc $EF -I"$ROOT/engine" "$ROOT/host/webrender.c" $(ls "$OUT"/engine/*.o | grep -v /math.o) "$OUT"/quickjs/*.o "$OUT"/lexbor/*.o "$OUT"/webp/*.o -lm -o "$OUT/webrender"
 echo built "$OUT/webrender"
