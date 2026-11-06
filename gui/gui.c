@@ -12,6 +12,7 @@
 #include "icon.h"
 #include "perf.h"
 #include "keychord.h"
+#include "desktops.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -362,6 +363,11 @@ static void mb_text_button(rect_t r, const char *s, u32 fg, font_role_t role, fo
     gfx_str_role(r.x + 10, r.y + (r.h - gfx_role_line_h(role, 1)) / 2, s, fg, role, 1, w);
 }
 
+/* The strip of desktop dots after the app name; clicking it opens the overview. */
+static rect_t topbar_dots_rect(const menubar_layout_t *L) {
+    return rect_make(L->app.x + L->app.w + 4, 0, (i32)wm_desktop_count() * 12 + 12, TOPBAR_H);
+}
+
 static void draw_top_bar(const mouse_t *m) {
     i32 sw = (i32)SCREEN_W;
     menubar_layout_t L;
@@ -385,15 +391,15 @@ static void draw_top_bar(const mouse_t *m) {
     }
     mb_text_button(L.app, L.app_s, g_theme->ink, FONT_ROLE_UI, FONT_W_BOLD, m, false);
 
-    /* Workspace hint, only off the first desktop (Ctrl+1..4 switch). */
+    /* Desktop dots: one per desktop, the current one in the accent colour. A click opens the overview. */
     {
         extern u32 g_current_desktop;
-        if (g_current_desktop != 0) {
-            i32 dx = L.app.x + L.app.w + 10, dcy = TOPBAR_H / 2;
-            for (u32 d = 0; d < 4; d++) {
-                if (d == g_current_desktop) gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 3, g_theme->care);
-                else gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 2, g_theme->ink2);
-            }
+        i32 dx = L.app.x + L.app.w + 10, dcy = TOPBAR_H / 2;
+        if (overview_open() || rect_contains(topbar_dots_rect(&L), m->x, m->y))
+            gfx_rect_rounded_blend(topbar_dots_rect(&L).x, 8, topbar_dots_rect(&L).w, TOPBAR_H - 16, 8, COL_WHITE, 18);
+        for (u32 d = 0; d < wm_desktop_count(); d++) {
+            if (d == g_current_desktop) gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 3, g_theme->care);
+            else gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 2, g_theme->ink2);
         }
     }
 
@@ -427,6 +433,11 @@ static bool handle_top_bar_mouse(mouse_t *m) {
     if (handle_net_popover_mouse(m, L.net)) return true;
     if (m->y >= TOPBAR_H) return false;
 
+    if (rect_contains(topbar_dots_rect(&L), m->x, m->y)) {
+        s_care_menu_open = false; s_net_popover_open = false; s_control_center_open = false; s_notif_center_open = false;
+        overview_toggle();
+        return true;
+    }
     if (rect_contains(L.logo, m->x, m->y)) {
         s_care_menu_open = !s_care_menu_open;
         if (s_care_menu_open) { s_notif_center_open = false; s_control_center_open = false; launcher_open = false; }
@@ -754,12 +765,110 @@ static void run_matrix_screensaver(mouse_t *mouse) {
     }
 }
 
+/* -- Desktop scene -----------------------------------------------------------
+ * One desktop's content: wallpaper, sidebar and widgets (cached) with its
+ * windows on top. The dock, top bar and overlays are drawn by the caller, so a
+ * desktop switch can slide just the scene while the chrome stays put. */
+static void render_scene(mouse_t *mouse, u32 now) {
+    /* The desktop backdrop (wallpaper + frosted sidebar + widget panels) is
+     * expensive to composite -- a per-frame blur and soft shadow. It only
+     * changes when the chrome does: the clock/meters tick (~2 Hz here), the
+     * pointer hovers the sidebar or widgets, or the theme changes. Cache the
+     * composited backdrop and blit it (one memcpy) on every other frame;
+     * windows/taskbar/cursor still draw on top at full rate. This is what makes
+     * dragging and typing smooth instead of paying ~700 Mcyc of blur each frame. */
+    static u32 last_backdrop_ms = 0;
+    /* Rebuild only when the layer would look different: at once for hover, hero
+     * visibility, theme or a widget drag; at most once a second for the clock and
+     * meters. A timer-driven rebuild every 500 ms used to put a slow frame into
+     * every half second. */
+    static u32 last_instant = 0xFFFFFFFFu, last_slow = 0xFFFFFFFFu;
+    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
+    u32 slow = widgets_layer_key();
+    bool rebuild = widgets_dragging() || instant != last_instant ||
+                   (slow != last_slow && now - last_backdrop_ms >= 1000);
+    last_instant = instant;
+    if (rebuild) last_slow = slow;
+
+    if (rebuild || !gfx_desktop_cache_blit()) {
+        if (!gfx_wallpaper_cache_blit()) {
+            draw_elite_wallpaper();
+            gfx_hue_rotate_screen(desks_hue(g_current_desktop));   /* each desktop has its own tint */
+            gfx_wallpaper_cache_capture();
+        }
+        desktop_draw();
+        widgets_draw(mouse);
+        gfx_desktop_cache_capture();
+        last_backdrop_ms = now;
+    }
+    wm_draw_all();
+}
+
+/* -- Desktop slide -------------------------------------------------------------
+ * Switching desktops renders the old and the new scene into two snapshots, then
+ * slides them sideways on a critically damped spring (no overshoot: a slide that
+ * overshoots would uncover the edge). The snapshots live only for the slide. */
+static struct { bool active; spring_t sp; u32 *from, *to; i32 dir; u32 last_ms; } s_slide;
+
+static void slide_end(void) {
+    if (s_slide.from) kfree(s_slide.from);
+    if (s_slide.to) kfree(s_slide.to);
+    s_slide.from = s_slide.to = NULL;
+    s_slide.active = false;
+}
+
+static u32 *scene_snapshot(mouse_t *mouse, u32 now) {
+    size_t n = (size_t)SCREEN_W * SCREEN_H;
+    u32 *px = (u32 *)kmalloc(n * 4);
+    if (!px) return NULL;
+    render_scene(mouse, now);
+    gfx_snapshot_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, px);
+    return px;
+}
+
+static void scene_slide_begin(mouse_t *mouse, u32 now) {
+    u32 from, to = g_current_desktop;
+    if (!wm_desktop_switch_pending(&from)) return;
+    if (s_slide.active) slide_end();
+    g_current_desktop = from;                       /* old scene, from its still-valid caches */
+    u32 *a = scene_snapshot(mouse, now);
+    g_current_desktop = to;
+    gfx_wallpaper_cache_invalidate();               /* the new desktop has its own tint */
+    gfx_desktop_cache_invalidate();
+    u32 *b = scene_snapshot(mouse, now);            /* leaves the new scene drawn and cached */
+    if (!a || !b) { if (a) kfree(a); if (b) kfree(b); return; }   /* no memory: switch without sliding */
+    s_slide.from = a; s_slide.to = b;
+    s_slide.dir = to > from ? 1 : -1;
+    s_slide.last_ms = now;
+    motion_init(&s_slide.sp, 0, MOTION_SLIDE);
+    spring_set_target(&s_slide.sp, SPRING_ONE);
+    s_slide.active = true;
+}
+
+static bool scene_slide_active(void) { return s_slide.active; }
+
+static void scene_slide_draw(void) {
+    u32 now = timer_ms();
+    u32 dt = now - s_slide.last_ms;
+    s_slide.last_ms = now;
+    spring_step(&s_slide.sp, motion_scale(dt));
+    i32 p = s_slide.sp.pos < 0 ? 0 : s_slide.sp.pos > SPRING_ONE ? SPRING_ONE : s_slide.sp.pos;
+    i32 w = (i32)SCREEN_W, h = (i32)SCREEN_H;
+    i32 off = (i32)(((i64)w * p) / SPRING_ONE);
+    i32 ax = s_slide.dir > 0 ? -off : off;
+    i32 bx = s_slide.dir > 0 ? w - off : off - w;
+    gfx_blit_argb(ax, 0, s_slide.from, w, h, 0, 0, w, h);
+    gfx_blit_argb(bx, 0, s_slide.to, w, h, 0, 0, w, h);
+    if (spring_settled(&s_slide.sp)) slide_end();
+}
+
 /* Post-login desktop setup, shared between the initial boot-to-desktop path
    and re-entry after Lock / Log Out / Switch User. Only opens a fresh
    Terminal if one isn't already open (Lock returns to an existing session). */
 static void enter_desktop(mouse_t *mouse) {
     rc_care_run_startup();
     store_restore();                  /* this user's installed packages come back */
+    wm_desktops_load();               /* and their desktops, names included */
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
 #endif
@@ -929,11 +1038,38 @@ void gui_run(void) {
                     continue;
                 }
 
-                /* Multi-desktop Switch: Ctrl + 1-4 */
-                if (keyboard_ctrl_held() && c >= '1' && c <= '4') {
+                /* The overview owns the keyboard while it is open (renaming types into it). */
+                if (overview_visible() && overview_key(c)) { activity = true; continue; }
+                if (keyboard_ctrl_held() && c == (char)KEY_NAV_UP) { overview_toggle(); activity = true; continue; }
+                /* Ctrl+Shift+Left/Right carries the focused window to the next desktop and follows it. */
+                if (keyboard_ctrl_held() && keyboard_shift_held() && (c == (char)KEY_NAV_LEFT || c == (char)KEY_NAV_RIGHT)) {
+                    u32 n = c == (char)KEY_NAV_LEFT ? (g_current_desktop ? g_current_desktop - 1 : 0)
+                                                     : (g_current_desktop + 1 < wm_desktop_count() ? g_current_desktop + 1 : g_current_desktop);
+                    window_t *fw = wm_focused();
+                    if (fw && n != g_current_desktop) {
+                        wm_desktop_move_window(fw, n);
+                        wm_switch_desktop(n);
+                        wm_focus(fw);
+                    }
+                    activity = true;
+                    continue;
+                }
+                /* Desktops: Ctrl+1..8 jump, Ctrl+Left/Right step, Ctrl+Shift+N makes a new one. */
+                if (keyboard_ctrl_held() && c >= '1' && c <= '8' && (u32)(c - '1') < wm_desktop_count()) {
                     wm_switch_desktop((u32)(c - '1'));
                     activity = true;
-                    notify_push("Workspace", (c == '1' ? "Desktop 1" : (c == '2' ? "Desktop 2" : (c == '3' ? "Desktop 3" : "Desktop 4"))), COL_ACCENT);
+                    continue;
+                }
+                if (keyboard_ctrl_held() && (c == (char)KEY_NAV_LEFT || c == (char)KEY_NAV_RIGHT)) {
+                    u32 n = c == (char)KEY_NAV_LEFT ? (g_current_desktop ? g_current_desktop - 1 : 0)
+                                                     : (g_current_desktop + 1 < wm_desktop_count() ? g_current_desktop + 1 : g_current_desktop);
+                    if (n != g_current_desktop) wm_switch_desktop(n);
+                    activity = true;
+                    continue;
+                }
+                if (keyboard_ctrl_held() && keyboard_shift_held() && (c == 'n' || c == 'N' || c == 0x0E)) {
+                    if (wm_desktop_new() < 0) notify_push("Desktops", "That's the most there can be (8).", COL_ACCENT);
+                    activity = true;
                     continue;
                 }
 
@@ -1009,6 +1145,8 @@ void gui_run(void) {
              * gate produced. */
             if (wm_animate_all()) activity = true;
             if (launcher_animating()) activity = true;
+            if (scene_slide_active()) activity = true;
+            if (overview_animating()) activity = true;
             if (taskbar_animate(&mouse)) activity = true;
             if (app_doom_new_frame()) activity = true;
 
@@ -1104,7 +1242,9 @@ void gui_run(void) {
 
             /* Route mouse input before drawing its result in this iteration. */
             g_cursor_shape = CURSOR_ARROW;
-            if (!notify_handle_mouse(&mouse)) {
+            if (overview_visible() && overview_handle_mouse(&mouse)) {
+                needs_redraw = true;
+            } else if (!notify_handle_mouse(&mouse)) {
                 if (handle_control_center_mouse(&mouse)) {
                     needs_redraw = true;
                 } else if (handle_notification_center_mouse(&mouse)) {
@@ -1155,39 +1295,10 @@ void gui_run(void) {
                 s_last_frame_start = frame_now;
                 perf_frame_begin();
                 ui_frame_begin();
-                /* The desktop backdrop (wallpaper + frosted sidebar + widget
-                 * panels) is expensive to composite -- a per-frame blur and soft
-                 * shadow. It only changes when the chrome does: the clock/meters
-                 * tick (~2 Hz here), the pointer hovers the sidebar or widgets,
-                 * or the theme changes. Cache the composited backdrop and blit it
-                 * (one memcpy) on every other frame; windows/taskbar/cursor still
-                 * draw on top at full rate. This is what makes dragging and
-                 * typing smooth instead of paying ~700 Mcyc of blur each frame. */
-                static u32 last_backdrop_ms = 0;
-                /* Rebuild only when the layer would look different: at once for
-                 * hover, hero visibility, theme or a widget drag; at most once a
-                 * second for the clock and meters. A timer-driven rebuild every
-                 * 500 ms used to put a slow frame into every half second. */
-                static u32 last_instant = 0xFFFFFFFFu, last_slow = 0xFFFFFFFFu;
-                u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
-                u32 slow = widgets_layer_key();
-                bool rebuild = widgets_dragging() || instant != last_instant ||
-                               (slow != last_slow && now - last_backdrop_ms >= 1000);
-                last_instant = instant;
-                if (rebuild) last_slow = slow;
-
-                if (rebuild || !gfx_desktop_cache_blit()) {
-                    if (!gfx_wallpaper_cache_blit()) {
-                        draw_elite_wallpaper();
-                        gfx_wallpaper_cache_capture();
-                    }
-                    desktop_draw();
-                    widgets_draw(&mouse);
-                    gfx_desktop_cache_capture();
-                    last_backdrop_ms = now;
-                }
-
-                wm_draw_all();
+                scene_slide_begin(&mouse, now);                      /* a desktop switch starts its slide here */
+                if (scene_slide_active()) scene_slide_draw();
+                else render_scene(&mouse, now);
+                overview_draw(&mouse);              /* above the scene, below the dock and menu bar */
                 taskbar_draw();
                 pip_desktop_draw();
                 draw_top_bar(&mouse);
@@ -1213,6 +1324,7 @@ void gui_run(void) {
                 gfx_flip();
                 perf_frame_end();
                 ui_frame_end((u32)(timer_ms() - frame_now));
+                motion_pressure_note((u32)(timer_ms() - frame_now));
                 needs_redraw = false;
             }
 

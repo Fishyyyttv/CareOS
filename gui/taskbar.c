@@ -331,3 +331,13 @@ bool taskbar_animate(const mouse_t *m) {
     g_hide_px = px;
     return moved || !spring_settled(&s_hide);
 }
+
+/* Where an app's dock icon is right now: the point windows grow out of and shrink into. */
+bool taskbar_slot_rect(app_id_t app, rect_t *out) {
+    if (dock_hidden()) return false;
+    dock_layout_t L;
+    dock_build_layout(&L);
+    for (int i = 0; i < L.slot_count; i++)
+        if (L.slots[i].app == app) { *out = L.slots[i].rect; return true; }
+    return false;
+}

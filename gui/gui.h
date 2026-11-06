@@ -8,6 +8,7 @@
 
 #include "kernel.h"
 #include "window_chrome.h"
+#include "motion.h"
 
 typedef struct web_page web_page_t;
 
@@ -422,7 +423,8 @@ typedef struct window {
     u32    anim_start_tick;
     u8     opacity;       /* 0-255 */
     u8     anim_kind;     /* WM_ANIM_* : open / close / minimise transition */
-    rect_t anim_from;     /* geometry captured when the transition began */
+    rect_t anim_from;     /* where the transition starts: dock slot or a scaled-down copy */
+    spring_t anim_sp;     /* transition progress, Q16: 0 = at anim_from, 1 = at target_rect (home) */
     u8     hover_edge;    /* RESIZE_* edge the cursor is over, for the highlight */
 
     /* Snap layout flyout */
@@ -430,7 +432,7 @@ typedef struct window {
     bool   showing_snap_layouts;
 
     /* Multi-desktop */
-    u32    desktop;       /* 0-3; shown only when g_current_desktop matches */
+    u32    desktop;       /* index into the desktop list; shown only when g_current_desktop matches */
 
     widget_t *root;
     gfx_buffer_t win_buffer;
@@ -549,6 +551,18 @@ void gfx_clear(u32 color);
  * cache exists (draw the wallpaper normally, then capture()). Invalidate on any
  * theme/accent/wallpaper change. */
 void gfx_wallpaper_cache_invalidate(void);
+void gfx_hue_rotate_screen(u32 degrees);
+bool wm_desktop_switch_pending(u32 *from);   /* true once per desktop switch, with the desktop we left */
+
+/* -- Desktop overview (gui/overview.c) ------------------------------------- */
+void overview_toggle(void);
+void overview_close(void);
+bool overview_open(void);
+bool overview_visible(void);                 /* open, or still sliding away */
+bool overview_animating(void);
+void overview_draw(mouse_t *m);
+bool overview_handle_mouse(mouse_t *m);      /* true when it consumed the event */
+bool overview_key(char c);                   /* true when it consumed the key */
 bool gfx_wallpaper_cache_blit(void);
 void gfx_wallpaper_cache_capture(void);
 /* Parallax variant of the cache blit: shifts the cached backdrop a few px
@@ -654,6 +668,7 @@ void taskbar_draw(void);
 void taskbar_handle_mouse(mouse_t *m);
 bool taskbar_contains(i32 x, i32 y);
 bool taskbar_animate(const mouse_t *m);    /* dock auto-hide step; true while moving */
+bool taskbar_slot_rect(app_id_t app, rect_t *out);   /* the app's dock icon, false if the dock is hidden */
 bool wm_busy(void);                        /* a window drag / resize / snap flyout is live */
 bool wm_pointer_owner(i32 x, i32 y);       /* busy, or a visible window is under (x,y) */
 void desktop_clear_hover(void);
@@ -889,7 +904,14 @@ void app_terminal_scroll(window_t *w, i32 delta);   /* + = back in history */
 void app_terminal_close(window_t *w);
 void app_min_size(app_id_t app, i32 *w, i32 *h);   /* smallest usable window */
 bool wm_on_current_desktop(const window_t *w);
-void wm_switch_desktop(u32 d);          /* 0..3 */
+void wm_switch_desktop(u32 d);          /* 0..wm_desktop_count()-1 */
+u32  wm_desktop_count(void);
+const char *wm_desktop_name(u32 d);
+int  wm_desktop_new(void);               /* add a desktop and switch to it; -1 when full */
+bool wm_desktop_delete(u32 d);           /* its windows move to the neighbour */
+void wm_desktop_rename(u32 d, const char *name);
+void wm_desktop_move_window(window_t *w, u32 d);
+void wm_desktops_load(void);             /* this user's ~/.desktops */
 void app_pkgmgr_click(window_t *w, i32 x, i32 y);
 void app_paint_click(window_t *w, i32 x, i32 y, mouse_t *m);
 void app_users_click(window_t *w, i32 x, i32 y);
