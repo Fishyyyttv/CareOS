@@ -8,6 +8,7 @@
 
 #include "kernel.h"
 #include "window_chrome.h"
+#include "motion.h"
 
 typedef struct web_page web_page_t;
 
@@ -422,7 +423,8 @@ typedef struct window {
     u32    anim_start_tick;
     u8     opacity;       /* 0-255 */
     u8     anim_kind;     /* WM_ANIM_* : open / close / minimise transition */
-    rect_t anim_from;     /* geometry captured when the transition began */
+    rect_t anim_from;     /* where the transition starts: dock slot or a scaled-down copy */
+    spring_t anim_sp;     /* transition progress, Q16: 0 = at anim_from, 1 = at target_rect (home) */
     u8     hover_edge;    /* RESIZE_* edge the cursor is over, for the highlight */
 
     /* Snap layout flyout */
@@ -654,6 +656,7 @@ void taskbar_draw(void);
 void taskbar_handle_mouse(mouse_t *m);
 bool taskbar_contains(i32 x, i32 y);
 bool taskbar_animate(const mouse_t *m);    /* dock auto-hide step; true while moving */
+bool taskbar_slot_rect(app_id_t app, rect_t *out);   /* the app's dock icon, false if the dock is hidden */
 bool wm_busy(void);                        /* a window drag / resize / snap flyout is live */
 bool wm_pointer_owner(i32 x, i32 y);       /* busy, or a visible window is under (x,y) */
 void desktop_clear_hover(void);

@@ -324,11 +324,39 @@ static rect_t rect_scale_center(rect_t r, i32 pct) {
     return rect_make(r.x + (r.w - nw) / 2, r.y + (r.h - nh) / 2, nw, nh);
 }
 
-/* Small landing rect at the bottom-centre (the dock) -- minimise target. */
-static rect_t wm_dock_rect(void) {
+/* Where windows of `app` grow out of / shrink into: its dock icon, or a small
+ * landing rect at the bottom-centre when the dock has none (or is tucked away). */
+static rect_t wm_dock_rect_for(app_id_t app) {
+    rect_t r;
+    if (taskbar_slot_rect(app, &r)) return r;
     i32 mw = 80, mh = 48;
     return rect_make((i32)SCREEN_W / 2 - mw / 2,
                      (i32)SCREEN_H - (i32)TASKBAR_H - mh / 2, mw, mh);
+}
+
+/* -- Transitions -----------------------------------------------------------
+ * Every open/close/minimise/restore is a spring p (Q16): 0 = at anim_from, 1 =
+ * home (target_rect). The window is drawn at lerp(anim_from, home, p) with a fade
+ * that is solid by p = 0.6. Because it is a spring, asking for the opposite
+ * transition mid-flight just retargets it: position and speed carry over. */
+static bool wm_in_transition(const window_t *w) {
+    return w->animating && w->anim_kind != WM_ANIM_NONE;
+}
+
+static void wm_transition(window_t *w, u8 kind, rect_t from, rect_t home, i32 p0, i32 target,
+                          motion_preset_t feel) {
+    w->anim_from   = from;
+    w->target_rect = home;
+    w->anim_kind   = kind;
+    motion_init(&w->anim_sp, p0, feel);
+    spring_set_target(&w->anim_sp, target);
+    w->opacity   = motion_alpha(p0);
+    w->animating = true;
+}
+
+static void wm_reverse(window_t *w, u8 kind, i32 target, motion_preset_t feel) {
+    w->anim_kind = kind;
+    motion_go(&w->anim_sp, target, feel);
 }
 
 /* Hand focus to the topmost visible window other than `skip`, skipping any
@@ -377,13 +405,8 @@ static void wm_finish_close(window_t *w) {
  * Called both from the minimise-toggle and when re-opening a minimised app. */
 static void wm_start_restore(window_t *w) {
     rect_t home = w->rect;              /* real geometry kept while minimised */
-    w->minimized       = false;
-    w->anim_from       = wm_dock_rect();
-    w->target_rect     = home;
-    w->anim_kind       = WM_ANIM_RESTORE;
-    w->anim_start_tick = timer_ms();
-    w->opacity         = 0;
-    w->animating       = true;
+    w->minimized = false;
+    wm_transition(w, WM_ANIM_RESTORE, wm_dock_rect_for(w->app), home, 0, SPRING_ONE, MOTION_WINDOW);
     wm_focus(w);
 }
 
@@ -461,11 +484,7 @@ window_t *wm_open(app_id_t app, const char *title,
         /* macOS-style open: scale up from ~95% about the centre + fade in.
          * opacity starts at 0 so the full-size rect never flashes before the
          * first animation tick moves it. */
-        win->anim_from       = rect_scale_center(win->rect, 95);
-        win->anim_kind       = WM_ANIM_OPEN;
-        win->anim_start_tick = timer_ms();
-        win->opacity         = 0;
-        win->animating       = true;
+        wm_transition(win, WM_ANIM_OPEN, wm_dock_rect_for(app), win->rect, 0, SPRING_ONE, MOTION_WINDOW);
 
 
         /* Initialize structural UI root */
@@ -531,13 +550,9 @@ void wm_close(window_t *w) {
      * window stays active/drawn until the animation finishes; the real teardown
      * (slot free + cascade decrement + buffer free) then runs in wm_finish_close()
      * from wm_animate_all(). Hand focus off now so input stops routing to it. */
-    w->anim_from       = w->rect;
-    w->target_rect     = rect_scale_center(w->rect, 95);
-    w->anim_kind       = WM_ANIM_CLOSE;
-    w->anim_start_tick = timer_ms();
-    w->opacity         = 255;
-    w->animating       = true;
-    w->focused         = false;
+    if (wm_in_transition(w)) wm_reverse(w, WM_ANIM_CLOSE, 0, MOTION_EXIT);
+    else wm_transition(w, WM_ANIM_CLOSE, rect_scale_center(w->rect, 92), w->rect, SPRING_ONE, 0, MOTION_EXIT);
+    w->focused = false;
     wm_refocus_after(w);
 }
 
@@ -564,16 +579,21 @@ void wm_minimize(window_t *w) {
 
     /* Already minimised -> play the reverse (grow out of the dock + fade in). */
     if (w->minimized) { wm_start_restore(w); return; }
-    if (w->anim_kind == WM_ANIM_MINIMIZE) return;  /* already shrinking */
+    if (w->anim_kind == WM_ANIM_CLOSE) return;     /* closing wins */
+    if (w->anim_kind == WM_ANIM_MINIMIZE) {        /* changed its mind: swing back out */
+        wm_reverse(w, WM_ANIM_RESTORE, SPRING_ONE, MOTION_WINDOW);
+        wm_focus(w);
+        return;
+    }
 
     /* Start the minimise transition: shrink/fade toward the dock. minimized is
      * set only when the animation completes (in wm_animate_all). */
-    w->anim_from       = w->rect;
-    w->target_rect     = wm_dock_rect();
-    w->anim_kind       = WM_ANIM_MINIMIZE;
-    w->anim_start_tick = timer_ms();
-    w->opacity         = 255;
-    w->animating       = true;
+    if (wm_in_transition(w)) {
+        w->anim_from = wm_dock_rect_for(w->app);
+        wm_reverse(w, WM_ANIM_MINIMIZE, 0, MOTION_EXIT);
+    } else {
+        wm_transition(w, WM_ANIM_MINIMIZE, wm_dock_rect_for(w->app), w->rect, SPRING_ONE, 0, MOTION_EXIT);
+    }
 
     if (w->focused) { w->focused = false; wm_refocus_after(w); }
 }
@@ -733,38 +753,40 @@ static u32 detect_resize_edge(window_t *w, i32 mx, i32 my) {
 bool wm_animate_all(void) {
     bool any = false;
     u32  now = timer_ms();
+    static u32 s_last_ms = 0;
+    u32 frame_dt = (s_last_ms && now - s_last_ms < 64) ? now - s_last_ms : 16;
+    s_last_ms = now;
+    u32 sdt = motion_scale(frame_dt);                /* slow frames play faster */
+    u32 gk = 256 * sdt / (sdt + 60);                 /* glide: share of the gap closed this frame */
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
-        if (!w->active || !w->animating) continue;   // <-- add !w->animating
+        if (!w->active || !w->animating) continue;
 
-        /* -- Transition animations (open/close/minimise/restore) ---------- *
-         * Ease the drawn rect from anim_from -> target_rect and fade opacity.
-         * anim_kind==NONE falls through to the existing snap/geometry lerp.  */
+        /* -- Transitions (open/close/minimise/restore): spring progress p,
+         * drawn at lerp(anim_from, home, p). anim_kind==NONE falls through to
+         * the glide used by snapping and maximising. ------------------------ */
         if (w->anim_kind != WM_ANIM_NONE) {
-            u32 t = cdl_ease_out(now - w->anim_start_tick, CDL_ANIM_MS);
+            spring_step(&w->anim_sp, sdt);
+            i32 p = w->anim_sp.pos;
+            w->rect.x = motion_lerp(w->anim_from.x, w->target_rect.x, p);
+            w->rect.y = motion_lerp(w->anim_from.y, w->target_rect.y, p);
+            w->rect.w = motion_lerp(w->anim_from.w, w->target_rect.w, p);
+            w->rect.h = motion_lerp(w->anim_from.h, w->target_rect.h, p);
+            if (w->rect.w < 1) w->rect.w = 1;
+            if (w->rect.h < 1) w->rect.h = 1;
+            w->opacity = motion_alpha(p);
 
-            w->rect.x = cdl_lerp(w->anim_from.x, w->target_rect.x, t);
-            w->rect.y = cdl_lerp(w->anim_from.y, w->target_rect.y, t);
-            w->rect.w = cdl_lerp(w->anim_from.w, w->target_rect.w, t);
-            w->rect.h = cdl_lerp(w->anim_from.h, w->target_rect.h, t);
-
-            /* Opens/restores fade in; closes/minimises fade out. */
-            if (w->anim_kind == WM_ANIM_OPEN || w->anim_kind == WM_ANIM_RESTORE)
-                w->opacity = (u8)(t * 255 / 256);
-            else
-                w->opacity = (u8)((256 - t) * 255 / 256);
-
-            if (t >= 256) {
+            if (spring_settled(&w->anim_sp)) {
                 switch (w->anim_kind) {
                 case WM_ANIM_CLOSE:
                     wm_finish_close(w);
                     continue;                      /* slot is now free */
                 case WM_ANIM_MINIMIZE:
-                    w->rect      = w->anim_from;    /* keep real geometry */
+                    w->rect      = w->target_rect;  /* keep real geometry */
                     w->minimized = true;
                     w->opacity   = 255;
                     break;
-                default: /* OPEN / RESTORE settle at the target, fully opaque */
+                default: /* OPEN / RESTORE settle at home, fully opaque */
                     w->rect    = w->target_rect;
                     w->opacity = 255;
                     break;
@@ -783,16 +805,16 @@ bool wm_animate_all(void) {
         i32 dh = w->target_rect.h - w->rect.h;
 
         if (dx != 0 || dy != 0 || dw != 0 || dh != 0) {
-            w->rect.x += dx / 4;
-            w->rect.y += dy / 4;
-            w->rect.w += dw / 4;
-            w->rect.h += dh / 4;
+            w->rect.x += dx * (i32)gk / 256;
+            w->rect.y += dy * (i32)gk / 256;
+            w->rect.w += dw * (i32)gk / 256;
+            w->rect.h += dh * (i32)gk / 256;
 
-            /* Division by four cannot advance a remaining delta of 1..3. */
-            if (kabs(dx) < 4) w->rect.x = w->target_rect.x;
-            if (kabs(dy) < 4) w->rect.y = w->target_rect.y;
-            if (kabs(dw) < 4) w->rect.w = w->target_rect.w;
-            if (kabs(dh) < 4) w->rect.h = w->target_rect.h;
+            /* Integer steps cannot advance a small remaining delta, so snap those. */
+            if (kabs(dx) < 6) w->rect.x = w->target_rect.x;
+            if (kabs(dy) < 6) w->rect.y = w->target_rect.y;
+            if (kabs(dw) < 6) w->rect.w = w->target_rect.w;
+            if (kabs(dh) < 6) w->rect.h = w->target_rect.h;
 
             any = true;
         } else {

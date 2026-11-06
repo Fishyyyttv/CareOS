@@ -1213,6 +1213,7 @@ void gui_run(void) {
                 gfx_flip();
                 perf_frame_end();
                 ui_frame_end((u32)(timer_ms() - frame_now));
+                motion_pressure_note((u32)(timer_ms() - frame_now));
                 needs_redraw = false;
             }
 

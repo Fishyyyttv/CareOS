@@ -213,6 +213,7 @@ C_SRC     := kernel/kernel.c       \
              gui/notify.c          \
              gui/glass.c           \
              gui/spring.c          \
+             gui/motion.c          \
              gui/pip/pip_raster.c  \
              gui/pip/pip_art.c     \
              gui/pip/pip_brain.c   \
@@ -590,6 +591,9 @@ $(HOST_TEST_DIR)/test_term_cmds: apps/term_cmds.h
 $(HOST_TEST_DIR)/test_term_layout: apps/term_layout.h
 HT_SRC_account_rules := kernel/account_rules.c
 HT_SRC_spring := gui/spring.c
+HOST_TESTS    += motion
+HT_SRC_motion := gui/motion.c gui/spring.c
+$(HOST_TEST_DIR)/test_motion: gui/motion.h
 HT_SRC_glass := gui/glass.c
 HT_SRC_care_wallpaper := gui/care_wallpaper.c
 HT_SRC_font_roles := gui/font_roles.c
