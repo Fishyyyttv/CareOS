@@ -404,13 +404,66 @@ g.IntersectionObserver = class {
   unobserve() {} disconnect() {} takeRecords() { return []; }
 };
 g.CSS = { supports: () => false, escape: s => String(s).replace(/([^\w-])/g, '\\$1') };
-g.fetch = () => Promise.reject(new TypeError('fetch is not supported in Weave yet'));
+// fetch() and XMLHttpRequest: GET only (the platform fetcher has no request bodies),
+// no CORS checks (a thin native client), trackers refused by the engine's blocklist.
+const toBytes = s => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255; return a; };
+const netGet = (method, url) => {
+  if (String(method || 'GET').toUpperCase() !== 'GET' && String(method).toUpperCase() !== 'HEAD') return null;
+  return W.fetchText(String(url));
+};
+g.Headers = class {
+  constructor(init) { this.m = {}; if (init) for (const k of Object.keys(init)) this.m[k.toLowerCase()] = String(init[k]); }
+  get(k) { const v = this.m[String(k).toLowerCase()]; return v === undefined ? null : v; }
+  has(k) { return String(k).toLowerCase() in this.m; }
+  set(k, v) { this.m[String(k).toLowerCase()] = String(v); } append(k, v) { this.set(k, v); } delete(k) { delete this.m[String(k).toLowerCase()]; }
+  forEach(f) { for (const k of Object.keys(this.m)) f(this.m[k], k, this); }
+};
+g.Response = class {
+  constructor(body, init) {
+    init = init || {}; this._body = body == null ? '' : String(body);
+    this.status = init.status === undefined ? 200 : init.status; this.ok = this.status >= 200 && this.status < 300;
+    this.statusText = init.statusText || (this.ok ? 'OK' : ''); this.headers = new g.Headers(init.headers); this.url = init.url || ''; this.bodyUsed = false; this.type = 'basic';
+  }
+  text() { this.bodyUsed = true; return Promise.resolve(this._body); }
+  json() { this.bodyUsed = true; try { return Promise.resolve(JSON.parse(this._body)); } catch (e) { return Promise.reject(e); } }
+  arrayBuffer() { this.bodyUsed = true; return Promise.resolve(toBytes(this._body).buffer); }
+  blob() { return this.text(); }
+  clone() { return new g.Response(this._body, { status: this.status, statusText: this.statusText, url: this.url }); }
+};
+g.Request = class { constructor(u, o) { o = o || {}; this.url = typeof u === 'string' ? u : (u && u.url) || String(u); this.method = o.method || (u && u.method) || 'GET'; this.headers = new g.Headers(o.headers); } };
+g.fetch = (input, opts) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+  const method = (opts && opts.method) || (input && input.method) || 'GET';
+  return new Promise((resolve, reject) => {
+    g.setTimeout(() => {
+      const body = netGet(method, url);
+      if (body === null) reject(new TypeError('Failed to fetch'));
+      else resolve(new g.Response(body, { status: 200, url: new URL(url, g.location.href).href, headers: { 'content-type': /^\s*[\[{]/.test(body) ? 'application/json' : 'text/html' } }));
+    }, 0);
+  });
+};
 g.XMLHttpRequest = class {
-  constructor() { this.readyState = 0; this.status = 0; this.responseText = ''; }
-  open() { this.readyState = 1; }
-  send() { g.setTimeout(() => { this.readyState = 4; if (this.onreadystatechange) this.onreadystatechange(); if (this.onerror) this.onerror(new Event('error')); }, 0); }
-  setRequestHeader() {} abort() {} addEventListener(t, f) { this['on' + t] = f; } removeEventListener() {}
-  getAllResponseHeaders() { return ''; } getResponseHeader() { return null; } overrideMimeType() {}
+  constructor() { this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''; this.responseType = ''; this.responseURL = ''; this.timeout = 0; this.withCredentials = false; this._l = {}; this._h = {}; }
+  open(method, url) { this._m = method; this._u = url; this.readyState = 1; this._fire('readystatechange'); }
+  _on(t, f) { (this._l[t] = this._l[t] || []).push(f); }
+  addEventListener(t, f) { this._on(t, f); } removeEventListener(t, f) { const a = this._l[t]; if (a) { const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } }
+  _fire(t) { const e = new Event(t); try { if (typeof this['on' + t] === 'function') this['on' + t](e); } catch (x) {} for (const f of (this._l[t] || []).slice()) { try { f.call(this, e); } catch (x) {} } }
+  send() {
+    g.setTimeout(() => {
+      if (this._abort) return;
+      const body = netGet(this._m, this._u);
+      this.readyState = 2; this._fire('readystatechange');
+      this.readyState = 3; this._fire('readystatechange');
+      if (body === null) { this.status = 0; this.readyState = 4; this._fire('readystatechange'); this._fire('error'); this._fire('loadend'); return; }
+      this.status = 200; this.statusText = 'OK'; this.responseURL = new URL(this._u, g.location.href).href; this.responseText = body;
+      if (this.responseType === 'json') { try { this.response = JSON.parse(body); } catch (e) { this.response = null; } }
+      else if (this.responseType === 'arraybuffer') this.response = toBytes(body).buffer;
+      else this.response = body;
+      this.readyState = 4; this._fire('readystatechange'); this._fire('load'); this._fire('loadend');
+    }, 0);
+  }
+  setRequestHeader(k, v) { this._h[k] = v; } abort() { this._abort = true; this._fire('abort'); }
+  getAllResponseHeaders() { return ''; } getResponseHeader(k) { return /^content-type$/i.test(k) ? 'text/html' : null; } overrideMimeType() {}
 };
 g.WebSocket = g.EventSource = class { constructor() { g.setTimeout(() => { if (this.onerror) this.onerror(new Event('error')); }, 0); } send() {} close() {} addEventListener() {} removeEventListener() {} };
 g.Worker = g.SharedWorker = class { postMessage() {} terminate() {} addEventListener() {} };

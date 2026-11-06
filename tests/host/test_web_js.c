@@ -28,6 +28,7 @@ static void log_line(void *unused, const char *s) {
 #endif
 }
 static unsigned char *fetch(void *unused, const char *url, size_t *len, char *final, size_t cap) {
+    if (!strcmp(url, "https://test.local/api.json")) { const char *j = "{\"n\":41}"; *len = strlen(j); return (unsigned char *)strdup(j); }
     assert(!strcmp(url, "https://test.local/external.js"));
     const char *script = "document.title = 'external-ok';";
     *len = strlen(script);
@@ -118,6 +119,12 @@ int main(void) {
               "document.querySelectorAll('[[bad');}"
               "document.title='q'+n</script>");
     assert(!strcmp(web_page_title(pg), "q200") && errors == 0); web_page_free(pg);
+
+    pg = load("<script>fetch('/api.json').then(r=>r.json()).then(d=>{document.title='fetch-'+(d.n+1);"
+              "var x=new XMLHttpRequest();x.open('GET','/api.json');"
+              "x.onload=()=>{document.title+='+xhr-'+JSON.parse(x.responseText).n};x.send()})</script>");
+    for (int i = 0; i < 10 && strcmp(web_page_title(pg), "fetch-42+xhr-41"); i++) web_page_step(pg);
+    assert(!strcmp(web_page_title(pg), "fetch-42+xhr-41") && errors == 0); web_page_free(pg);
 
     pg = load("<script>setTimeout(()=>{Promise.resolve().then(()=>{while(true){}})},0)</script>");
     uint64_t start = now_ms(NULL);
