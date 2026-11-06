@@ -1,0 +1,163 @@
+CARE 1.0
+name=breakout
+version=1.0.0
+description=Break every brick. Left/right or the mouse moves the paddle; three lives.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Breakout -- left/right or mouse. Space launches the ball and restarts.
+var W = 600
+var H = 420
+var padx = 250
+var bx = 300
+var by = 380
+var vx = 0
+var vy = 0
+var bricks = []
+var lives = 3
+var score = 0
+var best = 0
+var live = false
+var state = 0
+
+func build() {
+  bricks = []
+  for i in range(0, 60) {
+    push(bricks, 1)
+  }
+}
+
+func park() {
+  live = false
+  vx = 0
+  vy = 0
+  bx = padx + 50
+  by = 380
+}
+
+func reset() {
+  build()
+  lives = 3
+  score = 0
+  state = 0
+  park()
+}
+
+func launch() {
+  live = true
+  vx = 4
+  if rand(2) == 0 { vx = -4 }
+  vy = -5
+}
+
+func on_start() {
+  title("Breakout")
+  var b = load("best.txt")
+  if b != nil { best = int(b) }
+  reset()
+}
+
+func on_key(k) {
+  if k == "left" { padx = clamp(padx - 30, 0, W - 100) }
+  if k == "right" { padx = clamp(padx + 30, 0, W - 100) }
+  if k == " " {
+    if state != 0 {
+      reset()
+    } else if !live {
+      launch()
+    }
+  }
+  if !live { bx = padx + 50 }
+}
+
+func on_drag(x, y) {
+  padx = clamp(x - (width() - W) / 2 - 50, 0, W - 100)
+  if !live { bx = padx + 50 }
+}
+
+func on_click(x, y) {
+  on_drag(x, y)
+  if state != 0 {
+    reset()
+  } else if !live {
+    launch()
+  }
+}
+
+func on_tick(dt) {
+  if !live || state != 0 { return }
+  bx += vx
+  by += vy
+  if bx < 6 {
+    bx = 6
+    vx = -vx
+  }
+  if bx > W - 6 {
+    bx = W - 6
+    vx = -vx
+  }
+  if by < 6 {
+    by = 6
+    vy = -vy
+  }
+  if vy > 0 && by >= 386 && by <= 402 && bx >= padx - 4 && bx <= padx + 104 {
+    vy = -vy
+    vx = (bx - (padx + 50)) / 8
+    if vx == 0 { vx = 1 }
+  }
+  var col = bx / 60
+  var row = (by - 40) / 22
+  if by >= 40 && row >= 0 && row < 6 && col >= 0 && col < 10 {
+    var i = row * 10 + col
+    if bricks[i] == 1 {
+      bricks[i] = 0
+      vy = -vy
+      score += 10
+      if score > best {
+        best = score
+        save("best.txt", str(best))
+      }
+      var left = 0
+      for b in bricks { left += b }
+      if left == 0 { state = 1 }
+    }
+  }
+  if by > H {
+    lives -= 1
+    if lives <= 0 {
+      state = 2
+    } else {
+      park()
+    }
+  }
+}
+
+func on_draw() {
+  clear(rgb(14, 18, 34))
+  var ox = (width() - W) / 2
+  text(ox, 8, "Score " + score + "   Lives " + lives + "   Best " + best, rgb(230, 235, 255), 3, 1)
+  rect(ox, 40, W, H, rgb(20, 26, 48))
+  for r in range(0, 6) {
+    for c in range(0, 10) {
+      if bricks[r * 10 + c] == 1 {
+        rrect(ox + c * 60 + 3, 40 + r * 22 + 3, 54, 16, 4, rgb(255 - r * 25, 110 + r * 22, 90 + r * 24))
+      }
+    }
+  }
+  rrect(ox + padx, 40 + 390, 100, 12, 6, rgb(255, 150, 100))
+  circle(ox + bx, 40 + by, 6, rgb(255, 255, 255))
+  if !live && state == 0 { text(ox + 170, 40 + 250, "Space or click to launch", rgb(180, 190, 220), 2) }
+  if state != 0 {
+    rrect(ox + 160, 40 + 150, 280, 90, 16, rgb(8, 10, 22))
+    var m = "All bricks cleared!"
+    if state == 2 { m = "Game over" }
+    text(ox + 180, 40 + 164, m, rgb(255, 255, 255), 3, 1)
+    text(ox + 180, 40 + 204, "Space to play again", rgb(180, 190, 220), 2)
+  }
+}
+---ENDFILE---
+---END---

@@ -1,0 +1,150 @@
+CARE 1.0
+name=game2048
+version=1.0.0
+description=Slide the tiles with the arrow keys and merge them up to 2048.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# 2048 -- arrow keys slide, equal tiles merge. Space restarts.
+var g = []
+var score = 0
+var best = 0
+var over = false
+
+func add_tile() {
+  var empty = []
+  for i in range(0, 16) {
+    if g[i] == 0 { push(empty, i) }
+  }
+  if len(empty) == 0 { return }
+  var i = empty[rand(len(empty))]
+  g[i] = 2
+  if rand(10) == 0 { g[i] = 4 }
+}
+
+func reset() {
+  g = []
+  for i in range(0, 16) { push(g, 0) }
+  score = 0
+  over = false
+  add_tile()
+  add_tile()
+}
+
+# the board index of the j-th cell of line k when sliding in direction (dr, dc)
+func cell(k, j, dr, dc) {
+  if dc < 0 { return k * 4 + j }
+  if dc > 0 { return k * 4 + 3 - j }
+  if dr < 0 { return j * 4 + k }
+  return (3 - j) * 4 + k
+}
+
+# slide one line of 4 toward index 0, merging equal neighbours once
+func slide(line) {
+  var out = []
+  for v in line {
+    if v != 0 { push(out, v) }
+  }
+  var res = []
+  var i = 0
+  while i < len(out) {
+    if i + 1 < len(out) && out[i] == out[i + 1] {
+      push(res, out[i] * 2)
+      score += out[i] * 2
+      i += 2
+    } else {
+      push(res, out[i])
+      i += 1
+    }
+  }
+  while len(res) < 4 { push(res, 0) }
+  return res
+}
+
+func check_over() {
+  for i in range(0, 16) {
+    if g[i] == 0 { return }
+  }
+  for r in range(0, 4) {
+    for c in range(0, 4) {
+      if c < 3 && g[r * 4 + c] == g[r * 4 + c + 1] { return }
+      if r < 3 && g[r * 4 + c] == g[(r + 1) * 4 + c] { return }
+    }
+  }
+  over = true
+}
+
+func move(dr, dc) {
+  var before = str(g)
+  for k in range(0, 4) {
+    var line = []
+    for j in range(0, 4) {
+      push(line, g[cell(k, j, dr, dc)])
+    }
+    var res = slide(line)
+    for j in range(0, 4) {
+      g[cell(k, j, dr, dc)] = res[j]
+    }
+  }
+  if str(g) != before {
+    add_tile()
+    if score > best {
+      best = score
+      save("best.txt", str(best))
+    }
+    check_over()
+  }
+}
+
+func on_start() {
+  title("2048")
+  var b = load("best.txt")
+  if b != nil { best = int(b) }
+  reset()
+}
+
+func on_key(k) {
+  if k == " " { reset() }
+  if over { return }
+  if k == "left" { move(0, -1) }
+  if k == "right" { move(0, 1) }
+  if k == "up" { move(-1, 0) }
+  if k == "down" { move(1, 0) }
+}
+
+func tile_col(v) {
+  if v == 0 { return rgb(38, 44, 72) }
+  if v == 2 { return rgb(120, 140, 200) }
+  if v == 4 { return rgb(100, 170, 220) }
+  if v == 8 { return rgb(255, 170, 100) }
+  if v == 16 { return rgb(255, 140, 80) }
+  if v == 32 { return rgb(255, 110, 80) }
+  if v == 64 { return rgb(255, 80, 80) }
+  if v < 1024 { return rgb(240, 200, 90) }
+  return rgb(250, 220, 60)
+}
+
+func on_draw() {
+  clear(rgb(18, 22, 38))
+  var ox = (width() - 4 * 100) / 2
+  text(ox, 12, "2048   score " + score + "   best " + best, rgb(230, 235, 255), 3, 1)
+  rrect(ox - 6, 52, 412, 412, 16, rgb(28, 34, 60))
+  for r in range(0, 4) {
+    for c in range(0, 4) {
+      var v = g[r * 4 + c]
+      rrect(ox + c * 100 + 4, 58 + r * 100 + 4, 92, 92, 12, tile_col(v))
+      if v > 0 {
+        var s = "" + v
+        var w = text_width(s, 4)
+        text(ox + c * 100 + 50 - w / 2, 58 + r * 100 + 30, s, rgb(255, 255, 255), 4, 1)
+      }
+    }
+  }
+  if over { text(ox, 476, "No moves left. Space to restart.", rgb(255, 160, 140), 3, 1) }
+}
+---ENDFILE---
+---END---

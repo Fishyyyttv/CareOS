@@ -1,0 +1,92 @@
+CARE 1.0
+name=todo
+version=1.0.0
+description=A to-do list that remembers. Type a task, press Enter, click a task to tick it off.
+author=CareOS Team
+exec=main.cl
+icon=notes
+category=Utilities
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# To-do -- type and press Enter to add. Click a row to tick it, click x to delete.
+var items = []
+var done = []
+var draft = ""
+
+func persist() {
+  var lines = []
+  for i in range(0, len(items)) {
+    push(lines, str(done[i]) + items[i])
+  }
+  save("todo.txt", join(lines, "\n"))
+}
+
+func on_start() {
+  title("To-do")
+  var s = load("todo.txt")
+  if s != nil && len(s) > 0 {
+    for ln in split(s, "\n") {
+      if len(ln) > 1 {
+        push(done, int(substr(ln, 0, 1)))
+        push(items, substr(ln, 1, len(ln) - 1))
+      }
+    }
+  }
+}
+
+func on_key(k) {
+  if k == "enter" {
+    if len(trim(draft)) > 0 && len(items) < 14 {
+      push(items, trim(draft))
+      push(done, 0)
+      draft = ""
+      persist()
+    }
+    return
+  }
+  if k == "backspace" {
+    if len(draft) > 0 { draft = substr(draft, 0, len(draft) - 1) }
+    return
+  }
+  if len(k) == 1 && len(draft) < 40 { draft = draft + k }
+}
+
+func on_click(x, y) {
+  var i = (y - 90) / 34
+  if y < 90 || i < 0 || i >= len(items) { return }
+  if x > width() - 60 {
+    remove(items, i)
+    remove(done, i)
+  } else {
+    done[i] = 1 - done[i]
+  }
+  persist()
+}
+
+func on_draw() {
+  clear(rgb(20, 24, 42))
+  text(24, 14, "To-do", rgb(255, 255, 255), 4, 1)
+  rrect(24, 52, width() - 48, 30, 10, rgb(34, 40, 68))
+  var shown = draft
+  if ms() % 1000 < 500 { shown = draft + "|" }
+  if len(draft) == 0 {
+    text(36, 58, "Type a task, press Enter", rgb(110, 120, 160), 2)
+  } else {
+    text(36, 58, shown, rgb(235, 240, 255), 2)
+  }
+  for i in range(0, len(items)) {
+    var y = 90 + i * 34
+    rrect(24, y, width() - 48, 30, 8, rgb(28, 34, 58))
+    var c = rgb(255, 140, 100)
+    if done[i] == 1 { c = rgb(110, 220, 150) }
+    circle(42, y + 15, 7, c)
+    var tc = rgb(230, 235, 255)
+    if done[i] == 1 { tc = rgb(110, 120, 160) }
+    text(60, y + 6, items[i], tc, 2)
+    text(width() - 48, y + 6, "x", rgb(160, 120, 130), 2, 1)
+  }
+  if len(items) == 0 { text(24, 100, "Nothing to do. Nice.", rgb(130, 140, 180), 2) }
+}
+---ENDFILE---
+---END---

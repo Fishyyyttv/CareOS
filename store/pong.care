@@ -1,0 +1,131 @@
+CARE 1.0
+name=pong
+version=1.0.0
+description=Pong against the computer. Up/down or the mouse moves your paddle; first to 7 wins.
+author=CareOS Team
+exec=main.cl
+icon=generic
+category=Games
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Pong -- up/down arrows or drag the mouse. First to 7 wins, space restarts.
+var W = 640
+var H = 400
+var px = 20
+var py = 160
+var cx = 610
+var cy = 160
+var bx = 320
+var by = 200
+var vx = 5
+var vy = 3
+var ps = 0
+var cs = 0
+var over = false
+var best = 0
+
+func serve(dir) {
+  bx = 320
+  by = 100 + rand(200)
+  vx = 5 * dir
+  vy = 3
+  if rand(2) == 0 { vy = -3 }
+}
+
+func reset() {
+  ps = 0
+  cs = 0
+  over = false
+  py = 160
+  cy = 160
+  serve(1)
+}
+
+func on_start() {
+  title("Pong")
+  var b = load("best.txt")
+  if b != nil { best = int(b) }
+  reset()
+}
+
+func on_key(k) {
+  if over && k == " " { reset() }
+  if k == "up" { py = clamp(py - 28, 0, H - 80) }
+  if k == "down" { py = clamp(py + 28, 0, H - 80) }
+}
+
+func on_drag(x, y) {
+  py = clamp(y - 40 - 40, 0, H - 80)
+}
+
+func on_click(x, y) {
+  py = clamp(y - 40 - 40, 0, H - 80)
+}
+
+func on_tick(dt) {
+  if over { return }
+  bx += vx
+  by += vy
+  if by < 0 {
+    by = 0
+    vy = -vy
+  }
+  if by > H - 12 {
+    by = H - 12
+    vy = -vy
+  }
+  if vx < 0 && bx <= px + 12 && bx >= px - 4 && by + 12 >= py && by <= py + 80 {
+    vx = -vx
+    if vx < 11 { vx += 1 }
+    vy = (by + 6 - (py + 40)) / 6
+    if vy == 0 { vy = 1 }
+  }
+  if vx > 0 && bx + 12 >= cx && bx <= cx + 12 && by + 12 >= cy && by <= cy + 80 {
+    vx = -vx
+    vy = (by + 6 - (cy + 40)) / 6
+    if vy == 0 { vy = -1 }
+  }
+  var target = by - 34
+  if cy < target - 4 { cy = clamp(cy + 4, 0, H - 80) }
+  if cy > target + 4 { cy = clamp(cy - 4, 0, H - 80) }
+  if bx < -20 {
+    cs += 1
+    serve(1)
+  }
+  if bx > W + 20 {
+    ps += 1
+    serve(-1)
+  }
+  if ps >= 7 || cs >= 7 {
+    over = true
+    if ps > cs && ps - cs > best {
+      best = ps - cs
+      save("best.txt", str(best))
+    }
+  }
+}
+
+func on_draw() {
+  clear(rgb(14, 18, 34))
+  var ox = (width() - W) / 2
+  var oy = 40
+  rect(ox, oy, W, H, rgb(22, 28, 52))
+  for i in range(0, 20) {
+    rect(ox + W / 2 - 2, oy + i * 20 + 4, 4, 10, rgb(60, 70, 110))
+  }
+  rrect(ox + px, oy + py, 12, 80, 6, rgb(255, 150, 100))
+  rrect(ox + cx, oy + cy, 12, 80, 6, rgb(120, 170, 255))
+  circle(ox + bx + 6, oy + by + 6, 7, rgb(255, 255, 255))
+  text(ox + 250, 6, "" + ps + "  :  " + cs, rgb(230, 235, 255), 4, 1)
+  text(ox, oy + H + 10, "Up/Down or mouse. Best margin: " + best, rgb(150, 160, 200), 2)
+  if over {
+    rrect(ox + 190, oy + 140, 260, 90, 16, rgb(8, 10, 22))
+    var m = "You win!"
+    if cs > ps { m = "Computer wins" }
+    text(ox + 214, oy + 154, m, rgb(255, 255, 255), 4, 1)
+    text(ox + 214, oy + 194, "Space to play again", rgb(180, 190, 220), 2)
+  }
+}
+---ENDFILE---
+---END---

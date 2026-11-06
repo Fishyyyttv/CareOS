@@ -1,0 +1,95 @@
+CARE 1.0
+name=paintpad
+version=1.0.0
+description=A tiny drawing pad. Pick a colour, drag to draw, Backspace to undo the last stroke, C to clear.
+author=CareOS Team
+exec=main.cl
+icon=paint
+category=Creative
+permissions=gui
+---FILES---
+FILE main.cl
+# Paint Pad -- drag to draw. Click a swatch to change colour. Up/down changes brush size.
+# Every point is stored flat: x, y, colour, size, and 1 when it starts a new stroke.
+var px = []
+var py = []
+var pc = []
+var ps = []
+var pn = []
+var color = 0
+var size = 4
+var palette = [0xFF7A50, 0xFFC24B, 0x7CF0B5, 0x6CB8FF, 0xC08BFF, 0xFFFFFF, 0x20263E]
+
+func add(x, y, fresh) {
+  if len(px) > 6000 { return }
+  push(px, x)
+  push(py, y)
+  push(pc, palette[color])
+  push(ps, size)
+  push(pn, fresh)
+}
+
+func undo() {
+  while len(px) > 0 {
+    var start = pn[len(px) - 1]
+    pop(px)
+    pop(py)
+    pop(pc)
+    pop(ps)
+    pop(pn)
+    if start == 1 { return }
+  }
+}
+
+func clear_all() {
+  px = []
+  py = []
+  pc = []
+  ps = []
+  pn = []
+}
+
+func on_start() { title("Paint Pad") }
+
+func on_key(k) {
+  if k == "backspace" { undo() }
+  if k == "c" { clear_all() }
+  if k == "up" { size = min(size + 2, 20) }
+  if k == "down" { size = max(size - 2, 2) }
+}
+
+func on_click(x, y) {
+  if y < 44 {
+    var i = (x - 16) / 40
+    if x >= 16 && i >= 0 && i < len(palette) { color = i }
+    return
+  }
+  add(x, y, 1)
+}
+
+func on_drag(x, y) {
+  if y < 44 { return }
+  if len(px) == 0 {
+    add(x, y, 1)
+  } else {
+    add(x, y, 0)
+  }
+}
+
+func on_draw() {
+  clear(rgb(250, 250, 252))
+  for i in range(0, len(px)) {
+    circle(px[i], py[i], ps[i] / 2 + 1, pc[i])
+    if i > 0 && pn[i] == 0 {
+      line(px[i - 1], py[i - 1], px[i], py[i], pc[i])
+    }
+  }
+  rect(0, 0, width(), 44, rgb(30, 36, 62))
+  for i in range(0, len(palette)) {
+    circle(36 + i * 40, 22, 13, palette[i])
+    if i == color { ring(36 + i * 40, 22, 17, rgb(255, 255, 255)) }
+  }
+  text(width() - 260, 12, "brush " + size + "   Bksp undo   C clear", rgb(190, 200, 230), 2)
+}
+---ENDFILE---
+---END---

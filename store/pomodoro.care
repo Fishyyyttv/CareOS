@@ -1,0 +1,117 @@
+CARE 1.0
+name=pomodoro
+version=1.0.0
+description=A focus timer: 25 minutes of work, 5 minutes of break, with a chime when time is up.
+author=CareOS Team
+exec=main.cl
+icon=clock
+category=Utilities
+permissions=gui,fs.read,fs.write
+---FILES---
+FILE main.cl
+# Pomodoro -- space starts/pauses, R resets, B switches between focus and break.
+var focus = true
+var total = 1500
+var left = 1500
+var acc = 0
+var running = false
+var sessions = 0
+
+func two(n) {
+  if n < 10 { return "0" + n }
+  return "" + n
+}
+
+func swap_mode() {
+  focus = !focus
+  total = 300
+  if focus { total = 1500 }
+  left = total
+  running = false
+}
+
+func on_start() {
+  title("Pomodoro")
+  var s = load("sessions.txt")
+  if s != nil { sessions = int(s) }
+}
+
+func on_key(k) {
+  if k == " " { running = !running }
+  if k == "r" {
+    left = total
+    running = false
+  }
+  if k == "b" { swap_mode() }
+}
+
+func on_click(x, y) {
+  var cx = width() / 2
+  if x > cx - 100 && x < cx + 100 && y > 300 && y < 352 { running = !running }
+}
+
+func on_tick(dt) {
+  if !running { return }
+  acc += dt
+  while acc >= 1000 {
+    acc -= 1000
+    left -= 1
+  }
+  if left <= 0 {
+    beep(880)
+    if focus {
+      sessions += 1
+      save("sessions.txt", str(sessions))
+      pip_say("Focus session done. Take a break!")
+    } else {
+      pip_say("Break over. Ready to focus?")
+    }
+    swap_mode()
+  }
+}
+
+func on_draw() {
+  clear(rgb(20, 24, 42))
+  var cx = width() / 2
+  var c = rgb(255, 130, 90)
+  if !focus { c = rgb(120, 220, 160) }
+  ring(cx, 150, 100, rgb(40, 48, 80))
+  var arc = (left * 100) / total
+  for i in range(0, arc) {
+    var a = i * 360 / 100
+    var t = a * 314 / 180
+    circle(cx + (sin_i(t) * 100) / 1000, 150 - (cos_i(t) * 100) / 1000, 4, c)
+  }
+  var s = two(left / 60) + ":" + two(left % 60)
+  var w = text_width(s, 6)
+  text(cx - w / 2, 120, s, rgb(255, 255, 255), 6, 1)
+  var m = "Focus"
+  if !focus { m = "Break" }
+  text(cx - text_width(m, 3) / 2, 190, m, c, 3, 1)
+  rrect(cx - 100, 300, 200, 52, 14, c)
+  var b = "Start"
+  if running { b = "Pause" }
+  text(cx - text_width(b, 3) / 2, 313, b, rgb(20, 24, 42), 3, 1)
+  text(cx - 150, 372, "Space start/pause   R reset   B switch   Done: " + sessions, rgb(150, 160, 200), 2)
+}
+
+# integer sine/cosine table in 1/1000 units, angle in 1/100 radian (0..628)
+func sin_i(t) {
+  var x = t % 628
+  var sign = 1
+  if x > 314 {
+    x -= 314
+    sign = -1
+  }
+  if x > 157 { x = 314 - x }
+  # Bhaskara-style approximation on 0..157
+  var num = 16 * x * (314 - x) * 1000
+  var den = 5 * 314 * 314 - 4 * x * (314 - x)
+  return sign * (num / den)
+}
+
+func cos_i(t) {
+  return sin_i(t + 157)
+}
+---ENDFILE---
+---END---
