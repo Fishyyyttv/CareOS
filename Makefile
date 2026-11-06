@@ -216,6 +216,8 @@ C_SRC     := kernel/kernel.c       \
              gui/motion.c          \
              gui/desktops.c        \
              gui/hue.c             \
+             gui/overview_layout.c \
+             gui/overview.c        \
              gui/pip/pip_raster.c  \
              gui/pip/pip_art.c     \
              gui/pip/pip_brain.c   \
@@ -599,6 +601,9 @@ HOST_TESTS    += desktops
 HT_SRC_desktops := gui/desktops.c
 HOST_TESTS    += hue
 HT_SRC_hue := gui/hue.c
+HOST_TESTS    += overview_layout
+HT_SRC_overview_layout := gui/overview_layout.c
+$(HOST_TEST_DIR)/test_overview_layout: gui/overview_layout.h gui/desktops.h
 $(HOST_TEST_DIR)/test_hue: gui/hue.h
 $(HOST_TEST_DIR)/test_desktops: gui/desktops.h
 $(HOST_TEST_DIR)/test_motion: gui/motion.h

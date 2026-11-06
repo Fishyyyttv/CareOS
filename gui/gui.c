@@ -12,6 +12,7 @@
 #include "icon.h"
 #include "perf.h"
 #include "keychord.h"
+#include "desktops.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -362,6 +363,11 @@ static void mb_text_button(rect_t r, const char *s, u32 fg, font_role_t role, fo
     gfx_str_role(r.x + 10, r.y + (r.h - gfx_role_line_h(role, 1)) / 2, s, fg, role, 1, w);
 }
 
+/* The strip of desktop dots after the app name; clicking it opens the overview. */
+static rect_t topbar_dots_rect(const menubar_layout_t *L) {
+    return rect_make(L->app.x + L->app.w + 4, 0, (i32)wm_desktop_count() * 12 + 12, TOPBAR_H);
+}
+
 static void draw_top_bar(const mouse_t *m) {
     i32 sw = (i32)SCREEN_W;
     menubar_layout_t L;
@@ -385,15 +391,15 @@ static void draw_top_bar(const mouse_t *m) {
     }
     mb_text_button(L.app, L.app_s, g_theme->ink, FONT_ROLE_UI, FONT_W_BOLD, m, false);
 
-    /* Workspace hint, only off the first desktop (Ctrl+1..4 switch). */
+    /* Desktop dots: one per desktop, the current one in the accent colour. A click opens the overview. */
     {
         extern u32 g_current_desktop;
-        if (wm_desktop_count() > 1) {
-            i32 dx = L.app.x + L.app.w + 10, dcy = TOPBAR_H / 2;
-            for (u32 d = 0; d < wm_desktop_count(); d++) {
-                if (d == g_current_desktop) gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 3, g_theme->care);
-                else gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 2, g_theme->ink2);
-            }
+        i32 dx = L.app.x + L.app.w + 10, dcy = TOPBAR_H / 2;
+        if (overview_open() || rect_contains(topbar_dots_rect(&L), m->x, m->y))
+            gfx_rect_rounded_blend(topbar_dots_rect(&L).x, 8, topbar_dots_rect(&L).w, TOPBAR_H - 16, 8, COL_WHITE, 18);
+        for (u32 d = 0; d < wm_desktop_count(); d++) {
+            if (d == g_current_desktop) gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 3, g_theme->care);
+            else gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 2, g_theme->ink2);
         }
     }
 
@@ -427,6 +433,11 @@ static bool handle_top_bar_mouse(mouse_t *m) {
     if (handle_net_popover_mouse(m, L.net)) return true;
     if (m->y >= TOPBAR_H) return false;
 
+    if (rect_contains(topbar_dots_rect(&L), m->x, m->y)) {
+        s_care_menu_open = false; s_net_popover_open = false; s_control_center_open = false; s_notif_center_open = false;
+        overview_toggle();
+        return true;
+    }
     if (rect_contains(L.logo, m->x, m->y)) {
         s_care_menu_open = !s_care_menu_open;
         if (s_care_menu_open) { s_notif_center_open = false; s_control_center_open = false; launcher_open = false; }
@@ -1027,6 +1038,22 @@ void gui_run(void) {
                     continue;
                 }
 
+                /* The overview owns the keyboard while it is open (renaming types into it). */
+                if (overview_visible() && overview_key(c)) { activity = true; continue; }
+                if (keyboard_ctrl_held() && c == (char)KEY_NAV_UP) { overview_toggle(); activity = true; continue; }
+                /* Ctrl+Shift+Left/Right carries the focused window to the next desktop and follows it. */
+                if (keyboard_ctrl_held() && keyboard_shift_held() && (c == (char)KEY_NAV_LEFT || c == (char)KEY_NAV_RIGHT)) {
+                    u32 n = c == (char)KEY_NAV_LEFT ? (g_current_desktop ? g_current_desktop - 1 : 0)
+                                                     : (g_current_desktop + 1 < wm_desktop_count() ? g_current_desktop + 1 : g_current_desktop);
+                    window_t *fw = wm_focused();
+                    if (fw && n != g_current_desktop) {
+                        wm_desktop_move_window(fw, n);
+                        wm_switch_desktop(n);
+                        wm_focus(fw);
+                    }
+                    activity = true;
+                    continue;
+                }
                 /* Desktops: Ctrl+1..8 jump, Ctrl+Left/Right step, Ctrl+Shift+N makes a new one. */
                 if (keyboard_ctrl_held() && c >= '1' && c <= '8' && (u32)(c - '1') < wm_desktop_count()) {
                     wm_switch_desktop((u32)(c - '1'));
@@ -1119,6 +1146,7 @@ void gui_run(void) {
             if (wm_animate_all()) activity = true;
             if (launcher_animating()) activity = true;
             if (scene_slide_active()) activity = true;
+            if (overview_animating()) activity = true;
             if (taskbar_animate(&mouse)) activity = true;
             if (app_doom_new_frame()) activity = true;
 
@@ -1214,7 +1242,9 @@ void gui_run(void) {
 
             /* Route mouse input before drawing its result in this iteration. */
             g_cursor_shape = CURSOR_ARROW;
-            if (!notify_handle_mouse(&mouse)) {
+            if (overview_visible() && overview_handle_mouse(&mouse)) {
+                needs_redraw = true;
+            } else if (!notify_handle_mouse(&mouse)) {
                 if (handle_control_center_mouse(&mouse)) {
                     needs_redraw = true;
                 } else if (handle_notification_center_mouse(&mouse)) {
@@ -1268,6 +1298,7 @@ void gui_run(void) {
                 scene_slide_begin(&mouse, now);                      /* a desktop switch starts its slide here */
                 if (scene_slide_active()) scene_slide_draw();
                 else render_scene(&mouse, now);
+                overview_draw(&mouse);              /* above the scene, below the dock and menu bar */
                 taskbar_draw();
                 pip_desktop_draw();
                 draw_top_bar(&mouse);

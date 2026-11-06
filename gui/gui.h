@@ -553,6 +553,16 @@ void gfx_clear(u32 color);
 void gfx_wallpaper_cache_invalidate(void);
 void gfx_hue_rotate_screen(u32 degrees);
 bool wm_desktop_switch_pending(u32 *from);   /* true once per desktop switch, with the desktop we left */
+
+/* -- Desktop overview (gui/overview.c) ------------------------------------- */
+void overview_toggle(void);
+void overview_close(void);
+bool overview_open(void);
+bool overview_visible(void);                 /* open, or still sliding away */
+bool overview_animating(void);
+void overview_draw(mouse_t *m);
+bool overview_handle_mouse(mouse_t *m);      /* true when it consumed the event */
+bool overview_key(char c);                   /* true when it consumed the key */
 bool gfx_wallpaper_cache_blit(void);
 void gfx_wallpaper_cache_capture(void);
 /* Parallax variant of the cache blit: shifts the cached backdrop a few px
