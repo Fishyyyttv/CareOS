@@ -48,7 +48,7 @@ bool img_load(page_t *pg, web_img_t *im) {
     size_t len = 0;
     unsigned char *data = NULL;
     if (strncmp(im->url, "data:", 5) == 0) data = data_url_decode(im->url, &len);
-    else if (g_web.fetch) data = g_web.fetch(g_web.ctx, im->url, &len, NULL, 0);
+    else if (g_web.fetch && !web_url_blocked(pg, im->url)) data = g_web.fetch(g_web.ctx, im->url, &len, NULL, 0);
     if (!data || len == 0) { free(data); im->state = 2; return false; }
     int w, h, comp;
     unsigned char *rgba = NULL;

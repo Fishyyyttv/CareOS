@@ -134,6 +134,7 @@ int main(int argc, char **argv) {
     unsigned char *rgb = malloc((size_t)w * h * 3);
     for (size_t i = 0; i < (size_t)w * h; i++) { uint32_t c = px[i]; rgb[i*3] = c >> 16; rgb[i*3+1] = c >> 8; rgb[i*3+2] = c; }
     stbi_write_png(out, w, h, 3, rgb, w * 3);
+    fprintf(stderr, "blocked: %d tracker/ad requests\n", web_page_blocked(pg));
     fprintf(stderr, "title: %s\ndoc %dx%d  fetch %.0fms  load+layout %.0fms  images %.0fms (%d pending)  relayout %.0fms  paint %.0fms\n",
             web_page_title(pg), web_page_width(pg), H, (t1-t0)*1e3, (t2-t1)*1e3, (t3-t2)*1e3, pending, (t4-t3)*1e3, (t5-t4)*1e3);
     web_page_free(pg);

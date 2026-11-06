@@ -1077,7 +1077,7 @@ static void draw_home(window_t *w, rect_t cr) {
     gfx_rect_rounded(px, cy, colw, ch, 20, p.field);
     gfx_str_role(px + 18, cy + 18, "PRIVACY", p.muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
     gfx_str_role_wrap(px + 18, cy + 18 + ulh(0) + 10, colw - 36,
-                      "History stays in this window and is cleared when you close it. Bookmarks are saved on this computer.",
+                      "Trackers and ads are blocked automatically. History stays in this window and is cleared when you close it. Bookmarks are saved on this computer.",
                       p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 3);
 }
 
@@ -1149,6 +1149,16 @@ static void browser_draw_impl(window_t *w) {
              ux + 12, uy + 11, 18, https && !w->browser_url_active ? g_theme->success : p.ink2);
     i32 tx = ux + 40, tmax = uw - 40 - 40;
     i32 ty = uy + (uh - ulh(2)) / 2;
+    /* tracker shield: "N blocked", from the engine's blocklist */
+    i32 nblk = (!about && !w->browser_url_active && w->browser_page) ? web_page_blocked(w->browser_page) : 0;
+    char blk_txt[24] = "";
+    i32 blk_w = 0;
+    if (nblk > 0) {
+        char num[12]; kitoa(nblk > 999 ? 999 : nblk, num, 10);
+        kstrcpy(blk_txt, num); kstrcat(blk_txt, " blocked");
+        blk_w = gfx_str_role_width(blk_txt, FONT_ROLE_UI, 0, FONT_W_BOLD) + 38;
+        tmax -= blk_w + 8;
+    }
     if (w->browser_url_active) {
         /* full URL while editing, scrolled to keep the end in view */
         const char *u = kstrncmp(w->browser_url, "about:", 6) ? w->browser_url : "";
@@ -1167,6 +1177,16 @@ static void browser_draw_impl(window_t *w) {
         if (hw < tmax - 20 && rest[0] && kstrcmp(rest, "/")) gfx_str_role_fit(tx + hw, ty, tmax - hw, rest, p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     }
     bhit(s, rect_make(ux, uy, uw - 36, uh), BA_URL, 0);
+    if (blk_w) {
+        u32 sc = g_theme->success;
+        u32 soft = ((((sc >> 16) & 255) * 22 + ((p.field >> 16) & 255) * 78) / 100) << 16 |
+                   ((((sc >> 8) & 255) * 22 + ((p.field >> 8) & 255) * 78) / 100) << 8 |
+                   (((sc & 255) * 22 + (p.field & 255) * 78) / 100) | 0xFF000000u;
+        i32 px = ux + uw - 36 - 8 - blk_w, ph = 28, py = uy + (uh - ph) / 2;
+        gfx_rect_rounded(px, py, blk_w, ph, 14, soft);
+        ui_glyph(UI_GLYPH_CHECK, px + 10, py + 6, 16, sc);
+        gfx_str_role(px + 30, py + (ph - ulh(0)) / 2, blk_txt, sc, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    }
     if (!about && !w->browser_url_active) {
         bool marked = is_bookmarked(w, NULL);
         i32 bkx = ux + uw - 34, bky = uy + 8;

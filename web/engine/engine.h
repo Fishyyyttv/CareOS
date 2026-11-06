@@ -188,6 +188,7 @@ struct web_page {
     volatile u32 generation;      /* bumps when pixels may have changed */
     size_t img_bytes;             /* decoded image memory (budgeted) */
     web_img_t *imgs; int nimg_pending;
+    volatile int blocked;         /* tracker / ad requests refused for this page */
     lxb_css_parser_t *css_parser;
     lxb_css_stylesheet_t *sheets[64]; int nsheets;
     /* arena for styles + boxes */
@@ -287,5 +288,8 @@ void img_free_all(page_t *pg);
 
 /* text helpers */
 static inline bool is_ws(u32 c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '\f'; }
+
+/* tracker/ad/consent-banner hosts: counts into pg->blocked and refuses */
+bool web_url_blocked(page_t *pg, const char *url);
 
 #endif

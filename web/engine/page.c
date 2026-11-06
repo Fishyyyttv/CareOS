@@ -192,6 +192,7 @@ bool web_page_relayout_if_needed(web_page_t *pg, int vw, int vh) {
 int web_page_height(web_page_t *pg) { return pg ? (int)(pg->doc_h + 0.5f) : 0; }
 int web_page_width(web_page_t *pg) { return pg ? (int)(pg->doc_w + 0.5f) : 0; }
 const char *web_page_title(web_page_t *pg) { return pg ? pg->title : ""; }
+int web_page_blocked(web_page_t *pg) { return pg ? pg->blocked : 0; }
 const char *web_page_url(web_page_t *pg) { return pg ? pg->url : ""; }
 
 void web_page_paint(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int sx, int sy) {
