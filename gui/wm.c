@@ -162,7 +162,9 @@ static void draw_desktop_icon(const desktop_icon_t *ic) {
     rect_t r = sidebar_icon_rect((int)(ic - icons));
     if (ic->hover)
         gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 16, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 20);
-    ui_app_icon(ui_icon_for_app(ic->app), r.x + (r.w - SHORTCUT_ICON) / 2, r.y + 8, SHORTCUT_ICON);
+    /* Wallpapers opens Settings but is pictured as the photo icon, as on the artboard. */
+    ui_icon_t art = ic->label[0] == 'W' ? UI_ICON_PHOTOS : ui_icon_for_app(ic->app);
+    ui_app_icon(art, r.x + (r.w - SHORTCUT_ICON) / 2, r.y + 8, SHORTCUT_ICON);
     /* Label with the artboard's soft text shadow, so it reads on any wallpaper. */
     i32 tw = gfx_str_role_width(ic->label, FONT_ROLE_UI, 1, FONT_W_BOLD);
     i32 tx = r.x + (r.w - tw) / 2, ty = r.y + 8 + SHORTCUT_ICON + 8;

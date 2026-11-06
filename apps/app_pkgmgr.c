@@ -170,11 +170,33 @@ static ppal_t ppal(void) {
     return p;
 }
 
-static const u32 CAT_COLS[6] = {
-    rgb(0xff,0x7a,0x59), rgb(0x4f,0x5e,0xf2), rgb(0x1f,0xa5,0x62),
-    rgb(0xf5,0xae,0x2e), rgb(0x8e,0x4d,0xf0), rgb(0x12,0x90,0xc2)
-};
-static u32 cat_col(const char *c) { u32 h = 0; for (; *c; c++) h = h * 31u + (u8)*c; return CAT_COLS[h % 6u]; }
+
+static bool has(const char *h, const char *n) {
+    for (; *h; h++) {
+        const char *a = h, *b = n;
+        while (*a && *b && (*a | 32) == *b) { a++; b++; }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+/* Packages carry no artwork yet, so pick the closest system icon from what the
+ * name and category say; the generic store icon is the last resort. */
+static ui_icon_t pkg_icon(const char *name, const char *cat) {
+    if (has(name, "calc") || has(name, "counter")) return UI_ICON_CALC;
+    if (has(name, "clock") || has(name, "watch") || has(name, "timer")) return UI_ICON_CLOCK;
+    if (has(name, "studio") || has(name, "edit") || has(name, "code")) return UI_ICON_EDITOR;
+    if (has(name, "paint") || has(name, "draw")) return UI_ICON_PAINT;
+    if (has(name, "note")) return UI_ICON_NOTES;
+    if (has(name, "music") || has(name, "radio")) return UI_ICON_MUSIC;
+    if (has(name, "photo") || has(name, "image")) return UI_ICON_PHOTOS;
+    if (has(name, "term") || has(name, "shell")) return UI_ICON_TERMINAL;
+    if (has(cat, "game")) return UI_ICON_GAMES;
+    if (has(cat, "dev")) return UI_ICON_EDITOR;
+    if (has(cat, "demo")) return UI_ICON_PAINT;
+    if (has(cat, "util")) return UI_ICON_SETTINGS;
+    return UI_ICON_STORE;
+}
 
 static i32 pill(i32 x, i32 y, const char *label, u32 bg, u32 fg) {
     i32 w = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
@@ -189,10 +211,7 @@ static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const ch
     i32 h = 76;
     gfx_rect_rounded(x, y, w, h, 18, p->card);
     if (!p->dark) gfx_rect_rounded_outline(x, y, w, h, 18, p->line);
-    char l[2] = { name[0] >= 'a' && name[0] <= 'z' ? (char)(name[0] - 32) : name[0], '\0' };
-    gfx_rect_rounded(x + 14, y + 16, 44, 44, 14, cat_col(cat[0] ? cat : name));
-    i32 tw = gfx_str_role_width(l, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
-    gfx_str_role(x + 14 + (44 - tw) / 2, y + 16 + (44 - gfx_role_line_h(FONT_ROLE_DISPLAY, 1)) / 2, l, rgb(0xff, 0xff, 0xff), FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    ui_app_icon(pkg_icon(name, cat), x + 14, y + 14, 48);
     const char *lab = kind == 0 ? "Get" : kind == 1 ? "Update" : kind == 2 ? (s->remove_armed == arg && timer_ms() - s->remove_ms < 3000 ? "Sure?" : "Remove") : "Installed";
     u32 bg = kind == 0 ? g_theme->care : kind == 1 ? (p->dark ? p->ink : rgb(0x16, 0x1a, 0x2b)) : kind == 2 ? (lab[0] == 'S' ? g_theme->error : (p->dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6))) : 0;
     u32 fg = kind == 0 ? g_theme->on_care : kind == 1 ? (p->dark ? g_theme->ground : rgb(0xff, 0xff, 0xff)) : kind == 2 ? (lab[0] == 'S' ? rgb(0xff, 0xff, 0xff) : p->ink) : 0;
@@ -205,7 +224,7 @@ static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const ch
         bw = pill(x + w - 14, y + (h - 34) / 2, lab, bg, fg);
         hit(s, rect_make(x + w - 14 - bw, y + (h - 34) / 2, bw, 34), kind == 0 ? PA_GET : kind == 1 ? PA_UPDATE : PA_REMOVE, arg);
     }
-    i32 tx = x + 72, tmax = w - 72 - bw - 26;
+    i32 tx = x + 76, tmax = w - 76 - bw - 26;
     gfx_str_role_fit(tx, y + 16, tmax, name, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
     i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 2, FONT_W_BOLD);
     if (nw + 60 < tmax) gfx_str_role(tx + nw + 8, y + 16 + (lh(2) - lh(0)) / 2 + 1, ver, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
@@ -291,7 +310,7 @@ void app_pkgmgr_draw(window_t *w){
     i32 cw = (mw - (cols - 1) * 12) / cols;
     if (s->view == V_DISCOVER && !s->search_len) {
         /* Hero: how packages work here (there is no online store) */
-        i32 hh = 180;
+        i32 hh = 216;   /* the wrapped blurb is two lines; the button sits below it */
         gfx_rect_rounded(mx, my, mw, hh, 24, rgb(0x15, 0x1b, 0x2e));
         if (mw >= 640) ui_care_logo(mx + mw - 34 - 96, my + 22, 96);
         gfx_str_role(mx + 34, my + 30, "APP STORE", rgb(0xff, 0x9a, 0x76), FONT_ROLE_UI, 0, FONT_W_BOLD);
