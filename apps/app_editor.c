@@ -22,7 +22,7 @@
 
 enum {
     EA_NONE = 0, EA_TAB, EA_TAB_CLOSE, EA_DIR_UP, EA_DIR, EA_FILE, EA_CODE, EA_OUT_CLOSE,
-    EA_RUN, EA_DOCS, EA_PTAB, EA_PADD, EA_PTERM_CLOSE, EA_SPLIT, EA_PBODY
+    EA_RUN, EA_TERM, EA_DOCS, EA_PTAB, EA_PADD, EA_PTERM_CLOSE, EA_SPLIT, EA_PBODY
 };
 typedef struct { rect_t r; u8 act; i32 arg; } ehit_t;
 typedef struct {
@@ -460,13 +460,27 @@ bool app_editor_toolbar(window_t *w, rect_t bar) {
     kstrcat(title, " - CareStudio");
     bool can_run = tab_lang(&s->tabs[s->cur]) == CS_LANG_CARE;
     i32 rw = can_run ? gfx_str_role_width("Run", FONT_ROLE_UI, 2, FONT_W_BOLD) + 44 : 0;
+    /* Terminal button, left of Run: shows/hides the terminal panel (Ctrl+K) */
+    i32 tbw = gfx_str_role_width("Terminal", FONT_ROLE_UI, 2, FONT_W_BOLD) + 40;
+    rect_t tr = rect_make(bar.x + bar.w - rw - (rw ? 10 : 0) - tbw, bar.y + (bar.h - 34) / 2, tbw, 34);
+    bool tb_ok = tr.x > bar.x + 120;
+    if (tb_ok) rw += tbw + (can_run ? 10 : 0);
     i32 tw = gfx_str_role_width(title, FONT_ROLE_UI, 1, FONT_W_BOLD);
     i32 cx = bar.x + (bar.w - tw) / 2;
     if (cx + tw > bar.x + bar.w - rw - 12) cx = bar.x + bar.w - rw - 12 - tw;
     if (cx < bar.x) cx = bar.x;
     gfx_str_role_fit(cx, bar.y + (bar.h - lh(1)) / 2, bar.x + bar.w - rw - 12 - cx, title, p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    if (tb_ok) {
+        bool on = s->out_open && pane_term_active(s);
+        gfx_rect_rounded(tr.x, tr.y, tr.w, tr.h, 10, on ? p.sel : p.card);
+        /* prompt glyph: ">_" */
+        gfx_str_role(tr.x + 14, tr.y + (34 - lh(2)) / 2, ">_", p.ink2, FONT_ROLE_MONO, 2, FONT_W_BOLD);
+        gfx_str_role(tr.x + 40, tr.y + (34 - lh(2)) / 2, "Terminal", p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        s->tb[s->ntb].r = tr; s->tb[s->ntb].act = EA_TERM; s->ntb++;
+    }
     if (can_run) {
-        rect_t r = rect_make(bar.x + bar.w - rw, bar.y + (bar.h - 34) / 2, rw, 34);
+        i32 rrw = gfx_str_role_width("Run", FONT_ROLE_UI, 2, FONT_W_BOLD) + 44;
+        rect_t r = rect_make(bar.x + bar.w - rrw, bar.y + (bar.h - 34) / 2, rrw, 34);
         gfx_rect_rounded(r.x, r.y, r.w, r.h, 10, g_theme->care);
         /* play triangle */
         for (i32 i = 0; i < 12; i++) gfx_vline(r.x + 14 + i, r.y + 11 + i / 2, 12 - i, g_theme->on_care);
@@ -479,8 +493,11 @@ bool app_editor_toolbar(window_t *w, rect_t bar) {
 bool app_editor_toolbar_click(window_t *w, i32 x, i32 y) {
     estate_t *s = est(w);
     if (!s) return false;
-    for (u32 i = 0; i < s->ntb; i++)
-        if (rect_contains(s->tb[i].r, x, y) && s->tb[i].act == EA_RUN) { editor_run(w, s); return true; }
+    for (u32 i = 0; i < s->ntb; i++) {
+        if (!rect_contains(s->tb[i].r, x, y)) continue;
+        if (s->tb[i].act == EA_RUN) { editor_run(w, s); return true; }
+        if (s->tb[i].act == EA_TERM) { term_toggle(s); return true; }
+    }
     return false;
 }
 
