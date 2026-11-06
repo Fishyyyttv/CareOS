@@ -847,8 +847,8 @@ static bool next_tok(const char **pp, const char *e, const char **ts, const char
     while (p < e) {
         char c = *p;
         if (c == '"' || c == '\'') { p = skip_string(p, e); continue; }
-        if (c == '(') depth++;
-        else if (c == ')') { if (depth) depth--; }
+        if (c == '(' || c == '[') depth++;                  /* "[full-start left-start]" is one token */
+        else if (c == ')' || c == ']') { if (depth) depth--; }
         else if (depth == 0 && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == '/')) break;
         p++;
     }

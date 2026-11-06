@@ -275,6 +275,18 @@ static box_t *build_element(bctx_t *bc, lxb_dom_element_t *el, const style_t *ps
     if (tag == LXB_TAG_SCRIPT || tag == LXB_TAG_STYLE || tag == LXB_TAG_HEAD ||
         tag == LXB_TAG_TEMPLATE || tag == LXB_TAG_NOSCRIPT || tag == LXB_TAG_TITLE ||
         tag == LXB_TAG_META || tag == LXB_TAG_LINK) return NULL;
+    {   /* slot="x" content of a custom element is shadow-DOM material (dropdowns,
+         * modals, tooltips) that its script reveals; with no components it stays closed */
+        size_t sl = 0;
+        if (lxb_dom_element_get_attribute(el, (const lxb_char_t *)"slot", 4, &sl) && sl) {
+            lxb_dom_node_t *par = lxb_dom_interface_node(el)->parent;
+            if (par && par->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+                size_t nl = 0;
+                const lxb_char_t *nm = lxb_dom_element_local_name(lxb_dom_interface_element(par), &nl);
+                if (nm && memchr(nm, '-', nl)) return NULL;
+            }
+        }
+    }
     style_t *st = css_compute(bc->pg, el, ps);
     if (!st || st->display == D_NONE) return NULL;
     if (tag == LXB_TAG_BR) {
