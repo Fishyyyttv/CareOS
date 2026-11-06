@@ -7,6 +7,7 @@
  * lines (TERM_MARK, see term_layout.h) and drawn here; plain output stays
  * plain text, and output can never forge a marker (term_out sanitises). */
 #include "apps_common.h"
+#include "native.h"
 #include "term_layout.h"
 #include "term_cmds.h"
 #include "font.h"
@@ -187,6 +188,8 @@ typedef struct {
     rect_t run_r[TERM_RUN_MAX];
     u32  run_off[TERM_RUN_MAX];
     u32  scroll_ms;                /* last wheel / page scroll */
+    struct fs_node *cwd;           /* this session's folder (term_cwd is swapped in per call) */
+    bool cwd_set;
 } term_state_t;
 
 typedef struct { i32 lh, mono_lh, pad_x, pad_y, status_h, text_y, text_h, text_x, text_w; u32 vis; } term_metrics_t;
@@ -548,7 +551,11 @@ static void term_exec(window_t *w,char *line){
     if(!argc) return;
     const char *cmd=argv[0];
 
-    if(!kstrcmp(cmd,"clear")){win_clear(w);}
+    if(!kstrcmp(cmd,"native")){
+        char out[4096]; native_command(term_cwd, argc, argv, out, sizeof out);
+        term_out(w, out);
+    }
+    else if(!kstrcmp(cmd,"clear")){win_clear(w);}
     else if(!kstrcmp(cmd,"theme") || !kstrcmp(cmd,"termtheme")){
         if(argc<2 || !kstrcmp(argv[1],"list")){
             char cntbuf[4]; kutoa(TERM_THEME_COUNT, cntbuf, 10);
@@ -864,7 +871,7 @@ static void term_exec(window_t *w,char *line){
 }
 
 /* -- Session --------------------------------------------------------------- */
-void app_terminal_init(window_t *w){
+static void term_init_impl(window_t *w){
     win_clear(w); term_cwd=term_default_home();
     term_invalidate(w);
     w->cursor_pos=0; s_hist_idx=s_hist_count;
@@ -894,7 +901,7 @@ static void term_submit(window_t *w, const char *line_in) {
 }
 
 /* Run a command in this terminal as if it was typed (Files: Run in Terminal). */
-void app_terminal_run(window_t *w, const char *cmd) { term_submit(w, cmd); }
+static void term_run_impl(window_t *w, const char *cmd) { term_submit(w, cmd); }
 
 /* Field idx (0-based) of a rich line's TERM_SEP-separated payload. */
 static void term_field(const char *s, u32 len, u32 idx, char *out, u32 cap) {
@@ -1163,7 +1170,7 @@ static void term_draw_popover(term_state_t *st, const term_metrics_t *m, const t
     }
 }
 
-void app_terminal_draw(window_t *w){
+static void term_draw_impl(window_t *w){
     rect_t cr = wm_client_rect(w);
     term_pal_t p = term_pal();
     term_metrics_t m = term_metrics(w);
@@ -1229,7 +1236,7 @@ void app_terminal_draw(window_t *w){
         gfx_str_role(cmd_x, ty, w->input_buf + first, p.text, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         gfx_set_clip(cr.x, m.text_y, cr.w, m.text_h);
     }
-    gfx_clear_clip();
+    gfx_set_clip(cr.x, cr.y, cr.w, cr.h);      /* the rest stays inside this terminal's own area */
 
     /* Thin rounded scrollbar while scrolled back or just after scrolling. */
     if (total > m.vis && (!st->follow || timer_ms() - st->scroll_ms < 1200)) {
@@ -1263,11 +1270,12 @@ void app_terminal_draw(window_t *w){
 
     if (st->comp_open && live_vis && st->comp_n) term_draw_popover(st, &m, &p, cr, cmd_x, live_y);
     if (st->menu_open) term_draw_menu(w, st);
+    gfx_clear_clip();
 }
 
 /* Title-bar toolbar: the session pill (one session: no tabs exist) and the
  * colour scheme, which opens the theme menu. */
-bool app_terminal_toolbar(window_t *w, rect_t bar) {
+static bool term_toolbar_impl(window_t *w, rect_t bar) {
     term_state_t *st = term_st(w);
     if (!st) return false;
     i32 h = 32, y = bar.y + (bar.h - h) / 2;
@@ -1315,7 +1323,7 @@ bool app_terminal_toolbar_click(window_t *w, i32 x, i32 y) {
     return false;
 }
 
-void app_terminal_click(window_t *w, i32 x, i32 y) {
+static void term_click_impl(window_t *w, i32 x, i32 y) {
     term_state_t *st = term_st(w);
     if (!st) return;
     if (st->menu_open) {
@@ -1341,7 +1349,7 @@ void app_terminal_click(window_t *w, i32 x, i32 y) {
     st->comp_open = false;
 }
 
-void app_terminal_key(window_t *w,char c){
+static void term_key_impl(window_t *w,char c){
     if(w->cursor_pos>w->input_len) w->cursor_pos=w->input_len;
     u8 k=(u8)c;
     term_state_t *st = term_st(w);
@@ -1428,4 +1436,33 @@ void app_terminal_key(window_t *w,char c){
     } else if(c>=32&&c<127){
         term_insert(w,c);
     }
+}
+
+/* -- Public entry points ---------------------------------------------------
+ * The shell logic keeps the working folder in one static (term_cwd). Each
+ * session owns its folder in term_state_t, swapped in around every call, so
+ * several Terminals (windows, or sessions embedded in the Editor) never share
+ * a cwd. */
+static void term_enter(window_t *w) {
+    term_state_t *st = term_st(w);
+    if (st && st->cwd_set) term_cwd = st->cwd;
+}
+static void term_leave(window_t *w) {
+    term_state_t *st = term_st(w);
+    if (st) { st->cwd = term_cwd; st->cwd_set = true; }
+}
+
+void app_terminal_init(window_t *w)                      { term_init_impl(w); term_leave(w); }
+void app_terminal_draw(window_t *w)                      { term_enter(w); term_draw_impl(w); term_leave(w); }
+void app_terminal_key(window_t *w, char c)               { term_enter(w); term_key_impl(w, c); term_leave(w); }
+void app_terminal_click(window_t *w, i32 x, i32 y)       { term_enter(w); term_click_impl(w, x, y); term_leave(w); }
+void app_terminal_run(window_t *w, const char *cmd)      { term_enter(w); term_run_impl(w, cmd); term_leave(w); }
+bool app_terminal_toolbar(window_t *w, rect_t bar)       { term_enter(w); bool r = term_toolbar_impl(w, bar); term_leave(w); return r; }
+
+/* Start this session in `path` (a directory); ignored if it does not resolve. */
+void app_terminal_set_cwd(window_t *w, const char *path) {
+    struct fs_node *d = path && path[0] ? vfs_resolve_path(path) : NULL;
+    term_state_t *st = term_st(w);
+    if (!st || !d || d->type != FS_DIR) return;
+    st->cwd = d; st->cwd_set = true;
 }

@@ -1,4 +1,5 @@
 CC        := gcc
+.DEFAULT_GOAL := all
 LD        := ld
 NASM      := nasm
 QEMU      := qemu-system-x86_64
@@ -153,6 +154,9 @@ C_SRC     := kernel/kernel.c       \
              kernel/appdb.c        \
              kernel/carepkg.c      \
              kernel/elf.c          \
+             kernel/elf_image.c    \
+             kernel/native.c       \
+             tests/native_smoke.c  \
              kernel/ext2.c         \
              kernel/pipe.c         \
              kernel/carevm.c       \
@@ -264,6 +268,7 @@ C_SRC     := kernel/kernel.c       \
              apps/app_script.c     \
              apps/app_editor.c     \
              apps/app_paint.c      \
+             apps/app_photos.c     \
              apps/app_clock.c      \
              apps/app_netmon.c     \
              apps/app_users.c      \
@@ -274,9 +279,6 @@ C_SRC     := kernel/kernel.c       \
              apps/app_pip.c        \
              kernel/libc_shim.c
 
-ASM_OBJ   := $(ASM_SRC:.asm=.o)
-C_OBJ     := $(C_SRC:.c=.o)
-DOOM_OBJ  := $(DOOM_SRC:.c=.o)
 WEB_SRC   := $(wildcard web/engine/*.c) $(shell find web/third_party/lexbor -name '*.c')
 WEB_SRC   += $(addprefix web/third_party/quickjs/,quickjs.c libregexp.c libunicode.c dtoa.c)
 WEB_SRC   += $(shell find web/third_party/webp/src -name '*.c')
@@ -286,12 +288,12 @@ WEB_FONT_SRC := fonts/IBMPlexSans-Regular.ttf fonts/IBMPlexSans-Bold.ttf \
                 fonts/IBMPlexMono-Regular.ttf fonts/IBMPlexMono-Bold.ttf
 WEB_FONT_OBJ := web/font_sans.o web/font_sans_bold.o web/font_mono.o web/font_mono_bold.o
 
-
 ASM_OBJ   := $(ASM_SRC:.asm=.o)
 C_OBJ     := $(C_SRC:.c=.o)
 C_OBJ     += kernel/quickjs_platform.o
 C_OBJ     += tests/web_smoke.o
 DOOM_OBJ  := $(DOOM_SRC:.c=.o)
+
 # Baked GUI assets. The icon theme is rendered offline by tools/gen-icons.py
 # into one .cra archive and linked in with objcopy, exactly like DOOM1.WAD --
 # /system is an in-memory VFS rebuilt every boot, so system artwork cannot live
@@ -307,7 +309,6 @@ STORE_BUNDLE := store/catalog.bundle
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
-
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
@@ -325,7 +326,7 @@ all: $(DISK) careos.iso
 # Create a blank disk image for ATA (use make format-disk for ext2)
 $(DISK):
 	@echo "  DISK  creating $(DISK_MB)MB disk image..."
-	@dd if=/dev/zero of=$(DISK) bs=1M count=$(DISK_MB) 2>/dev/null
+	@truncate -s $(DISK_MB)M $(DISK)
 	@echo "  DISK  $(DISK) ready"
 
 %.o: %.asm
@@ -340,9 +341,6 @@ kernel/libc_shim.o: kernel/libc_shim.c
 	@echo "  CC    $< (SHIM)"
 	$(CC) $(DOOM_CFLAGS) -c -o $@ $<
 
-%.o: %.c
-	@echo "  CC    $<"
-	$(CC) $(CFLAGS) -c -o $@ $<
 web/font_sans.o: fonts/IBMPlexSans-Regular.ttf
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
 	  --redefine-sym _binary_fonts_IBMPlexSans_Regular_ttf_start=web_font_sans_start \
@@ -360,6 +358,9 @@ web/font_mono_bold.o: fonts/IBMPlexMono-Bold.ttf
 	  --redefine-sym _binary_fonts_IBMPlexMono_Bold_ttf_start=web_font_mono_bold_start \
 	  --redefine-sym _binary_fonts_IBMPlexMono_Bold_ttf_end=web_font_mono_bold_end $< $@
 
+%.o: %.c
+	@echo "  CC    $<"
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 # Rebuild objects that read BUILD_DEFS whenever the flag set changes.
 .build-defs: FORCE
@@ -379,7 +380,13 @@ kernel/kernel.elf: $(ALL_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $(ALL_OBJ) $(LIBGCC)
 	@echo "  Size: $$(du -h $@ | cut -f1)"
 
-careos.iso: kernel/kernel.elf iso/boot/grub/grub.cfg
+.PHONY: native-apps
+native-apps:
+	$(MAKE) -C sdk APP=hello
+	$(MAKE) -C sdk APP=wc
+	python3 tools/stage-native.py sdk/build/hello.elf sdk/build/wc.elf
+
+careos.iso: kernel/kernel.elf iso/boot/grub/grub.cfg native-apps
 	@echo "  ISO   building..."
 	@mkdir -p iso/boot/grub
 	@objcopy --strip-debug kernel/kernel.elf iso/boot/kernel.elf
@@ -423,7 +430,7 @@ debug: $(DISK) careos.iso
 	    -ex "continue"
 
 format-disk:
-	@dd if=/dev/zero of=$(DISK) bs=1M count=$(DISK_MB) status=progress
+	@rm -f $(DISK); truncate -s $(DISK_MB)M $(DISK)
 	@blocks=$$(( $(DISK_MB) * 1024 - ($(DISK_RESERVED_SECTORS) / 2) )); \
 	mkfs.ext2 -F -O ^resize_inode -b 1024 -I 128 -L "CareOS" $(DISK) $$blocks
 	@echo "Disk formatted: $(DISK_MB)MB ext2"
@@ -585,6 +592,9 @@ $(HOST_TEST_DIR)/test_pip_art: gui/pip/pip_art.h gui/pip/pip_raster.h
 HT_SRC_pip_raster := gui/pip/pip_raster.c
 $(HOST_TEST_DIR)/test_pip_raster: gui/pip/pip_raster.h
 HT_SRC_store_model := apps/store_model.c
+HOST_TESTS    += elf_image
+HT_SRC_elf_image := kernel/elf_image.c
+$(HOST_TEST_DIR)/test_elf_image: include/elf_image.h
 $(HOST_TEST_DIR)/test_store_model: apps/store_model.h
 HT_SRC_notes_md := apps/notes_md.c
 $(HOST_TEST_DIR)/test_notes_md: apps/notes_md.h
@@ -657,5 +667,3 @@ help:
 	@echo "  Mouse: click QEMU window to capture, Ctrl+Alt+G to release"
 	@echo "  Fullscreen: Ctrl+Alt+F toggles it any time (or use make run-1080p)"
 	@echo "  Display: override backend with make run QEMU_DISPLAY=gtk"
-
-

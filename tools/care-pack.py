@@ -115,6 +115,8 @@ def main() -> int:
         if "=" not in item:
             return f"--set needs KEY=VALUE, got {item!r}"
         k, v = item.split("=", 1)
+        if "\n" in v or "\r" in v:
+            return f"--set {k}: a manifest value cannot contain a newline"
         if k not in MANIFEST_ORDER:
             return f"unknown manifest field {k!r}; known: {', '.join(MANIFEST_ORDER)}"
         fields[k] = v

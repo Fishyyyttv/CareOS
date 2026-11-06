@@ -43,7 +43,7 @@ chmod +x /usr/local/bin/carescript-studio
 # ── Live user ─────────────────────────────────────────────────────────────────
 useradd -m -G audio,video,network,storage,optical,wheel,lp,rfkill -s /bin/zsh liveuser
 echo "liveuser:liveuser" | chpasswd
-echo "root:root"         | chpasswd
+passwd -l root                 # no known root password; liveuser has sudo
 
 # Passwordless sudo for the live session
 echo "liveuser ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/liveuser

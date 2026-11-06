@@ -425,6 +425,7 @@ def main() -> int:
     entries, missing = [], []
     for token, candidates in sorted(ICON_MAP.items()):
         resolved_any = False
+        used_path = None
         for size in sizes:
             path, src_size = find_icon(index, candidates, size)
             if path is None:
@@ -441,8 +442,9 @@ def main() -> int:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 (out_dir / f"{token}.cri").write_bytes(payload)
             resolved_any = True
+            used_path = path
         if resolved_any:
-            print(f"  {token:<18} <- {Path(path).name}")
+            print(f"  {token:<18} <- {Path(used_path).name}")
         else:
             missing.append(token)
 

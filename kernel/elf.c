@@ -9,6 +9,7 @@
  * ============================================================================= */
 
 #include "kernel.h"
+#include "elf_image.h"
 
 /* ── ELF64 constants ────────────────────────────────────────────────────────── */
 #define ELF_MAGIC       0x464C457Fu  /* "\x7fELF" little-endian */
@@ -57,65 +58,13 @@ typedef struct {
 
 /* ── Validation ─────────────────────────────────────────────────────────────── */
 static int elf_validate(const u8 *data, u32 size) {
-    if (size < sizeof(elf64_ehdr_t)) return -1;
-    const elf64_ehdr_t *eh = (const elf64_ehdr_t *)data;
-    if (eh->e_ident_magic != ELF_MAGIC)     return -2;
-    if (eh->e_ident_class != ELFCLASS64)    return -3;
-    if (eh->e_ident_data  != ELFDATA2LSB)   return -4;
-    if (eh->e_type        != ET_EXEC)       return -5;
-    if (eh->e_machine     != EM_X86_64)     return -6;
-    if (eh->e_phnum       == 0)             return -7;
-    return 0;
+    return elf_image_validate(data, size, false);
 }
 
-/* ── elf_load_vfs: kernel-space flat load ────────────────────────────────────── */
+/* Compatibility entry point; all external executables run in user space. */
 int elf_load_vfs(fs_node_t *node, const char *task_name) {
-    if (!node || node->type != FS_FILE || !node->data) return -1;
-
-    const u8 *data = (const u8 *)node->data;
-    u32       size = node->size;
-
-    int v = elf_validate(data, size);
-    if (v != 0) {
-        serial_write("[elf] validation failed: ");
-        char buf[8]; kitoa(v, buf, 10); serial_write(buf); serial_write("\n");
-        return v;
-    }
-
-    const elf64_ehdr_t *eh = (const elf64_ehdr_t *)data;
-
-    /* Copy each PT_LOAD into kmalloc'd memory and patch entry to physical addr */
-    for (u32 i = 0; i < eh->e_phnum; i++) {
-        u64 ph_off = eh->e_phoff + (u64)i * eh->e_phentsize;
-        if (ph_off + sizeof(elf64_phdr_t) > size) continue;
-        const elf64_phdr_t *ph = (const elf64_phdr_t *)(data + ph_off);
-        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
-
-        u8 *seg = (u8 *)kmalloc((size_t)ph->p_memsz + PAGE_SIZE);
-        if (!seg) return -1;
-        u8 *aligned = (u8 *)(((uintptr_t)seg + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1));
-        kmemset(aligned, 0, (size_t)ph->p_memsz);
-
-        if (ph->p_filesz > 0) {
-            u64 copy = ph->p_filesz;
-            if (ph->p_offset + copy > size) copy = size - ph->p_offset;
-            kmemcpy(aligned, data + ph->p_offset, (size_t)copy);
-        }
-
-        serial_write("[elf] PT_LOAD vaddr=0x");
-        char buf[16]; kutoa((u32)ph->p_vaddr, buf, 16); serial_write(buf);
-        serial_write(" -> phys=0x"); kutoa((u32)(uintptr_t)aligned, buf, 16);
-        serial_write(buf); serial_write("\n");
-    }
-
-    serial_write("[elf] entry=0x");
-    char buf[16]; kutoa((u32)eh->e_entry, buf, 16); serial_write(buf); serial_write("\n");
-
-    task_func_t fn = (task_func_t)(uintptr_t)eh->e_entry;
-    int tid = task_create(task_name, fn);
-    if (tid < 0) { serial_write("[elf] task_create failed\n"); return -1; }
-    serial_write("[elf] launched '"); serial_write(task_name); serial_write("'\n");
-    return tid;
+    /* External code must always execute in a private ring-3 address space. */
+    return elf_load_user(node, task_name, -1);
 }
 
 int elf_load_path(const char *path, const char *task_name) {
@@ -227,8 +176,8 @@ int elf_check(fs_node_t *node) {
     return elf_validate((const u8 *)node->data, node->size);
 }
 
-u32 elf_entry_point(fs_node_t *node) {
+u64 elf_entry_point(fs_node_t *node) {
     if (elf_check(node) != 0) return 0;   /* also covers node->data == NULL */
     const elf64_ehdr_t *eh = (const elf64_ehdr_t *)node->data;
-    return (u32)eh->e_entry;
+    return eh->e_entry;
 }

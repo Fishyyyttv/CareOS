@@ -103,6 +103,9 @@ static const fkind_t KINDS[] = {
     { ".tga",  "TGA image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
     { ".cri",  "CareOS image",         rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
     { ".qoi",  "QOI image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
+    { ".jpg",  "JPEG image",           rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
+    { ".jpeg", "JPEG image",           rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
+    { ".gif",  "GIF image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
 };
 static const fkind_t KIND_MAKE  = { "",  "Makefile", rgb(0x7c,0xf0,0xb5), rgb(0x0a,0x3a,0x22), true };
 static const fkind_t KIND_OTHER = { "",  "File",     rgb(0xdd,0xe1,0xec), rgb(0x4a,0x51,0x68), false };
@@ -274,7 +277,11 @@ static void fm_open(window_t *w, u32 idx) {
     fs_node_t *ch = w->fm_dir->children[idx];
     if (ch->type == FS_DIR) { fm_go(w, ch, true); return; }
     const fkind_t *k = fm_kind(ch->name);
-    if (k->text || fm_looks_text(ch)) fm_open_file(ch);
+    if (fm_is_image(k)) {
+        char p[FS_PATH_MAX];
+        vfs_get_path(ch, p, FS_PATH_MAX);
+        app_photos_open(p);
+    } else if (k->text || fm_looks_text(ch)) fm_open_file(ch);
     else notify_push("Files", "No app opens this kind of file yet", g_theme->warning);
 }
 

@@ -561,7 +561,7 @@ int  elf_load_vfs(fs_node_t *node, const char *task_name);
 int  elf_load_user(fs_node_t *node, const char *name, int session);
 int  elf_load_path(const char *path, const char *task_name);
 int  elf_check(fs_node_t *node);
-u32  elf_entry_point(fs_node_t *node);
+u64  elf_entry_point(fs_node_t *node);
 
 /* -- RTC driver ----------------------------------------------------------- */
 typedef struct {

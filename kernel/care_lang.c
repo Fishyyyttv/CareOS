@@ -11,6 +11,7 @@
 #include "kernel.h"
 #include "../gui/gui.h"
 #include "carevm.h"
+#include "native.h"
 #include "care_lang.h"
 
 /* ---- Output target (NULL = terminal_write, non-NULL = accumulate to buf) ---- */
@@ -73,6 +74,7 @@ static bool nat_sys_launch(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
         { "pkgmgr",   APP_PKGMGR,   "Packages" },
         { "editor",   APP_EDITOR,   "Editor" },
         { "paint",    APP_PAINT,    "Paint" },
+        { "photos",   APP_PHOTOS,   "Photos" },
         { "clock",    APP_CLOCK,    "Clock" },
         { "netmon",   APP_NETMON,   "NetMon" },
         { "users",    APP_USERS,    "Users" },
@@ -160,6 +162,29 @@ static bool nat_pip_say(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
     return true;
 }
 
+static void native_output(const char *s);
+static bool nat_app_install(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
+    (void)vm; *r = cv_int(-1);
+    if (n != 2 || a[0].t != CV_STR || a[1].t != CV_STR) return true;
+    int rc = native_install(cv_cstr(a[0]), cv_cstr(a[1]));
+    if (rc < 0) { native_output(native_error(rc)); native_output("\n"); }
+    *r = cv_int(rc); return true;
+}
+static bool nat_app_run(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
+    (void)vm; *r = cv_int(-1);
+    if (n < 1 || n > 2 || a[0].t != CV_STR || (n == 2 && a[1].t != CV_STR)) return true;
+    char output[4096];
+    int rc = native_run(cv_cstr(a[0]), n == 2 ? cv_cstr(a[1]) : "", output, sizeof output);
+    native_output(output);
+    if (rc < 0) { native_output(native_error(rc)); native_output("\n"); }
+    *r = cv_int(rc); return true;
+}
+static bool nat_app_remove(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
+    (void)vm; *r = cv_int(-1);
+    if (n != 1 || a[0].t != CV_STR) return true;
+    *r = cv_int(native_remove(cv_cstr(a[0]))); return true;
+}
+
 /* The host built-ins, in one table: registered for every run and listed by the
  * Editor's docs panel (care_lang_builtin_name), so the two can't drift. */
 static const struct { const char *name; cv_native_fn fn; const char *sig; } CL_NATIVES[] = {
@@ -176,6 +201,9 @@ static const struct { const char *name; cv_native_fn fn; const char *sig; } CL_N
     { "sys_first_run",     nat_sys_first_run,     "sys_first_run()" },
     { "pip_mood",          nat_pip_mood,          "pip_mood(\"happy\")" },
     { "pip_say",           nat_pip_say,           "pip_say(\"hi!\")" },
+    { "app_install",       nat_app_install,       "app_install(source_path, name)" },
+    { "app_run",           nat_app_run,           "app_run(name_or_path, optional_input)" },
+    { "app_remove",        nat_app_remove,        "app_remove(name)" },
 };
 #define CL_NATIVE_COUNT ((u32)(sizeof(CL_NATIVES) / sizeof(CL_NATIVES[0])))
 
@@ -205,6 +233,11 @@ const char *care_lang_last_error(void) { return g_cl_err_msg; }
 /* ---- Public entry points ---------------------------------------------------- */
 #define CL_RUN_STEPS (2u * 1000u * 1000u)
 
+static out_sink_t *g_cur_out;
+static void native_output(const char *s) {
+    if (g_cur_out) sink_buffer(g_cur_out, s, (u32)kstrlen(s)); else sink_terminal(0, s, (u32)kstrlen(s));
+}
+
 static int run_script(const char *src, u32 len, out_sink_t *buf) {
     g_cl_err_line = 0; g_cl_err_msg[0] = '\0';
     cv_vm *vm = cv_new(0);
@@ -212,7 +245,9 @@ static int run_script(const char *src, u32 len, out_sink_t *buf) {
     care_lang_register_host(vm);
     cv_set_limits(vm, CL_RUN_STEPS, 0);
     if (buf) cv_set_print(vm, sink_buffer, buf); else cv_set_print(vm, sink_terminal, 0);
+    out_sink_t *prev_out = g_cur_out; g_cur_out = buf;
     bool ok = cv_load(vm, src, len) && cv_run(vm);
+    g_cur_out = prev_out;
     if (!ok) {
         g_cl_err_line = cv_error_line(vm);
         kstrncpy(g_cl_err_msg, cv_error(vm), sizeof g_cl_err_msg - 1);

@@ -3,6 +3,7 @@
  * x86_64 Preemptive round-robin scheduler
  * ============================================================================= */
 #include "kernel.h"
+#include "native.h"
 
 /* ── TSS (x86_64) ─────────────────────────────────────────────────────────── */
 typedef struct {
@@ -193,6 +194,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     tss_set_kernel_stack((u64)(nxt->kstack + TASK_STACK_SIZE));
 
     current_task = next;
+    if (!nxt->cr3) paging_switch_kernel();
     switch_context(&cur->rsp, nxt->rsp, nxt->cr3, cur->sse_state, nxt->sse_state);
 }
 
@@ -271,11 +273,14 @@ int task_create(const char *name, task_func_t fn) {
 }
 
 int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) {
-    if (task_count >= MAX_TASKS) return -1;
+    u32 slot;
+    for (slot = 1; slot < task_count; slot++)
+        if (tasks[slot].state == TASK_DEAD && !tasks[slot].kstack) break;
+    if (slot >= MAX_TASKS) return -1;
 
-    tcb_t *t = &tasks[task_count];
+    tcb_t *t = &tasks[slot];
     kmemset(t, 0, sizeof(tcb_t));
-    t->id              = task_count + 1;
+    t->id              = slot + 1;
     kstrncpy(t->name, name, 31);
     t->state           = TASK_READY;
     t->timeslice       = TIMESLICE_DEFAULT;
@@ -286,6 +291,7 @@ int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) 
     t->session_id      = session;
 
     t->kstack = (u8*)kmalloc(TASK_STACK_SIZE);
+    if (!t->kstack) { t->state = TASK_DEAD; t->cr3 = 0; return -1; }
 
     u64 *sp = (u64*)(t->kstack + TASK_STACK_SIZE);
     *--sp = (u64)task_user_trampoline;
@@ -294,8 +300,8 @@ int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) 
     t->rsp = (u64)sp;
     __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
 
-    task_count++;
-    return (int)(task_count - 1);
+    if (slot == task_count) task_count++;
+    return (int)slot;
 }
 
 /* task_yield used to trigger scheduler_tick via `int $0x20` -- the exact
@@ -362,6 +368,7 @@ void task_set_timeslice(int idx, u32 ticks) {
 }
 
 __attribute__((noreturn)) void task_exit(void) {
+    __asm__ volatile ("cli" ::: "memory");
     /* Reclaim the process's private address space now. Note: we do NOT
      * free tasks[current_task].kstack here — task_exit() is running on
      * that very kernel stack, so freeing it out from under ourselves
@@ -369,12 +376,36 @@ __attribute__((noreturn)) void task_exit(void) {
      * reaper that runs from a different stack after the task is dead;
      * that gap is left for future work. */
     if (tasks[current_task].is_user && tasks[current_task].cr3 != 0) {
+        paging_switch_kernel();
         paging_free_dir((pde_t *)tasks[current_task].cr3);
         tasks[current_task].cr3 = 0;
     }
     tasks[current_task].state = TASK_DEAD;
     task_yield();
     while (1) { __asm__ volatile ("hlt"); }
+}
+
+__attribute__((noreturn)) void task_exit_with_status(int status) {
+    tasks[current_task].exit_code = status;
+    task_exit();
+}
+
+int task_exit_status(int tid) {
+    return tid >= 0 && (u32)tid < task_count ? tasks[tid].exit_code : -1;
+}
+
+/* Only from another task, after death; never free the stack we are using. */
+void task_reap(int tid) {
+    if (tid <= 0 || (u32)tid >= task_count || (u32)tid == current_task) return;
+    u64 f;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    tcb_t *t = &tasks[tid];
+    if (t->state == TASK_DEAD) {
+        if (t->cr3) { paging_free_dir((pde_t *)t->cr3); t->cr3 = 0; }
+        if (t->kstack) { kfree(t->kstack); t->kstack = NULL; }
+        syscall_release(tid);
+    }
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
 
 static void idle_task(void) { while(1) __asm__ volatile("hlt"); }

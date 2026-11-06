@@ -5,7 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${SCRIPT_DIR}/../out"
-WORK_DIR="/tmp/careos-work"
+WORK_DIR="$(mktemp -d /tmp/careos-work.XXXXXX)"
+trap 'rm -rf "${WORK_DIR}"' EXIT
 
 if [[ $EUID -ne 0 ]]; then
     echo "Error: this script must be run as root (sudo bash iso/build.sh)"

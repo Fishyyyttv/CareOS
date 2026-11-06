@@ -123,6 +123,25 @@ int DG_GetKey(int* pressed, unsigned char* key) {
     return 0;
 }
 
+/* Mouse: the engine polls this once per tic from I_GetEvent. Motion is only
+ * collected while the GUI has the mouse captured (fullscreen + focused), so a
+ * windowed DOOM never steals the desktop pointer. Left = fire, right = strafe. */
+int DG_GetMouse(int *dx, int *dy, int *buttons) {
+    i32 rx = 0, ry = 0;
+    int b = 0;
+    mouse_take_relative(&rx, &ry, &b);
+    *dx = rx * 3;          /* PS/2 counts are small next to DOOM's turn rate */
+    *dy = 0;               /* turn only: forward/back stays on the keyboard */
+    *buttons = b;
+    return rx != 0 || b != 0;
+}
+
+bool app_doom_wants_mouse(void) {
+    return doom_win && doom_win->active && doom_win->app == APP_DOOM &&
+           doom_win->fullscreen && doom_win->focused && !doom_win->minimized &&
+           !doom_win->animating;
+}
+
 void DG_SetWindowTitle(const char * title) {
     if (doom_win) kstrncpy(doom_win->title, title, 31);
 }
@@ -183,6 +202,10 @@ void app_doom_init(window_t *w) {
         return;
     }
     
+    /* Games run fullscreen, like a normal game. Ctrl+Alt+F drops back to a window. */
+    wm_set_fullscreen(w, true);
+    notify_push("DOOM", "Mouse captured. Ctrl+Alt+F: window, Alt+F4: quit", COL_ACCENT);
+
     if (!doom_started) {
         kprintf("[doom] Spawning Doom thread...\n");
         {   /* 10 ms slices: the GUI loop yields to runnable tasks, so a
@@ -211,6 +234,32 @@ void app_doom_draw(window_t *w) {
     const i32 src_h = DOOMGENERIC_RESY;
     u32 sp = w->win_buffer.pitch / 4;   /* src stride in pixels */
     u32 dp = g_target->pitch / 4;       /* dst stride in pixels */
+
+    if (w->maximized) {
+        /* Scale the frame up to fill the client area, keeping the aspect ratio
+         * and centring it (black bars). Nearest-neighbour keeps the pixels crisp. */
+        static u16 xmap[2048];
+        bool wide_limited = cr.w * src_h < cr.h * src_w;            /* width is the tighter axis */
+        i32 dw = wide_limited ? cr.w : cr.h * src_w / src_h;
+        i32 dh = wide_limited ? cr.w * src_h / src_w : cr.h;
+        if (dw > 2048) dw = 2048;
+        if (dw < 1 || dh < 1) return;
+        i32 ox = cr.x + (cr.w - dw) / 2, oy = cr.y + (cr.h - dh) / 2;
+        for (i32 i = 0; i < dw; i++) xmap[i] = (u16)(i * src_w / dw);
+
+        i32 y0 = oy < 0 ? 0 : oy;
+        i32 y1 = oy + dh > (i32)g_target->h ? (i32)g_target->h : oy + dh;
+        i32 x0 = ox < 0 ? 0 : ox;
+        i32 x1 = ox + dw > (i32)g_target->w ? (i32)g_target->w : ox + dw;
+        for (i32 dy = y0; dy < y1; dy++) {
+            const u32 *src = &w->win_buffer.pixels[(u32)((dy - oy) * src_h / dh) * sp];
+            u32       *dst = &g_target->pixels[(u32)dy * dp];
+            for (i32 dx = x0; dx < x1; dx++)
+                dst[dx] = src[xmap[dx - ox]] & 0x00FFFFFF;
+        }
+        if (x1 > x0 && y1 > y0) gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+        return;
+    }
 
     /* Destination bounds = Doom image, clipped to client rect and screen. */
     i32 x0 = cr.x, y0 = cr.y;

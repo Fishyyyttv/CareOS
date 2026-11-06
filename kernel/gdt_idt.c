@@ -159,6 +159,11 @@ static const char *exception_msgs[] = {
 };
 
 void isr_handler(registers_t *r) {
+    if (r->int_no < 20 && (r->cs & 3) == 3) {
+        extern void task_exit_with_status(int status) __attribute__((noreturn));
+        serial_write("[native] user exception; terminating process\n");
+        task_exit_with_status(128 + (int)r->int_no);
+    }
     if (isr_handlers[r->int_no]) {
         isr_handlers[r->int_no](r);
     } else if (r->int_no < 20) {

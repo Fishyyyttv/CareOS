@@ -64,3 +64,21 @@ void font_init(void) {
     const careos_settings_t *s = settings_get();
     font_set_family(s->font_family < REGISTRY_COUNT ? s->font_family : 0u);
 }
+
+/* Typefaces offered in Settings and onboarding, in display order. Each maps to
+ * a registry index; the Bold registry variants are reached through the weight
+ * of the family, so they are not listed separately. */
+static const struct { u8 reg; const char *label; } CHOICES[] = {
+    { 0, "Figtree" }, { 5, "Plex Sans" }, { 3, "Plex Mono" }, { 1, "JetBrains" }, { 2, "Pixel" },
+};
+#define CHOICE_COUNT ((u32)(sizeof(CHOICES) / sizeof(CHOICES[0])))
+
+u32 font_choice_count(void) { return CHOICE_COUNT; }
+const char *font_choice_label(u32 pos) { return pos < CHOICE_COUNT ? CHOICES[pos].label : ""; }
+u32 font_choice_reg(u32 pos) { return pos < CHOICE_COUNT ? CHOICES[pos].reg : 0u; }
+u32 font_choice_pos(u32 reg) {
+    if (reg == 4) reg = 3;
+    if (reg == 6) reg = 5;
+    for (u32 i = 0; i < CHOICE_COUNT; i++) if (CHOICES[i].reg == reg) return i;
+    return 0;
+}

@@ -32,8 +32,42 @@ extern const font_family_t font_bricolage_bold, font_bricolage_xbold;
 extern const font_family_t font_jetbrains_mono, font_jetbrains_mono_bold;
 extern const font_family_t font_bricolage_clock;     /* digits, ':' and AM/PM only */
 
+extern const font_family_t font_classic;
+extern const font_family_t font_ibm_plex_mono, font_ibm_plex_mono_bold;
+extern const font_family_t font_ibm_plex_sans, font_ibm_plex_sans_bold;
+
+/* Settings > Font picks the typeface for the UI role (and for Display text up to
+ * 28 px). Registry 0 is the designed default: Figtree, with Bricolage headings.
+ * Every other family is a legacy fixed-size table, so it is looked up by the
+ * nearest legacy size. Large Display slots (clock-sized) always stay Bricolage. */
+static const font_face_t *alt_face(u32 reg, font_weight_t w, u32 px) {
+    u32 sz = 0, best = 0xFFFFFFFFu;
+    static const u8 L[5] = { 11, 13, 16, 20, 28 };
+    for (u32 i = 0; i < 5; i++) {
+        u32 d = px > L[i] ? px - L[i] : L[i] - px;
+        if (d < best) { best = d; sz = i; }
+    }
+    const font_family_t *f;
+    switch (reg) {
+    case 1:  f = w == FONT_W_BOLD ? &font_jetbrains_mono_bold : &font_jetbrains_mono; break;
+    case 2:  f = &font_classic; break;
+    case 3: case 4: f = w == FONT_W_BOLD ? &font_ibm_plex_mono_bold : &font_ibm_plex_mono; break;
+    case 5: case 6: f = w == FONT_W_BOLD ? &font_ibm_plex_sans_bold : &font_ibm_plex_sans; break;
+    default: return NULL;
+    }
+    return &f->faces[sz];
+}
+
 static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight_t w) {
     if (slot > 4) slot = 4;
+    u32 reg = font_active_index();
+    if (reg != 0 && role != FONT_ROLE_MONO) {
+        u32 px = font_role_px((u32)role, slot);
+        if (role == FONT_ROLE_UI || px <= 28) {
+            const font_face_t *f = alt_face(reg, w, px);
+            if (f) return f;
+        }
+    }
     switch (role) {
     case FONT_ROLE_DISPLAY:
         return &(w == FONT_W_BOLD ? &font_bricolage_xbold : &font_bricolage_bold)->faces[slot];

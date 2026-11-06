@@ -35,6 +35,8 @@ static shit_t s_hits[SHIT_MAX];
 static u32    s_nhits;
 static rect_t s_view;               /* main content viewport (clip) */
 static i32    s_content_h;          /* last drawn content height */
+static i32    s_side_scroll;        /* sidebar section list scroll, px */
+static rect_t s_side_view;          /* sidebar section list viewport */
 static u8     s_drag_act;           /* slider being dragged */
 static rect_t s_drag_r;
 static u32    s_drag_val;
@@ -209,10 +211,10 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     if (!p->dark) gfx_rect_rounded_outline(x, y, cw, ch, 20, rgb(0xff, 0xd6, 0xc8));
     gfx_rect_rounded(x + 20, y + 20, 56, 56, 18, g_theme->care);
     ui_glyph(UI_GLYPH_WIRED, x + 20 + 14, y + 20 + 14, 28, g_theme->on_care);
-    gfx_str_role(x + 94, y + 22, "Ethernet", p->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    gfx_str_role_fit(x + 94, y + 22, cw - 110, "Ethernet", p->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     i32 sy = y + 22 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2;
     gfx_circle_fill(x + 98, sy + lh(2) / 2, 4, up ? g_theme->success : g_theme->error);
-    txt(x + 110, sy, up ? (mbps ? "Connected" : "Connected (link speed unknown)") : "Not connected", p->ink2, 2, false);
+    gfx_str_role_fit(x + 110, sy, cw - 126, up ? (mbps ? "Connected" : "Connected (link speed unknown)") : "Not connected", p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     y += ch + 16;
 
     /* Stat tiles: IP, Router, DNS, Link speed */
@@ -248,13 +250,19 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     gfx_rect_rounded(x, y, cw, hh, 16, ui_mix(p->body, calm, p->dark ? 26 : 20));
     gfx_rect_rounded_outline(x, y, cw, hh, 16, ui_mix(p->body, calm, 64));
     i32 hx = x + 16, hy = y + (hh - lh(2)) / 2;
-    txt(hx, hy, "Prefer the terminal? ", p->ink2, 2, false);
-    hx += txt_w("Prefer the terminal? ", 2, false);
+    i32 lw = txt_w("Prefer the terminal? ", 2, false);
     i32 cwid = gfx_str_role_width("network --status", FONT_ROLE_MONO, 1, FONT_W_REGULAR) + 12;
-    gfx_rect_rounded(hx, y + (hh - 26) / 2, cwid, 26, 6, p->dark ? rgb(0x0f, 0x14, 0x26) : rgb(0xee, 0xf0, 0xf6));
-    gfx_str_role(hx + 6, y + (hh - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2, "network --status", p->ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
-    hx += cwid + 6;
-    gfx_str_role_fit(hx, hy, x + cw - 16 - hx, "shows the same info.", p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+    if (hx + lw + cwid + 6 > x + cw - 16) {
+        /* Too narrow for the sentence and the chip side by side: chip only. */
+        gfx_str_role_fit(hx, hy, cw - 32, "Prefer the terminal? network --status", p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+    } else {
+        txt(hx, hy, "Prefer the terminal? ", p->ink2, 2, false);
+        hx += lw;
+        gfx_rect_rounded(hx, y + (hh - 26) / 2, cwid, 26, 6, p->dark ? rgb(0x0f, 0x14, 0x26) : rgb(0xee, 0xf0, 0xf6));
+        gfx_str_role(hx + 6, y + (hh - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2, "network --status", p->ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
+        hx += cwid + 6;
+        gfx_str_role_fit(hx, hy, x + cw - 16 - hx, "shows the same info.", p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+    }
     y += hh;
     return y - y0;
 }
@@ -293,19 +301,28 @@ static i32 sec_display(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     row_sep(p, x + 1, y + 60, cw - 2);
     u32 mpct = s_drag_act == A_POINTER ? s_drag_val : cfg->mouse_sensitivity;
     char pl[32]; kutoa(mpct, pl, 10); kstrcat(pl, " %");
-    row_label(p, x + 18, y + 60, cw - sw - 120, "Pointer speed", pl);
+    row_label(p, x + 18, y + 60, cw - sw - 60, "Pointer speed", pl);
     slider(rect_make(x + cw - 18 - sw, y + 60 + 18, sw, 24), (mpct - 40) * 100 / 160, A_POINTER, true);
     y += 120;
     return y - y0;
 }
 
 static void mini_desktop(i32 x, i32 y, i32 w, i32 h, bool dark) {
-    /* Everything stays inside the rounded preview, so no clip is needed. */
+    /* The sun/moon disc is bigger than a narrow preview: clip the drawing to the
+     * preview (intersected with the page viewport so scrolling still hides it). */
+    i32 cx0 = x > s_view.x ? x : s_view.x, cy0 = y > s_view.y ? y : s_view.y;
+    i32 cx1 = x + w < s_view.x + s_view.w ? x + w : s_view.x + s_view.w;
+    i32 cy1 = y + h < s_view.y + s_view.h ? y + h : s_view.y + s_view.h;
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    gfx_set_clip(cx0, cy0, cx1 - cx0, cy1 - cy0);
     gfx_rect_rounded(x, y, w, h, 12, dark ? rgb(0x0b, 0x10, 0x20) : rgb(0xe9, 0xec, 0xf7));
     i32 br = h * 2 / 5;
+    if (w < 180) br = w / 4;
     gfx_circle_fill(dark ? x + w - br - 10 : x + br + 10, y + br + 12, br, dark ? rgb(0x4a, 0x2a, 0x2e) : rgb(0xc9, 0xd2, 0xff));
     gfx_rect_rounded(x + 6, y + 5, w - 12, 8, 4, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xfb, 0xfb, 0xfd));
-    gfx_rect_rounded(x + 30, y + 24, w - 60 < 120 ? w - 60 : 120, h - 44, 8, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
+    i32 iw = w >= 180 ? 120 : w * 6 / 10, ix = w >= 180 ? x + 30 : x + (w - iw) / 2;
+    gfx_rect_rounded(ix, y + 24, iw, h - 44, 8, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
+    gfx_set_clip(s_view.x, s_view.y, s_view.w, s_view.h);
 }
 
 static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
@@ -362,40 +379,55 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         y += ((n + cols - 1) / cols) * (wh + gap) + 14;
     }
 
-    /* Accent, glass, reduce transparency, font */
-    i32 rows = 4, ch = rows * 60;
+    /* Accent, glass, reduce transparency, font. The swatches drop to a second
+     * line when the row is too narrow to hold them beside the label. */
+    u32 na = theme_accent_count();
+    bool wrap = (i32)na * 38 + 18 + 150 > cw;
+    i32 ah = wrap ? 60 + 44 : 60, ch = ah + 3 * 60;
     card(p, x, y, cw, ch);
     {
-        u32 n = theme_accent_count();
-        i32 dx = x + cw - 18 - (i32)n * 38 + 8;
-        row_label(p, x + 18, y, dx - x - 30, "Accent color", "Buttons, toggles and highlights");
-        for (u32 i = 0; i < n; i++) {
-            i32 cx = dx + (i32)i * 38 + 15, cy = y + 30;
+        i32 step = 38, first, cy;
+        if (wrap) {
+            step = (cw - 36 - 34) / (i32)(na > 1 ? na - 1 : 1);
+            if (step > 38) step = 38;
+            if (step < 20) step = 20;
+            first = x + 18 + 17; cy = y + 60 + 20;
+            row_label(p, x + 18, y, cw - 36, "Accent color", "Buttons, toggles and highlights");
+        } else {
+            first = x + cw - 18 - (i32)na * 38 + 8 + 15; cy = y + 30;
+            row_label(p, x + 18, y, first - 15 - x - 30, "Accent color", "Buttons, toggles and highlights");
+        }
+        for (u32 i = 0; i < na; i++) {
+            i32 cx = first + (i32)i * step;
             if (theme_get_accent() == i) gfx_circle_fill(cx, cy, 19, p->ink);
             if (theme_get_accent() == i) gfx_circle_fill(cx, cy, 17, p->card);
             gfx_circle_fill(cx, cy, 15, theme_accent_swatch(i));
-            hit(rect_make(cx - 17, cy - 17, 34, 34), A_ACCENT, (i16)i, true);
+            i32 hw2 = step < 34 ? step : 34;
+            hit(rect_make(cx - hw2 / 2, cy - 17, hw2, 34), A_ACCENT, (i16)i, true);
         }
     }
-    row_sep(p, x + 1, y + 60, cw - 2);
+    row_sep(p, x + 1, y + ah, cw - 2);
     {
         i32 sw = cw >= 600 ? 240 : cw / 3;
         u32 g = s_drag_act == A_GLASS ? s_drag_val : cfg->glass_alpha_pct;
-        row_label(p, x + 18, y + 60, cw - sw - 60, "Window glass", "How see-through windows and panels are");
-        slider(rect_make(x + cw - 18 - sw, y + 60 + 18, sw, 24), (100 - g) * 100 / 60, A_GLASS, true);
+        row_label(p, x + 18, y + ah, cw - sw - 60, "Window glass", "How see-through windows and panels are");
+        slider(rect_make(x + cw - 18 - sw, y + ah + 18, sw, 24), (100 - g) * 100 / 60, A_GLASS, true);
     }
-    row_sep(p, x + 1, y + 120, cw - 2);
-    row_label(p, x + 18, y + 120, cw - 120, "Reduce transparency", "Solid panels instead of blurred glass");
-    toggle(x + cw - 18 - UI_TOGGLE_W, y + 120 + (60 - UI_TOGGLE_H) / 2, cfg->reduce_transparency != 0, A_REDUCE, true);
-    row_sep(p, x + 1, y + 180, cw - 2);
+    row_sep(p, x + 1, y + ah + 60, cw - 2);
+    row_label(p, x + 18, y + ah + 60, cw - 120, "Reduce transparency", "Solid panels instead of blurred glass");
+    toggle(x + cw - 18 - UI_TOGGLE_W, y + ah + 60 + (60 - UI_TOGGLE_H) / 2, cfg->reduce_transparency != 0, A_REDUCE, true);
+    row_sep(p, x + 1, y + ah + 120, cw - 2);
     {
-        const char *fn[8]; u32 nf = font_registry_count(); if (nf > 4) nf = 4;
-        for (u32 i = 0; i < nf; i++) fn[i] = font_registry_name(i);
+        const char *fn[8]; u32 nf = font_choice_count(); if (nf > 8) nf = 8;
+        for (u32 i = 0; i < nf; i++) fn[i] = font_choice_label(i);
+        u32 cur = font_choice_pos(font_active_index());
         i32 segw = 8;
         for (u32 i = 0; i < nf; i++) segw += txt_w(fn[i], 2, true) + 32;
         bool fits = segw < cw - 200;
-        row_label(p, x + 18, y + 180, fits ? cw - segw - 50 : cw - 36, "Font", fits ? "Text in apps and the shell" : fn[font_active_index() < nf ? font_active_index() : 0]);
-        if (fits) segmented(p, x + cw - 18 - segw, y + 180 + 8, fn, nf, font_active_index(), A_FONT, true);
+        i32 fy = y + ah + 120;
+        row_label(p, x + 18, fy, fits ? cw - segw - 50 : cw - 36, "Font", fits ? "Text in apps and the shell" : fn[cur < nf ? cur : 0]);
+        if (fits) segmented(p, x + cw - 18 - segw, fy + 8, fn, nf, cur, A_FONT, true);
+        else hit(rect_make(x, fy, cw, 60), A_FONT, (i16)((cur + 1) % nf), true);   /* narrow: click cycles */
     }
     y += ch;
     return y - y0;
@@ -482,31 +514,39 @@ static i32 sec_accounts(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     /* A guest session has no stored account: say so instead of offering
      * controls that can't save. */
     if (!have) {
-        card(p, x, y, cw, 84);
+        card(p, x, y, cw, 104);
         txt(x + 18, y + 18, "Guest session", p->ink, 2, true);
-        gfx_str_role_fit(x + 18, y + 18 + lh(2) + 2, cw - 36,
-                         "Nothing here is saved. Create an account on the login screen to keep a name, avatar and password.",
-                         p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        return y + 84 - y0;
+        gfx_str_role_wrap(x + 18, y + 18 + lh(2) + 2, cw - 36,
+                          "Nothing here is saved. Create an account on the login screen to keep a name, avatar and password.",
+                          p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 3);
+        return y + 104 - y0;
     }
 
     /* Name + avatar colour */
     heading(p, x, y, "Profile"); y += lh(1) + 10;
     card(p, x, y, cw, 140);
-    row_label(p, x + 18, y, 200, "Display name", "Shown on the login screen");
     i32 fx = x + cw / 2 - 40, fw = cw - (fx - x) - 18;
+    row_label(p, x + 18, y, fx - x - 28, "Display name", "Shown on the login screen");
     i32 sbw = txt_w("Save", 2, true) + 28;
     field(p, rect_make(fx, y + 10, fw - sbw - 10, 40), s_name, "Your name", w->settings_field == F_NAME, false);
     hit(rect_make(fx, y + 10, fw - sbw - 10, 40), A_FIELD, F_NAME, true);
     sbutton(p, x + cw - 18 - sbw, y + 10, "Save", true, A_NAME_SAVE, 0, true);
     row_sep(p, x + 1, y + 60, cw - 2);
-    row_label(p, x + 18, y + 60, 200, "Avatar colour", NULL);
-    for (u32 i = 0; i < 6; i++) {
-        i32 cx = fx + 20 + (i32)i * 52, cy = y + 60 + 40;
-        if (prof.avatar_color == i) gfx_circle_fill(cx, cy, 22, g_theme->care);
-        if (prof.avatar_color == i) gfx_circle_fill(cx, cy, 20, p->card);
-        session_avatar(cx, cy, 18, i, s_name, false);
-        hit(rect_make(cx - 20, cy - 20, 40, 40), A_AVATAR, (i16)i, true);
+    row_label(p, x + 18, y + 60, fx - x - 28, "Avatar colour", NULL);
+    {
+        i32 a0 = fx + 20;
+        i32 step = (x + cw - 18 - 22 - a0) / 5;
+        if (step > 52) step = 52;
+        if (step < 22) { a0 = x + 18 + 22; step = (x + cw - 18 - 22 - a0) / 5; }   /* no room beside the label: use its row */
+        if (step > 52) step = 52;
+        i32 rr = step / 2 - 3; if (rr > 18) rr = 18; if (rr < 8) rr = 8;
+        for (u32 i = 0; i < 6; i++) {
+            i32 cx = a0 + (i32)i * step, cy = y + 60 + 40;
+            if (prof.avatar_color == i) gfx_circle_fill(cx, cy, rr + 4, g_theme->care);
+            if (prof.avatar_color == i) gfx_circle_fill(cx, cy, rr + 2, p->card);
+            session_avatar(cx, cy, rr, i, s_name, false);
+            hit(rect_make(cx - step / 2, cy - 20, step, 40), A_AVATAR, (i16)i, true);
+        }
     }
     y += 140 + 20;
 
@@ -538,11 +578,11 @@ static i32 sec_storage(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     u64 total = 0, freeb = 0;
     if (!ext2_space(&total, &freeb)) {
-        card(p, x, y, cw, 84);
+        card(p, x, y, cw, 104);
         txt(x + 18, y + 18, "No disk is mounted", p->ink, 2, true);
-        gfx_str_role_fit(x + 18, y + 18 + lh(2) + 2, cw - 36, "Files live in memory and are lost at restart. Attach a disk and restart to keep them.",
-                         p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        return 84;
+        gfx_str_role_wrap(x + 18, y + 18 + lh(2) + 2, cw - 36, "Files live in memory and are lost at restart. Attach a disk and restart to keep them.",
+                          p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 3);
+        return 104;
     }
     u64 used = total - freeb;
     u32 pct = total ? (u32)(used * 100u / total) : 0;
@@ -586,9 +626,9 @@ static i32 sec_about(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     for (i32 i = 0; i < 6; i++) {
         i32 ry = y + i * 52;
         if (i) row_sep(p, x + 1, ry, cw - 2);
-        txt(x + 18, ry + (52 - lh(2)) / 2, lab[i], p->ink2, 2, false);
-        i32 vw = cw - 220;
-        gfx_str_role_fit(x + 200, ry + (52 - lh(2)) / 2, vw, val[i], p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        i32 lcol = cw >= 520 ? 200 : cw * 2 / 5;
+        gfx_str_role_fit(x + 18, ry + (52 - lh(2)) / 2, lcol - 24, lab[i], p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        gfx_str_role_fit(x + lcol, ry + (52 - lh(2)) / 2, cw - lcol - 20, val[i], p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
     }
     y += 6 * 52 + 20;
     heading(p, x, y, "Startup"); y += lh(1) + 10;
@@ -662,14 +702,17 @@ void app_settings_draw(window_t *w){
     s_nhits = 0;
     if (w->settings_tab >= SET_COUNT) w->settings_tab = 0;
 
-    i32 sb = cr.w >= 900 ? 280 : cr.w >= 640 ? 220 : 180;
+    bool compact = cr.h > 0 && cr.w < 520;           /* icon rail instead of the full sidebar */
+    i32 sb = compact ? 68 : cr.w >= 900 ? 280 : cr.w >= 640 ? 220 : 180;
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.body);
     gfx_rect(cr.x, cr.y, sb, cr.h, p.side);
     gfx_vline(cr.x + sb, cr.y, cr.h, p.line);
 
-    /* Sidebar: search */
+    /* Sidebar: search + account card stay pinned; the section list below them
+     * scrolls when the window is too short to show every section. */
     i32 sx = cr.x + 14, sw = sb - 28, y = cr.y + 16;
-    {
+    if (compact) { sx = cr.x + 8; sw = sb - 16; y = cr.y + 10; }
+    if (!compact) {
         rect_t r = rect_make(sx, y, sw, 40);
         gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, p.field);
         gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, w->settings_field == F_SEARCH && w->input_len ? g_theme->care : p.line);
@@ -684,8 +727,8 @@ void app_settings_draw(window_t *w){
         hit(r, A_SEARCH, 0, false);
         y += 40 + 12;
     }
-    /* Account card */
-    {
+    /* Account card (needs the height; the Accounts section has the same info) */
+    if (!compact && cr.h >= 460) {
         user_profile_t prof; kmemset(&prof, 0, sizeof prof);
         bool have = user_profile_get(user_current_name(), &prof);
         const char *nm = have && prof.display_name[0] ? prof.display_name : user_current_name();
@@ -700,7 +743,15 @@ void app_settings_draw(window_t *w){
     }
     /* Sections (filtered by the search) */
     u32 vis[SET_COUNT];
-    u32 nv = settings_filter(w->input_len ? w->input_buf : "", vis, SET_COUNT);
+    u32 nv = settings_filter(!compact && w->input_len ? w->input_buf : "", vis, SET_COUNT);
+    i32 list_top = y, list_h = cr.y + cr.h - 8 - list_top;
+    if (list_h < 43) list_h = 43;
+    i32 side_max = (i32)nv * 43 - list_h; if (side_max < 0) side_max = 0;
+    if (s_side_scroll > side_max) s_side_scroll = side_max;
+    if (s_side_scroll < 0) s_side_scroll = 0;
+    s_side_view = rect_make(cr.x, list_top, sb, list_h);
+    gfx_set_clip(cr.x, list_top, sb, list_h);
+    y = list_top - s_side_scroll;
     if (nv == 0) {
         gfx_str_role_wrap(sx + 8, y + 6, sw - 16, "Nothing matches. Try another word, like \"theme\" or \"disk\".",
                           p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
@@ -710,19 +761,31 @@ void app_settings_draw(window_t *w){
         rect_t r = rect_make(sx, y, sw, 40);
         bool sel = i == w->settings_tab;
         if (sel) gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, p.sel);
-        gfx_rect_rounded(r.x + 10, r.y + 7, 26, 26, 8, SECTION_TILE[i]);
-        ui_glyph(SECTION_GLYPH[i], r.x + 10 + 5, r.y + 7 + 5, 16, rgb(0xff, 0xff, 0xff));
-        gfx_str_role_fit(r.x + 48, r.y + (40 - lh(2)) / 2, r.w - 56, SETTINGS_SECTIONS[i].title, p.ink,
-                         FONT_ROLE_UI, 2, sel ? FONT_W_BOLD : FONT_W_REGULAR);
-        hit(r, A_SECTION, (i16)i, false);
+        i32 tile_x = compact ? r.x + (r.w - 26) / 2 : r.x + 10;
+        gfx_rect_rounded(tile_x, r.y + 7, 26, 26, 8, SECTION_TILE[i]);
+        ui_glyph(SECTION_GLYPH[i], tile_x + 5, r.y + 7 + 5, 16, rgb(0xff, 0xff, 0xff));
+        if (!compact)
+            gfx_str_role_fit(r.x + 48, r.y + (40 - lh(2)) / 2, r.w - 56, SETTINGS_SECTIONS[i].title, p.ink,
+                             FONT_ROLE_UI, 2, sel ? FONT_W_BOLD : FONT_W_REGULAR);
+        i32 h0 = r.y < list_top ? list_top : r.y;                   /* hit only the visible part */
+        i32 h1 = r.y + r.h > list_top + list_h ? list_top + list_h : r.y + r.h;
+        if (h1 > h0) hit(rect_make(r.x, h0, r.w, h1 - h0), A_SECTION, (i16)i, false);
         y += 43;
+    }
+    gfx_clear_clip();
+    if (side_max > 0) {
+        i32 th = list_h * list_h / (list_h + side_max); if (th < 24) th = 24;
+        i32 ty = list_top + (list_h - th) * s_side_scroll / side_max;
+        gfx_rect_rounded_blend(cr.x + sb - 6, ty, 3, th, 1, p.ink, 70);
     }
 
     /* Main: title + section body, scrolled and clipped. */
-    i32 mx = cr.x + sb + (cr.w - sb >= 640 ? 36 : 20), mw = cr.x + cr.w - (cr.w - sb >= 640 ? 36 : 20) - mx;
-    i32 top = cr.y + 28;
+    i32 pad = compact ? 14 : (cr.w - sb >= 640 ? 36 : 20);
+    i32 mx = cr.x + sb + pad, mw = cr.x + cr.w - pad - mx;
+    i32 top = cr.y + (cr.h < 380 ? 14 : 28);
     u32 sec = w->settings_tab;
-    gfx_str_role(mx, top, SETTINGS_SECTIONS[sec].title, p.ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    bool net_narrow = false;
+    gfx_str_role_fit(mx, top, mw, SETTINGS_SECTIONS[sec].title, p.ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
     i32 title_h = gfx_role_line_h(FONT_ROLE_DISPLAY, 2);
     /* Network actions sit beside the title, as on the canvas. */
     if (sec == SET_NETWORK) {
@@ -731,9 +794,18 @@ void app_settings_draw(window_t *w){
         if (bx - b1 - 8 > mx + txt_w("Network", 3, true) + 40) {
             sbutton(&p, bx, top + (title_h - 40) / 2, "Renew DHCP", false, A_DHCP, 0, false);
             sbutton(&p, bx - 8 - b1, top + (title_h - 40) / 2, "Run diagnostics", false, A_DIAG, 0, false);
+        } else {
+            net_narrow = true;                       /* no room beside the title: own row below it */
         }
     }
     i32 body_top = top + title_h + 18;
+    if (net_narrow) {
+        i32 b2 = txt_w("Renew DHCP", 2, true) + 28;
+        i32 b1 = sbutton(&p, mx, body_top - 6, "Run diagnostics", false, A_DIAG, 0, false);
+        if (mx + b1 + 8 + b2 <= mx + mw) sbutton(&p, mx + b1 + 8, body_top - 6, "Renew DHCP", false, A_DHCP, 0, false);
+        else sbutton(&p, mx, body_top + 40, "Renew DHCP", false, A_DHCP, 0, false), body_top += 48;
+        body_top += 52;
+    }
     s_view = rect_make(cr.x + sb + 1, body_top, cr.w - sb - 1, cr.y + cr.h - body_top);
     i32 max_scroll = s_content_h - s_view.h + 24;
     if (max_scroll < 0) max_scroll = 0;
@@ -781,6 +853,15 @@ void app_settings_release(window_t *w) {
     if (s_drag_act == A_POINTER) settings_set_mouse_sensitivity(s_drag_val);
     if (s_drag_act == A_GLASS)   settings_set_glass(s_drag_val, cfg->reduce_transparency != 0);
     s_drag_act = 0;
+}
+
+/* Wheel over the sidebar scrolls the section list; elsewhere the page. */
+bool app_settings_scroll(window_t *w, i32 x, i32 y, i32 delta) {
+    (void)w;
+    if (!rect_contains(s_side_view, x, y)) return false;
+    s_side_scroll -= delta * 40;
+    if (s_side_scroll < 0) s_side_scroll = 0;
+    return true;
 }
 
 void app_settings_drag(window_t *w, i32 x, i32 y) {
@@ -845,8 +926,8 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
         theme_set_glass(cfg->glass_alpha_pct, cfg->reduce_transparency != 0);
         break;
     case A_FONT:
-        settings_set_font_family((u32)h->arg);
-        user_set_current_font_preference((u32)h->arg);
+        { u32 reg = font_choice_reg((u32)h->arg); settings_set_font_family(reg);
+        user_set_current_font_preference(reg); }
         gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
         break;
     case A_RES: {

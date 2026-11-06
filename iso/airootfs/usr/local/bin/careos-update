@@ -39,8 +39,7 @@ def main() -> int:
 
     print(f"\n{BLUE}{BOLD}CareOS Update{RESET} {DIM}{os.environ.get('CAREOS_VERSION', '2026.05')}{RESET}\n")
     ok = True
-    ok &= run("Refreshing CareOS package indexes", ["pacman", "-Sy"])
-    ok &= run("Upgrading CareOS packages", ["pacman", "-Su"])
+    ok &= run("Refreshing indexes and upgrading CareOS packages", ["pacman", "-Syu"])
     if shutil.which("flatpak"):
         ok &= run("Updating Flatpak runtimes", ["flatpak", "update", "-y"])
     print()

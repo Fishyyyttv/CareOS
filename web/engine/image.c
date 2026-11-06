@@ -148,3 +148,42 @@ void img_free_all(page_t *pg) {
     }
     pg->imgs = NULL;
 }
+
+/* ---- Native-app entry point (apps/app_photos.c) ----------------------------
+ * Decode PNG / JPEG / GIF / BMP to 0xAARRGGBB, top-down. Anything over
+ * PHOTO_KEEP_PIXELS is box-halved until it fits, so an editable copy plus its
+ * undo snapshot stay a few MiB each; *shrink reports the divisor used (1 = none).
+ * The buffer is malloc()ed; release it with web_image_free(). */
+#define PHOTO_KEEP_PIXELS (2048 * 2048)
+
+uint32_t *web_image_decode(const unsigned char *data, size_t len,
+                           int *ow, int *oh, int *shrink) {
+    int w, h, comp;
+    if (!data || len == 0 || len > 0x7fffffffu) return NULL;
+    if (!stbi_info_from_memory(data, (int)len, &w, &h, &comp) || w <= 0 || h <= 0 ||
+        (size_t)w * h > IMG_MAX_PIXELS) return NULL;
+    unsigned char *rgba = stbi_load_from_memory(data, (int)len, &w, &h, &comp, 4);
+    if (!rgba) return NULL;
+    int step = 1;
+    while ((size_t)(w / step) * (h / step) > PHOTO_KEEP_PIXELS && step < 16) step *= 2;
+    int dw = w / step, dh = h / step;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    uint32_t *px = (uint32_t *)malloc((size_t)dw * dh * 4);
+    if (!px) { stbi_image_free(rgba); return NULL; }
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++) {
+            uint32_t a = 0, r = 0, g = 0, b = 0, n = 0;
+            for (int sy = 0; sy < step && y * step + sy < h; sy++)
+                for (int sx = 0; sx < step && x * step + sx < w; sx++) {
+                    const unsigned char *p = rgba + ((size_t)(y * step + sy) * w + (x * step + sx)) * 4;
+                    r += p[0]; g += p[1]; b += p[2]; a += p[3]; n++;
+                }
+            px[(size_t)y * dw + x] = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+        }
+    stbi_image_free(rgba);
+    *ow = dw; *oh = dh; *shrink = step;
+    return px;
+}
+
+void web_image_free(uint32_t *px) { free(px); }

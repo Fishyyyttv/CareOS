@@ -47,6 +47,7 @@ static const appdb_builtin_t appdb_builtins[] = {
     { "clock",      "Clock",      "Utilities",    "clock",    "gui"                  },
     { "notes",      "Notes",      "Utilities",    "notes",    "gui,fs.write"         },
     { "paint",      "Paint",      "Creative",     "paint",    "gui"                  },
+    { "photos",     "Photos",     "Creative",     "photos",   "gui,fs.read,fs.write" },
     { "about",      "About",      "CareOS",       "about",    "gui"                  },
     /* v10 dropped the app sidebar; the launcher is now the way to every app. */
     { "help",       "Help",       "CareOS",       "help",     "gui"                  },

@@ -5,6 +5,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "appdb.h"
+#include "native.h"
 #include "gui.h"
 
 #define MB2_MAGIC 0x36D76289u
@@ -142,6 +143,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     timer_init(PIT_HZ);  slog_ok("PIT timer");
     keyboard_init();     slog_ok("PS/2 keyboard");
     vfs_init();          slog_ok("VFS");
+    native_boot_import(mbi_addr);
 
     /* Ensure standard VFS directories exist */
     {
@@ -269,9 +271,10 @@ void kernel_main(u64 magic, u64 mbi_addr){
                     fs_node_t *home = vfs_find(vfs_root(), "home");
                     if (!home) home = vfs_mkdir(vfs_root(), "home");
                     if (home) {
-                        u32 hi = home->inode_num; home->inode_num = 0;
+                        /* Keep the directory disk-backed. Only the large WAD
+                         * file below is an in-memory overlay; clearing home's
+                         * inode here made every new /home/user file volatile. */
                         user_dir = vfs_mkdir(home, "user");
-                        home->inode_num = hi;
                     }
                 }
                 if (user_dir) {
@@ -313,6 +316,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     store_seed();
     serial_write("[boot] Initializing scheduler...\n");
     scheduler_init();    slog_ok("Scheduler");
+    native_selftest();
     extern void web_selftest(u64 mbi);
     web_selftest(mbi_addr);
     care_lang_selftest();

@@ -285,6 +285,7 @@ void app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h) {
         return;
     }
     case APP_PAINT:    *w = sw*75/100; *h = sh*75/100; return;
+    case APP_PHOTOS:   *w = sw*70/100; *h = sh*75/100; return;
     case APP_DOOM:     *w = 640; *h = 400 + TITLEBAR_H; return; /* 640x400 client + titlebar */
     case APP_PIP:      *w = 1180; *h = 760; return;
     default:           *w = sw*65/100; *h = sh*70/100; return;
@@ -298,11 +299,12 @@ void app_min_size(app_id_t app, i32 *w, i32 *h) {
     i32 sc = (i32)GFX_FONT_SCALE;
     i32 mw = MIN_WIN_W, mh = MIN_WIN_H;
     switch (app) {
-    case APP_SETTINGS: mw = (120 + 64 * sc) + 52 + 320 * sc; mh = 420 * sc; break; /* sidebar sb, app_settings.c */
+    case APP_SETTINGS: mw = 400 * sc;                         mh = 300 * sc; break; /* icon rail + scrolling page, app_settings.c */
     case APP_FILES:    mw = 180 + 420 * sc;                  mh = 360 * sc; break; /* sidebar + grid, app_files.c */
     case APP_BROWSER:  mw = 460 * sc;                         mh = 320 * sc; break;
     case APP_EDITOR:   mw = 480 * sc;                         mh = 320 * sc; break;
-    case APP_PAINT:    mw = 500 * sc;                         mh = 340 * sc; break;
+    case APP_PAINT:    mw = 560 * sc;                         mh = 420 * sc; break;
+    case APP_PHOTOS:   mw = 520 * sc;                         mh = 340 * sc; break;
     case APP_USERS:    mw = 460 * sc;                         mh = 380 * sc; break;
     case APP_PKGMGR:   mw = 440 * sc;                         mh = 320 * sc; break;
     case APP_CALC:     mw = 260 * sc;                         mh = 380 * sc; break;
@@ -388,6 +390,8 @@ static void wm_finish_close(window_t *w) {
     if (w->app == APP_NOTES) app_notes_close(w);   /* saves before the state goes */
     if (w->app == APP_EDITOR) app_editor_close(w);
     if (w->app == APP_SCRIPT) app_script_close(w);
+    if (w->app == APP_PHOTOS) app_photos_close(w);
+    if (w->app == APP_PAINT) app_paint_close(w);
     if (w->app_state) { kfree(w->app_state); w->app_state = NULL; }
     if (w->app == APP_BROWSER) {
         browser_fetch_cancel(w->instance_id);
@@ -528,6 +532,7 @@ window_t *wm_open(app_id_t app, const char *title,
         case APP_EDITOR:   app_editor_init(win);   break;
         case APP_SCRIPT:   app_script_init(win);   break;
         case APP_PAINT:    app_paint_init(win);    break;
+        case APP_PHOTOS:   app_photos_init(win);   break;
         case APP_USERS:    app_users_init(win);    break;
         case APP_MAZE:     app_maze_init(win);     break;
         case APP_3D:       app_3d_init(win);       break;
@@ -604,8 +609,37 @@ void wm_minimize(window_t *w) {
     if (w->focused) { w->focused = false; wm_refocus_after(w); }
 }
 
+/* True fullscreen for games: no title bar, no menu bar, the whole screen.
+ * wm_maximize() (Ctrl+Alt+F) on a fullscreen window brings the chrome back. */
+void wm_set_fullscreen(window_t *w, bool on) {
+    if (!w || w->fullscreen == on) return;
+    if (on) {
+        if (!w->maximized) w->restore_rect = w->rect;
+        w->rect = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+        w->target_rect = w->rect;
+        if (w->anim_kind == WM_ANIM_OPEN) w->anim_from = rect_scale_center(w->rect, 95);
+        w->maximized  = true;
+        w->fullscreen = true;
+    } else {
+        w->rect = w->target_rect = w->restore_rect;
+        w->maximized  = false;
+        w->fullscreen = false;
+    }
+}
+
+/* A fullscreen window on the current desktop owns the whole screen. */
+bool wm_chrome_hidden(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (w->active && !w->minimized && w->fullscreen && w->anim_kind != WM_ANIM_MINIMIZE &&
+            wm_on_current_desktop(w)) return true;
+    }
+    return false;
+}
+
 void wm_maximize(window_t *w) {
     if (!w) return;
+    if (w->fullscreen) { wm_set_fullscreen(w, false); return; }
     if (w->maximized) {
         w->rect      = w->restore_rect;
         w->maximized = false;
@@ -622,6 +656,7 @@ void wm_maximize(window_t *w) {
 }
 
 rect_t wm_client_rect(window_t *w) {
+    if (w->fullscreen) return w->rect;
     return rect_make(w->rect.x, w->rect.y + TITLEBAR_H,
                      w->rect.w, w->rect.h - TITLEBAR_H);
 }
@@ -923,6 +958,15 @@ static void draw_window(window_t *w) {
      * anim_kind==NONE (idle, or snapping) still gets full content as before. */
     bool transition = (w->animating && w->anim_kind != WM_ANIM_NONE);
 
+    /* Fullscreen: just the app on black. No chrome, shadow, or cache. */
+    if (w->fullscreen && !transition) {
+        gfx_rect(wx, wy, wd, ht, COL_BLACK);
+        gfx_set_clip_base(wx, wy, wd, ht);
+        if (w->app == APP_DOOM) app_doom_draw(w);
+        gfx_clear_clip_base();
+        return;
+    }
+
     /* Soft floating drop shadow (CDL). Focused windows float higher (full CDL
      * defaults); unfocused ones sit lower with a fainter, tighter halo. Drawn
      * before the surface. */
@@ -1012,6 +1056,7 @@ static void draw_window(window_t *w) {
     case APP_EDITOR:   app_editor_draw(w);   break;
     case APP_SCRIPT:   app_script_draw(w);   break;
     case APP_PAINT:    app_paint_draw(w);    break;
+    case APP_PHOTOS:   app_photos_draw(w);   break;
     case APP_CLOCK:    app_clock_draw(w);    break;
     case APP_NETMON:   app_netmon_draw(w);   break;
     case APP_USERS:    app_users_draw(w);    break;
@@ -1228,6 +1273,10 @@ void wm_handle_mouse(mouse_t *m) {
         if (rect_contains(scr, m->x, m->y)) {
             if (hit->app == APP_BROWSER) {
                 app_browser_scroll(hit, m->scroll_delta);
+            } else if (hit->app == APP_EDITOR && app_editor_scroll(hit, m->x, m->y, m->scroll_delta)) {
+                /* the embedded terminal took the wheel */
+            } else if (hit->app == APP_SETTINGS && app_settings_scroll(hit, m->x, m->y, m->scroll_delta)) {
+                /* the sidebar list took the wheel */
             } else if (hit->app == APP_TERMINAL) {
                 app_terminal_scroll(hit, m->scroll_delta * 3);   /* 3 lines / notch */
             } else {
@@ -1242,8 +1291,10 @@ void wm_handle_mouse(mouse_t *m) {
         rect_t cr = wm_client_rect(hit);
         if (rect_contains(cr, m->x, m->y)) {
             if (hit->app == APP_PAINT) app_paint_click(hit, m->x, m->y, m);
+            if (hit->app == APP_PHOTOS) app_photos_click(hit, m->x, m->y, m);
         }
         if (hit->app == APP_SETTINGS) app_settings_drag(hit, m->x, m->y);
+        if (hit->app == APP_EDITOR) app_editor_drag(hit, m->x, m->y);
         return;
     }
 
@@ -1259,6 +1310,9 @@ void wm_handle_mouse(mouse_t *m) {
     if (m->left_released) {
         window_t *fw = wm_focused();
         if (fw && fw->app == APP_SETTINGS) app_settings_release(fw);
+        if (fw && fw->app == APP_PHOTOS) app_photos_release(fw, m->x, m->y);
+        if (fw && fw->app == APP_PAINT) app_paint_release(fw, m->x, m->y);
+        if (fw && fw->app == APP_EDITOR) app_editor_release(fw);
     }
 
     /* Only discrete clicks from here */
@@ -1290,7 +1344,7 @@ void wm_handle_mouse(mouse_t *m) {
     }
 
     /* -- 5. Titlebar buttons (same geometry as painting and hover) ---------- */
-    {
+    if (!hit->fullscreen) {
         i32 control = wm_control_hit(hit->rect.x, hit->rect.y, TITLEBAR_H, m->x, m->y);
         if (control != WM_CONTROL_NONE) {
             hit->showing_snap_layouts = false;
@@ -1316,7 +1370,7 @@ void wm_handle_mouse(mouse_t *m) {
     }
 
     /* -- 7. Title-bar toolbar, then titlebar drag --------------------------- */
-    if (m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H &&
+    if (!hit->fullscreen && m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H &&
         app_toolbar_click(hit, m->x, m->y))
         return;
     if (m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H && !hit->maximized) {
@@ -1340,6 +1394,7 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_EDITOR:   app_editor_click(hit, m->x, m->y, m);   break;
         case APP_SCRIPT:   app_script_click(hit, m->x, m->y, m);   break;
         case APP_PAINT:    app_paint_click(hit, m->x, m->y, m);    break;
+        case APP_PHOTOS:   app_photos_click(hit, m->x, m->y, m);   break;
         case APP_USERS:    app_users_click(hit, m->x, m->y);       break;
         case APP_NOTES:    app_notes_click(hit, m->x, m->y);       break;
         case APP_PIP:      app_pip_click(hit, m->x, m->y);         break;
@@ -1362,6 +1417,7 @@ void wm_handle_key(char c, window_t *w) {
     case APP_USERS:    app_users_key(w, c);    break;
     case APP_ABOUT:    app_help_key(w, c);     break;
     case APP_PAINT:    app_paint_key(w, c);    break;
+    case APP_PHOTOS:   app_photos_key(w, c);   break;
     case APP_CALC:     app_calc_key(w, c);     break;
     case APP_FILES:    app_files_key(w, c);    break;
     case APP_MAZE:     app_maze_key(w, c);     break;

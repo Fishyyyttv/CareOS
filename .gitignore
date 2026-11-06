@@ -37,3 +37,6 @@ doomgeneric/
 build/
 .build-defs
 store/catalog.bundle
+sdk/build/
+iso/boot/native/
+iso/boot/native.cfg
