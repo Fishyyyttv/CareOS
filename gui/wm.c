@@ -27,6 +27,7 @@
 #include "window_chrome.h"
 #include "pip/pip.h"
 #include "shadow.h"
+#include "desktops.h"
 
 static window_t windows[MAX_WINDOWS];
 static u32 next_window_instance_id;
@@ -42,6 +43,7 @@ bool g_clipboard_is_cut = false;
 
 /* -- Multi-desktop -------------------------------------------------------- */
 u32  g_current_desktop = 0;
+static desks_t g_desks = { 1, { "Desktop 1" } };
 
 /* Is w shown on the current workspace? (0xFF = sticky, on every workspace.)
  * Every focus/input path uses this: windows on other workspaces used to stay
@@ -1431,8 +1433,76 @@ void wm_minimize_all(void) {
 /* Legacy code removed to resolve conflicts with new launcher.c */
 
 /* Switch workspace: focus the topmost visible window there, if any. */
+/* ~/.desktops of the signed-in user, or NULL (no user, or no home folder). */
+static fs_node_t *desks_file(bool create) {
+    const char *u = user_current_name();
+    if (!u || !u[0]) return NULL;
+    char home[64]; ksprintf(home, "/home/%s", u);
+    fs_node_t *h = vfs_resolve_path(home);
+    if (!h) return NULL;
+    fs_node_t *f = vfs_find(h, ".desktops");
+    return f ? f : (create ? vfs_mkfile(h, ".desktops") : NULL);
+}
+
+static void desks_save(void) {
+    fs_node_t *f = desks_file(true);
+    if (!f) return;                                  /* guests keep theirs until reboot */
+    char buf[DESK_MAX * DESK_NAME_MAX + 8];
+    u32 n = desks_serialize(&g_desks, buf, sizeof buf);
+    vfs_write(f, buf, n);
+}
+
+void wm_desktops_load(void) {
+    desks_init(&g_desks);
+    fs_node_t *f = desks_file(false);
+    if (f && f->size && f->size < DESK_MAX * DESK_NAME_MAX + 8) desks_parse(&g_desks, vfs_file_str(f), f->size);
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && windows[i].desktop != 0xFF && windows[i].desktop >= g_desks.count) windows[i].desktop = 0;
+    if (g_current_desktop >= g_desks.count) g_current_desktop = 0;
+}
+
+u32 wm_desktop_count(void) { return g_desks.count; }
+const char *wm_desktop_name(u32 d) { return desks_name(&g_desks, d); }
+
+void wm_desktop_rename(u32 d, const char *name) {
+    if (desks_rename(&g_desks, d, name)) desks_save();
+}
+
+int wm_desktop_new(void) {
+    int i = desks_add(&g_desks);
+    if (i < 0) return -1;
+    desks_save();
+    wm_switch_desktop((u32)i);
+    return i;
+}
+
+bool wm_desktop_delete(u32 d) {
+    if (g_desks.count <= 1 || d >= g_desks.count) return false;
+    u32 into = d > 0 ? d - 1 : 1;                    /* the neighbour that inherits its windows */
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (!w->active || w->desktop == 0xFF) continue;
+        if (w->desktop == d) w->desktop = (u8)into;
+        if (w->desktop > d) w->desktop--;
+    }
+    u32 cur = g_current_desktop;
+    desks_remove(&g_desks, d);
+    if (cur == d) cur = into > d ? into - 1 : into;
+    else if (cur > d) cur--;
+    desks_save();
+    g_current_desktop = cur;
+    wm_switch_desktop(cur);
+    return true;
+}
+
+void wm_desktop_move_window(window_t *w, u32 d) {
+    if (!w || d >= g_desks.count) return;
+    w->desktop = (u8)d;
+    if (d != g_current_desktop) { w->focused = false; wm_refocus_after(w); }
+}
+
 void wm_switch_desktop(u32 d) {
-    if (d > 3) return;
+    if (d >= g_desks.count) return;
     g_current_desktop = d;
     window_t *top = NULL; u32 bz = 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {

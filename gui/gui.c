@@ -388,9 +388,9 @@ static void draw_top_bar(const mouse_t *m) {
     /* Workspace hint, only off the first desktop (Ctrl+1..4 switch). */
     {
         extern u32 g_current_desktop;
-        if (g_current_desktop != 0) {
+        if (wm_desktop_count() > 1) {
             i32 dx = L.app.x + L.app.w + 10, dcy = TOPBAR_H / 2;
-            for (u32 d = 0; d < 4; d++) {
+            for (u32 d = 0; d < wm_desktop_count(); d++) {
                 if (d == g_current_desktop) gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 3, g_theme->care);
                 else gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 2, g_theme->ink2);
             }
@@ -760,6 +760,7 @@ static void run_matrix_screensaver(mouse_t *mouse) {
 static void enter_desktop(mouse_t *mouse) {
     rc_care_run_startup();
     store_restore();                  /* this user's installed packages come back */
+    wm_desktops_load();               /* and their desktops, names included */
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
 #endif
@@ -929,11 +930,22 @@ void gui_run(void) {
                     continue;
                 }
 
-                /* Multi-desktop Switch: Ctrl + 1-4 */
-                if (keyboard_ctrl_held() && c >= '1' && c <= '4') {
+                /* Desktops: Ctrl+1..8 jump, Ctrl+Left/Right step, Ctrl+Shift+N makes a new one. */
+                if (keyboard_ctrl_held() && c >= '1' && c <= '8' && (u32)(c - '1') < wm_desktop_count()) {
                     wm_switch_desktop((u32)(c - '1'));
                     activity = true;
-                    notify_push("Workspace", (c == '1' ? "Desktop 1" : (c == '2' ? "Desktop 2" : (c == '3' ? "Desktop 3" : "Desktop 4"))), COL_ACCENT);
+                    continue;
+                }
+                if (keyboard_ctrl_held() && (c == (char)KEY_NAV_LEFT || c == (char)KEY_NAV_RIGHT)) {
+                    u32 n = c == (char)KEY_NAV_LEFT ? (g_current_desktop ? g_current_desktop - 1 : 0)
+                                                     : (g_current_desktop + 1 < wm_desktop_count() ? g_current_desktop + 1 : g_current_desktop);
+                    if (n != g_current_desktop) wm_switch_desktop(n);
+                    activity = true;
+                    continue;
+                }
+                if (keyboard_ctrl_held() && keyboard_shift_held() && (c == 'n' || c == 'N' || c == 0x0E)) {
+                    if (wm_desktop_new() < 0) notify_push("Desktops", "That's the most there can be (8).", COL_ACCENT);
+                    activity = true;
                     continue;
                 }
 

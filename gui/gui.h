@@ -432,7 +432,7 @@ typedef struct window {
     bool   showing_snap_layouts;
 
     /* Multi-desktop */
-    u32    desktop;       /* 0-3; shown only when g_current_desktop matches */
+    u32    desktop;       /* index into the desktop list; shown only when g_current_desktop matches */
 
     widget_t *root;
     gfx_buffer_t win_buffer;
@@ -892,7 +892,14 @@ void app_terminal_scroll(window_t *w, i32 delta);   /* + = back in history */
 void app_terminal_close(window_t *w);
 void app_min_size(app_id_t app, i32 *w, i32 *h);   /* smallest usable window */
 bool wm_on_current_desktop(const window_t *w);
-void wm_switch_desktop(u32 d);          /* 0..3 */
+void wm_switch_desktop(u32 d);          /* 0..wm_desktop_count()-1 */
+u32  wm_desktop_count(void);
+const char *wm_desktop_name(u32 d);
+int  wm_desktop_new(void);               /* add a desktop and switch to it; -1 when full */
+bool wm_desktop_delete(u32 d);           /* its windows move to the neighbour */
+void wm_desktop_rename(u32 d, const char *name);
+void wm_desktop_move_window(window_t *w, u32 d);
+void wm_desktops_load(void);             /* this user's ~/.desktops */
 void app_pkgmgr_click(window_t *w, i32 x, i32 y);
 void app_paint_click(window_t *w, i32 x, i32 y, mouse_t *m);
 void app_users_click(window_t *w, i32 x, i32 y);
