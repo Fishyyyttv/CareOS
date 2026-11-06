@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <math.h>
 
+#if defined(__STDC_HOSTED__) && !__STDC_HOSTED__
+long long strtoll(const char *s, char **end, int base);   /* shimmed at the bottom; the kernel header lacks it */
+#endif
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVGRAST_IMPLEMENTATION
 #include "nanosvg/nanosvg.h"
@@ -110,3 +113,18 @@ char *svg_inline_url(lxb_dom_element_t *el, unsigned color) {
     free(b.p);
     return out;
 }
+
+/* ---- freestanding libm/libc gaps nanosvg needs -------------------------- */
+#if defined(__STDC_HOSTED__) && !__STDC_HOSTED__
+/* The kernel's libm (musl-math) only ships the double versions of these.
+ * __attribute__((optimize("no-builtin"))) keeps GCC from turning the bodies
+ * back into calls to the very functions being defined. */
+#define SHIM __attribute__((noinline, optimize("no-builtin")))
+SHIM float sinf(float x)            { return (float)sin((double)x); }
+SHIM float cosf(float x)            { return (float)cos((double)x); }
+SHIM float tanf(float x)            { return (float)tan((double)x); }
+SHIM float acosf(float x)           { return (float)acos((double)x); }
+SHIM float atan2f(float y, float x) { return (float)atan2((double)y, (double)x); }
+SHIM float roundf(float x)          { return (float)round((double)x); }
+SHIM long long strtoll(const char *s, char **end, int base) { return (long long)strtol(s, end, base); }
+#endif

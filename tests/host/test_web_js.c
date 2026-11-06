@@ -126,6 +126,23 @@ int main(void) {
     for (int i = 0; i < 10 && strcmp(web_page_title(pg), "fetch-42+xhr-41"); i++) web_page_step(pg);
     assert(!strcmp(web_page_title(pg), "fetch-42+xhr-41") && errors == 0); web_page_free(pg);
 
+    /* inline <svg> rasterized by nanosvg (also proves the kernel libm shims) */
+    pg = load("<script>0</script><svg width=40 height=40 viewBox='0 0 10 10'><rect width=10 height=10 fill=red /></svg>");
+    web_page_load_images(pg, 16);
+    assert(pg->imgs && pg->imgs->state == 1 && pg->imgs->px);
+    assert((pg->imgs->px[(size_t)(pg->imgs->h / 2) * pg->imgs->w + pg->imgs->w / 2] & 0xFFFFFF) == 0xFF0000);
+    web_page_free(pg);
+    pg = load("<script>0</script><img width=20 height=20 src=\"data:image/svg+xml,%3Csvg viewBox=%270 0 4 4%27%3E%3Ccircle cx=2 cy=2 r=2 fill=blue /%3E%3C/svg%3E\">");
+    web_page_load_images(pg, 16);
+    assert(pg->imgs && pg->imgs->state == 1);
+    web_page_free(pg);
+#ifdef CAREOS_WEB_TEST
+    {   /* CJK falls back to Unifont: full-width advance instead of a narrow notdef box */
+        font_t *f = font_get(FF_SANS, 400, 0, 20.0f);
+        assert(font_text_width(f, "\xE6\x97\xA5", 3, 0) > 18.0f);
+    }
+#endif
+
     pg = load("<script>setTimeout(()=>{Promise.resolve().then(()=>{while(true){}})},0)</script>");
     uint64_t start = now_ms(NULL);
     web_page_step(pg);
