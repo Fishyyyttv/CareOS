@@ -14,6 +14,7 @@
 enum {
     WEB_FONT_SANS = 0, WEB_FONT_SANS_BOLD,
     WEB_FONT_MONO,     WEB_FONT_MONO_BOLD,
+    WEB_FONT_FALLBACK,                     /* Unifont: glyphs the Plex faces lack (CJK, ...) */
     WEB_FONT_COUNT
 };
 

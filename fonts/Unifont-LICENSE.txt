@@ -1,0 +1,4 @@
+GNU Unifont 15.1.05 (Unifoundry.com, Paul Hardy et al.)
+Dual-licensed: GNU GPL v2 or later with the GNU Font Embedding Exception, or the SIL Open Font License 1.1.
+Used as the last-resort fallback face for scripts the IBM Plex faces do not cover (CJK, Hebrew, Thai, etc.).
+Source: https://unifoundry.com/unifont/ , https://ftp.gnu.org/gnu/unifont/

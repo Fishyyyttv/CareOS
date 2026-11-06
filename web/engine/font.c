@@ -114,6 +114,18 @@ static u32 map_cp(u32 cp) {
     return cp;
 }
 
+/* Last-resort face (Unifont) for code points the page's face has no glyph for:
+ * CJK, Hebrew, Thai, symbols. Returns its glyph, or 0 when it has none either.
+ * *scale is the fallback face's em-to-pixel scale at the same pixel size. */
+static int fallback_glyph(font_t *f, u32 cp, int *adv_unscaled, float *scale) {
+    if (cp < 0x80 || f->face == WEB_FONT_FALLBACK) return 0;
+    face_t *fb = &g_faces[WEB_FONT_FALLBACK];
+    if (!fb->ok) return 0;                 /* preloaded by font_preload(); never loaded lazily here */
+    int g = glyph_of(fb, cp, adv_unscaled);
+    if (g) *scale = f->px / (float)fb->upem;
+    return g;
+}
+
 float font_text_width(font_t *f, const char *s, u32 n, float ls) {
     if (f->face < 0) return n * f->px * 0.5f;
     face_t *fc = &g_faces[f->face];
@@ -122,8 +134,10 @@ float font_text_width(font_t *f, const char *s, u32 n, float ls) {
     while (p < end) {
         u32 cp = map_cp(utf8_next(&p, end));
         if (!cp) continue;
-        int a; glyph_of(fc, cp, &a);
-        w += a * f->scale + ls;
+        int a; int g = glyph_of(fc, cp, &a);
+        float sc = f->scale;
+        if (!g) { int fa; float fs; if (fallback_glyph(f, cp, &fa, &fs)) { a = fa; sc = fs; } }
+        w += a * sc + ls;
     }
     return w;
 }
@@ -180,8 +194,14 @@ void font_draw(font_t *f, u32 *cv, int cw, int ch, int stride, const int clip[4]
         u32 cp = map_cp(utf8_next(&p, end));
         if (!cp) continue;
         int a; int g = glyph_of(fc, cp, &a);
+        font_t fbf; font_t *gf = f; float sc = f->scale;
+        if (!g) {
+            int fa; float fs;
+            int fg = fallback_glyph(f, cp, &fa, &fs);
+            if (fg) { fbf = *f; fbf.face = WEB_FONT_FALLBACK; fbf.scale = fs; gf = &fbf; g = fg; a = fa; sc = fs; }
+        }
         if (cp != ' ') {
-            gcache_t *e = glyph_bitmap(f, g);
+            gcache_t *e = glyph_bitmap(gf, g);
             if (e->w > 0) {
                 int gx = (int)floorf(pen + 0.5f) + e->xo;
                 int gy = iy + e->yo;
@@ -201,7 +221,7 @@ void font_draw(font_t *f, u32 *cv, int cw, int ch, int stride, const int clip[4]
                 }
             }
         }
-        pen += a * f->scale + ls;
+        pen += a * sc + ls;
     }
 }
 

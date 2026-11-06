@@ -283,6 +283,9 @@ void   web_page_restyle_and_relayout(page_t *pg);
 /* image.c */
 web_img_t *img_request(page_t *pg, const char *url);
 bool img_load(page_t *pg, web_img_t *im);
+bool svg_sniff(const unsigned char *d, size_t len);
+char *svg_inline_url(lxb_dom_element_t *el, unsigned color);
+unsigned char *svg_rasterize(const unsigned char *data, size_t len, int *out_w, int *out_h);
 const u32 *img_scaled(web_img_t *im, int w, int h);
 void img_free_all(page_t *pg);
 

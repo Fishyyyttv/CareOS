@@ -25,11 +25,6 @@ web_img_t *img_request(page_t *pg, const char *url) {
     for (web_img_t *im = pg->imgs; im; im = im->next, n++)
         if (strcmp(im->url, url) == 0) return im;
     if (n >= IMG_MAX_COUNT) return NULL;
-    /* formats we cannot decode */
-    size_t ul = strlen(url);
-    const char *q = strchr(url, '?');
-    size_t pl = q ? (size_t)(q - url) : ul;
-    if ((pl > 4 && w_ieqn(url + pl - 4, 4, ".svg")) || strncmp(url, "data:image/svg", 14) == 0) return NULL;
     web_img_t *im = (web_img_t *)calloc(1, sizeof(web_img_t));
     if (!im) return NULL;
     im->url = w_strdup(url);
@@ -52,7 +47,10 @@ bool img_load(page_t *pg, web_img_t *im) {
     if (!data || len == 0) { free(data); im->state = 2; return false; }
     int w, h, comp;
     unsigned char *rgba = NULL;
-    if (len > 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) {
+    if (svg_sniff(data, len)) {
+        /* SVG: logos and icons, drawn by nanosvg at a crisp size (malloc'd RGBA) */
+        rgba = svg_rasterize(data, len, &w, &h);
+    } else if (len > 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) {
         /* WebP (lossy, lossless, alpha): most CDNs serve it by default now */
         if (!WebPGetInfo(data, len, &w, &h) || w <= 0 || h <= 0 || (size_t)w * h > IMG_MAX_PIXELS) {
             free(data); im->state = 2; return false;

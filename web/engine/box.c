@@ -114,6 +114,7 @@ static const char *pick_src(lxb_dom_element_t *el, size_t *len) {
     size_t l; const char *v;
     /* lazy-loading conventions first, when src is a placeholder */
     const char *src = attr(el, "src", &l);
+    size_t src_len = l;                            /* l is reused by the lazy-load lookups below */
     bool placeholder = !src || !l || (l > 5 && strncmp(src, "data:", 5) == 0 && l < 200);
     if (placeholder) {
         static const char *lazy[] = {"data-src", "data-lazy-src", "data-original", "data-url", "data-hi-res-src", NULL};
@@ -127,7 +128,7 @@ static const char *pick_src(lxb_dom_element_t *el, size_t *len) {
             *len = (size_t)(e - v); return v;
         }
     }
-    *len = l;
+    *len = src_len;
     return src;
 }
 
@@ -150,6 +151,13 @@ static box_t *make_replaced(page_t *pg, lxb_dom_element_t *el, style_t *st, uint
             }
         }
         if ((v = attr(el, "alt", &l)) && l) b->alt = arena_str(pg, v, l < 200 ? l : 200);
+        return b;
+    }
+    if (tag == LXB_TAG_SVG) {
+        /* inline <svg>: rasterized as an image from its own markup */
+        b->rkind = RK_IMG;
+        char *u = svg_inline_url(el, st->color);
+        if (u) { b->img = img_request(pg, u); free(u); }
         return b;
     }
     if (tag == LXB_TAG_INPUT) {

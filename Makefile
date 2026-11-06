@@ -286,7 +286,7 @@ WEB_SRC   := $(filter-out web/engine/math.c,$(WEB_SRC)) $(wildcard web/third_par
 WEB_OBJ   := $(WEB_SRC:.c=.o)
 WEB_FONT_SRC := fonts/IBMPlexSans-Regular.ttf fonts/IBMPlexSans-Bold.ttf \
                 fonts/IBMPlexMono-Regular.ttf fonts/IBMPlexMono-Bold.ttf
-WEB_FONT_OBJ := web/font_sans.o web/font_sans_bold.o web/font_mono.o web/font_mono_bold.o
+WEB_FONT_OBJ := web/font_sans.o web/font_sans_bold.o web/font_mono.o web/font_mono_bold.o web/font_fallback.o
 
 ASM_OBJ   := $(ASM_SRC:.asm=.o)
 C_OBJ     := $(C_SRC:.c=.o)
@@ -357,6 +357,10 @@ web/font_mono_bold.o: fonts/IBMPlexMono-Bold.ttf
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
 	  --redefine-sym _binary_fonts_IBMPlexMono_Bold_ttf_start=web_font_mono_bold_start \
 	  --redefine-sym _binary_fonts_IBMPlexMono_Bold_ttf_end=web_font_mono_bold_end $< $@
+web/font_fallback.o: fonts/Unifont.otf
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+	  --redefine-sym _binary_fonts_Unifont_otf_start=web_font_fallback_start \
+	  --redefine-sym _binary_fonts_Unifont_otf_end=web_font_fallback_end $< $@
 
 %.o: %.c
 	@echo "  CC    $<"

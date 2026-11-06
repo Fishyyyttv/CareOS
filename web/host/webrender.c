@@ -55,7 +55,7 @@ static unsigned char *h_fetch(void *ctx, const char *url, size_t *len, char *fin
 static const unsigned char *h_font(void *ctx, int face, size_t *len) {
     (void)ctx;
     static const char *names[WEB_FONT_COUNT] = {
-        "IBMPlexSans-Regular.ttf", "IBMPlexSans-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexMono-Bold.ttf" };
+        "IBMPlexSans-Regular.ttf", "IBMPlexSans-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexMono-Bold.ttf", "Unifont.otf" };
     if (face < 0 || face >= WEB_FONT_COUNT) return NULL;
     if (!g_fonts[face]) {
         char path[512]; snprintf(path, sizeof path, "%s/%s", g_font_dir, names[face]);

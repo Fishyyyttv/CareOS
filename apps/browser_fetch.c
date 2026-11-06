@@ -119,6 +119,7 @@ extern const unsigned char web_font_sans_start[], web_font_sans_end[];
 extern const unsigned char web_font_sans_bold_start[], web_font_sans_bold_end[];
 extern const unsigned char web_font_mono_start[], web_font_mono_end[];
 extern const unsigned char web_font_mono_bold_start[], web_font_mono_bold_end[];
+extern const unsigned char web_font_fallback_start[], web_font_fallback_end[];
 
 static const unsigned char *web_font_cb(void *ctx, int face, size_t *len) {
     (void)ctx;
@@ -128,6 +129,7 @@ static const unsigned char *web_font_cb(void *ctx, int face, size_t *len) {
     case WEB_FONT_SANS_BOLD: a = web_font_sans_bold_start; b = web_font_sans_bold_end; break;
     case WEB_FONT_MONO:      a = web_font_mono_start;      b = web_font_mono_end;      break;
     case WEB_FONT_MONO_BOLD: a = web_font_mono_bold_start; b = web_font_mono_bold_end; break;
+    case WEB_FONT_FALLBACK:  a = web_font_fallback_start;  b = web_font_fallback_end;  break;
     default: break;
     }
     if (len) *len = (a && b && b >= a) ? (size_t)(b - a) : 0;
