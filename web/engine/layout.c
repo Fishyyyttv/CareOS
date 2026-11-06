@@ -937,6 +937,11 @@ static void layout_block_in(page_t *pg, box_t *b, float cbw, float cbh, bfc_t *b
         if (fb > ch && (b->parent == NULL || establishes_bfc(b))) ch = fb;
     }
     free(own.f);
+    if (sh < 0 && b->st->aspect > 0 && b->w > 0) {   /* aspect-ratio with auto height */
+        float t = (b->st->box_sizing == BOX_BORDER ? b->w : cw) / b->st->aspect;
+        if (b->st->box_sizing == BOX_BORDER) t -= vpb(b);
+        if (t > ch || b->st->overflow != OV_VISIBLE) ch = t < 0 ? 0 : t;
+    }
     float h = sh >= 0 ? sh : clamp_h(b, ch, cbh);
     b->h = h + vpb(b);
 }

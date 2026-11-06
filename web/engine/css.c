@@ -110,6 +110,7 @@ static const char *find_top(const char *p, const char *e, const char *stops) {
         char c = *p;
         if (c == '"' || c == '\'') { p = skip_string(p, e); continue; }
         if (c == '/' && p + 1 < e && p[1] == '*') { p = skip_ws_comments(p, e); continue; }
+        if (c == '\\' && p + 1 < e) { p += 2; continue; }   /* .a\(b\) escapes */
         if (c == '(' || c == '[') depth++;
         else if ((c == ')' || c == ']') && depth > 0) depth--;
         else if (depth == 0 && strchr(stops, c)) return p;
@@ -125,6 +126,7 @@ static const char *skip_block(const char *p, const char *e) {
         char c = *p;
         if (c == '"' || c == '\'') { p = skip_string(p, e); continue; }
         if (c == '/' && p + 1 < e && p[1] == '*') { p = skip_ws_comments(p, e); continue; }
+        if (c == '\\' && p + 1 < e) { p += 2; continue; }
         if (c == '{') depth++;
         else if (c == '}') { depth--; if (depth == 0) return p + 1; }
         p++;
@@ -303,6 +305,13 @@ static size_t clean_selector(const char *s, const char *e, char *out, size_t cap
     size_t o = 0;
     while (s < e) {
         bool skipped = false;
+        if (*s == ':' && (size_t)(e - s) >= 5 && w_ieqn(s, 5, ":host")) {
+            char nx = (size_t)(e - s) > 5 ? s[5] : 0;
+            if (!((nx >= 'a' && nx <= 'z') || (nx >= 'A' && nx <= 'Z') || nx == '-' || nx == '(')) {
+                if (o + 6 >= cap) return 0;
+                memcpy(out + o, ":root", 5); o += 5; s += 5; continue;   /* no shadow DOM: :host is the root */
+            }
+        }
         if (*s == ':') {
             for (int i = 0; always[i]; i++) {
                 size_t l = strlen(always[i]);
@@ -532,6 +541,111 @@ static void absolutize_urls(rw_t *rw, const char *s, const char *e, sbuf_t *dst)
     }
 }
 
+/* Emit one style rule (selector list + body). Nested rules inside the body
+ * (CSS nesting) are flattened: "&" is replaced by the parent selector, a nested
+ * selector without "&" becomes a descendant of the parent, and nested
+ * @media/@supports/@layer blocks re-apply to the same parent. */
+static void emit_rule(rw_t *rw, const char *sels, const char *sele,
+                      const char *inner, const char *inner_e, int depth) {
+    sbuf_t sel[3] = {{0}};             /* element, before, after */
+    static const char kinds[3] = { 'x', 'b', 'a' };
+    const char *s = sels;
+    while (s < sele) {
+        const char *c = find_top(s, sele, ",");
+        const char *a = s, *b = c; trim(&a, &b);
+        char clean[1024];
+        size_t cl = clean_selector(a, b, clean, sizeof clean);
+        int which = 0;
+        static const char *pseudo[4] = { "::before", ":before", "::after", ":after" };
+        for (int q = 0; q < 4; q++) {
+            size_t pl = strlen(pseudo[q]);
+            if (cl > pl && w_ieqn(clean + cl - pl, pl, pseudo[q])) { cl -= pl; which = q < 2 ? 1 : 2; break; }
+        }
+        if (which && (cl == 0 || clean[cl - 1] == ' ' || clean[cl - 1] == '>')) {
+            /* "::before" alone or after a combinator means "*::before" */
+            if (cl + 1 < sizeof clean) clean[cl++] = '*';
+        }
+        clean[cl] = 0;
+        if (cl && selector_part_ok(clean, clean + cl) && selector_present(rw->pg, clean, clean + cl)) {
+            if (sel[which].n) sb_puts(&sel[which], ",");
+            sb_put(&sel[which], clean, cl);
+        }
+        s = c < sele ? c + 1 : sele;
+    }
+    if (sel[0].n || sel[1].n || sel[2].n) {
+        sbuf_t decl = {0};
+        absolutize_urls(rw, inner, inner_e, &decl);
+        for (int w = 0; w < 3; w++) {
+            if (!sel[w].n) continue;
+            sb_put(&rw->out, sel[w].s, sel[w].n);
+            sb_puts(&rw->out, "{");
+            if (decl.s) rewrite_decls(rw, decl.s, decl.s + decl.n, rw->seq, kinds[w]);
+            sb_puts(&rw->out, "}\n");
+        }
+        free(decl.s);
+    }
+    for (int w = 0; w < 3; w++) free(sel[w].s);
+
+    /* nested rules */
+    if (depth >= 6) return;
+    const char *p = inner;
+    while (p < inner_e) {
+        p = skip_ws_comments(p, inner_e);
+        if (p >= inner_e) break;
+        const char *stop = find_top(p, inner_e, ";{");
+        if (stop >= inner_e) break;
+        if (*stop == ';') { p = stop + 1; continue; }
+        const char *bend = skip_block(stop, inner_e);
+        const char *bi = stop + 1, *bie = bend > bi ? bend - 1 : bi;
+        if (*p == '@') {
+            const char *kw = p + 1, *k = kw;
+            while (k < stop && ((*k >= 'a' && *k <= 'z') || (*k >= 'A' && *k <= 'Z') || *k == '-')) k++;
+            size_t kn = (size_t)(k - kw);
+            bool ok = w_ieqn(kw, kn, "layer") || w_ieqn(kw, kn, "scope")
+                   || (w_ieqn(kw, kn, "media") && media_matches(k, stop, &rw->env))
+                   || (w_ieqn(kw, kn, "supports") && supports_matches(k, stop))
+                   || w_ieqn(kw, kn, "container");
+            if (ok) emit_rule(rw, sels, sele, bi, bie, depth + 1);
+            p = bend;
+            continue;
+        }
+        /* compose "parent" x "nested" */
+        sbuf_t comp = {0};
+        const char *ps = sels;
+        while (ps < sele) {
+            const char *pc = find_top(ps, sele, ",");
+            const char *pa = ps, *pb = pc; trim(&pa, &pb);
+            const char *ns = p;
+            while (ns < stop) {
+                const char *nc = find_top(ns, stop, ",");
+                const char *na = ns, *nb = nc; trim(&na, &nb);
+                if (nb > na && pb > pa) {
+                    if (comp.n) sb_puts(&comp, ",");
+                    bool amp = false;
+                    for (const char *q = na; q < nb; q++) {
+                        if (*q == '\\' && q + 1 < nb) { sb_put(&comp, q, 2); q++; continue; }
+                        if (*q == '&') { amp = true; sb_put(&comp, pa, (size_t)(pb - pa)); }
+                        else sb_put(&comp, q, 1);
+                    }
+                    if (!amp) {   /* descendant of the parent */
+                        /* rewrite: insert parent + space before what we just wrote */
+                        size_t wl = (size_t)(nb - na);
+                        comp.n -= wl; comp.s[comp.n] = 0;
+                        sb_put(&comp, pa, (size_t)(pb - pa));
+                        sb_puts(&comp, " ");
+                        sb_put(&comp, na, wl);
+                    }
+                }
+                ns = nc < stop ? nc + 1 : stop;
+            }
+            ps = pc < sele ? pc + 1 : sele;
+        }
+        if (comp.n) emit_rule(rw, comp.s, comp.s + comp.n, bi, bie, depth + 1);
+        free(comp.s);
+        p = bend;
+    }
+}
+
 static void rewrite_sheet(rw_t *rw, const char *p, const char *e) {
     while (p < e) {
         p = skip_ws_comments(p, e);
@@ -567,46 +681,7 @@ static void rewrite_sheet(rw_t *rw, const char *p, const char *e) {
         if (brace >= e) return;
         const char *bend = skip_block(brace, e);
         const char *inner = brace + 1, *inner_e = bend > inner ? bend - 1 : inner;
-        /* filter the selector list; ::before / ::after parts become their own
-         * rules whose declarations carry the --b- / --a- prefix */
-        sbuf_t sel[3] = {{0}};             /* element, before, after */
-        static const char kinds[3] = { 'x', 'b', 'a' };
-        const char *s = p;
-        while (s < brace) {
-            const char *c = find_top(s, brace, ",");
-            const char *a = s, *b = c; trim(&a, &b);
-            char clean[1024];
-            size_t cl = clean_selector(a, b, clean, sizeof clean);
-            int which = 0;
-            static const char *pseudo[4] = { "::before", ":before", "::after", ":after" };
-            for (int q = 0; q < 4; q++) {
-                size_t pl = strlen(pseudo[q]);
-                if (cl > pl && w_ieqn(clean + cl - pl, pl, pseudo[q])) { cl -= pl; which = q < 2 ? 1 : 2; break; }
-            }
-            if (which && (cl == 0 || clean[cl - 1] == ' ' || clean[cl - 1] == '>')) {
-                /* "::before" alone or after a combinator means "*::before" */
-                if (cl + 1 < sizeof clean) clean[cl++] = '*';
-            }
-            clean[cl] = 0;
-            if (cl && selector_part_ok(clean, clean + cl) && selector_present(rw->pg, clean, clean + cl)) {
-                if (sel[which].n) sb_puts(&sel[which], ",");
-                sb_put(&sel[which], clean, cl);
-            }
-            s = c < brace ? c + 1 : brace;
-        }
-        if (sel[0].n || sel[1].n || sel[2].n) {
-            sbuf_t decl = {0};
-            absolutize_urls(rw, inner, inner_e, &decl);
-            for (int w = 0; w < 3; w++) {
-                if (!sel[w].n) continue;
-                sb_put(&rw->out, sel[w].s, sel[w].n);
-                sb_puts(&rw->out, "{");
-                if (decl.s) rewrite_decls(rw, decl.s, decl.s + decl.n, rw->seq, kinds[w]);
-                sb_puts(&rw->out, "}\n");
-            }
-            free(decl.s);
-        }
-        for (int w = 0; w < 3; w++) free(sel[w].s);
+        emit_rule(rw, p, brace, inner, inner_e, 0);
         p = bend;
     }
 }
@@ -852,6 +927,148 @@ static float hue2rgb(float p, float q, float t) {
 
 static u8 clamp255(float v) { return v < 0 ? 0 : v > 255 ? 255 : (u8)(v + 0.5f); }
 
+/* ---- modern color spaces: lab/lch/oklab/oklch/hwb/color()/color-mix() ---- */
+static float c_gamma(float l) {            /* linear -> sRGB, 0..1 */
+    if (l <= 0.0031308f) return 12.92f * l;
+    return 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
+}
+static u32 pack_lin(float r, float g, float b, float a) {
+    float rr = c_gamma(r), gg = c_gamma(g), bb = c_gamma(b);
+    return ((u32)clamp255(a * 255) << 24) | ((u32)clamp255(rr * 255) << 16) |
+           ((u32)clamp255(gg * 255) << 8) | clamp255(bb * 255);
+}
+static u32 oklab_to_rgb(float L, float A, float B, float alpha) {
+    float l_ = L + 0.3963377774f * A + 0.2158037573f * B;
+    float m_ = L - 0.1055613458f * A - 0.0638541728f * B;
+    float s_ = L - 0.0894841775f * A - 1.2914855480f * B;
+    float l = l_ * l_ * l_, m = m_ * m_ * m_, s = s_ * s_ * s_;
+    return pack_lin( 4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s,
+                    -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s,
+                    -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s, alpha);
+}
+static u32 lab_to_rgb(float L, float A, float B, float alpha) {   /* CIE Lab, D50 white */
+    float fy = (L + 16.0f) / 116.0f, fx = fy + A / 500.0f, fz = fy - B / 200.0f;
+    const float k = 24389.0f / 27.0f, eps = 216.0f / 24389.0f;
+    float xr = fx * fx * fx > eps ? fx * fx * fx : (116.0f * fx - 16.0f) / k;
+    float yr = L > k * eps ? fy * fy * fy : L / k;
+    float zr = fz * fz * fz > eps ? fz * fz * fz : (116.0f * fz - 16.0f) / k;
+    float X = xr * 0.96422f, Y = yr, Z = zr * 0.82521f;
+    /* D50 -> D65 (Bradford) */
+    float x = 0.9554734527f * X - 0.0230985368f * Y + 0.0632593086f * Z;
+    float y = -0.0283697069f * X + 1.0099954580f * Y + 0.0210413989f * Z;
+    float z = 0.0123140016f * X - 0.0205076964f * Y + 1.3303659366f * Z;
+    return pack_lin( 3.2409699419f * x - 1.5373831776f * y - 0.4986107603f * z,
+                    -0.9692436363f * x + 1.8759675015f * y + 0.0415550574f * z,
+                     0.0556300797f * x - 0.2039769589f * y + 1.0569715142f * z, alpha);
+}
+/* one component: number, percent (of `full`), or "none" */
+static float comp(const char *ts, const char *te, float full) {
+    if (w_ieqn(ts, (size_t)(te - ts), "none")) return 0;
+    float v = strtof(ts, NULL);
+    if (te > ts && te[-1] == '%') return v * full / 100.0f;
+    return v;
+}
+static float hue_comp(const char *ts, const char *te) {
+    float v = comp(ts, te, 360.0f);
+    size_t n = (size_t)(te - ts);
+    if (n >= 4 && w_ieqn(te - 4, 4, "turn")) v *= 360.0f;
+    else if (n >= 3 && w_ieqn(te - 3, 3, "rad")) v *= 57.29578f;
+    else if (n >= 4 && w_ieqn(te - 4, 4, "grad")) v *= 0.9f;
+    return v;
+}
+static u32 pack_srgb(float r, float g, float b, float a) {
+    return ((u32)clamp255(a * 255) << 24) | ((u32)clamp255(r * 255) << 16) | ((u32)clamp255(g * 255) << 8) | clamp255(b * 255);
+}
+
+/* color-mix(in <space> [hue-method], c1 [p1], c2 [p2]) -- mixed in sRGB */
+static bool parse_color_mix(const char *a, const char *b, u32 *out) {
+    u32 col[2] = {0, 0}; float pct[2] = {-1, -1}; int n = 0;
+    /* split the argument list at top-level commas */
+    const char *seg = a;
+    int idx = 0;
+    while (seg <= b && idx < 4) {
+        const char *c = seg;
+        int depth = 0;
+        while (c < b && !(depth == 0 && *c == ',')) { if (*c == '(') depth++; else if (*c == ')' && depth) depth--; c++; }
+        const char *ss = seg, *se = c; trim(&ss, &se);
+        if (idx > 0 && se > ss && n < 2) {
+            const char *p = ss, *ts, *te; const char *cs = NULL, *ce = NULL; float pc = -1;
+            while (next_tok(&p, se, &ts, &te)) {
+                if (te[-1] == '%' && ((ts[0] >= '0' && ts[0] <= '9') || ts[0] == '.')) pc = strtof(ts, NULL) / 100.0f;
+                else { cs = ts; ce = te; }
+            }
+            u32 cc;
+            if (!cs || !css_parse_color(cs, (size_t)(ce - cs), &cc, 0xFF000000u)) return false;
+            col[n] = cc; pct[n] = pc; n++;
+        }
+        idx++;
+        seg = c + 1;
+        if (c >= b) break;
+    }
+    if (n < 2) return false;
+    float p0 = pct[0], p1 = pct[1];
+    if (p0 < 0 && p1 < 0) p0 = p1 = 0.5f;
+    else if (p0 < 0) p0 = 1 - p1;
+    else if (p1 < 0) p1 = 1 - p0;
+    float sum = p0 + p1; if (sum <= 0) return false;
+    float w0 = p0 / sum, w1 = p1 / sum, alpha_mul = sum < 1 ? sum : 1;
+    float a0 = ((col[0] >> 24) & 255) / 255.0f, a1 = ((col[1] >> 24) & 255) / 255.0f;
+    float al = a0 * w0 + a1 * w1;
+    float ch[3];
+    for (int i = 0; i < 3; i++) {
+        int sh = 16 - 8 * i;
+        float c0 = ((col[0] >> sh) & 255) * a0, c1 = ((col[1] >> sh) & 255) * a1;   /* premultiplied */
+        ch[i] = al > 0 ? (c0 * w0 + c1 * w1) / al : 0;
+    }
+    *out = ((u32)clamp255(al * alpha_mul * 255) << 24) | ((u32)clamp255(ch[0]) << 16) | ((u32)clamp255(ch[1]) << 8) | clamp255(ch[2]);
+    return true;
+}
+
+/* lab() lch() oklab() oklch() hwb() color() color-mix(); false if not one of those */
+static bool parse_modern_color(const char *fn, size_t fl, const char *a, const char *b, u32 *out) {
+    if (w_ieqn(fn, fl, "color-mix")) return parse_color_mix(a, b, out);
+    const char *t[4], *u[4]; int nv = 0;
+    const char *at = NULL, *au = NULL;
+    bool is_color_fn = w_ieqn(fn, fl, "color");
+    const char *p = a, *ts, *te;
+    while (next_tok(&p, b, &ts, &te)) {
+        if (*ts == '/') { if (next_tok(&p, b, &ts, &te)) { at = ts; au = te; } break; }
+        if (*ts == ',') continue;
+        if (nv < 4) { t[nv] = ts; u[nv] = te; nv++; }
+    }
+    float alpha = 1.0f;
+    if (at) { alpha = comp(at, au, 1.0f); alpha = alpha > 1 ? 1 : alpha < 0 ? 0 : alpha; }
+    if (is_color_fn) {
+        if (nv < 4) return false;
+        size_t sn = (size_t)(u[0] - t[0]);
+        float r = comp(t[1], u[1], 1.0f), g = comp(t[2], u[2], 1.0f), bl = comp(t[3], u[3], 1.0f);
+        if (w_ieqn(t[0], sn, "srgb-linear")) { *out = pack_lin(r, g, bl, alpha); return true; }
+        if (w_ieqn(t[0], sn, "srgb") || w_ieqn(t[0], sn, "display-p3") || w_ieqn(t[0], sn, "a98-rgb") ||
+            w_ieqn(t[0], sn, "rec2020") || w_ieqn(t[0], sn, "prophoto-rgb")) { *out = pack_srgb(r, g, bl, alpha); return true; }
+        return false;
+    }
+    if (nv < 3) return false;
+    if (w_ieqn(fn, fl, "oklab")) { *out = oklab_to_rgb(comp(t[0], u[0], 1.0f), comp(t[1], u[1], 0.4f), comp(t[2], u[2], 0.4f), alpha); return true; }
+    if (w_ieqn(fn, fl, "oklch")) {
+        float L = comp(t[0], u[0], 1.0f), C = comp(t[1], u[1], 0.4f), H = hue_comp(t[2], u[2]) * 0.01745329f;
+        *out = oklab_to_rgb(L, C * cosf(H), C * sinf(H), alpha); return true;
+    }
+    if (w_ieqn(fn, fl, "lab")) { *out = lab_to_rgb(comp(t[0], u[0], 100.0f), comp(t[1], u[1], 125.0f), comp(t[2], u[2], 125.0f), alpha); return true; }
+    if (w_ieqn(fn, fl, "lch")) {
+        float L = comp(t[0], u[0], 100.0f), C = comp(t[1], u[1], 150.0f), H = hue_comp(t[2], u[2]) * 0.01745329f;
+        *out = lab_to_rgb(L, C * cosf(H), C * sinf(H), alpha); return true;
+    }
+    if (w_ieqn(fn, fl, "hwb")) {
+        float h = fmodf(hue_comp(t[0], u[0]), 360.0f) / 360.0f; if (h < 0) h += 1;
+        float wh = strtof(t[1], NULL) / 100.0f, bk = strtof(t[2], NULL) / 100.0f;
+        if (wh + bk >= 1) { float g = wh / (wh + bk); *out = pack_srgb(g, g, g, alpha); return true; }
+        float r = hue2rgb(0, 1, h + 1.0f/3), g = hue2rgb(0, 1, h), bl = hue2rgb(0, 1, h - 1.0f/3);
+        float k = 1 - wh - bk;
+        *out = pack_srgb(r * k + wh, g * k + wh, bl * k + wh, alpha); return true;
+    }
+    return false;
+}
+
 bool css_parse_color(const char *s, size_t n, u32 *out, u32 current) {
     const char *e = s + n;
     trim(&s, &e);
@@ -882,19 +1099,10 @@ bool css_parse_color(const char *s, size_t n, u32 *out, u32 current) {
         if (!rgb && !hsl) {
             /* color-mix(), oklch(), lab(), etc.: take the first color-ish token */
             if (w_ieqn(s, fn, "var")) return false;
+            if (parse_modern_color(s, fn, a, b, out)) return true;
             while (next_tok(&p, b, &ts, &te)) {
                 u32 c;
                 if (te - ts > 1 && !(ts[0] >= '0' && ts[0] <= '9') && css_parse_color(ts, (size_t)(te - ts), &c, current)) { *out = c; return true; }
-            }
-            if (w_ieqn(s, fn, "oklch") || w_ieqn(s, fn, "lch") || w_ieqn(s, fn, "oklab") || w_ieqn(s, fn, "lab")) {
-                p = a;
-                if (next_tok(&p, b, &ts, &te)) {
-                    float L = num_or_pct(ts, te, w_ieqn(s, fn, "oklch") || w_ieqn(s, fn, "oklab") ? 1.0f : 100.0f);
-                    if (w_ieqn(s, fn, "lch") || w_ieqn(s, fn, "lab")) L /= 100.0f;
-                    u8 g = clamp255(L * 255);
-                    *out = 0xFF000000u | ((u32)g << 16) | ((u32)g << 8) | g;
-                    return true;
-                }
             }
             return false;
         }
@@ -1800,6 +2008,8 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
         break;
     case 'i':
         if (IS("inset")) apply_len4(c, s, e, st->inset);
+        else if (IS("inset-inline")) { const char *ts[4], *te[4]; int k = split4(s, e, ts, te); if (k) { parse_len(c, ts[0], te[0], &st->inset[3]); parse_len(c, ts[k > 1], te[k > 1], &st->inset[1]); } }
+        else if (IS("inset-block")) { const char *ts[4], *te[4]; int k = split4(s, e, ts, te); if (k) { parse_len(c, ts[0], te[0], &st->inset[0]); parse_len(c, ts[k > 1], te[k > 1], &st->inset[2]); } }
         else if (IS("inset-inline-start")) parse_len(c, s, e, &st->inset[3]);
         else if (IS("inset-inline-end")) parse_len(c, s, e, &st->inset[1]);
         else if (IS("inset-block-start")) parse_len(c, s, e, &st->inset[0]);
