@@ -508,7 +508,7 @@ static void do_import(rw_t *rw, const char *s, const char *e) {
     char url[1024];
     url_resolve(rw->base_url, ref, url, sizeof url);
     size_t len = 0;
-    unsigned char *body = css_fetch(url, &len);
+    unsigned char *body = web_url_blocked(rw->pg, url) ? NULL : css_fetch(url, &len);
     if (!body) return;
     const char *saved = rw->base_url;
     rw->base_url = url;
@@ -745,7 +745,7 @@ static void collect_sheets(page_t *pg, lxb_dom_node_t *n, u32 *seq, int *budget)
             snprintf(ref, sizeof ref, "%.*s", (int)hl, href);
             url_resolve(pg->url, ref, url, sizeof url);
             size_t len = 0;
-            unsigned char *body = css_fetch(url, &len);
+            unsigned char *body = web_url_blocked(pg, url) ? NULL : css_fetch(url, &len);
             if (body) { attach_sheet_text(pg, (const char *)body, len, url, seq); free(body); }
             continue;
         }

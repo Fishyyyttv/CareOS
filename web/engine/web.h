@@ -67,6 +67,7 @@ int         web_page_height(web_page_t *pg);       /* document height, px */
 uint32_t    web_page_generation(web_page_t *pg);
 int         web_page_width(web_page_t *pg);        /* document width, px  */
 const char *web_page_title(web_page_t *pg);
+int         web_page_blocked(web_page_t *pg);      /* trackers/ads refused on this page */
 const char *web_page_url(web_page_t *pg);
 
 /* Paint the document region starting at (scroll_x, scroll_y) into canvas

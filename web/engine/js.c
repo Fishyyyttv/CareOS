@@ -979,7 +979,7 @@ void js_run_scripts(jsctx_t *j) {
             snprintf(ref, sizeof ref, "%.*s", (int)(sl < 1023 ? sl : 1023), src);
             url_resolve(pg->url, ref, url, sizeof url);
             size_t len = 0;
-            unsigned char *body = g_web.fetch ? g_web.fetch(g_web.ctx, url, &len, NULL, 0) : NULL;
+            unsigned char *body = (g_web.fetch && !web_url_blocked(pg, url)) ? g_web.fetch(g_web.ctx, url, &len, NULL, 0) : NULL;
             if (body) { css_note_script_names(pg, (const char *)body, len); eval(j, (const char *)body, len, url); free(body); }
         } else {
             size_t tl = 0;

@@ -1,6 +1,7 @@
 /* web/engine/util.c -- strings, URLs, UTF-8, logging, page arena. */
 #include "engine.h"
 #include <stdarg.h>
+#include <strings.h>
 #include <stdio.h>
 
 web_platform_t g_web;
@@ -244,4 +245,59 @@ void w_sort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void
     if (!tmp) { qsort(base, n, sz, cmp); return; }
     msort_rec((char *)base, tmp, n, sz, cmp);
     free(tmp);
+}
+
+/* ---- tracker / ad / consent-banner blocking ---------------------------- */
+static const char *const BLOCK_HOSTS[] = {
+    "google-analytics.com", "googletagmanager.com", "googletagservices.com", "googlesyndication.com",
+    "googleadservices.com", "doubleclick.net", "adservice.google.com", "pagead2.googlesyndication.com",
+    "connect.facebook.net", "facebook.net", "scorecardresearch.com", "quantserve.com", "quantcount.com",
+    "hotjar.com", "hotjar.io", "segment.io", "segment.com", "mixpanel.com", "amplitude.com", "heap.io",
+    "heapanalytics.com", "optimizely.com", "newrelic.com", "nr-data.net", "bat.bing.com", "clarity.ms",
+    "taboola.com", "outbrain.com", "criteo.com", "criteo.net", "adnxs.com", "rubiconproject.com",
+    "pubmatic.com", "openx.net", "amazon-adsystem.com", "moatads.com", "chartbeat.com", "chartbeat.net",
+    "parsely.com", "krxd.net", "demdex.net", "omtrdc.net", "2o7.net", "tiqcdn.com", "fullstory.com",
+    "mouseflow.com", "crazyegg.com", "hs-analytics.net", "hsadspixel.net", "hs-banner.com",
+    "px.ads.linkedin.com", "snap.licdn.com", "ads-twitter.com", "analytics.twitter.com",
+    "analytics.tiktok.com", "adsrvr.org", "casalemedia.com", "3lift.com", "sharethrough.com",
+    "smartadserver.com", "id5-sync.com", "bouncex.net", "bounceexchange.com", "permutive.com",
+    "cdn.cookielaw.org", "cookielaw.org", "onetrust.com", "trustarc.com", "cookiebot.com",
+    "usercentrics.eu", "didomi.io", "sourcepoint.com", "quantcast.com", "iubenda.com",
+    "adsafeprotected.com", "doubleverify.com", "imrworldwide.com", "marketo.net", "pardot.com",
+    "intercom.io", "drift.com", "hubspot.com/__", NULL };
+
+static bool host_matches(const char *h, size_t hl, const char *d) {
+    size_t dl = strlen(d);
+    if (hl < dl) return false;
+    if (strncasecmp(h + hl - dl, d, dl) != 0) return false;
+    return hl == dl || h[hl - dl - 1] == '.';
+}
+
+bool web_url_blocked(page_t *pg, const char *url) {
+    if (!url || strncmp(url, "http", 4) != 0) return false;
+    const char *h = strstr(url, "://");
+    if (!h) return false;
+    h += 3;
+    const char *e = h;
+    while (*e && *e != '/' && *e != ':' && *e != '?' && *e != '#') e++;
+    size_t hl = (size_t)(e - h);
+    if (hl < 4) return false;
+    /* a page is never blocked from its own host */
+    if (pg && pg->url[0]) {
+        const char *ph = strstr(pg->url, "://");
+        if (ph) { ph += 3; const char *pe = ph; while (*pe && *pe != '/' && *pe != ':' && *pe != '?') pe++;
+                  if ((size_t)(pe - ph) == hl && strncasecmp(ph, h, hl) == 0) return false; }
+    }
+    bool hit = false;
+    for (int i = 0; BLOCK_HOSTS[i] && !hit; i++) {
+        if (strchr(BLOCK_HOSTS[i], '/')) continue;
+        hit = host_matches(h, hl, BLOCK_HOSTS[i]);
+    }
+    if (!hit && hl > 5 && (strncasecmp(h, "ads.", 4) == 0 || strncasecmp(h, "adserver.", 9) == 0 ||
+                           strncasecmp(h, "track.", 6) == 0 || strncasecmp(h, "tracking.", 9) == 0 ||
+                           strncasecmp(h, "telemetry.", 10) == 0 || strncasecmp(h, "pixel.", 6) == 0 ||
+                           strncasecmp(h, "metrics.", 8) == 0 || strncasecmp(h, "stats.g.doubleclick", 19) == 0))
+        hit = true;
+    if (hit && pg) pg->blocked++;
+    return hit;
 }
