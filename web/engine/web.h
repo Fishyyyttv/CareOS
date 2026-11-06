@@ -98,6 +98,13 @@ int  web_page_anchor_y(web_page_t *pg, const char *id);
 
 void web_page_free(web_page_t *pg);
 
+/* Decode PNG/JPEG/GIF/BMP bytes to a malloc()ed top-down 0xAARRGGBB buffer
+ * (NULL if unsupported). Large images are box-shrunk; *shrink is the divisor.
+ * Free with web_image_free(). Used by the Photos app. */
+uint32_t *web_image_decode(const unsigned char *data, size_t len,
+                           int *w, int *h, int *shrink);
+void      web_image_free(uint32_t *px);
+
 /* Debug: one line per box (tag, display, document geometry). */
 void web_page_dump(web_page_t *pg, void (*out)(const char *line));
 

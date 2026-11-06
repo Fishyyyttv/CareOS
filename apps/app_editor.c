@@ -16,10 +16,13 @@
 #define ETABS  4
 #define EHITS  96
 #define EOUT   2048
+#define ETERMS 4                  /* embedded Terminal sessions */
+#define EPANE_MIN 110             /* bottom panel height limits */
+#define EPANE_HDR 38
 
 enum {
     EA_NONE = 0, EA_TAB, EA_TAB_CLOSE, EA_DIR_UP, EA_DIR, EA_FILE, EA_CODE, EA_OUT_CLOSE,
-    EA_RUN, EA_DOCS
+    EA_RUN, EA_DOCS, EA_PTAB, EA_PADD, EA_PTERM_CLOSE, EA_SPLIT, EA_PBODY
 };
 typedef struct { rect_t r; u8 act; i32 arg; } ehit_t;
 typedef struct {
@@ -41,6 +44,15 @@ typedef struct {
     ehit_t hits[EHITS]; u32 nhits;
     ehit_t tb[4]; u32 ntb;
     i32    code_x, code_y, code_h, lh, chw;
+    /* Bottom panel: the Output tab plus embedded Terminal sessions. Each
+     * session is a private window_t driven through the app_terminal_* API,
+     * so it behaves exactly like the Terminal app (own cwd, scrollback). */
+    window_t *term[ETERMS]; u8 term_num[ETERMS]; u32 nterm, term_seq;
+    i32    pane_tab;              /* -1 = Output, else index into term[] */
+    i32    pane_h;                /* panel height incl. header (drag the top edge) */
+    bool   term_focus;            /* keys go to the active terminal */
+    bool   split_drag;
+    rect_t pane_body;             /* terminal body as last drawn (wheel hit test) */
 } estate_t;
 
 static estate_t *est(window_t *w) {
@@ -49,6 +61,7 @@ static estate_t *est(window_t *w) {
         if (!s) return NULL;
         kmemset(s, 0, sizeof *s);
         s->ntabs = 1; s->docs = true;
+        s->pane_tab = -1; s->pane_h = 230;
         w->app_state = s;
     }
     return (estate_t *)w->app_state;
@@ -226,6 +239,58 @@ static void tab_close(window_t *w, estate_t *s, u32 i) {
     }
 }
 
+/* -- Embedded terminals -------------------------------------------------------------- */
+static bool pane_term_active(const estate_t *s) {
+    return s->out_open && s->pane_tab >= 0 && (u32)s->pane_tab < s->nterm && s->term[s->pane_tab];
+}
+
+/* Open a new terminal session in the Explorer folder and show it. */
+static void term_add(estate_t *s) {
+    if (s->nterm >= ETERMS) { notify_push("Editor", "Up to four terminals", g_theme->warning); return; }
+    window_t *tw = (window_t *)kmalloc(sizeof(window_t));
+    if (!tw) return;
+    kmemset(tw, 0, sizeof *tw);
+    tw->text_buf = (char *)kmalloc(WIN_TEXT_BUF);
+    if (!tw->text_buf) { kfree(tw); return; }
+    tw->text_cap = WIN_TEXT_BUF;
+    tw->text_buf[0] = '\0';
+    tw->active = true;
+    tw->app = APP_TERMINAL;
+    app_terminal_init(tw);
+    if (s->dir[0]) app_terminal_set_cwd(tw, s->dir);
+    s->term[s->nterm] = tw;
+    s->term_num[s->nterm] = (u8)++s->term_seq;
+    s->pane_tab = (i32)s->nterm++;
+    s->out_open = true;
+    s->term_focus = true;
+}
+
+static void term_free(window_t *tw) {
+    if (!tw) return;
+    app_terminal_close(tw);
+    if (tw->text_buf) kfree(tw->text_buf);
+    kfree(tw);
+}
+
+static void term_remove(estate_t *s, u32 i) {
+    if (i >= s->nterm) return;
+    term_free(s->term[i]);
+    for (u32 k = i + 1; k < s->nterm; k++) { s->term[k - 1] = s->term[k]; s->term_num[k - 1] = s->term_num[k]; }
+    s->nterm--;
+    s->term[s->nterm] = NULL;
+    if (s->pane_tab == (i32)i) s->pane_tab = s->nterm ? (i32)(i < s->nterm ? i : s->nterm - 1) : -1;
+    else if (s->pane_tab > (i32)i) s->pane_tab--;
+    if (s->pane_tab < 0) s->term_focus = false;
+}
+
+/* Ctrl+K: show / focus the terminal panel, or hide it when already focused. */
+static void term_toggle(estate_t *s) {
+    if (pane_term_active(s) && s->term_focus) { s->out_open = false; s->term_focus = false; return; }
+    if (!s->nterm) { term_add(s); return; }
+    if (s->pane_tab < 0) s->pane_tab = (i32)s->nterm - 1;
+    s->out_open = true; s->term_focus = true;
+}
+
 /* -- Run --------------------------------------------------------------------------- */
 static void editor_run(window_t *w, estate_t *s) {
     if (tab_lang(&s->tabs[s->cur]) != CS_LANG_CARE) { notify_push("Editor", "Only Care scripts (.cl) can run", g_theme->warning); return; }
@@ -238,6 +303,7 @@ static void editor_run(window_t *w, estate_t *s) {
     if (!s->ok || care_lang_pip_calls() == pip0)   /* the script may have spoken to Pip itself */
         pip_event(s->ok ? PE_RUN_OK : PE_RUN_FAIL);
     s->ran = true; s->out_open = true;
+    s->pane_tab = -1; s->term_focus = false;          /* results show on the Output tab */
     kstrcpy(s->ran_path, s->tabs[s->cur].path);
 }
 
@@ -336,6 +402,8 @@ void app_editor_close(window_t *w) {
     estate_t *s = (estate_t *)w->app_state;
     if (!s) return;
     for (u32 i = 0; i < ETABS; i++) if (s->tabs[i].buf) { kfree(s->tabs[i].buf); s->tabs[i].buf = NULL; }
+    for (u32 i = 0; i < s->nterm; i++) { term_free(s->term[i]); s->term[i] = NULL; }
+    s->nterm = 0;
 }
 
 /* -- Title-bar toolbar ------------------------------------------------------------------ */
@@ -533,12 +601,56 @@ static void draw_code(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 y, i
     gfx_clear_clip();
 }
 
+/* Panel header: Output + one tab per terminal, a "+" to add one, and a close
+ * button for the whole panel. Returns the x where the tabs end. */
+static void draw_pane_header(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd) {
+    const i32 hh = EPANE_HDR;
+    i32 tx = x + 12, right = x + wd - 46;
+    for (i32 i = -1; i < (i32)s->nterm; i++) {
+        char nm[24];
+        if (i < 0) kstrcpy(nm, "Output");
+        else { char n[8]; kutoa(s->term_num[i], n, 10); kstrcpy(nm, "Terminal "); kstrcat(nm, n); }
+        bool on = s->pane_tab == i;
+        i32 tw = gfx_str_role_width(nm, FONT_ROLE_UI, 1, on ? FONT_W_BOLD : FONT_W_REGULAR);
+        i32 cw = tw + 8 + (i >= 0 ? 22 : 0);
+        if (tx + cw > right - 34) break;
+        gfx_str_role(tx + 4, y + (hh - lh(1)) / 2, nm, on ? p->ink : p->muted, FONT_ROLE_UI, 1, on ? FONT_W_BOLD : FONT_W_REGULAR);
+        if (on) gfx_rect(tx + 4, y + hh - 2, tw, 2, g_theme->care);
+        if (i >= 0) {
+            ui_glyph(UI_GLYPH_CLOSE, tx + tw + 10, y + (hh - 12) / 2, 12, p->muted);
+            hit(s, rect_make(tx + tw + 6, y + 6, 22, hh - 8), EA_PTERM_CLOSE, i);
+        }
+        hit(s, rect_make(tx, y + 2, cw - (i >= 0 ? 22 : 0), hh - 2), EA_PTAB, i);
+        tx += cw + 12;
+    }
+    if (s->nterm < ETERMS && tx + 30 < right) {
+        ui_glyph(UI_GLYPH_PLUS, tx + 5, y + (hh - 16) / 2, 16, p->ink2);
+        hit(s, rect_make(tx, y + 3, 28, hh - 6), EA_PADD, 0);
+    }
+    ui_glyph(UI_GLYPH_CLOSE, x + wd - 34, y + 11, 16, p->muted);
+    hit(s, rect_make(x + wd - 42, y + 3, 32, 32), EA_OUT_CLOSE, 0);
+}
+
+/* The active terminal session, drawn in the panel body at the panel's width,
+ * so dragging the top edge (or resizing the window) re-wraps it like the
+ * Terminal app does. */
+static void draw_terminal_pane(window_t *w, estate_t *s, i32 x, i32 y, i32 wd, i32 h) {
+    window_t *tw = s->term[s->pane_tab];
+    i32 by = y + EPANE_HDR, bh = h - EPANE_HDR;
+    if (bh < 20) return;
+    tw->rect = rect_make(x, by - TITLEBAR_H, wd, bh + TITLEBAR_H);   /* client rect == the body */
+    tw->focused = w->focused && s->term_focus;
+    s->pane_body = rect_make(x, by, wd, bh);
+    gfx_set_clip(x, by, wd, bh);
+    app_terminal_draw(tw);
+    gfx_clear_clip();
+    if (s->term_focus && w->focused) gfx_rect(x, by, 2, bh, g_theme->care);   /* focus edge */
+}
+
 static void draw_output(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 h) {
     gfx_rect(x, y, wd, h, p->strip);
     gfx_hline(x, y, wd, p->line);
-    i32 hy = y, hh = 38;
-    gfx_str_role(x + 16, hy + (hh - lh(1)) / 2, "Output", p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_rect(x + 16, hy + hh - 2, gfx_str_role_width("Output", FONT_ROLE_UI, 1, FONT_W_BOLD), 2, g_theme->care);
+    i32 hy = y, hh = EPANE_HDR;
     char st[48];
     if (s->ok) {
         char n[12]; kstrcpy(st, "Finished in ");
@@ -548,8 +660,6 @@ static void draw_output(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 
     } else { char n[12]; kstrcpy(st, "Stopped at line "); kutoa(s->err_line, n, 10); kstrcat(st, n); }
     i32 sw = gfx_str_role_width(st, FONT_ROLE_UI, 1, FONT_W_BOLD);
     gfx_str_role(x + wd - 52 - sw, hy + (hh - lh(1)) / 2, st, s->ok ? g_theme->success : g_theme->error, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    ui_glyph(UI_GLYPH_CLOSE, x + wd - 34, hy + 11, 16, p->muted);
-    hit(s, rect_make(x + wd - 42, hy + 3, 32, 32), EA_OUT_CLOSE, 0);
     /* the last lines that fit */
     i32 mlh = gfx_role_line_h(FONT_ROLE_MONO, 1) + 4;
     i32 rows = (h - hh - 8) / mlh; if (rows < 1) rows = 1;
@@ -573,6 +683,21 @@ static void draw_output(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 
     gfx_clear_clip();
 }
 
+static void draw_panel(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 h) {
+    s->pane_body = rect_make(0, 0, 0, 0);
+    if (s->pane_tab >= 0 && (u32)s->pane_tab < s->nterm) {
+        gfx_rect(x, y, wd, h, p->strip);
+        gfx_hline(x, y, wd, p->line);
+        draw_terminal_pane(w, s, x, y, wd, h);
+    } else {
+        draw_output(s, p, x, y, wd, h);
+    }
+    draw_pane_header(s, p, x, y, wd);
+    hit(s, rect_make(x, y + EPANE_HDR, wd, h - EPANE_HDR), EA_PBODY, 0);
+    hit(s, rect_make(x, y - 3, wd, 7), EA_SPLIT, 0);                 /* drag to resize */
+    gfx_rect(x, y, wd, 1, s->split_drag ? g_theme->care : p->line);
+}
+
 void app_editor_draw(window_t *w){
     rect_t cr = wm_client_rect(w);
     estate_t *s = est(w);
@@ -593,7 +718,7 @@ void app_editor_draw(window_t *w){
     i32 dw = (s->docs && cr.w >= 1180) ? 300 : 0;
     if (exw) draw_explorer(w, s, &p, cr.x, cr.y, exw, cr.h - sb_h);
     i32 mx = cr.x + exw + (exw ? 1 : 0), mw = cr.w - (mx - cr.x) - dw;
-    if (dw) draw_docs(s, &p, cr.x + cr.w - dw, cr.y, dw, cr.h - sb_h);
+    if (dw) { gfx_set_clip(cr.x + cr.w - dw, cr.y, dw, cr.h - sb_h); draw_docs(s, &p, cr.x + cr.w - dw, cr.y, dw, cr.h - sb_h); gfx_clear_clip(); }
 
     /* Tabs */
     i32 th = 40;
@@ -643,10 +768,16 @@ void app_editor_draw(window_t *w){
     }
 
     /* Code + output */
-    i32 out_h = s->out_open ? 170 : 0;
-    i32 code_y = by + bar_h, code_h = cr.y + cr.h - sb_h - out_h - code_y;
+    i32 code_y = by + bar_h;
+    i32 avail = cr.y + cr.h - sb_h - code_y;                    /* code + panel */
+    i32 max_pane = avail - 120;                                  /* keep >= 120 px of code */
+    if (s->pane_h > max_pane) s->pane_h = max_pane;
+    if (s->pane_h < EPANE_MIN) s->pane_h = EPANE_MIN;
+    i32 out_h = (s->out_open && avail >= EPANE_MIN + 120) ? s->pane_h : 0;
+    i32 code_h = avail - out_h;
     draw_code(w, s, &p, mx, code_y, mw, code_h);
-    if (out_h) draw_output(s, &p, mx, code_y + code_h, mw, out_h);
+    if (out_h) draw_panel(w, s, &p, mx, code_y + code_h, mw, out_h);
+    else s->pane_body = rect_make(0, 0, 0, 0);
 
     /* Status bar */
     i32 sy = cr.y + cr.h - sb_h;
@@ -689,8 +820,22 @@ void app_editor_click(window_t *w, i32 x, i32 y, mouse_t *m) {
             else tab_open_file(w, s, c);
             break;
         }
-        case EA_OUT_CLOSE: s->out_open = false; break;
+        case EA_OUT_CLOSE: s->out_open = false; s->term_focus = false; break;
+        case EA_PTAB:
+            s->pane_tab = (i32)h->arg;
+            s->term_focus = h->arg >= 0;
+            break;
+        case EA_PADD:      term_add(s); break;
+        case EA_PTERM_CLOSE: term_remove(s, (u32)h->arg); break;
+        case EA_SPLIT:     s->split_drag = true; break;
+        case EA_PBODY:
+            if (pane_term_active(s)) {
+                s->term_focus = true;
+                app_terminal_click(s->term[s->pane_tab], x, y);
+            }
+            break;
         case EA_CODE: {
+            s->term_focus = false;
             if (s->lh <= 0) break;
             i32 row = (y - s->code_y) / s->lh; if (row < 0) row = 0;
             u32 ln = w->scroll + (u32)row;
@@ -721,6 +866,17 @@ static void follow_caret(window_t *w, estate_t *s) {
 void app_editor_key(window_t *w, char c){
     estate_t *s = est(w);
     u8 k = (u8)c;
+    if (s && s->term_focus && pane_term_active(s)) {
+        /* A terminal has the keyboard. The editor's own shortcuts still work;
+         * the ones that act on the file hand focus back to the code first. */
+        if (c == 0x0B) { s->out_open = false; s->term_focus = false; return; }        /* Ctrl+K: hide */
+        if (c == 0x0E) { term_add(s); return; }                                         /* Ctrl+N: new terminal */
+        if (c == 0x17) { term_remove(s, (u32)s->pane_tab); return; }                    /* Ctrl+W: close terminal */
+        if (c == 0x05 || c == 0x13 || c == 0x06 || c == 0x12 || c == 0x0F) s->term_focus = false;
+        else if (c != 0x02) { app_terminal_key(s->term[s->pane_tab], c); return; }
+    }
+    if (s && c == 0x0B) { term_toggle(s); return; }                  /* Ctrl+K: terminal panel */
+    if (s && c == 0x0E) { term_add(s); return; }                     /* Ctrl+N: new terminal */
     if (c == 0x02) { if (s) s->docs = !s->docs; return; }            /* Ctrl+B: docs panel */
     if (c == 0x05) { if (s) editor_run(w, s); return; }             /* Ctrl+E: Run */
     if (c == 0x17) { if (s) tab_close(w, s, s->cur); return; }      /* Ctrl+W: close tab */
@@ -837,4 +993,31 @@ void app_editor_key(window_t *w, char c){
         return;
     }
     if (c >= 32 && c < 127) { char ch = c; ed_insert(w, &ch, 1); follow_caret(w, s); }
+}
+
+/* -- Panel resize and wheel ------------------------------------------------------------ */
+/* Button held: drag the panel's top edge to resize it. */
+void app_editor_drag(window_t *w, i32 x, i32 y) {
+    (void)x;
+    estate_t *s = (estate_t *)w->app_state;
+    if (!s || !s->split_drag) return;
+    rect_t cr = wm_client_rect(w);
+    i32 bottom = cr.y + cr.h - 30;                       /* status bar */
+    s->pane_h = bottom - y;
+    if (s->pane_h < EPANE_MIN) s->pane_h = EPANE_MIN;
+    i32 max_pane = cr.h - 30 - 40 - 120;
+    if (s->pane_h > max_pane) s->pane_h = max_pane;
+}
+
+void app_editor_release(window_t *w) {
+    estate_t *s = (estate_t *)w->app_state;
+    if (s) s->split_drag = false;
+}
+
+/* Wheel over the terminal scrolls its scrollback; returns true if consumed. */
+bool app_editor_scroll(window_t *w, i32 x, i32 y, i32 delta) {
+    estate_t *s = (estate_t *)w->app_state;
+    if (!s || !pane_term_active(s) || !rect_contains(s->pane_body, x, y)) return false;
+    app_terminal_scroll(s->term[s->pane_tab], delta * 3);
+    return true;
 }

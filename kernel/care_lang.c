@@ -4,6 +4,7 @@
  * Operators: + - * /  Comparisons: == != < > <= >= */
 #include "../gui/pip/pip.h"
 #include "kernel.h"
+#include "native.h"
 #include "../gui/gui.h"
 
 /* ── Tokens ──────────────────────────────────────────────────────────────── */
@@ -140,7 +141,7 @@ static cl_val_t vstr(const char *s) {
 
 /* ── Environment ─────────────────────────────────────────────────────────── */
 #define CL_MAX_VARS 32
-#define CL_MAX_FUNCS 24  /* 13 natives (11 sys_* + 2 pip_*) + headroom for user-defined funcs in scripts */
+#define CL_MAX_FUNCS 32  /* natives (11 sys_* + 2 pip_*) + user-defined funcs */
 #define CL_MAX_ARGS 4
 typedef struct { char name[32]; bool is_str; i32 num; char str[64]; } cl_var_t;
 typedef struct { 
@@ -507,6 +508,32 @@ static void cl_register_native(cl_env_t *e, const char *name, cl_val_t (*native_
     f->native_fn = native_fn;
 }
 
+static void native_output(const char *text) {
+    if (!g_cl_out) { terminal_write(text); return; }
+    while (*text && g_cl_out_len + 1 < g_cl_out_max)
+        g_cl_out[g_cl_out_len++] = *text++;
+    g_cl_out[g_cl_out_len] = '\0';
+}
+static cl_val_t nat_app_install(cl_val_t *args, u32 nargs) {
+    if (nargs != 2 || !args[0].is_str || !args[1].is_str) return vnum(-1);
+    int rc = native_install(args[0].str, args[1].str);
+    if (rc < 0) { native_output(native_error(rc)); native_output("\n"); }
+    return vnum(rc);
+}
+static cl_val_t nat_app_run(cl_val_t *args, u32 nargs) {
+    if (nargs < 1 || nargs > 2 || !args[0].is_str ||
+        (nargs == 2 && !args[1].is_str)) return vnum(-1);
+    char output[4096];
+    int rc = native_run(args[0].str, nargs == 2 ? args[1].str : "", output, sizeof output);
+    native_output(output);
+    if (rc < 0) { native_output(native_error(rc)); native_output("\n"); }
+    return vnum(rc);
+}
+static cl_val_t nat_app_remove(cl_val_t *args, u32 nargs) {
+    if (nargs != 1 || !args[0].is_str) return vnum(-1);
+    return vnum(native_remove(args[0].str));
+}
+
 static cl_val_t nat_sys_alert(cl_val_t *args, u32 nargs) {
     if (nargs > 0 && args[0].is_str) notify_push("CareLang", args[0].str, COL_PRIMARY);
     return vnum(0);
@@ -538,6 +565,7 @@ static cl_val_t nat_sys_launch(cl_val_t *args, u32 nargs) {
         { "pkgmgr",   APP_PKGMGR,   "Packages" },
         { "editor",   APP_EDITOR,   "Editor" },
         { "paint",    APP_PAINT,    "Paint" },
+        { "photos",   APP_PHOTOS,   "Photos" },
         { "clock",    APP_CLOCK,    "Clock" },
         { "netmon",   APP_NETMON,   "NetMon" },
         { "users",    APP_USERS,    "Users" },
@@ -615,6 +643,9 @@ static cl_val_t nat_pip_say(cl_val_t *args, u32 nargs) {
 /* The built-ins, in one table: registered for every run and listed by the
  * Editor's docs panel (care_lang_builtin_name), so the two can't drift. */
 static const struct { const char *name; cl_val_t (*fn)(cl_val_t *, u32); const char *sig; } CL_NATIVES[] = {
+    { "app_install", nat_app_install, "app_install(source_path, name)" },
+    { "app_run", nat_app_run, "app_run(name_or_path, optional_input)" },
+    { "app_remove", nat_app_remove, "app_remove(name)" },
     { "sys_alert",         nat_sys_alert,         "sys_alert(text)" },
     { "sys_window",        nat_sys_window,        "sys_window(title)" },
     { "sys_beep",          nat_sys_beep,          "sys_beep(hz)" },

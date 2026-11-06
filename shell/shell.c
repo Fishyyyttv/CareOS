@@ -3,6 +3,7 @@
  * Interactive shell: history, tab-complete, built-in commands, networking
  * ============================================================================= */
  #include "kernel.h"
+ #include "native.h"
 
  #define MAX_LINE   512
  #define HIST_SIZE  64
@@ -697,6 +698,10 @@ static void exec_cmd(char *line){
          shout(out); return;
      }
 
+     if (!kstrcmp(cmd,"native")) {
+         char out[4096]; native_command(cwd, argc, argv, out, sizeof out);
+         terminal_write(out); return;
+     }
      /* care <file.cl> -- run a Care language script */
      if (!kstrcmp(cmd,"care")) {
          if (argc<2) { terminal_write("usage: care <file.cl>\n"); return; }

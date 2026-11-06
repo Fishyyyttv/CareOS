@@ -18,6 +18,8 @@ airootfs_image_tool_options=('-comp' 'zstd' '-b' '1M' '-Xcompression-level' '15'
 
 file_permissions=(
     ["/root"]="0:0:750"
+    ["/etc/shadow"]="0:0:400"
+    ["/etc/gshadow"]="0:0:400"
     ["/root/customize_airootfs.sh"]="0:0:755"
     ["/usr/bin/cl"]="0:0:755"
     ["/usr/local/bin/careos-update"]="0:0:755"

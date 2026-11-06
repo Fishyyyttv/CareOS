@@ -115,7 +115,7 @@ P.getElementsByClassName = function (c) {
   const sel = String(c).trim().split(/\s+/).filter(Boolean).map(x => '.' + g.CSS.escape(x)).join('');
   return sel ? this.querySelectorAll(sel) : [];
 };
-P.getElementsByName = function (n) { return this.querySelectorAll('[name="' + String(n).replace(/"/g, '\\"') + '"]'); };
+P.getElementsByName = function (n) { return this.querySelectorAll('[name="' + String(n).replace(/[\\"]/g, '\\$&') + '"]'); };
 const toNode = x => typeof x === 'string' ? doc.createTextNode(x) : x;
 P.append = function (...ns) { for (const x of ns) this.appendChild(toNode(x)); };
 P.prepend = function (...ns) { const f = this.firstChild; for (const x of ns) this.insertBefore(toNode(x), f); };
@@ -216,7 +216,7 @@ for (const n of ['UIEvent', 'MouseEvent', 'KeyboardEvent', 'FocusEvent', 'InputE
 
 function addL(t, fn, opt) {
   if (!fn) return;
-  const l = this.__l || (this.__l = {});
+  const l = this.__l || (this.__l = Object.create(null));   // no inherited keys: an event named "constructor" is just an event
   const list = l[t] || (l[t] = []);
   if (!list.some(x => x.fn === fn)) list.push({ fn, once: !!(opt && opt.once) });
 }
@@ -427,7 +427,7 @@ const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 g.atob = s => { let o = '', b = 0, n = 0; for (const c of String(s).replace(/[^A-Za-z0-9+\/]/g, '')) { b = (b << 6) | B64.indexOf(c); n += 6; if (n >= 8) { n -= 8; o += String.fromCharCode((b >> n) & 255); } } return o; };
 g.btoa = s => { s = String(s); let o = ''; for (let i = 0; i < s.length; i += 3) { const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2); const t = (a << 16) | ((b || 0) << 8) | (c || 0); o += B64[t >> 18 & 63] + B64[t >> 12 & 63] + (i + 1 < s.length ? B64[t >> 6 & 63] : '=') + (i + 2 < s.length ? B64[t & 63] : '='); } return o; };
 g.TextEncoder = class { encode(s) { return new Uint8Array(unescape(encodeURIComponent(String(s))).split('').map(c => c.charCodeAt(0))); } };
-g.TextDecoder = class { decode(a) { try { return decodeURIComponent(escape(String.fromCharCode(...(a || [])))); } catch (e) { return ''; } } };
+g.TextDecoder = class { decode(a) { try { a = a || []; let s = ''; for (let i = 0; i < a.length; i += 8192) s += String.fromCharCode.apply(null, Array.prototype.slice.call(a, i, i + 8192)); return decodeURIComponent(escape(s)); } catch (e) { return ''; } } };   // chunked: spreading a large buffer overflows the stack
 g.getSelection = () => ({ rangeCount: 0, removeAllRanges() {}, addRange() {}, toString() { return ''; } });
 if (!g.Intl) g.Intl = {
   DateTimeFormat: class { format(d) { return new Date(d).toLocaleString(); } formatToParts() { return []; } resolvedOptions() { return { timeZone: 'UTC', locale: 'en-US' }; } },

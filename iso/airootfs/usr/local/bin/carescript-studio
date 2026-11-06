@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CareScript Studio — CareOS Care Language IDE."""
 
-import sys, tempfile
+import os, sys, tempfile
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -195,7 +195,9 @@ class CareScriptStudio(QMainWindow):
         self._output.clear()
         if self._process.state() != QProcess.ProcessState.NotRunning:
             return
-        tmp = Path(tempfile.gettempdir()) / "carescript_run.cl"
+        fd, name = tempfile.mkstemp(prefix="carescript_", suffix=".cl")   # private, unpredictable
+        os.close(fd)
+        tmp = Path(name)
         tmp.write_text(self._editor.toPlainText(), encoding="utf-8")
         self._status.showMessage("Running…")
         self._process.start("cl", [str(tmp)])

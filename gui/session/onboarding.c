@@ -9,6 +9,7 @@
  * resumes where the user left off. */
 #include "kernel.h"
 #include "session/session.h"
+#include "font.h"
 #include "../../kernel/account_rules.h"
 
 #define OB_W 1000
@@ -33,7 +34,7 @@ typedef struct {
 
 typedef struct {
     rect_t card, back, skip, next, region, keyboard, lang;
-    rect_t vibe[3], accent[8];
+    rect_t vibe[3], accent[8], font[8];
     rect_t confirm_box, confirm_keep, confirm_later;
     i32    body_y, x, w;
 } olayout_t;
@@ -72,6 +73,19 @@ static void olay(const ob_t *O, olayout_t *o) {
     i32 ay = vy + 200 + 28 + lab;
     u32 n = theme_accent_count();
     for (u32 i = 0; i < n && i < 8; i++) o->accent[i] = rect_make(o->x + (i32)i * 50, ay, 40, 40);
+    {   /* typeface chips share the accent row, right-aligned */
+        u32 nf = font_choice_count() < 8 ? font_choice_count() : 8;
+        i32 total = 0, cw[8];
+        for (u32 i = 0; i < nf; i++) {
+            cw[i] = gfx_str_role_width(font_choice_label(i), FONT_ROLE_UI, 1, FONT_W_BOLD) + 24;
+            total += cw[i] + (i ? 8 : 0);
+        }
+        i32 fx = o->x + o->w - total;
+        for (u32 i = 0; i < nf; i++) {
+            o->font[i] = rect_make(fx, ay + 2, cw[i], 36);
+            fx += cw[i] + 8;
+        }
+    }
 
     o->confirm_box = rect_make(sw / 2 - 210, sh / 2 - 90, 420, 180);
     o->confirm_keep = rect_make(o->confirm_box.x + 24, o->confirm_box.y + 180 - 24 - 46, 176, 46);
@@ -250,6 +264,19 @@ static void draw_step2(const olayout_t *o, const mouse_t *m) {
     }
     gfx_str_role(o->accent[n - 1].x + 56, o->accent[0].y + 20 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2,
                  theme_accent_name(sel), g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+
+    caps(o->font[0].x, o->accent[0].y - gfx_role_line_h(FONT_ROLE_UI, 1) - 10, "TYPEFACE");
+    u32 fsel = font_choice_pos(font_active_index());
+    for (u32 i = 0; i < font_choice_count() && i < 8; i++) {
+        rect_t r = o->font[i];
+        bool on = i == fsel, hv = m && rect_contains(r, m->x, m->y);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, 18, on ? g_theme->care : ui_mix(raised(), g_theme->ink, 26));
+        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 16, on ? ui_mix(raised(), g_theme->care, 30) : raised());
+        if (hv && !on) gfx_rect_rounded_blend(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 16, 0xFFFFFF, 12);
+        i32 tw = gfx_str_role_width(font_choice_label(i), FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
+                     font_choice_label(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    }
 }
 
 static void draw_step3(const ob_t *O, const olayout_t *o) {
@@ -395,6 +422,13 @@ void session_onboarding(mouse_t *m, bool from_signup) {
                 for (u32 i = 0; i < 3; i++) if (rect_contains(o.vibe[i], m->x, m->y)) apply_theme_mode(MODE[i]);
                 for (u32 i = 0; i < theme_accent_count() && i < 8; i++)
                     if (rect_contains(o.accent[i], m->x, m->y)) settings_set_accent(i);
+                for (u32 i = 0; i < font_choice_count() && i < 8; i++)
+                    if (rect_contains(o.font[i], m->x, m->y)) {
+                        u32 reg = font_choice_reg(i);
+                        settings_set_font_family(reg);
+                        user_set_current_font_preference(reg);
+                        gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+                    }
             }
         }
         if (finish) break;

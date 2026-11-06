@@ -44,6 +44,10 @@ void               font_set_family(u32 index);
 u32                font_active_index(void);
 const font_face_t *font_face_at(u32 size_index);
 const font_face_t *font_bold_face_at(u32 size_index);
+u32                font_choice_count(void);             /* typefaces listed in Settings */
+const char        *font_choice_label(u32 pos);
+u32                font_choice_reg(u32 pos);            /* position -> registry index */
+u32                font_choice_pos(u32 reg);            /* registry index -> position */
 
 /* Draw / measure with an explicit face (gui/gfx.c); the role API in
  * gui/font_roles.c is built on these. (x,y) is the top-left of the line. */

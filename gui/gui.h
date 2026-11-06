@@ -209,7 +209,8 @@ typedef enum {
     APP_SYSMON, APP_CALC, APP_ABOUT, APP_HELP,
     APP_BROWSER, APP_SETTINGS, APP_PKGMGR,
     APP_EDITOR, APP_PAINT, APP_CLOCK, APP_NETMON, APP_USERS, APP_MAZE, APP_3D, APP_DOOM,
-    APP_PIP
+    APP_PIP,
+    APP_PHOTOS
 } app_id_t;
 
 
@@ -414,6 +415,7 @@ typedef struct window {
 
     /* WM: maximize/restore */
     bool   maximized;
+    bool   fullscreen;      /* borderless, covers the whole screen (games) */
     rect_t restore_rect;
 
     /* Animation state */
@@ -641,6 +643,8 @@ void      wm_minimize_all(void);
 void      wm_minimize(window_t *w);
 void      wm_close_all(void);
 window_t *wm_get_window(int i);
+void      wm_set_fullscreen(window_t *w, bool on);   /* borderless, whole screen */
+bool      wm_chrome_hidden(void);          /* a true-fullscreen window hides the menu bar */
 bool      wm_fullscreen_active(void);      /* a maximized window is showing */
 
 void desktop_draw(void);
@@ -679,6 +683,9 @@ void app_files_key(window_t *w, char c);
 void app_files_close(window_t *w);
 void app_notes_close(window_t *w);
 void app_editor_close(window_t *w);
+void app_editor_drag(window_t *w, i32 x, i32 y);             /* button held: resize the bottom panel */
+void app_editor_release(window_t *w);
+bool app_editor_scroll(window_t *w, i32 x, i32 y, i32 delta); /* wheel over the terminal */
 bool app_editor_toolbar(window_t *w, rect_t bar);
 bool app_editor_toolbar_click(window_t *w, i32 x, i32 y);
 bool app_browser_toolbar(window_t *w, rect_t bar);
@@ -703,6 +710,7 @@ void app_settings_draw(window_t *w);
 void app_settings_key(window_t *w, char c);
 void app_settings_click(window_t *w, i32 x, i32 y, mouse_t *m);
 void app_settings_drag(window_t *w, i32 x, i32 y);     /* slider drag (button held) */
+bool app_settings_scroll(window_t *w, i32 x, i32 y, i32 delta); /* wheel over the sidebar */
 void app_settings_release(window_t *w);              /* commit a slider drag */
 
 void app_browser_init(window_t *w);
@@ -716,6 +724,7 @@ void app_pkgmgr_key(window_t *w, char c);
 void app_doom_init(window_t *w);
 void app_doom_draw(window_t *w);
 void app_doom_key(window_t *w, char c);
+bool app_doom_wants_mouse(void);   /* DOOM is fullscreen and focused: capture the mouse */
 bool app_doom_new_frame(void);   /* DOOM published a frame since last asked */
 void app_pip_init(window_t *w);
 void app_settings_apply_theme(u32 mode);   /* 0 dark, 1 light, 2 auto: the Settings switch, for Pip too */
@@ -791,6 +800,11 @@ rect_t wm_client_rect(window_t *w);
 /* -- Mouse driver --------------------------------------------------------- */
 void mouse_init(void);
 void mouse_update(mouse_t *m);
+/* Game capture: while on, the pointer stays put and hidden and motion is
+ * accumulated as raw deltas for mouse_take_relative(). */
+void mouse_set_relative(bool on);
+bool mouse_is_relative(void);
+void mouse_take_relative(i32 *dx, i32 *dy, int *buttons);   /* buttons: 1 L, 2 R */
 void mouse_draw_cursor(i32 x, i32 y);
 
 /* -- Widget System -------------------------------------------------------- */
@@ -872,11 +886,23 @@ void app_browser_open_url(window_t *w, const char *url);
 void browser_fetch_cancel(u32 owner);   /* apps/browser_fetch.c */
 void app_terminal_scroll(window_t *w, i32 delta);   /* + = back in history */
 void app_terminal_close(window_t *w);
+void app_terminal_set_cwd(window_t *w, const char *path);   /* start a session in a folder */
 void app_min_size(app_id_t app, i32 *w, i32 *h);   /* smallest usable window */
 bool wm_on_current_desktop(const window_t *w);
 void wm_switch_desktop(u32 d);          /* 0..3 */
 void app_pkgmgr_click(window_t *w, i32 x, i32 y);
 void app_paint_click(window_t *w, i32 x, i32 y, mouse_t *m);
+void app_paint_release(window_t *w, i32 x, i32 y);   /* button up: commit the stroke or shape */
+void app_paint_close(window_t *w);                   /* frees the canvas and undo history */
+
+/* Photos (apps/app_photos.c) */
+void app_photos_init(window_t *w);
+void app_photos_draw(window_t *w);
+void app_photos_key(window_t *w, char c);
+void app_photos_click(window_t *w, i32 x, i32 y, mouse_t *m);
+void app_photos_release(window_t *w, i32 x, i32 y);
+void app_photos_close(window_t *w);
+window_t *app_photos_open(const char *path);   /* NULL path = picture library */
 void app_users_click(window_t *w, i32 x, i32 y);
 
 /* -- System Sounds --------------------------------------------------------- */

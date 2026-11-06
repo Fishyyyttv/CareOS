@@ -165,6 +165,29 @@ static i32 sub_x_q8 = 0, sub_y_q8 = 0;
 static i32 vel_x_q8 = 0, vel_y_q8 = 0;
 static bool prev_left = false, prev_right = false;
 
+/* Game capture: motion goes to these accumulators instead of the pointer. */
+static bool s_relative = false;
+static i32  s_rel_dx = 0, s_rel_dy = 0;
+static int  s_rel_buttons = 0;
+
+void mouse_set_relative(bool on) {
+    if (on == s_relative) return;
+    s_relative = on;
+    s_rel_dx = s_rel_dy = 0;
+    if (!on) s_rel_buttons = 0;
+}
+
+bool mouse_is_relative(void) { return s_relative; }
+
+/* Called from the DOOM task; the GUI loop writes these in mouse_update. */
+void mouse_take_relative(i32 *dx, i32 *dy, int *buttons) {
+    __asm__ volatile("cli");
+    *dx = s_rel_dx; s_rel_dx = 0;
+    *dy = s_rel_dy; s_rel_dy = 0;
+    *buttons = s_rel_buttons;
+    __asm__ volatile("sti");
+}
+
 void mouse_update(mouse_t *m) {
     if (cur_x < 0) { cur_x = (i32)SCREEN_W / 2; cur_y = (i32)SCREEN_H / 2; }
 
@@ -197,6 +220,15 @@ void mouse_update(mouse_t *m) {
 
     i32 step_x = sub_x_q8 >> 8;
     i32 step_y = sub_y_q8 >> 8;
+    if (s_relative) {
+        /* Captured: hand the motion to the game and leave the pointer alone. */
+        __asm__ volatile("cli");
+        s_rel_dx += step_x;
+        s_rel_dy += step_y;
+        s_rel_buttons = (lb ? 1 : 0) | (rb ? 2 : 0);
+        __asm__ volatile("sti");
+        step_x = step_y = 0;
+    }
     cur_x += step_x;
     cur_y += step_y;
 

@@ -66,6 +66,7 @@ static const char *taskbar_app_name(app_id_t app) {
         case APP_SYSMON:   return "Monitor";
         case APP_CALC:     return "Calculator";
         case APP_PAINT:    return "Paint";
+        case APP_PHOTOS:   return "Photos";
         case APP_CLOCK:    return "Clock";
         case APP_NETMON:   return "NetMon";
         case APP_USERS:    return "Users";

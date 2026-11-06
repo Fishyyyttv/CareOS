@@ -939,13 +939,14 @@ void gui_run(void) {
                 activity = true;
             }
 
+            mouse_set_relative(app_doom_wants_mouse() && !launcher_open);
             mouse_update(&mouse);
             if (mouse.x != lx || mouse.y != ly || mouse.left != lb || mouse.left_clicked || mouse.right_clicked || mouse.scroll_delta != 0) {
                 activity = true; lx = mouse.x; ly = mouse.y; lb = mouse.left;
                 g_last_activity_tick = timer_ms();
             }
             /* A left click ripples out from the cursor, everywhere. */
-            if (mouse.left_clicked) { gfx_ripple(mouse.x, mouse.y, COL_ACCENT); activity = true; }
+            if (mouse.left_clicked && !mouse_is_relative()) { gfx_ripple(mouse.x, mouse.y, COL_ACCENT); activity = true; }
             /* Keep redrawing while any ripple is still blooming. */
             if (gfx_ripples_active()) activity = true;
 
@@ -1163,8 +1164,8 @@ void gui_run(void) {
                 wm_draw_all();
                 taskbar_draw();
                 pip_desktop_draw();
-                draw_top_bar(&mouse);
-                launcher_draw(&mouse);              /* also plays the close animation */
+                if (!wm_chrome_hidden() || launcher_open) draw_top_bar(&mouse);
+                launcher_draw(&mouse);             /* also plays the close animation */
                 if (launcher_visible()) taskbar_draw();   /* the dock stays crisp above it */
 
                 draw_notification_center(&mouse);
@@ -1182,7 +1183,7 @@ void gui_run(void) {
 
                 gfx_ripples_draw();
                 perf_hud_draw();
-                mouse_draw_cursor(mouse.x, mouse.y);
+                if (!mouse_is_relative()) mouse_draw_cursor(mouse.x, mouse.y);
                 gfx_flip();
                 perf_frame_end();
                 ui_frame_end((u32)(timer_ms() - frame_now));

@@ -36,3 +36,6 @@ shots/
 doomgeneric/
 build/
 .build-defs
+sdk/build/
+iso/boot/native/
+iso/boot/native.cfg

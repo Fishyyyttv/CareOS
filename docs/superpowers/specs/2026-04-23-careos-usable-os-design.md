@@ -9,15 +9,19 @@
 
 ## External Components Required
 
-| Component | Purpose | Size | License | Integration complexity |
-|-----------|---------|------|---------|----------------------|
-| **mbedTLS** (ARM Mbed) | TLS 1.2 for HTTPS | ~300KB C | Apache 2.0 | Medium — callback-based, no libc deps beyond memcpy/memset |
-| **Links2** (browser engine) | HTML 4 + CSS 1/2 + images | ~1.5MB C | GPL v2 | Medium — strip Linux FB driver, swap in our gfx.c + input |
-| **Mozilla CA bundle** | HTTPS certificate verification | ~250KB (compiled C array) | MPL 2.0 | Low — one-time conversion via `curl-ca-bundle` script |
+
+| Component                   | Purpose                        | Size                      | License    | Integration complexity                                     |
+| --------------------------- | ------------------------------ | ------------------------- | ---------- | ---------------------------------------------------------- |
+| **mbedTLS** (ARM Mbed)      | TLS 1.2 for HTTPS              | ~300KB C                  | Apache 2.0 | Medium — callback-based, no libc deps beyond memcpy/memset |
+| **Links2** (browser engine) | HTML 4 + CSS 1/2 + images      | ~1.5MB C                  | GPL v2     | Medium — strip Linux FB driver, swap in our gfx.c + input  |
+| **Mozilla CA bundle**       | HTTPS certificate verification | ~250KB (compiled C array) | MPL 2.0    | Low — one-time conversion via `curl-ca-bundle` script      |
+
 
 No other external libs needed. All other layers extend existing CareOS code.
 
 ---
+
+
 
 ## Architecture Overview
 
@@ -52,7 +56,11 @@ No other external libs needed. All other layers extend existing CareOS code.
 
 ---
 
+
+
 ## Layer 1 — Ring 3 User-Space Process Isolation
+
+
 
 ### Motivation
 
@@ -66,19 +74,24 @@ Currently all 15 apps run in ring 0 (kernel space). A crash in any app crashes t
 - `kernel/scheduler.c` — preemptive task scheduler with context switching
 - `kernel/syscall.c` — `int 0x80` syscall interface
 
+
+
 ### Changes
 
-**GDT extension (`kernel/gdt_idt.c`):**
+**GDT extension (**`kernel/gdt_idt.c`**):**
+
 - Add ring 3 code segment descriptor (selector `0x1B`, DPL=3)
 - Add ring 3 data segment descriptor (selector `0x23`, DPL=3)
 - Add TSS descriptor pointing to a single TSS structure
 
-**TSS (`kernel/gdt_idt.c`):**
+**TSS (**`kernel/gdt_idt.c`**):**
+
 - One TSS per CPU (CareOS is uniprocessor)
 - `TSS.ESP0` = kernel stack pointer for the currently running process
 - CPU loads `ESP0` automatically on any ring 3 → ring 0 transition
 
-**Per-process page tables (`kernel/paging.c`):**
+**Per-process page tables (**`kernel/paging.c`**):**
+
 - Each process gets its own `CR3` (page directory)
 - Kernel mapped at `0xC0000000+` in every process's page table (shared, read-only from ring 3)
 - User code loaded at `0x00400000`
@@ -86,40 +99,50 @@ Currently all 15 apps run in ring 0 (kernel space). A crash in any app crashes t
 - On context switch: swap `CR3`, update `TSS.ESP0` to incoming process's kernel stack base
 
 **Kernel stack per process:**
+
 - Each PCB gets a dedicated 8KB kernel stack (allocated from kernel heap)
 - Used during syscalls and interrupts while that process is running
 
-**Syscall gate (`kernel/syscall.c`):**
+**Syscall gate (**`kernel/syscall.c`**):**
+
 - IDT entry for `int 0x80` gets DPL=3 (so ring 3 can invoke it)
 - Handler saves all registers, executes syscall dispatch, returns via `iret`
 - Add `copy_from_user(dst, user_ptr, len)` and `copy_to_user(user_ptr, src, len)` — validate pointer is within the process's user address range before touching it
 
-**ELF loader (`kernel/elf.c`):**
+**ELF loader (**`kernel/elf.c`**):**
+
 - Currently allocates pages in kernel space
 - Change: allocate pages in the *process's user page table* instead
 - First launch fakes an `iret` frame: `CS=0x1B`, `EFLAGS` with IF=1, `SS=0x23`, `EIP=entry_point`, `ESP=user_stack_top`
 
 **Process exit:**
+
 - `exit()` syscall frees all user-space pages for this process
 - Removes PCB from scheduler run queue
 - Sets exit status for any waiting parent (`waitpid` syscall)
 
+
+
 ### Syscall Table (minimum viable set)
 
-| Number | Name | Description |
-|--------|------|-------------|
-| 1 | `exit(status)` | Terminate process |
-| 2 | `read(fd, buf, len)` | Read from fd |
-| 3 | `write(fd, buf, len)` | Write to fd |
-| 4 | `open(path, flags)` | Open file, return fd |
-| 5 | `close(fd)` | Close fd |
-| 6 | `getpid()` | Return process ID |
-| 7 | `waitpid(pid, status)` | Wait for child |
-| 8 | `exec(path, argv)` | Replace process image |
-| 9 | `fork()` | Clone process |
-| 10 | `mmap(addr, len, prot)` | Map memory region |
-| 11 | `munmap(addr, len)` | Unmap memory region |
-| 12 | `sbrk(increment)` | Grow heap |
+
+| Number | Name                    | Description           |
+| ------ | ----------------------- | --------------------- |
+| 1      | `exit(status)`          | Terminate process     |
+| 2      | `read(fd, buf, len)`    | Read from fd          |
+| 3      | `write(fd, buf, len)`   | Write to fd           |
+| 4      | `open(path, flags)`     | Open file, return fd  |
+| 5      | `close(fd)`             | Close fd              |
+| 6      | `getpid()`              | Return process ID     |
+| 7      | `waitpid(pid, status)`  | Wait for child        |
+| 8      | `exec(path, argv)`      | Replace process image |
+| 9      | `fork()`                | Clone process         |
+| 10     | `mmap(addr, len, prot)` | Map memory region     |
+| 11     | `munmap(addr, len)`     | Unmap memory region   |
+| 12     | `sbrk(increment)`       | Grow heap             |
+
+
+
 
 ### Testing
 
@@ -130,7 +153,11 @@ Currently all 15 apps run in ring 0 (kernel space). A crash in any app crashes t
 
 ---
 
+
+
 ## Layer 2 — ext2 Filesystem
+
+
 
 ### Motivation
 
@@ -142,50 +169,62 @@ Current VFS: 4KB max file size, 256 files, 64 files per directory. Browser cache
 - `kernel/vfs.c` — VFS abstraction with `vfs_open`, `vfs_read`, `vfs_write`, `vfs_mkdir`, `vfs_unlink`, etc.
 - `careos.img` — 64MB raw disk image
 
+
+
 ### Changes
 
 **Disk image:** Grow to 512MB. New Makefile target:
+
 ```makefile
 format-disk:
     dd if=/dev/zero of=careos.img bs=1M count=512
     mkfs.ext2 -b 1024 -I 128 careos.img
 ```
+
 `make reset-disk` is repurposed to call `format-disk`.
 
-**ext2 driver (`kernel/ext2.c`, new file ~800 lines):**
+**ext2 driver (**`kernel/ext2.c`**, new file ~800 lines):**
 
-| Component | Description |
-|-----------|-------------|
-| Superblock | Read block 1; validate magic `0xEF53`; extract block size, inode size, group count |
-| Block group descriptors | Locate inode tables and block/inode bitmaps per group |
-| Inode read/write | 128-byte structs; 12 direct + 1 indirect + 1 double-indirect block pointers |
-| Directory traversal | Linked list of variable-length `ext2_dir_entry_t` records |
-| Block allocator | Scan block bitmap; mark allocated bit; write back to disk |
-| Inode allocator | Scan inode bitmap; return free inode number |
-| File read | Follow inode block pointers; handle indirect blocks; read via ATA driver |
-| File write | Allocate new blocks as needed; update inode size; write via ATA driver |
-| Directory create/delete | Add/remove `ext2_dir_entry` records; update parent inode |
 
-**VFS adapter (`kernel/vfs.c`):**
+| Component               | Description                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| Superblock              | Read block 1; validate magic `0xEF53`; extract block size, inode size, group count |
+| Block group descriptors | Locate inode tables and block/inode bitmaps per group                              |
+| Inode read/write        | 128-byte structs; 12 direct + 1 indirect + 1 double-indirect block pointers        |
+| Directory traversal     | Linked list of variable-length `ext2_dir_entry_t` records                          |
+| Block allocator         | Scan block bitmap; mark allocated bit; write back to disk                          |
+| Inode allocator         | Scan inode bitmap; return free inode number                                        |
+| File read               | Follow inode block pointers; handle indirect blocks; read via ATA driver           |
+| File write              | Allocate new blocks as needed; update inode size; write via ATA driver             |
+| Directory create/delete | Add/remove `ext2_dir_entry` records; update parent inode                           |
+
+
+**VFS adapter (**`kernel/vfs.c`**):**
+
 - Keep all existing function signatures unchanged
 - Replace the in-memory tree backend with calls into `ext2.c`
 - No other kernel code changes — VFS callers are unaffected
 
-**Mount at boot (`kernel/kernel.c` stage 2):**
+**Mount at boot (**`kernel/kernel.c` **stage 2):**
+
 ```c
 ata_init();
 ext2_mount();   // reads superblock, caches root inode
 ```
 
 **User home directories:**
+
 - On first login for a user, check if `/home/username` exists on ext2
 - If not, `ext2_mkdir("/home/username")`, `ext2_chown` to that user's UID
 
 **Filesystem limits (ext2 with 1KB blocks, 128-byte inodes):**
+
 - Max file size: ~16GB (well beyond our 512MB disk)
 - Max files: millions (inode table size)
 - Max directory entries: limited only by directory file size
 - Max filename: 255 characters
+
+
 
 ### Testing
 
@@ -197,7 +236,11 @@ ext2_mount();   // reads superblock, caches root inode
 
 ---
 
+
+
 ## Layer 3 — Browser Stack (mbedTLS + Links2)
+
+
 
 ### Motivation
 
@@ -209,9 +252,11 @@ Current browser: HTTP/1.0 only, no CSS, no images, basic tag stripping. mbedTLS 
 - `apps/app_browser.c` — browser UI shell, window, URL bar, basic renderer
 - `gui/gfx.c` — graphics primitives (rectangles, text, lines, gradients)
 
+
+
 ### mbedTLS Integration (`net/tls.c`, new ~200 lines of glue)
 
-**Source:** https://github.com/Mbed-TLS/mbedtls — vendor the `library/` subdirectory into `net/mbedtls/`
+**Source:** [https://github.com/Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls) — vendor the `library/` subdirectory into `net/mbedtls/`
 
 **Integration points:**
 
@@ -229,13 +274,15 @@ static int tls_recv(void *ctx, unsigned char *buf, size_t len) {
 }
 ```
 
-**Entropy source (`net/tls_entropy.c`):**
+**Entropy source (**`net/tls_entropy.c`**):**
+
 - Primary: RTC sub-second register jitter (read CMOS 0x00 rapidly, XOR values)
 - Secondary: PIT counter at time of read (`inw(0x40)`)
 - Tertiary: Add `RDRAND` instruction support for real hardware (CPUID check first)
 - Sufficient entropy for TLS 1.2 session keys in QEMU
 
 **CA bundle:**
+
 - Download Mozilla's `cacert.pem`, convert to C array via `xxd -i cacert.pem > net/ca_bundle.c`
 - Embedded in the kernel binary (adds ~250KB to kernel size)
 - Alternative: load from ext2 at boot (saves kernel binary size, requires ext2 mounted first)
@@ -245,11 +292,12 @@ static int tls_recv(void *ctx, unsigned char *buf, size_t len) {
 
 ### Links2 Integration (`apps/links2/`, new directory)
 
-**Source:** http://links.twibright.com/ — vendor into `apps/links2/`
+**Source:** [http://links.twibright.com/](http://links.twibright.com/) — vendor into `apps/links2/`
 
 **Steps:**
+
 1. Remove `links2/frontend/fb.c` (Linux framebuffer driver) — replace with `links2/frontend/careos_fb.c`:
-   ```c
+  ```c
    // Map Links2's draw calls to our gfx.c primitives
    void fb_draw_rect(int x, int y, int w, int h, uint32_t color) {
        gfx_fill_rect(x, y, w, h, color);
@@ -257,15 +305,16 @@ static int tls_recv(void *ctx, unsigned char *buf, size_t len) {
    void fb_draw_text(int x, int y, const char *str, uint32_t color) {
        gfx_draw_string(x, y, str, color);
    }
-   ```
+  ```
 2. Replace Links2's event loop with a polling function called from our window manager's message pump
 3. Wire Links2 keyboard input to our `keyboard_get_scancode()` / `keyboard_get_char()`
 4. Wire Links2 mouse input to our `mouse_get_state()`
 5. Wire Links2 socket calls:
-   - Plain HTTP → our `tcp_socket_*` API
-   - HTTPS → our `tls_connect()` / `tls_read()` / `tls_write()` wrappers around mbedTLS
+  - Plain HTTP → our `tcp_socket_*` API
+  - HTTPS → our `tls_connect()` / `tls_read()` / `tls_write()` wrappers around mbedTLS
 
-**`app_browser.c` becomes a launcher:**
+`app_browser.c` **becomes a launcher:**
+
 ```c
 void app_browser_open(window_t *win, const char *url) {
     links2_init(win->framebuffer, win->width, win->height);
@@ -275,12 +324,15 @@ void app_browser_open(window_t *win, const char *url) {
 ```
 
 **Links2 capabilities after integration:**
+
 - HTML 4.01 (tables, forms, anchors, lists)
 - CSS 1 and CSS 2 (layout, colors, fonts, box model)
 - PNG and JPEG images (built-in decoders, no external deps)
 - HTTP/1.1 and HTTPS (via our mbedTLS layer)
 - Cookies (stored in `/home/username/.links2/cookies` on ext2)
 - Basic JavaScript: Links2 has no JS engine — pages requiring JS will degrade gracefully
+
+
 
 ### Testing
 
@@ -292,7 +344,11 @@ void app_browser_open(window_t *win, const char *url) {
 
 ---
 
+
+
 ## Layer 4 — Multi-Session GUI (Fast User Switching)
+
+
 
 ### Motivation
 
@@ -305,9 +361,12 @@ CareOS already supports multiple user accounts. This layer makes multiple users 
 - `kernel/users.c` — user accounts, auth, password hashing, session tracking
 - `gui/theme.c` — per-user theme preferences
 
+
+
 ### New: Session Manager (`gui/session.c`, new ~400 lines)
 
 **Session struct:**
+
 ```c
 #define MAX_SESSIONS 4
 
@@ -333,11 +392,13 @@ static int       active_session = 0;
 ```
 
 **Virtual framebuffers:**
+
 - Each session: `session->framebuffer = kmalloc(screen_width * screen_height * 4)`
 - All rendering for a session goes into its off-screen buffer via `gfx_set_target(session->framebuffer)`
 - Once per frame, the active session's buffer is blitted to physical framebuffer memory
 
-**Session switching (`Ctrl+Alt+F1` through `Ctrl+Alt+F4`):**
+**Session switching (**`Ctrl+Alt+F1` **through** `Ctrl+Alt+F4`**):**
+
 1. Keyboard handler detects `Ctrl+Alt+Fn` — calls `session_switch(n-1)`
 2. Current session state set to `SESSION_SUSPENDED`, input routing frozen
 3. Target session's framebuffer blitted to physical display
@@ -346,18 +407,21 @@ static int       active_session = 0;
 6. Brief overlay (1.5 seconds) shows target user's name — then dismissed
 
 **Session switcher overlay:**
+
 - Centered panel listing all non-empty sessions
 - Each entry: user avatar (colored circle with initial), username, session state
 - Arrow keys to select, Enter to switch, Escape to cancel
 - Keyboard shortcut `Ctrl+Alt+Tab` cycles through active sessions
 
 **Login flow per session:**
+
 - Session slots start as `SESSION_EMPTY`
 - `Ctrl+Alt+Fn` on an empty slot → show login screen in that slot → `SESSION_LOGIN`
 - Successful login → load user profile, apply theme, create `/home/username` if needed → `SESSION_ACTIVE`
 - Failed login → lockout logic (existing `users.c`) applies per-session
 
 **Logout:**
+
 1. User selects logout from settings or shell `exit`
 2. `SIGTERM` sent to all PIDs in `session->proc_ids` (ring 3 processes exit cleanly)
 3. All session windows closed, WM state cleared
@@ -366,15 +430,19 @@ static int       active_session = 0;
 6. Switch to another active session, or show session selector if all empty
 
 **Per-session process ownership:**
+
 - Each ring-3 process PCB has a `session_id` field
 - Processes inherit the session ID of the process that spawned them
 - A ring-3 crash kills only that PID — session continues
 - Logout terminates all PIDs with matching `session_id`
 
 **Resource limits per session:**
+
 - Max 32 owned processes (matches `proc_ids` array)
 - Virtual framebuffer: `1920 * 1080 * 4 = ~8MB` per session at 1080p
 - 4 sessions at 1080p ≈ 32MB just for framebuffers — within our 256MB QEMU RAM budget
+
+
 
 ### Testing
 
@@ -386,21 +454,27 @@ static int       active_session = 0;
 
 ---
 
+
+
 ## Error Handling
 
-| Scenario | Handling |
-|----------|---------|
-| Ring 3 page fault | `#PF` handler checks CPL; ring 3 → kill process, log to dmesg, session continues |
-| Ring 3 GPF | Same as page fault — kill process, session unaffected |
-| ext2 read error | ATA retry once; second failure returns `-EIO` up VFS chain; app sees read error |
-| ext2 write error | Return `-EIO`; do not corrupt existing data; log to dmesg |
-| TLS handshake failure | Browser shows inline error page; socket closed cleanly; no kernel impact |
-| Invalid TLS certificate | Browser shows certificate warning; user can choose to abort |
-| Session OOM | Refuse new app launches in that session; show OOM dialog; other sessions unaffected |
-| All 4 sessions full | Show "no session slots available" on login attempt |
-| Corrupt ext2 superblock | Kernel panics at mount with "ext2: invalid magic" — requires `make format-disk` |
+
+| Scenario                | Handling                                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| Ring 3 page fault       | `#PF` handler checks CPL; ring 3 → kill process, log to dmesg, session continues    |
+| Ring 3 GPF              | Same as page fault — kill process, session unaffected                               |
+| ext2 read error         | ATA retry once; second failure returns `-EIO` up VFS chain; app sees read error     |
+| ext2 write error        | Return `-EIO`; do not corrupt existing data; log to dmesg                           |
+| TLS handshake failure   | Browser shows inline error page; socket closed cleanly; no kernel impact            |
+| Invalid TLS certificate | Browser shows certificate warning; user can choose to abort                         |
+| Session OOM             | Refuse new app launches in that session; show OOM dialog; other sessions unaffected |
+| All 4 sessions full     | Show "no session slots available" on login attempt                                  |
+| Corrupt ext2 superblock | Kernel panics at mount with "ext2: invalid magic" — requires `make format-disk`     |
+
 
 ---
+
+
 
 ## Build System Changes
 
@@ -422,19 +496,25 @@ OBJS += net/tls.o $(MBEDTLS_SRCS:.c=.o) $(LINKS2_SRCS:.c=.o) \
 ```
 
 **Host build dependencies (new):**
+
 - `e2fsprogs` — for `mkfs.ext2` and `e2fsck` (development/testing only, not shipped)
 - `xxd` — for CA bundle conversion (one-time, at setup)
 
 ---
 
+
+
 ## Implementation Order
 
 Each phase must be complete and tested before the next begins.
 
-| Phase | Work | Gate |
-|-------|------|------|
-| 1 | Ring 3 user-space — GDT, TSS, per-process page tables, syscall gate, ELF into user-space | Minimal ELF exits cleanly; ring 3 page fault kills process, not kernel |
-| 2 | ext2 filesystem — driver, VFS adapter, format-disk, user home dirs | `e2fsck` reports clean after all operations |
-| 3 | mbedTLS — vendor, glue layer, entropy, CA bundle, HTTPS GET | `https://example.com` loads successfully |
-| 4 | Links2 — vendor, FB + input + socket shim, wire to app_browser | Wikipedia article renders in browser window |
-| 5 | Multi-session GUI — virtual framebuffers, session struct, session switching, per-session process ownership | Two users concurrently active; crash in one doesn't affect the other |
+
+| Phase | Work                                                                                                       | Gate                                                                   |
+| ----- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 1     | Ring 3 user-space — GDT, TSS, per-process page tables, syscall gate, ELF into user-space                   | Minimal ELF exits cleanly; ring 3 page fault kills process, not kernel |
+| 2     | ext2 filesystem — driver, VFS adapter, format-disk, user home dirs                                         | `e2fsck` reports clean after all operations                            |
+| 3     | mbedTLS — vendor, glue layer, entropy, CA bundle, HTTPS GET                                                | `https://example.com` loads successfully                               |
+| 4     | Links2 — vendor, FB + input + socket shim, wire to app_browser                                             | Wikipedia article renders in browser window                            |
+| 5     | Multi-session GUI — virtual framebuffers, session struct, session switching, per-session process ownership | Two users concurrently active; crash in one doesn't affect the other   |
+
+

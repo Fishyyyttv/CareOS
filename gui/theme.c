@@ -205,6 +205,23 @@ static void apply_dynamic(void) {
     theme_light.selection = mix(base, 0x000000, 40);
 }
 
+/* The v10 widgets read the care/on_care/care_soft/calm tokens, not the legacy
+ * primary/accent pair, so the accent has to drive both or it never shows. */
+static u32 on_accent(u32 c) {
+    u32 r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+    return (r * 2 + g * 5 + b) / 8 > 150 ? 0x2A120Au : 0xFFFFFFu;
+}
+static void sync_care_tokens(u32 idx) {
+    theme_dark.care  = theme_dark.primary;   theme_dark.care_soft  = theme_dark.accent;
+    theme_light.care = theme_light.primary;  theme_light.care_soft = theme_light.accent;
+    theme_dark.on_care  = on_accent(theme_dark.care);
+    theme_light.on_care = on_accent(theme_light.care);
+    /* "Calm" is the secondary highlight (focus rings, Focus tile). The default
+     * Care accent keeps the designed indigo; any other accent recolours it. */
+    theme_dark.calm  = idx == 0 ? rgb(0x8c,0x9b,0xff) : theme_dark.accent;
+    theme_light.calm = idx == 0 ? rgb(0x4f,0x5e,0xf2) : theme_light.primary;
+}
+
 void theme_set_accent(u32 idx) {
     if (idx > ACCENT_DYNAMIC) idx = 0;
     g_accent_idx = idx;
@@ -219,7 +236,9 @@ void theme_set_accent(u32 idx) {
         theme_light.accent    = a->l_accent;
         theme_light.selection = a->l_selection;
     }
+    sync_care_tokens(idx);
     gfx_wallpaper_cache_invalidate();
+    gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
 }
 
 u32         theme_get_accent(void)        { return g_accent_idx; }

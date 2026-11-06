@@ -324,6 +324,11 @@ static inline void gfx_hline_raw(i32 x, i32 y, i32 len, u32 color) {
     if (y < 0 || (u32)y >= g_target->h || len <= 0) return;
     i32 x1 = x < 0 ? 0 : x;
     i32 x2 = (x+len) > (i32)g_target->w ? (i32)g_target->w : (x+len);
+    if (clip_active) {      /* every fill honours the clip rect, not just text */
+        if (y < clip_y || y >= clip_y + clip_h) return;
+        if (x1 < clip_x)          x1 = clip_x;
+        if (x2 > clip_x + clip_w) x2 = clip_x + clip_w;
+    }
     if (x1 >= x2) return;
     u32 *row = g_target->pixels + (u32)y * (g_target->pitch / 4) + (u32)x1;
     i32 n = x2 - x1; while (n-- > 0) *row++ = color;
@@ -354,6 +359,12 @@ void gfx_rect_blend(i32 x, i32 y, i32 w, i32 h, u32 color, u8 alpha) {
     if (y < 0) { h += y; y = 0; }
     if (x + w > (i32)g_target->w) w = (i32)g_target->w - x;
     if (y + h > (i32)g_target->h) h = (i32)g_target->h - y;
+    if (clip_active) {
+        if (x < clip_x) { w -= clip_x - x; x = clip_x; }
+        if (y < clip_y) { h -= clip_y - y; y = clip_y; }
+        if (x + w > clip_x + clip_w) w = clip_x + clip_w - x;
+        if (y + h > clip_y + clip_h) h = clip_y + clip_h - y;
+    }
     if (w <= 0 || h <= 0) return;
 
     u32 a = (u32)alpha;
@@ -986,6 +997,12 @@ void gfx_draw_icon(app_id_t app, i32 x, i32 y, i32 size, u32 color) {
         gfx_circle_fill(cx - size/4, cy - size/4, size/4, COL_RED);
         gfx_circle_fill(cx + size/4, cy, size/5, COL_YELLOW);
         gfx_circle_fill(cx, cy + size/4, size/6, COL_PRIMARY);
+        break;
+    case APP_PHOTOS:
+        gfx_rect_rounded(x, y, size, size * 3/4 + size/8, 4, COL_SURFACE2);
+        gfx_rect_rounded_outline(x, y, size, size * 3/4 + size/8, 4, color);
+        gfx_circle_fill(x + size*3/4, y + size/4, size/9 + 1, COL_YELLOW);
+        gfx_triangle_fill(x + size/8, y + size*3/4, x + size*3/8, y + size/3, x + size*5/8, y + size*3/4, COL_GREEN);
         break;
     case APP_CALC:
         gfx_rect_rounded(x, y, size, size, 4, COL_SURFACE2);
