@@ -987,6 +987,7 @@ u32  wm_session_restore(void);           /* at sign-in; returns how many windows
 u32  wm_session_signature(void);
 void shell_recent_note(const char *path);   /* a file was opened: "Jump back in" (gui/launcher.c) */
 void shell_sound(int which);             /* UI_SND_* (audio_mixer.h); gui/taskbar.c */
+void wm_pointer(i32 *x, i32 *y);         /* last pointer position the window manager saw */
 void wm_center(window_t *w);
 void wm_tile_all(void);                  /* tile every window of this Flow */
 void app_pkgmgr_click(window_t *w, i32 x, i32 y);

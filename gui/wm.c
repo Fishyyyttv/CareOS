@@ -1114,9 +1114,13 @@ static void draw_window(window_t *w) {
         gfx_rect_rounded_blend(wx, wy, wd, ht, CDL_R_WINDOW, COL_BG, 255 - w->opacity);
 }
 
+/* Where the pointer is, for apps that draw hover states in their content. */
+void wm_pointer(i32 *x, i32 *y) { *x = s_wm_mouse_x; *y = s_wm_mouse_y; }
+
 /* Snap preview while a window is dragged to an edge (set by wm_handle_mouse,
  * drawn above the windows): accent tint with a 2 px accent edge. */
 static struct { bool on; rect_t r; int mode; } s_ghost;
+static i32 s_hover_px, s_hover_py;
 
 static void wm_draw_ghost(void) {
     if (!s_ghost.on) return;
@@ -1303,6 +1307,10 @@ void wm_handle_mouse(mouse_t *m) {
      *        apps read w->scroll as a line offset and clamp it in their own
      *        draw; the browser has a pixel scroller. Wheel up decreases the
      *        offset (moves toward the top). ------------------------------- */
+    if (hit && hit->focused && (m->x != s_hover_px || m->y != s_hover_py)) {
+        s_hover_px = m->x; s_hover_py = m->y;
+        hit->wcache.valid = false;                 /* hover states live in app content */
+    }
     if (m->scroll_delta != 0 && hit && !hit->minimized) {
         rect_t scr = wm_client_rect(hit);
         if (rect_contains(scr, m->x, m->y)) {
