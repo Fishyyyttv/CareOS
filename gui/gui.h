@@ -663,6 +663,8 @@ void      wm_init(void);
 void      app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h);
 window_t *wm_open(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h);
 window_t *wm_find_instance(u32 id);
+bool      wm_app_multi(app_id_t app);    /* the app can have more than one window */
+window_t *wm_open_new(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h);   /* a further window, if it can */
 void      wm_close(window_t *w);
 void      wm_focus(window_t *w);
 void      wm_draw_all(void);

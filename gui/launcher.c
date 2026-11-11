@@ -106,22 +106,43 @@ static spring_t s_anim;                       /* 0 = closed, SPRING_ONE = open *
 static bool     s_anim_ready = false;
 static u32      s_anim_ms = 0;
 
+#define HOME_LOCAL 0xFE                       /* us_result_t.provider of a result Home made itself */
+void shell_launch_new(app_id_t app);          /* gui/taskbar.c */
+
 static void home_close(void) { launcher_open = false; }
 
 static void run_search(void) {
     usearch_register();
     us_query_t parsed;
     s_nres = s_qlen ? us_search(s_q, s_res, US_MAX_RESULTS, &parsed) : 0;
+    /* "Another Files / Notes window" is matched on the typed text itself: the
+     * search grammar reads "... files" as a file filter and would drop it. */
+    if (s_qlen >= 3) {
+        static const struct { const char *title; app_id_t app; } MORE[2] = {
+            { "Another Files window", APP_FILES }, { "Another Notes window", APP_NOTES } };
+        for (u32 k = 0; k < 2; k++) {
+            if (us_match(s_q, MORE[k].title) <= 0) continue;
+            if (s_nres == US_MAX_RESULTS) s_nres--;
+            for (u32 i = s_nres; i > 0; i--) s_res[i] = s_res[i - 1];
+            us_result_init(&s_res[0], US_K_ACTION);
+            us_set(s_res[0].title, sizeof s_res[0].title, MORE[k].title);
+            us_set(s_res[0].subtitle, sizeof s_res[0].subtitle, "A second window, side by side");
+            s_res[0].provider = HOME_LOCAL;
+            s_res[0].id = (u32)MORE[k].app;
+            s_nres++;
+        }
+    }
     if (s_sel >= (int)s_nres) s_sel = s_nres ? (int)s_nres - 1 : 0;
     if (s_sel < 0) s_sel = 0;
 }
 
 /* ---- Actions that only Home knows: Flows and window arrangement ---------------------- */
-enum { HA_TILE = 1, HA_FOCUS, HA_NEW_FLOW, HA_FLOW0 = 16 };
+enum { HA_TILE = 1, HA_FOCUS, HA_NEW_FLOW, HA_NEW_FILES, HA_NEW_NOTES, HA_FLOW0 = 16 };
+void shell_launch_new(app_id_t app);                     /* gui/taskbar.c */
 
 static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) {
     (void)ctx;
-    if (!q->text[0]) return;
+    if (!q->raw[0]) return;
     us_result_t r;
     {
         static const char *const kw[] = { "tile every window", "tile windows arrange grid", NULL };
@@ -129,7 +150,7 @@ static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) 
         us_set(r.title, sizeof r.title, "Tile every window");
         us_set(r.subtitle, sizeof r.subtitle, "Arrange this Flow in a grid");
         r.id = HA_TILE; r.nact = 1; r.act[0] = "Run";
-        r.score = us_match_any(q->text, kw);
+        r.score = us_match_any(q->raw, kw);
         if (r.score) us_emit(out, &r);
     }
     {
@@ -139,7 +160,23 @@ static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) 
         us_set(r.title, sizeof r.title, on ? "Turn Focus off" : "Start Focus");
         us_set(r.subtitle, sizeof r.subtitle, "Hold notifications while this Flow is in front");
         r.id = HA_FOCUS; r.nact = 1; r.act[0] = "Run";
-        r.score = us_match_any(q->text, kw);
+        r.score = us_match_any(q->raw, kw);
+        if (r.score) us_emit(out, &r);
+    }
+    {
+        static const char *const kf[] = { "another files window", "second files window new", NULL };
+        static const char *const kn[] = { "another notes window", "second notes window new", NULL };
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, "Another Files window");
+        us_set(r.subtitle, sizeof r.subtitle, "A second window, side by side");
+        r.id = HA_NEW_FILES; r.nact = 1; r.act[0] = "Open";
+        r.score = us_match_any(q->raw, kf);
+        if (r.score) us_emit(out, &r);
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, "Another Notes window");
+        us_set(r.subtitle, sizeof r.subtitle, "A second window, side by side");
+        r.id = HA_NEW_NOTES; r.nact = 1; r.act[0] = "Open";
+        r.score = us_match_any(q->raw, kn);
         if (r.score) us_emit(out, &r);
     }
     if (wm_flow_can_add()) {
@@ -148,7 +185,7 @@ static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) 
         us_set(r.title, sizeof r.title, "New Flow");
         us_set(r.subtitle, sizeof r.subtitle, "A workspace with a memory");
         r.id = HA_NEW_FLOW; r.nact = 1; r.act[0] = "Run";
-        r.score = us_match_any(q->text, kw);
+        r.score = us_match_any(q->raw, kw);
         if (r.score) us_emit(out, &r);
     }
     for (u32 i = 0; i < wm_desktop_count(); i++) {
@@ -160,7 +197,7 @@ static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) 
         us_set(r.title, sizeof r.title, t);
         us_set(r.subtitle, sizeof r.subtitle, "Flow");
         r.id = HA_FLOW0 + i; r.nact = 1; r.act[0] = "Switch";
-        r.score = us_match_any(q->text, kw);
+        r.score = us_match_any(q->raw, kw);
         if (r.score) us_emit(out, &r);
     }
 }
@@ -170,6 +207,8 @@ static bool home_actions_activate(const us_result_t *r, u32 act, void *ctx) {
     if (r->id == HA_TILE) wm_tile_all();
     else if (r->id == HA_FOCUS) wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop));
     else if (r->id == HA_NEW_FLOW) wm_desktop_new();
+    else if (r->id == HA_NEW_FILES) shell_launch_new(APP_FILES);
+    else if (r->id == HA_NEW_NOTES) shell_launch_new(APP_NOTES);
     else if (r->id >= HA_FLOW0) wm_switch_desktop(r->id - HA_FLOW0);
     return true;
 }
@@ -257,6 +296,7 @@ static void home_open_entry(const app_entry_t *entry) {
 static void activate_result(u32 i) {
     if (i >= s_nres) return;
     us_result_t r = s_res[i];
+    if (r.provider == HOME_LOCAL) { home_close(); shell_launch_new((app_id_t)r.id); return; }
     if (r.kind == US_K_APP) {                     /* through the shell, so other-Flow windows are handled */
         const app_entry_t *e = appdb_find(r.payload);
         if (e) { home_open_entry(e); return; }

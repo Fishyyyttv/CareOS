@@ -107,6 +107,14 @@ void shell_launch(app_id_t app, const char *name) {
     wm_open(app, name ? name : shell_app_name(app), (sw - ww) / 2, (sh - SH_H - wh) / 2, ww, wh);
 }
 
+/* A further window of an app that can have several (Files, Notes). */
+void shell_launch_new(app_id_t app) {
+    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
+    app_default_size(app, sw, sh, &ww, &wh);
+    if (!wm_app_multi(app)) { shell_launch(app, shell_app_name(app)); return; }
+    wm_open_new(app, shell_app_name(app), (sw - ww) / 2, (sh - SH_H - wh) / 2, ww, wh);
+}
+
 /* Pinned apps differ per Flow, so the bar stays short. */
 #define PIN_MAX 5
 static const app_id_t PINS[4][PIN_MAX] = {
@@ -744,9 +752,31 @@ bool shelf_handle_mouse(mouse_t *m) {
         window_t *w = L.slots[i].win;
         s_pop = POP_NONE;
         launcher_open = false;
-        /* Click to open, focus or tuck away. */
-        if (w && w->focused && !w->minimized) wm_minimize(w);
-        else shell_launch(L.slots[i].app, shell_app_name(L.slots[i].app));
+        /* Click to open, focus or tuck away. Shift-click opens another window
+         * of an app that can have several; with several open, a click on the
+         * one in front moves to the next. */
+        app_id_t app = L.slots[i].app;
+        if (keyboard_shift_held() && wm_app_multi(app)) { shell_launch_new(app); return true; }
+        window_t *front = NULL, *next = NULL; u32 count = 0;
+        for (int k = 0; k < MAX_WINDOWS; k++) {
+            window_t *o = wm_get_window(k);
+            if (!o || !o->active || o->app != app || !wm_on_current_desktop(o)) continue;
+            count++;
+            if (o->focused && !o->minimized) front = o;
+        }
+        if (front && count > 1) {
+            bool after = false;
+            for (int pass = 0; pass < 2 && !next; pass++)
+                for (int k = 0; k < MAX_WINDOWS; k++) {
+                    window_t *o = wm_get_window(k);
+                    if (o == front) { after = true; continue; }
+                    if (after && o && o->active && o->app == app && wm_on_current_desktop(o)) { next = o; break; }
+                }
+            if (next) { if (next->minimized) wm_minimize(next); else wm_focus(next); return true; }
+        }
+        if (front) wm_minimize(front);
+        else if (w) { if (w->minimized) wm_minimize(w); else wm_focus(w); }
+        else shell_launch(app, shell_app_name(app));
         return true;
     }
     s_pop = POP_NONE;

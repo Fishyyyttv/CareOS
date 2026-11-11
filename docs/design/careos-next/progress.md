@@ -31,17 +31,30 @@ Roadmap phase 3, Flow within a session (first two stages):
 - Later: a notification from another Flow, or one that arrives during Focus, is held and counted on the Shelf.
 - Care key: Super tap or Ctrl+Space opens Home. Care+T, W, L, arrows, 1..6.
 
+## Done in the second pass (2026-11-10, later)
+
+- Settings: Flows page (rename, remove, accent, Focus, New Flow), Keyboard page (Care key hint, shortcut list), Accessibility page (Reduce motion, Reduce transparency). Appearance has "Accent follows the Flow"; the Window glass slider is gone. Sound shows the real device and an Interface sounds switch when one exists.
+- Shell preferences (reduce motion, interface sounds, Care key hint) are kept with the Flows in `~/.flows`.
+- Start screens: the Next boot splash; login and lock in one left-aligned column (`gui/session/boot.c`, `login.c`). The lock screen names the Flow that is waiting.
+- Type: Onest 500 / 700 replaces Figtree (`gui/fonts/font_onest*.c`, `qa/next/gen-onest.sh`).
+- Pip: a nook in the Shelf with a popover that takes plain commands and routes them through the search providers. No shell commands, no network; Restart and Shut down ask first. The roaming desktop pet is no longer drawn.
+- Recent files: `gui/fassoc.c` notes every file opened through its default app; Home lists the newest three in "Jump back in" (`~/.recents`).
+- Session: `~/.session` lists each Flow's windows (app, Flow, rectangle, minimized or filled). Saved on Flow switch, lock, log-out, restart, shut-down and 5 s after a change; reopened at sign-in.
+- Second windows: Files and Notes can have more than one window ("Another Files window" in Home, or Shift-click the Shelf icon).
+- Interface sounds for Home, Flow switch and snap, only when a real audio device is up.
+- ext2 already writes through indirect blocks in this tree (the 12 KB limit in the roadmap was fixed by the storage work in the 16-feature merge), so nothing was needed there.
+
 ## Not done yet
 
-- Type: the UI face is still Figtree. The design asks for Onest (needs a TTF and `tools/gen-font.py`).
-- Start screens: boot, login, lock, sign up and onboarding still have the v10 layouts (they do take the new colours and kit).
-- App restyles (roadmap phase 4): Files, Terminal, Editor, Notes, Browser, Packages, Monitor, Settings and the rest keep their v10 layouts. Settings has no Flows, Keyboard, Accessibility or Pip pages, and still shows the Window glass slider, which now does nothing.
-- "Jump back in" lists open windows across Flows. Recent files need the recents log.
-- Pip is still the free-roaming desktop pet, not the Shelf nook with the action popover.
-- Per-Flow pinned apps are a fixed table in `gui/taskbar.c`, not editable.
-- Shelf "accent follows the Flow" has an API (`wm_flow_set_follow`) but no switch in Settings.
-- Shortcuts are not remappable; no Keyboard settings page.
-- Roadmap phases 5 to 7: Flows that survive a reboot (ext2 indirect blocks, session file), two windows of one app, sound effects and hardware status.
+- App restyles (roadmap phase 4): Files, Terminal, Editor, Notes, Browser, CareHub, Monitor and the rest keep their v10 layouts in the new colours and type. Settings keeps its v10 card layout around the new pages.
+- Sign-up and first-run onboarding still have the v10 layouts.
+- Second windows for every other app. Terminal, Browser, Editor and the rest keep state in file-scope variables and are still one window per app.
+- The session file restores windows, not what was in them: no open documents, scroll positions or terminal scrollback. It has no checksum or previous generation; a damaged file is skipped line by line.
+- Guests have no home folder, so nothing of theirs is kept.
+- Shortcuts cannot be remapped. Care + key shortcuts need Super held, so they do not work where the host keeps Super.
+- Per-Flow pinned apps are a fixed table in `gui/taskbar.c`.
+- Trash with Undo, and its sound. No battery, Wi-Fi or brightness hardware status (no drivers).
+- Pip's Home app and the Pip settings still describe the old pet in places.
 
 ## Checking it
 
@@ -49,4 +62,6 @@ Roadmap phase 3, Flow within a session (first two stages):
 - Build: `bash qa/next/build.sh` in WSL (`QA_AUTOLOGIN=1` skips the login gate).
 - Screenshots: `powershell -File qa\next\drive.ps1 -Prefix x -Steps "sleep:3;shot:home;key:esc;shot:desk"`. Steps are separated by `;`. `home` parks the pointer at 0,0, then `move:x,y` and `click` work.
 - Seen working in QEMU at 1920x1080, QA auto-login build: Home, search, launch, capsule and arrange menu, tiling, Flow menu, Flow switch with slide, Daylight, Panel, toast, power dialog.
-- Not checked: the real login path, VirtualBox frame rate, Focus and Later with a real held notification, edge-drag snapping with the mouse, the legacy apps beyond a glance at Terminal, Files, Notes and Settings.
+- Second pass, seen working in QEMU: the login screen on the real path (a wrong password is rejected), the Flows settings page, Onest, Pip's popover running "open files", log out and back in restoring a window in each of two Flows, two Files windows tiled.
+- QA auto-login builds sign in as the built-in `user` account and skip onboarding, so they have a home folder.
+- Not checked: a successful sign-in with a password, the forced password change, the lock screen, a real restart with a disk mounted (QEMU ran from memory), interface sounds, Reduce motion, the Keyboard and Accessibility pages, Rename and Remove Flow, VirtualBox frame rate, Focus and Later with a real held notification, edge-drag snapping with the mouse, the legacy apps beyond a glance at Terminal, Files, Notes and Settings.

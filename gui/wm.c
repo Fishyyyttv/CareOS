@@ -400,6 +400,19 @@ static void wm_start_restore(window_t *w) {
 }
 
 /* -- Open window -- SINGLE init path -------------------------------------- */
+/* Apps whose state lives entirely in their window (window_t.app_state and the
+ * window's own fields), so a second window is safe. The rest still hold state
+ * in file-scope variables and stay one-window-per-app until they are moved. */
+bool wm_app_multi(app_id_t app) { return app == APP_FILES || app == APP_NOTES; }
+
+static bool s_force_new = false;
+window_t *wm_open_new(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h) {
+    s_force_new = wm_app_multi(app);
+    window_t *win = wm_open(app, title, x, y, w, h);
+    s_force_new = false;
+    return win;
+}
+
 window_t *wm_open(app_id_t app, const char *title,
                   i32 x, i32 y, i32 w, i32 h) {
     /* The code editor ships as the CareStudio package, not as part of the base system. */
@@ -413,8 +426,12 @@ window_t *wm_open(app_id_t app, const char *title,
         if (h < mnh) h = mnh;
     }
 
-    /* If app already open -- restore + focus, no re-init */
+    /* If app already open -- restore + focus, no re-init. wm_open_new() asks
+     * for a second window of an app that keeps its state per window. */
+    bool force_new = s_force_new;
+    s_force_new = false;
     for (int i = 0; i < MAX_WINDOWS; i++) {
+        if (force_new) break;
         if (windows[i].active && windows[i].app == app && app != APP_NONE && app != APP_SCRIPT) {   /* script apps run many at once */
             windows[i].desktop = g_current_desktop;
             if (windows[i].minimized) wm_start_restore(&windows[i]); /* grow from dock */
@@ -1743,7 +1760,8 @@ u32 wm_session_restore(void) {
             for (; q < eol && tl < sizeof title - 1; q++) if ((unsigned char)*q >= 32) title[tl++] = *q;
             title[tl] = 0;
             g_current_desktop = (u32)flow;
-            window_t *win = wm_open((app_id_t)app, title, x, y, w, h);
+            window_t *win = wm_app_multi((app_id_t)app) ? wm_open_new((app_id_t)app, title, x, y, w, h)
+                                                        : wm_open((app_id_t)app, title, x, y, w, h);
             if (win && win->desktop == (u32)flow) {
                 rect_t r = win->rect;                     /* wm_open applied the app's minimum size */
                 r.x = x; r.y = y;
