@@ -14,6 +14,10 @@
 #include "care_wallpaper.h"
 #include "ui.h"
 #include "settings_index.h"
+#include "tokens.h"
+#include "mixer.h"
+#include "shellext.h"
+#include "../gui/desktops.h"
 #include "session/session.h"
 #include "../gui/pip/pip.h"
 #include "../gui/pip/pip_chat.h"
@@ -27,7 +31,9 @@ enum {
     A_NONE = 0, A_SECTION, A_SEARCH, A_THEME, A_WALL, A_ACCENT, A_GLASS, A_REDUCE,
     A_FONT, A_RES, A_BRIGHT, A_POINTER, A_SOUND, A_DND, A_CLEAR_NOTES, A_24H,
     A_TZ, A_FIELD, A_PW_APPLY, A_NAME_SAVE, A_AVATAR, A_DIAG, A_DHCP, A_FASTBOOT,
-    A_ACCOUNT, A_PIP_ON, A_PIP_SHOW, A_PIP_ANIM, A_PIP_TIPS, A_PIP_RESET, A_PIP_HOME
+    A_ACCOUNT, A_PIP_ON, A_PIP_SHOW, A_PIP_ANIM, A_PIP_TIPS, A_PIP_RESET, A_PIP_HOME,
+    A_FOLLOW, A_MOTION, A_CAREKEY, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
+    A_UISOUND
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -69,21 +75,23 @@ static spal_t spal(void) {
     p.body  = g_theme->window_body;
     p.side  = g_theme->surface_alt;
     p.ink   = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->muted;
-    p.card  = p.dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff);
-    p.line  = p.dark ? rgb(0x26, 0x2d, 0x48) : rgb(0xe1, 0xe4, 0xee);
-    p.sel   = p.dark ? ui_mix(p.side, g_theme->care, 70) : rgb(0xff, 0xe3, 0xd9);
-    p.field = p.dark ? rgb(0x10, 0x15, 0x29) : rgb(0xff, 0xff, 0xff);
+    p.card  = g_theme->window_body;             /* groups are outlined, not filled (Next) */
+    p.line  = g_theme->line;
+    p.sel   = tk_soft(p.side);
+    p.field = g_theme->field;
     return p;
 }
 
 static const u32 SECTION_TILE[SET_COUNT] = {
     rgb(0x12,0x90,0xc2), rgb(0xf2,0x78,0x2e), rgb(0xe5,0x53,0x2e), rgb(0xe2,0x50,0x8f),
     rgb(0xeb,0x49,0x50), rgb(0x7f,0x6c,0xc2), rgb(0x2f,0x86,0xeb), rgb(0x1f,0xa5,0x62),
-    rgb(0xff,0x8e,0x5a), rgb(0x8e,0x4d,0xf0)
+    rgb(0x5f,0x70,0xe0), rgb(0x5f,0x6b,0x8a), rgb(0x2f,0xa3,0x94),
+    rgb(0x8f,0x7f,0xf5), rgb(0x85,0x76,0xc9)
 };
 static const ui_glyph_t SECTION_GLYPH[SET_COUNT] = {
     UI_GLYPH_WIRED, UI_GLYPH_SUN, UI_GLYPH_EYE, UI_GLYPH_SOUND, UI_GLYPH_BELL,
-    UI_GLYPH_CLOCK, UI_GLYPH_USER, UI_GLYPH_FOLDER, UI_GLYPH_PLUS, UI_GLYPH_HEART
+    UI_GLYPH_CLOCK, UI_GLYPH_USER, UI_GLYPH_DISK, UI_GLYPH_LAYERS, UI_GLYPH_KBD, UI_GLYPH_MOTION,
+    UI_GLYPH_PIP, UI_GLYPH_INFO
 };
 
 /* -- Small drawing helpers ------------------------------------------------- */
@@ -381,23 +389,27 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         y += ((n + cols - 1) / cols) * (wh + gap) + 14;
     }
 
-    /* Accent, glass, reduce transparency, font. The swatches drop to a second
-     * line when the row is too narrow to hold them beside the label. */
-    u32 na = theme_accent_count();
+    /* Accent, "follows the Flow", font. The swatches drop to a second line
+     * when the row is too narrow to hold them beside the label. With "Accent
+     * follows the Flow" on, a swatch recolours the Flow in front. */
+    u32 na = wm_flow_follow() ? (u32)TK_AC_COUNT : theme_accent_count();
     bool wrap = (i32)na * 38 + 18 + 150 > cw;
-    i32 ah = wrap ? 60 + 44 : 60, ch = ah + 3 * 60;
+    i32 ah = wrap ? 60 + 44 : 60, ch = ah + 2 * 60;
     card(p, x, y, cw, ch);
     {
         i32 step = 38, first, cy;
+        char sub[64];
+        if (wm_flow_follow()) ksprintf(sub, "The colour of %s", wm_desktop_name(g_current_desktop));
+        else kstrcpy(sub, "Shelf, focus edge, selection and main buttons");
         if (wrap) {
             step = (cw - 36 - 34) / (i32)(na > 1 ? na - 1 : 1);
             if (step > 38) step = 38;
             if (step < 20) step = 20;
             first = x + 18 + 17; cy = y + 60 + 20;
-            row_label(p, x + 18, y, cw - 36, "Accent color", "Buttons, toggles and highlights");
+            row_label(p, x + 18, y, cw - 36, "Accent color", sub);
         } else {
             first = x + cw - 18 - (i32)na * 38 + 8 + 15; cy = y + 30;
-            row_label(p, x + 18, y, first - 15 - x - 30, "Accent color", "Buttons, toggles and highlights");
+            row_label(p, x + 18, y, first - 15 - x - 30, "Accent color", sub);
         }
         for (u32 i = 0; i < na; i++) {
             i32 cx = first + (i32)i * step;
@@ -409,15 +421,9 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         }
     }
     row_sep(p, x + 1, y + ah, cw - 2);
-    {
-        i32 sw = cw >= 600 ? 240 : cw / 3;
-        u32 g = s_drag_act == A_GLASS ? s_drag_val : cfg->glass_alpha_pct;
-        row_label(p, x + 18, y + ah, cw - sw - 60, "Window glass", "How see-through windows and panels are");
-        slider(rect_make(x + cw - 18 - sw, y + ah + 18, sw, 24), (100 - g) * 100 / 60, A_GLASS, true);
-    }
-    row_sep(p, x + 1, y + ah + 60, cw - 2);
-    row_label(p, x + 18, y + ah + 60, cw - 120, "Reduce transparency", "Solid panels instead of blurred glass");
-    toggle(x + cw - 18 - UI_TOGGLE_W, y + ah + 60 + (60 - UI_TOGGLE_H) / 2, cfg->reduce_transparency != 0, A_REDUCE, true);
+    row_label(p, x + 18, y + ah, cw - 120, "Accent follows the Flow", "Only the Shelf, focus edge, selection and main buttons change");
+    toggle(x + cw - 18 - UI_TOGGLE_W, y + ah + (60 - UI_TOGGLE_H) / 2, wm_flow_follow(), A_FOLLOW, true);
+    ah -= 60;                                   /* the font row sits where "reduce transparency" used to */
     row_sep(p, x + 1, y + ah + 120, cw - 2);
     {
         const char *fn[8]; u32 nf = font_choice_count(); if (nf > 8) nf = 8;
@@ -438,9 +444,14 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 static i32 sec_sound(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     card(p, x, y, cw, 60);
-    row_label(p, x + 18, y, cw - 120, "System sounds", "Beeps from the PC speaker (no sound card driver yet)");
+    row_label(p, x + 18, y, cw - 120, "System sounds", mixer_has_backend() ? mixer_backend_name() : "Beeps from the PC speaker (no sound card found)");
     toggle(x + cw - 18 - UI_TOGGLE_W, y + (60 - UI_TOGGLE_H) / 2, !speaker_muted(), A_SOUND, true);
-    return 60;
+    if (!mixer_has_backend()) return 60;
+    /* Interface sounds need a real audio device; without one the row is hidden. */
+    card(p, x, y + 60 + 18, cw, 60);
+    row_label(p, x + 18, y + 78, cw - 120, "Interface sounds", "Short sounds for Home, Flow switches, snapping and the Trash");
+    toggle(x + cw - 18 - UI_TOGGLE_W, y + 78 + (60 - UI_TOGGLE_H) / 2, wm_pref_ui_sounds(), A_UISOUND, true);
+    return 60 + 18 + 60;
 }
 
 static i32 sec_notify(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
@@ -655,7 +666,7 @@ static i32 sec_pip(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     card(p, x, y, cw, 240);
     struct { const char *t, *sub; bool on; u8 act; bool dim; } rows[4] = {
         { "Enable Pip", "Turn the assistant on or off. Off hides him and stops his help, chat and tips.", b->enabled, A_PIP_ON, false },
-        { "Show on Desktop", "His animated character stays by the dock. Off keeps him in his Home only.", b->show, A_PIP_SHOW, !b->enabled },
+        { "Show Pip in the Shelf", "CareOS works the same with Pip hidden.", b->show, A_PIP_SHOW, !b->enabled },
         { "Animations", "Walking, blinking and bouncing. Off shows a calm still pose and no wandering.", b->anim, A_PIP_ANIM, !b->enabled },
         { "Tips and Suggestions", "A short tip now and then, only when you've been idle. Never while you're busy.", b->tips, A_PIP_TIPS, !b->enabled },
     };
@@ -680,10 +691,98 @@ static i32 sec_pip(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     return y - y0 + 6;
 }
 
+/* -- Flows ------------------------------------------------------------------- */
+static i32 sec_flows(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
+    (void)w;
+    i32 y0 = y;
+    y += gfx_str_role_wrap(x, y, cw, "A Flow remembers its windows, where they sit, and its own accent. "
+                           "Three ship by default; make up to six.", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2) + 14;
+    u32 n = wm_desktop_count();
+    card(p, x, y, cw, (i32)n * 60);
+    for (u32 i = 0; i < n; i++) {
+        i32 ry = y + (i32)i * 60;
+        if (i) row_sep(p, x + 1, ry, cw - 2);
+        /* The dot cycles the Flow's accent. */
+        gfx_circle_fill(x + 18 + 9, ry + 30, 9, theme_accent_color(wm_flow_accent(i), g_theme->is_dark));
+        hit(rect_make(x + 10, ry + 12, 36, 36), A_FLOW_ACCENT, (i16)i, true);
+        char meta[48];
+        u32 wc = wm_flow_window_count(i);
+        if (wc == 0) kstrcpy(meta, "Empty"); else ksprintf(meta, "%u %s", wc, wc == 1 ? "window" : "windows");
+        if (i == g_current_desktop) kstrcat(meta, ", in front");
+        i32 bx = x + cw - 18 - UI_TOGGLE_W;
+        toggle(bx, ry + (60 - UI_TOGGLE_H) / 2, wm_flow_focus(i), A_FLOW_FOCUS, true);
+        s_hits[s_nhits - 1].arg = (i16)i;
+        i32 fw = txt_w("Focus", 1, false);
+        txt(bx - 10 - fw, ry + (60 - lh(1)) / 2, "Focus", p->muted, 1, false);
+        bx -= 10 + fw + 16;
+        if (n > 1) { i32 bw = txt_w("Remove", 2, true) + 28; bx -= bw; sbutton(p, bx, ry + 10, "Remove", false, A_FLOW_DEL, (i16)i, true); bx -= 8; }
+        { i32 bw = txt_w("Rename", 2, true) + 28; bx -= bw; sbutton(p, bx, ry + 10, "Rename", false, A_FLOW_RENAME, (i16)i, true); }
+        row_label(p, x + 18 + 18 + 14, ry, bx - (x + 50) - 12, wm_desktop_name(i), meta);
+    }
+    y += (i32)n * 60 + 14;
+    if (wm_flow_can_add()) { sbutton(p, x, y, "New Flow", true, A_FLOW_NEW, 0, true); y += 40 + 14; }
+    y += gfx_str_role_wrap(x, y, cw, "With Focus on, notifications wait in Later until you leave the Flow. "
+                           "Notifications from other Flows always wait until you switch to them.",
+                           p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
+    return y - y0 + 6;
+}
+
+/* -- Keyboard ---------------------------------------------------------------- */
+static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
+    (void)w;
+    i32 y0 = y;
+    static const char *const CK[2] = { "Super", "Ctrl Space" };
+    card(p, x, y, cw, 60);
+    {
+        i32 segw = 8 + txt_w(CK[0], 2, true) + 32 + txt_w(CK[1], 2, true) + 32;
+        row_label(p, x + 18, y, cw - segw - 50, "Care key", "Opens Home. Both always work; this picks which one hints show.");
+        segmented(p, x + cw - 18 - segw, y + 8, CK, 2, wm_pref_care_key(), A_CAREKEY, true);
+    }
+    y += 60 + 18;
+    const char *care = CK[wm_pref_care_key() ? 1 : 0];
+    static const char *const ROWS[][2] = {
+        { "Open Home and search", "" }, { "Switch to Flow 1 to 6", "+ 1..6" }, { "Next window in this Flow", "Alt + Tab" },
+        { "Snap left or right", "+ Left / Right" }, { "Fill the screen", "+ Up" }, { "Tile every window", "+ T" },
+        { "Minimize", "+ Down" }, { "Close window", "+ W" }, { "Lock", "+ L" },
+    };
+    u32 nr = sizeof ROWS / sizeof ROWS[0];
+    card(p, x, y, cw, (i32)nr * 40);
+    for (u32 i = 0; i < nr; i++) {
+        i32 ry = y + (i32)i * 40;
+        if (i) row_sep(p, x + 1, ry, cw - 2);
+        txt(x + 18, ry + (40 - lh(1)) / 2, ROWS[i][0], p->ink, 1, false);
+        char k[40];
+        if (ROWS[i][1][0] == '+') {
+            /* Care + key shortcuts need the modifier held, which only Super can do. */
+            ksprintf(k, "Super %s", ROWS[i][1]);
+        } else if (ROWS[i][1][0]) kstrcpy(k, ROWS[i][1]);
+        else kstrcpy(k, care);
+        i32 kw = gfx_str_role_width(k, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12;
+        ui_kbd(x + cw - 18 - kw, ry + 10, k);
+    }
+    y += (i32)nr * 40 + 14;
+    y += gfx_str_role_wrap(x, y, cw, "Inside a virtual machine the host usually keeps Super, so use Ctrl Space for Home there. "
+                           "Shortcuts cannot be remapped yet.", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
+    return y - y0 + 6;
+}
+
+/* -- Accessibility ------------------------------------------------------------ */
+static i32 sec_access(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
+    (void)w;
+    const careos_settings_t *cfg = settings_get();
+    card(p, x, y, cw, 120);
+    row_label(p, x + 18, y, cw - 120, "Reduce motion", "Windows, menus and Flows appear in place instead of moving");
+    toggle(x + cw - 18 - UI_TOGGLE_W, y + (60 - UI_TOGGLE_H) / 2, wm_pref_reduce_motion(), A_MOTION, true);
+    row_sep(p, x + 1, y + 60, cw - 2);
+    row_label(p, x + 18, y + 60, cw - 120, "Reduce transparency", "Home and dialogs dim the desktop without blurring it");
+    toggle(x + cw - 18 - UI_TOGGLE_W, y + 60 + (60 - UI_TOGGLE_H) / 2, cfg->reduce_transparency != 0, A_REDUCE, true);
+    return 120;
+}
+
 typedef i32 (*sec_fn)(window_t *, const spal_t *, i32, i32, i32);
 static const sec_fn SECTION_FN[SET_COUNT] = {
     sec_network, sec_display, sec_appearance, sec_sound, sec_notify,
-    sec_datetime, sec_accounts, sec_storage, sec_pip, sec_about
+    sec_datetime, sec_accounts, sec_storage, sec_flows, sec_keyboard, sec_access, sec_pip, sec_about
 };
 
 /* -- App entry points ------------------------------------------------------ */
@@ -922,7 +1021,25 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_ACCOUNT: w->settings_tab = SET_ACCOUNTS; w->scroll = 0; break;
     case A_THEME:   apply_theme_mode((u32)h->arg); break;
     case A_WALL:    settings_set_wallpaper((u32)h->arg); break;
-    case A_ACCENT:  settings_set_accent((u32)h->arg); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); break;
+    case A_ACCENT:
+        if (wm_flow_follow()) wm_flow_set_accent(g_current_desktop, (u32)h->arg);
+        else settings_set_accent((u32)h->arg);
+        gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+        break;
+    case A_FOLLOW:  wm_flow_set_follow(!wm_flow_follow()); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); break;
+    case A_MOTION:  wm_pref_set_reduce_motion(!wm_pref_reduce_motion()); break;
+    case A_UISOUND: wm_pref_set_ui_sounds(!wm_pref_ui_sounds()); break;
+    case A_CAREKEY: wm_pref_set_care_key((u32)h->arg); break;
+    case A_FLOW_ACCENT: wm_flow_set_accent((u32)h->arg, (wm_flow_accent((u32)h->arg) + 1) % TK_AC_COUNT); break;
+    case A_FLOW_FOCUS:  wm_flow_set_focus((u32)h->arg, !wm_flow_focus((u32)h->arg)); break;
+    case A_FLOW_NEW:    { u32 back = g_current_desktop; if (wm_desktop_new() >= 0) wm_switch_desktop(back); } break;
+    case A_FLOW_DEL:    wm_desktop_delete((u32)h->arg); break;
+    case A_FLOW_RENAME: {
+        char name[DESK_NAME_MAX];
+        if (dialog_prompt("Rename Flow", "A short name for this Flow.", wm_desktop_name((u32)h->arg), name, sizeof name))
+            wm_desktop_rename((u32)h->arg, name);
+        break;
+    }
     case A_REDUCE:
         settings_set_glass(cfg->glass_alpha_pct, !cfg->reduce_transparency);
         theme_set_glass(cfg->glass_alpha_pct, cfg->reduce_transparency != 0);

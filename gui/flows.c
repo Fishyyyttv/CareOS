@@ -17,6 +17,7 @@ void flows_init(flows_t *f) {
     desks_rename(&f->desks, 2, "Create");
     for (u32 i = 0; i < 3; i++) f->accent[i] = DEFAULT_ACCENT[i];
     f->follow = true;
+    f->ui_sounds = true;
 }
 
 int flows_add(flows_t *f) {
@@ -48,8 +49,10 @@ bool flows_remove(flows_t *f, u32 i) {
 
 u32 flows_serialize(const flows_t *f, char *out, u32 cap) {
     u32 n = 0;
-    const char *head = f->follow ? "follow=1\n" : "follow=0\n";
-    for (const char *p = head; *p && n + 1 < cap; p++) out[n++] = *p;
+    const char *head[4] = { f->follow ? "follow=1\n" : "follow=0\n", f->reduce_motion ? "motion=1\n" : "motion=0\n",
+                            f->ui_sounds ? "sounds=1\n" : "sounds=0\n", f->care_key ? "carekey=1\n" : "carekey=0\n" };
+    for (u32 h = 0; h < 4; h++)
+        for (const char *p = head[h]; *p && n + 1 < cap; p++) out[n++] = *p;
     for (u32 i = 0; i < f->desks.count; i++) {
         u32 l = (u32)kstrlen(f->desks.names[i]);
         if (n + l + 6 > cap) break;
@@ -68,6 +71,7 @@ void flows_parse(flows_t *f, const char *text, u32 len) {
     flows_t def; flows_init(&def);
     flows_t got; kmemset(&got, 0, sizeof got);
     got.follow = true;
+    got.ui_sounds = true;
     u32 i = 0, count = 0;
     while (i < len && count < FLOW_MAX) {
         char line[DESK_NAME_MAX * 2]; u32 n = 0;
@@ -77,6 +81,9 @@ void flows_parse(flows_t *f, const char *text, u32 len) {
         while (n && line[n - 1] == '\r') line[--n] = 0;
         if (n == 0) continue;
         if (n == 8 && !kstrncmp(line, "follow=", 7)) { got.follow = line[7] != '0'; continue; }
+        if (n == 8 && !kstrncmp(line, "motion=", 7)) { got.reduce_motion = line[7] == '1'; continue; }
+        if (n == 8 && !kstrncmp(line, "sounds=", 7)) { got.ui_sounds = line[7] != '0'; continue; }
+        if (n == 9 && !kstrncmp(line, "carekey=", 8)) { got.care_key = line[8] == '1'; continue; }
         /* "<accent digit> <focus digit> <name>" */
         if (n < 5 || line[0] < '0' || line[0] > '9' || line[1] != ' ' ||
             (line[2] != '0' && line[2] != '1') || line[3] != ' ') continue;
@@ -87,6 +94,9 @@ void flows_parse(flows_t *f, const char *text, u32 len) {
         got.focus[count] = line[2] == '1';
         count++;
     }
+    if (!count) {
+        def.follow = got.follow; def.reduce_motion = got.reduce_motion;
+        def.ui_sounds = got.ui_sounds; def.care_key = got.care_key;
+    }
     *f = count ? got : def;
-    if (!count) f->follow = got.follow;
 }

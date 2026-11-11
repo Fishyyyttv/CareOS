@@ -24,17 +24,18 @@ int main(void) {
 
     /* Round trip. */
     desks_rename(&f.desks, 0, "Deep work");
-    f.follow = false;
+    f.follow = false; f.reduce_motion = true; f.ui_sounds = false; f.care_key = 1;
     char buf[FLOWS_FILE_MAX]; u32 n = flows_serialize(&f, buf, sizeof buf);
     flows_t g; flows_parse(&g, buf, n);
-    assert(g.desks.count == 5 && !g.follow);
+    assert(g.desks.count == 5 && !g.follow && g.reduce_motion && !g.ui_sounds && g.care_key == 1);
     for (u32 i = 0; i < 5; i++) {
         assert(!strcmp(desks_name(&g.desks, i), desks_name(&f.desks, i)));
         assert(g.accent[i] == f.accent[i] && g.focus[i] == f.focus[i]);
     }
 
     /* Garbage, an empty file and an over-long list all leave something usable. */
-    flows_parse(&g, "", 0);                 assert(g.desks.count == 3 && g.follow);
+    flows_parse(&g, "", 0);                 assert(g.desks.count == 3 && g.follow && g.ui_sounds && !g.reduce_motion);
+    flows_parse(&g, "motion=1\n", 9);       assert(g.desks.count == 3 && g.reduce_motion);   /* prefs survive without Flows */
     flows_parse(&g, "hello\nworld\n", 12);  assert(g.desks.count == 3);
     flows_parse(&g, "9 0 Odd\n", 8);        assert(g.desks.count == 1 && g.accent[0] < TK_AC_COUNT);
     const char *many = "1 0 a\n1 0 b\n1 0 c\n1 0 d\n1 0 e\n1 0 f\n1 0 g\n1 0 h\n";

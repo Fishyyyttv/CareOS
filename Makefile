@@ -260,8 +260,8 @@ C_SRC     := kernel/kernel.c       \
              gui/fonts/font_ibm_plex_mono_bold.c \
              gui/fonts/font_ibm_plex_sans.c \
              gui/fonts/font_ibm_plex_sans_bold.c \
-             gui/fonts/font_figtree.c \
-             gui/fonts/font_figtree_bold.c \
+             gui/fonts/font_onest.c \
+             gui/fonts/font_onest_bold.c \
              gui/fonts/font_bricolage_bold.c \
              gui/fonts/font_bricolage_xbold.c \
              gui/fonts/font_bricolage_clock.c \

@@ -1,7 +1,7 @@
 /* gui/font_roles.h -- v10 type roles (visual-system spec §2). Pure, host-tested.
  *
  * Three roles, five size slots each:
- *   UI       Figtree              11 13 15 17 20
+ *   UI       Onest                11 13 15 17 20
  *   DISPLAY  Bricolage Grotesque  17 22 28 52 64
  *   MONO     JetBrains Mono       11 13 14 16 20 */
 #ifndef CAREOS_FONT_ROLES_H

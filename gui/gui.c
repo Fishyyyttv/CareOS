@@ -279,7 +279,11 @@ static void enter_desktop(mouse_t *mouse) {
     carehub_cfg_load();               /* keyboard layout */
     timeline_load();                  /* Activity Timeline (off unless the user turned it on) */
     theme_custom_restore();           /* an applied custom theme package */
-    wm_desktops_load();               /* and their desktops, names included */
+    wm_desktops_load();               /* and their Flows: names, accents, Focus */
+    {
+        u32 back = wm_session_restore();   /* the windows each Flow held last time */
+        if (back) { char b[48]; ksprintf(b, "  [session] restored %u windows\n", back); serial_write(b); }
+    }
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
 #endif
@@ -375,7 +379,9 @@ void gui_run(void) {
     }
     session_begin(user_current_uid());
     theme_switch(settings_get()->theme == 0);
+#ifndef CAREOS_QA_AUTOLOGIN          /* headless QA cannot click through first-run onboarding */
     session_onboarding(&mouse, created);
+#endif
 
     enter_desktop(&mouse);
 
@@ -400,6 +406,7 @@ void gui_run(void) {
                 g_session_action = SESSION_ACT_NONE;
                 launcher_open = false;
                 shelf_close_popovers();
+                wm_session_save();                   /* before a lock or a log-out closes anything */
                 if (act == SESSION_ACT_LOCK) {
                     /* Real lock screen: re-authenticate the current user only.
                        No picker, no signup, windows/session stay exactly as
@@ -420,7 +427,9 @@ void gui_run(void) {
                     session_login(&mouse, false, &made);
                     session_begin(user_current_uid());
                     theme_switch(settings_get()->theme == 0);
+#ifndef CAREOS_QA_AUTOLOGIN          /* headless QA cannot click through first-run onboarding */
                     session_onboarding(&mouse, made);
+#endif
                     enter_desktop(&mouse);
                 }
                 g_last_activity_tick = timer_ms();
@@ -643,6 +652,12 @@ void gui_run(void) {
              * recompositing the whole glass desktop at 100 Hz while idle. Input
              * and animations (above) still drive full-rate redraws when needed. */
             if (now - last_slow >= 250) { last_slow = now; activity = true; }
+            {   /* Save the session 5 s after the last window change. */
+                static u32 seen_sig = 0, saved_sig = 0, changed_ms = 0;
+                u32 sig = wm_session_signature();
+                if (sig != seen_sig) { seen_sig = sig; changed_ms = now; }
+                if (seen_sig != saved_sig && now - changed_ms >= 5000u && !wm_busy()) { saved_sig = seen_sig; wm_session_save(); }
+            }
             /* ~25 Hz while a Clock window is showing, so its second hand sweeps. */
             {
                 static u32 last_clock = 0;
@@ -716,14 +731,11 @@ void gui_run(void) {
                 widgets_handle_mouse(&mouse);
                 needs_redraw = true;
             } else {
-                /* One owner per event, topmost first: a live window drag, Pip,
+                /* One owner per event, topmost first: a live window drag,
                  * a window under the pointer, then the desktop layer (the
                  * glance, shortcuts, the empty-Flow button). */
                 if (wm_busy()) {
                     wm_handle_mouse(&mouse);
-                } else if (pip_desktop_mouse(&mouse)) {
-                    desktop_clear_hover();
-                    needs_redraw = true;
                 } else if (wm_pointer_owner(mouse.x, mouse.y)) {
                     desktop_clear_hover();
                     wm_handle_mouse(&mouse);
@@ -756,7 +768,6 @@ void gui_run(void) {
                 if (scene_slide_active()) scene_slide_draw();
                 else render_scene(&mouse, now);
                 overview_draw(&mouse);              /* above the scene, below Home and the Shelf */
-                pip_desktop_draw();
                 launcher_draw(&mouse);              /* Home: dims and blurs what is above; also plays its exit */
                 taskbar_draw();                     /* the Shelf stays put and crisp */
                 notify_draw();                      /* toasts rise from the status corner */

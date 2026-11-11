@@ -972,6 +972,19 @@ bool wm_flow_follow(void);               /* "Accent follows the Flow" */
 void wm_flow_set_follow(bool on);
 bool wm_flow_can_add(void);              /* fewer than six */
 u32  wm_flow_window_count(u32 d);
+/* Shell preferences kept with the Flows. */
+bool wm_pref_reduce_motion(void);
+void wm_pref_set_reduce_motion(bool on);
+bool wm_pref_ui_sounds(void);
+void wm_pref_set_ui_sounds(bool on);
+u32  wm_pref_care_key(void);             /* 0 Super, 1 Ctrl Space */
+void wm_pref_set_care_key(u32 k);
+/* Session file (~/.session): the windows each Flow holds. */
+void wm_session_save(void);
+u32  wm_session_restore(void);           /* at sign-in; returns how many windows came back */
+u32  wm_session_signature(void);
+void shell_recent_note(const char *path);   /* a file was opened: "Jump back in" (gui/launcher.c) */
+void shell_sound(int which);             /* UI_SND_* (audio_mixer.h); gui/taskbar.c */
 void wm_center(window_t *w);
 void wm_tile_all(void);                  /* tile every window of this Flow */
 void app_pkgmgr_click(window_t *w, i32 x, i32 y);

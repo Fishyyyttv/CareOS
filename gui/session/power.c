@@ -92,8 +92,8 @@ power_choice_t session_power_menu(mouse_t *m, bool from_login) {
             for (u32 i = 0; i < P.ntiles; i++) {
                 if (!rect_contains(P.tiles[i], m->x, m->y)) continue;
                 switch (P.kind[i]) {
-                case T_RESTART:  serial_write("[power] restart\n"); power_reboot(); break;
-                case T_SHUTDOWN: serial_write("[power] shut down\n"); power_shutdown(); break;
+                case T_RESTART:  if (!from_login) wm_session_save(); serial_write("[power] restart\n"); power_reboot(); break;
+                case T_SHUTDOWN: if (!from_login) wm_session_save(); serial_write("[power] shut down\n"); power_shutdown(); break;
                 case T_LOGOUT:   result = POWER_LOGOUT; done = true; break;
                 default:         g_lock_request = true; done = true; break;
                 }
@@ -112,8 +112,8 @@ power_choice_t session_power_menu(mouse_t *m, bool from_login) {
         if (from_login) {
             gfx_str_role(x, P.sub_y, "Nobody is signed in, so nothing is open.", g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         } else {
-            gfx_str_role(x, P.sub_y, "Lock keeps every Flow exactly as it is.", g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-            gfx_str_role(x, P.sub_y + sub_h, "Log out, Restart and Shut down close their windows.", g_theme->dim,
+            gfx_str_role(x, P.sub_y, "Your Flows are saved: the same windows open next time.", g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role(x, P.sub_y + sub_h, "Unsaved text inside an app is not part of that yet.", g_theme->dim,
                          FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
 

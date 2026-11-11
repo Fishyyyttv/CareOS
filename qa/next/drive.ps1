@@ -4,7 +4,7 @@
 # Steps:  sleep:<s>   shot:<name>   key:<qcode[+qcode...]>   type:<text>   click:<x>,<y>  move:<x>,<y>
 # Build the ISO with QA_AUTOLOGIN=1 so the login gate does not block the run.
 param([string[]]$Steps = @("sleep:3","shot:desk"), [string]$Prefix = "next", [string]$OutDir = "qa\next\shots",
-      [int]$Port = 4477, [int]$BootTimeout = 240, [int]$Tries = 6, [string]$Iso = "careos.iso")
+      [int]$Port = 4477, [string]$WaitFor = "entering main loop", [int]$BootTimeout = 240, [int]$Tries = 6, [string]$Iso = "careos.iso")
 
 Add-Type -AssemblyName System.Drawing
 $qemu = "C:\Program Files\qemu\qemu-system-x86_64.exe"
@@ -47,7 +47,7 @@ for ($try = 1; $try -le $Tries -and -not $ready; $try++) {
   while (((Get-Date) - $t0).TotalSeconds -lt $BootTimeout) {
     Start-Sleep -Milliseconds 700
     if ($p.HasExited) { break }
-    if ((Test-Path $log) -and (Select-String -Path $log -Pattern "entering main loop" -Quiet)) { $ready = $true; break }
+    if ((Test-Path $log) -and (Select-String -Path $log -Pattern $WaitFor -Quiet)) { $ready = $true; break }
   }
   if (-not $ready) { Write-Output "boot attempt $try did not reach the desktop"; if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
 }

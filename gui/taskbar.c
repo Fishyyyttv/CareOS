@@ -22,8 +22,13 @@
 #include "desktops.h"
 #include "spring.h"
 #include "mixer.h"
+#include "audio_mixer.h"
 #include "shellext.h"
 #include "session/session.h"
+#include "pip/pip.h"
+#include "../apps/usearch.h"
+
+void usearch_register(void);              /* gui/usearch_ui.c: the built-in search providers */
 
 #define SH_H        TK_SHELF_H
 #define SH_PAD      8
@@ -39,7 +44,7 @@
 static i32 s_mx = -10000, s_my = -10000;
 static bool s_pressed = false;
 
-enum { POP_NONE = 0, POP_FLOW, POP_PANEL };
+enum { POP_NONE = 0, POP_FLOW, POP_PANEL, POP_PIP };
 static int      s_pop = POP_NONE;
 static spring_t s_pop_sp;                 /* 0 = just opened (8 px low), 1 = in place */
 static u32      s_pop_ms = 0;
@@ -76,6 +81,11 @@ const char *shell_app_name(app_id_t app) {
     }
 }
 
+/* An interface sound, if the user keeps them on and a sound device exists. */
+void shell_sound(int which) {
+    if (wm_pref_ui_sounds()) audio_ui_sound(which);
+}
+
 /* Open, focus or bring back an app. CareOS has one window per app today, so an
  * app that is already open in another Flow is not opened twice: the shell goes
  * to its Flow and says so, rather than failing silently. */
@@ -110,8 +120,8 @@ static const app_id_t PINS[4][PIN_MAX] = {
 #define SLOT_MAX 20
 typedef struct { rect_t rect; app_id_t app; window_t *win; } shelf_slot_t;
 typedef struct {
-    rect_t bar, home, pill, status, focus, later;
-    bool   has_focus, has_later, net, sound;
+    rect_t bar, home, pill, status, focus, later, pip;
+    bool   has_focus, has_later, has_pip, net, sound;
     i32    vr_x;
     shelf_slot_t slots[SLOT_MAX];
     i32    n;
@@ -185,6 +195,12 @@ static void shelf_layout(shelf_t *L) {
     i32 rx = sw - SH_PAD - stw;
     L->status = rect_make(rx, cy - SH_STATUS_H / 2, stw, SH_STATUS_H);
 
+    /* Pip is optional: the nook shows only while Pip is on and shown. */
+    if (pip_brain()->enabled && pip_brain()->show) {
+        rx -= SH_GAP + SH_APP;
+        L->pip = rect_make(rx, cy - SH_APP / 2, SH_APP, SH_APP);
+        L->has_pip = true;
+    }
     u32 later = notify_later_count();
     if (later) {
         ksprintf(L->later_s, "%u later", later);
@@ -262,6 +278,10 @@ void taskbar_draw(void) {
     /* Right zone. */
     if (L.has_focus) draw_chip(L.focus, UI_GLYPH_FOCUS, "Focus", true);
     if (L.has_later) draw_chip(L.later, UI_GLYPH_BELL, L.later_s, false);
+    if (L.has_pip) {
+        if (over(L.pip) || s_pop == POP_PIP) gfx_rect_rounded(L.pip.x, L.pip.y, L.pip.w, L.pip.h, TK_R_SHELF, tk_hover(shelf));
+        pip_draw(L.pip.x + 4, L.pip.y + 4, 36, (u32)pip_mood(), !pip_brain()->anim);
+    }
     {
         rect_t r = L.status;
         if (over(r) || s_pop == POP_PANEL) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, tk_hover(shelf));
@@ -309,6 +329,104 @@ static i32 pop_rise(void) {
     if (!s_pop_ready) return 0;
     i32 p = s_pop_sp.pos < 0 ? 0 : s_pop_sp.pos > SPRING_ONE ? SPRING_ONE : s_pop_sp.pos;
     return (i32)(((i64)(SPRING_ONE - p) * 8) / SPRING_ONE);
+}
+
+/* ---- Pip: the nook and its popover -------------------------------------------------------
+ * Pip is optional and lives in the Shelf. Its popover takes plain commands and
+ * routes them, locally, to the same ranked list Home searches: apps, files,
+ * settings and actions. It never runs shell commands or reaches the network.
+ * Restart and Shut down ask first. */
+#define PP_W   316
+#define PP_PAD 14
+
+static char s_pip_q[64];
+static u32  s_pip_len;
+static char s_pip_reply[112];
+
+typedef struct { rect_t panel, sugg[3], field, hide; i32 reply_y; bool has_reply; } pippop_t;
+
+static const char *const PIP_SUGG[3] = { "Tile every window", "Switch between Dusk and Daylight", "Open Files" };
+static const char *const PIP_SUGG_CMD[3] = { "tile every window", "toggle theme", "files" };
+static const ui_glyph_t PIP_SUGG_G[3] = { UI_GLYPH_TILE, UI_GLYPH_MOON, UI_GLYPH_FOLDER };
+
+static void pippop_layout(pippop_t *P) {
+    kmemset(P, 0, sizeof *P);
+    P->has_reply = s_pip_reply[0] != 0;
+    i32 h = PP_PAD + 64 + 12 + (P->has_reply ? 40 + 12 : 0) + 3 * TK_ROW_H + 12 + TK_FIELD_H + 12 + 28 + PP_PAD;
+    i32 x = (i32)SCREEN_W - 150 - PP_W, y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();
+    if (x < 8) x = 8;
+    P->panel = rect_make(x, y, PP_W, h);
+    i32 cy = y + PP_PAD + 64 + 12, ix = x + PP_PAD, iw = PP_W - 2 * PP_PAD;
+    if (P->has_reply) { P->reply_y = cy; cy += 40 + 12; }
+    for (int i = 0; i < 3; i++) { P->sugg[i] = rect_make(ix, cy, iw, TK_ROW_H); cy += TK_ROW_H; }
+    cy += 12;
+    P->field = rect_make(ix, cy, iw, TK_FIELD_H); cy += TK_FIELD_H + 12;
+    i32 hw = text_w("Hide Pip", 1, FONT_W_BOLD) + 20;
+    P->hide = rect_make(ix + iw - hw, cy, hw, 28);
+}
+
+static void pip_run(const char *text) {
+    usearch_register();
+    us_result_t res[8]; us_query_t q;
+    u32 n = us_search(text, res, 8, &q);
+    for (u32 i = 0; i < n; i++) {
+        us_result_t *r = &res[i];
+        /* Not in Pip's action table: terminal commands, history, the web. */
+        if (r->kind == US_K_COMMAND || r->kind == US_K_HISTORY || r->kind == US_K_WEB || r->kind == US_K_CALC) continue;
+        bool risky = r->kind == US_K_ACTION && (!kstrncmp(r->title, "Shut", 4) || !kstrncmp(r->title, "Restart", 7));
+        if (risky) {
+            char ask[96];
+            ksprintf(ask, "%s? Everything open will close.", r->title);
+            if (dialog_confirm("Pip", ask, r->title, "Cancel") != DLG_YES) { kstrcpy(s_pip_reply, "Okay, I left it alone."); return; }
+        }
+        us_result_t pick = *r;
+        us_activate(&pick, 0);
+        ksprintf(s_pip_reply, "Done: %s.", pick.title);
+        return;
+    }
+    kstrcpy(s_pip_reply, "I can't do that yet. Try an app, \"tile\" or \"dark\".");
+}
+
+static void pippop_draw(void) {
+    pippop_t P;
+    pippop_layout(&P);
+    u32 pop = g_theme->pop;
+    i32 x = P.panel.x + PP_PAD, y = P.panel.y + PP_PAD, iw = PP_W - 2 * PP_PAD;
+    ui_pop(P.panel);
+    gfx_rect_rounded(x, y, 64, 64, 16, g_theme->card);
+    pip_draw(x + 4, y + 4, 56, (u32)pip_mood(), !pip_brain()->anim);
+    gfx_str_role(x + 76, y + 12, pip_brain()->name[0] ? pip_brain()->name : "Pip", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+    gfx_str_role_fit(x + 76, y + 12 + line_h(2) + 2, iw - 76, "Tell me what to do and I'll do it here.", g_theme->dim,
+                     FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    if (P.has_reply) {
+        gfx_rect_rounded(x, P.reply_y, iw, 40, TK_R_TILE, tk_soft(pop));
+        gfx_str_role_fit(x + 12, P.reply_y + (40 - line_h(1)) / 2, iw - 24, s_pip_reply, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    }
+    for (int i = 0; i < 3; i++) ui_row(P.sugg[i], PIP_SUGG_G[i], PIP_SUGG[i], over(P.sugg[i]), false, pop);
+    ui_field_frame(P.field, TK_R_BUTTON, true);
+    i32 ty = P.field.y + (P.field.h - line_h(1)) / 2;
+    if (s_pip_len) gfx_str_role_fit(P.field.x + 12, ty, P.field.w - 24, s_pip_q, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else gfx_str_role_fit(P.field.x + 12, ty, P.field.w - 24, "Tell Pip what to do: \"open files\", \"dark\"", g_theme->tx3,
+                          FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    if ((timer_ms() / 500) % 2 == 0) {
+        i32 cw = s_pip_len ? text_w(s_pip_q, 1, FONT_W_REGULAR) : 0;
+        if (cw < P.field.w - 24) gfx_rect(P.field.x + 12 + cw + 1, ty + 1, 2, line_h(1) - 2, g_theme->ac);
+    }
+    ui_dot(x + 4, P.hide.y + 14, 3, g_theme->success);
+    gfx_str_role(x + 14, P.hide.y + (28 - line_h(0)) / 2, "Local commands, works offline", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    ui_button(P.hide, "Hide Pip", UI_BTN_GHOST, over(P.hide) ? UI_HOVER : UI_NORMAL);
+}
+
+static void pippop_click(void) {
+    pippop_t P;
+    pippop_layout(&P);
+    for (int i = 0; i < 3; i++) if (over(P.sugg[i])) { pip_run(PIP_SUGG_CMD[i]); return; }
+    if (over(P.hide)) {
+        pip_brain()->show = false;
+        pip_mark_dirty(); pip_save_now();
+        s_pop = POP_NONE;
+        notify_push_ex(APP_PIP, "Pip is hidden", "Bring Pip back in Settings, under Pip.", NULL, NULL, NULL);
+    }
 }
 
 /* ---- Flow menu ---------------------------------------------------------------------------- */
@@ -582,6 +700,7 @@ static void panel_mouse(mouse_t *m) {
 void shelf_popovers_draw(void) {
     if (s_pop == POP_FLOW) flowmenu_draw();
     else if (s_pop == POP_PANEL) panel_draw();
+    else if (s_pop == POP_PIP) pippop_draw();
 }
 
 /* Tracks the pointer and handles the Shelf and its popovers. Returns true when
@@ -597,10 +716,12 @@ bool shelf_handle_mouse(mouse_t *m) {
 
     if (s_pop != POP_NONE) {
         rect_t pr;
-        if (s_pop == POP_FLOW) { flowmenu_t F; flowmenu_layout(&F); pr = F.panel; }
-        else                   { panel_t P; panel_layout(&P); pr = P.panel; }
+        if (s_pop == POP_FLOW)     { flowmenu_t F; flowmenu_layout(&F); pr = F.panel; }
+        else if (s_pop == POP_PIP) { pippop_t P; pippop_layout(&P); pr = P.panel; }
+        else                       { panel_t P; panel_layout(&P); pr = P.panel; }
         if (s_drag || rect_contains(pr, m->x, m->y)) {
             if (s_pop == POP_FLOW) { if (m->left_clicked) flowmenu_click(); }
+            else if (s_pop == POP_PIP) { if (m->left_clicked) pippop_click(); }
             else panel_mouse(m);
             return true;
         }
@@ -616,6 +737,7 @@ bool shelf_handle_mouse(mouse_t *m) {
     if (over(L.pill))   { pop_open(POP_FLOW); return true; }
     if (over(L.status)) { pop_open(POP_PANEL); return true; }
     if (L.has_later && over(L.later)) { pop_open(POP_PANEL); return true; }
+    if (L.has_pip && over(L.pip)) { s_pip_len = 0; s_pip_q[0] = 0; s_pip_reply[0] = 0; pop_open(POP_PIP); return true; }
     if (L.has_focus && over(L.focus)) { wm_flow_set_focus(g_current_desktop, false); return true; }
     for (int i = 0; i < L.n; i++) {
         if (!over(L.slots[i].rect)) continue;
@@ -646,7 +768,7 @@ bool taskbar_animate(const mouse_t *m) {
     u32 now = timer_ms();
     spring_step(&s_pop_sp, motion_scale(now - s_pop_ms));
     s_pop_ms = now;
-    return !spring_settled(&s_pop_sp);
+    return !spring_settled(&s_pop_sp) || s_pop == POP_PIP;      /* Pip's caret blinks */
 }
 
 /* Where an app's Shelf icon is right now: the point its window travels to when
@@ -662,5 +784,11 @@ bool taskbar_slot_rect(app_id_t app, rect_t *out) {
 
 bool shelf_key(char c) {
     if (s_pop != POP_NONE && c == 27) { s_pop = POP_NONE; return true; }
+    if (s_pop == POP_PIP) {                    /* the popover's field has the keyboard */
+        if (c == '\n' || c == 13) { if (s_pip_len) { pip_run(s_pip_q); s_pip_len = 0; s_pip_q[0] = 0; } }
+        else if (c == '\b') { if (s_pip_len) s_pip_q[--s_pip_len] = 0; }
+        else if (c >= 32 && c <= 126 && s_pip_len < sizeof s_pip_q - 1) { s_pip_q[s_pip_len++] = c; s_pip_q[s_pip_len] = 0; }
+        return true;
+    }
     return false;
 }

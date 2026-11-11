@@ -84,6 +84,9 @@ int   audio_play_wav_file(const char *path);
 #define SND_NOTIFY  1
 #define SND_ERROR   2
 void  audio_sound(int which);           /* HW mixer if present, else PC speaker */
+/* Interface sounds: silent (false) unless a real audio device is up. */
+enum { UI_SND_HOME = 0, UI_SND_FLOW, UI_SND_SNAP, UI_SND_TRASH, UI_SND_COUNT };
+bool  audio_ui_sound(int which);
 void  audio_startup_chime(void);        /* = audio_sound(SND_STARTUP) */
 void  audio_notify_beep(void);          /* = audio_sound(SND_NOTIFY)  */
 

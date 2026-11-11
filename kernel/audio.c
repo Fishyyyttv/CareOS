@@ -398,6 +398,30 @@ void audio_sound(int which) {
     if (which == SND_STARTUP) g_start_stream = id;
 }
 void audio_startup_chime(void) { audio_sound(SND_STARTUP); }
+
+/* ── interface sounds (CareOS Next) ────────────────────────────────────────
+ * Short, quiet cues for Home, a Flow switch, a snap and the Trash. They need a
+ * real audio device: with only the PC speaker they stay silent rather than
+ * beep, so the design never promises a sound the machine cannot make. */
+#define N_UI (AUDIO_RATE * 16 / 100)
+static i16 snd_ui[UI_SND_COUNT][N_UI];
+static bool snd_ui_ready;
+bool audio_ui_sound(int which) {
+    if (!g_ok || which < 0 || which >= UI_SND_COUNT) return false;
+    if (!snd_ui_ready) {
+        u32 d = AUDIO_RATE / 1000;
+        note(snd_ui[UI_SND_HOME],  N_UI, 0, 120 * d, 660, 6000);     /* one soft rising pair */
+        note(snd_ui[UI_SND_HOME],  N_UI, 40 * d, 110 * d, 990, 5000);
+        note(snd_ui[UI_SND_FLOW],  N_UI, 0, 90 * d, 523, 6000);      /* a step sideways */
+        note(snd_ui[UI_SND_FLOW],  N_UI, 60 * d, 100 * d, 784, 6000);
+        note(snd_ui[UI_SND_SNAP],  N_UI, 0, 60 * d, 440, 7000);      /* a short tick */
+        note(snd_ui[UI_SND_TRASH], N_UI, 0, 90 * d, 392, 6500);      /* a falling pair */
+        note(snd_ui[UI_SND_TRASH], N_UI, 55 * d, 100 * d, 262, 6500);
+        snd_ui_ready = true;
+    }
+    static const char *const NM[UI_SND_COUNT] = { "home", "flow", "snap", "trash" };
+    return audio_play_buffer(NM[which], snd_ui[which], N_UI * 2, AUDIO_RATE, 1, 16, AUDIO_KIND_SYSTEM) >= 0;
+}
 void audio_notify_beep(void)   { audio_sound(SND_NOTIFY); }
 
 /* ── boot self-test (build with -DAUDIO_SELFTEST; used by qa/) ─────────────── */

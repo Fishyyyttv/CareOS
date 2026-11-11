@@ -21,6 +21,7 @@
 #include "icon.h"
 #include "glass.h"
 #include "desktops.h"
+#include "fassoc.h"
 #include "spring.h"
 #include "../apps/usearch.h"
 
@@ -181,6 +182,59 @@ static void home_register(void) {
     us_register_provider(&(us_provider_t){ "home", US_K_ACTION, 80, home_actions_search, home_actions_activate, NULL });
 }
 
+/* ---- Recent files ("Jump back in") ------------------------------------------------
+ * Every file opened through its default app (gui/fassoc.c) is noted here, with
+ * the Flow it was opened in. The list is kept per user in ~/.recents. */
+#define RECENT_MAX 6
+typedef struct { char path[112]; u8 flow; } recent_t;
+static recent_t s_recent[RECENT_MAX];
+static u32      s_nrecent;
+static u32      s_recent_uid = 0xFFFFFFFFu;
+
+static void recents_load(void) {
+    if (s_recent_uid == user_current_uid()) return;
+    s_recent_uid = user_current_uid();
+    s_nrecent = 0;
+    fs_node_t *f = carehub_home_file(".recents", false);
+    if (!f || !f->size || f->size > 1024) return;
+    const char *s = vfs_file_str(f);
+    u32 i = 0;
+    while (i < f->size && s_nrecent < RECENT_MAX) {
+        u32 a = i;
+        while (i < f->size && s[i] != '\n') i++;
+        u32 len = i - a;
+        i++;
+        if (len < 4 || len >= sizeof s_recent[0].path + 2 || s[a] < '0' || s[a] > '9' || s[a + 1] != ' ' || s[a + 2] != '/') continue;
+        s_recent[s_nrecent].flow = (u8)(s[a] - '0');
+        kmemcpy(s_recent[s_nrecent].path, s + a + 2, len - 2);
+        s_recent[s_nrecent].path[len - 2] = 0;
+        s_nrecent++;
+    }
+}
+
+static void recents_save(void) {
+    fs_node_t *f = carehub_home_file(".recents", true);
+    if (!f) return;
+    char buf[RECENT_MAX * 116 + 4]; u32 n = 0;
+    for (u32 i = 0; i < s_nrecent; i++) {
+        ksprintf(buf + n, "%u %s\n", (u32)s_recent[i].flow % 10u, s_recent[i].path);
+        n += (u32)kstrlen(buf + n);
+    }
+    vfs_write(f, buf, n);
+}
+
+void shell_recent_note(const char *path) {
+    if (!path || path[0] != '/' || kstrlen(path) >= sizeof s_recent[0].path) return;
+    recents_load();
+    u32 at = s_nrecent < RECENT_MAX ? s_nrecent : RECENT_MAX - 1;
+    for (u32 i = 0; i < s_nrecent; i++) if (!kstrcmp(s_recent[i].path, path)) { at = i; break; }
+    for (u32 i = at; i > 0; i--) s_recent[i] = s_recent[i - 1];        /* newest first */
+    kstrcpy(s_recent[0].path, path);
+    s_recent[0].flow = (u8)g_current_desktop;
+    if (at == s_nrecent && s_nrecent < RECENT_MAX) s_nrecent++;
+    recents_save();
+}
+
 /* ---- Launching --------------------------------------------------------------------------- */
 static void home_open_entry(const app_entry_t *entry) {
     if (!entry) return;
@@ -211,7 +265,7 @@ static void activate_result(u32 i) {
 }
 
 /* ---- Hit list (shared by draw and click) ---------------------------------------------------- */
-enum { H_NONE = 0, H_RESULT, H_RESUME, H_FLOW, H_ADD_FLOW, H_WINDOW, H_APP };
+enum { H_NONE = 0, H_RESULT, H_RESUME, H_FLOW, H_ADD_FLOW, H_WINDOW, H_APP, H_RECENT };
 typedef struct { rect_t r; u8 kind; u32 arg; } hit_t;
 #define HIT_MAX 96
 static hit_t s_hits[HIT_MAX];
@@ -291,7 +345,7 @@ static void draw_find(rect_t r) {
     gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_FIND, g_theme->surface);
     gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_FIND, g_theme->ac);
     ui_glyph(UI_GLYPH_SEARCH, r.x + 16, r.y + (r.h - 20) / 2, 20, g_theme->dim);
-    const char *key = "Super";                           /* the Care key; Ctrl Space does the same job in a VM */
+    const char *key = wm_pref_care_key() ? "Ctrl Space" : "Super";   /* Settings > Keyboard picks the hint */
     i32 kw = gfx_str_role_width(key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12;
     ui_kbd(r.x + r.w - 16 - kw, r.y + (r.h - 20) / 2, key);
     i32 tx = r.x + 16 + 20 + 12, ty = r.y + (r.h - lh(3)) / 2, maxw = r.w - 48 - 16 - kw - 12;
@@ -469,11 +523,33 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
             for (u32 b = a + 1; b < n; b++)
                 if (list[b]->z_order > list[a]->z_order) { window_t *t = list[a]; list[a] = list[b]; list[b] = t; }
         u32 max = (u32)((bottom - ly - 12) / HOME_ROW_H);
-        if (max > 6) max = 6;
-        if (n > max) n = max;
-        rect_t box = rect_make(x, ly, colw, 12 + (i32)(n ? n : 1) * HOME_ROW_H);
+        if (max > 7) max = 7;
+        /* Recent files first (up to three), then the open windows. */
+        recents_load();
+        u32 nr = s_nrecent < 3 ? s_nrecent : 3;
+        if (nr > max) nr = max;
+        if (n > max - nr) n = max - nr;
+        rect_t box = rect_make(x, ly, colw, 12 + (i32)(n + nr ? n + nr : 1) * HOME_ROW_H);
         list_frame(box);
-        if (n == 0)
+        for (u32 i = 0; i < nr; i++) {
+            const recent_t *rc = &s_recent[i];
+            rect_t row = rect_make(x + 6, ly + 6 + (i32)i * HOME_ROW_H, colw - 12, HOME_ROW_H);
+            if (hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
+            gfx_rect_rounded(row.x + 10, row.y + (row.h - 26) / 2, 26, 26, TK_R_CONTROL, g_theme->card);
+            ui_glyph(UI_GLYPH_DOC, row.x + 15, row.y + (row.h - 16) / 2, 16, g_theme->dim);
+            const char *nm = kstrrchr(rc->path, '/');
+            nm = nm ? nm + 1 : rc->path;
+            const char *fl = rc->flow < wm_desktop_count() ? wm_desktop_name(rc->flow) : "";
+            i32 mw = tw(fl, 0, FONT_W_REGULAR), tx = row.x + 10 + 26 + 12;
+            gfx_str_role_fit(tx, row.y + (row.h - lh(1)) / 2, row.w - (tx - row.x) - mw - 30, nm, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            if (fl[0]) {
+                ui_dot(row.x + row.w - 10 - mw - 10, row.y + row.h / 2, 3, theme_accent_color(wm_flow_accent(rc->flow), g_theme->is_dark));
+                gfx_str_role(row.x + row.w - 10 - mw, row.y + (row.h - lh(0)) / 2, fl, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            }
+            hit(row, H_RECENT, i);
+        }
+        ly += (i32)nr * HOME_ROW_H;
+        if (n + nr == 0)
             gfx_str_role(x + 16, ly + 6 + (HOME_ROW_H - lh(1)) / 2, "Nothing is open yet.", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         for (u32 i = 0; i < n; i++) {
             window_t *wd = list[i];
@@ -555,6 +631,7 @@ void launcher_draw(mouse_t *m) {
 
     if (launcher_open && !prev_open) {                     /* opening */
         home_register();
+        shell_sound(0 /* UI_SND_HOME */);
         s_q[0] = '\0'; s_qlen = 0; s_nres = 0; s_sel = 0; s_app_scroll = 0;
         if (!s_backdrop_ok) build_backdrop();              /* reopening mid-close keeps it */
         motion_go(&s_anim, SPRING_ONE, MOTION_SPATIAL);    /* 320 ms, Arrive */
@@ -606,6 +683,14 @@ void launcher_handle_mouse(mouse_t *m) {
             return;
         }
         case H_APP:    home_open_entry(appdb_get(arg)); return;
+        case H_RECENT:
+            home_close();
+            if (arg < s_nrecent) {
+                char path[112];
+                kstrcpy(path, s_recent[arg].path);
+                if (!fassoc_open(path)) notify_push("Jump back in", "That file is not there any more.", COL_RED);
+            }
+            return;
         default: break;
         }
     }

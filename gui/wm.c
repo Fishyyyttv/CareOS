@@ -47,7 +47,7 @@ bool g_clipboard_is_cut = false;
 /* -- Multi-desktop -------------------------------------------------------- */
 u32  g_current_desktop = 0;
 static flows_t g_flows = { { 3, { "Develop", "Study", "Create" } },
-                           { TK_AC_DEVELOP, TK_AC_STUDY, TK_AC_CREATE }, { 0 }, true };
+                           { TK_AC_DEVELOP, TK_AC_STUDY, TK_AC_CREATE }, { 0 }, true, false, true, 0 };
 #define g_desks (g_flows.desks)
 void wm_center(window_t *w);
 void wm_tile_all(void);
@@ -695,8 +695,9 @@ void wm_snap_focused(int mode) {
         return;
     }
 
+    shell_sound(2 /* UI_SND_SNAP */);
     i32 sw  = (i32)SCREEN_W;
-    i32 top = (i32)TOPBAR_H;                                    /* below the menu bar */
+    i32 top = (i32)TOPBAR_H;
     i32 sh  = (i32)SCREEN_H - top - (i32)TASKBAR_H;             /* usable height       */
 
     w->maximized = false;
@@ -757,6 +758,7 @@ void wm_tile_all(void) {
             w->anim_kind != WM_ANIM_CLOSE && w->anim_kind != WM_ANIM_MINIMIZE) list[n++] = w;
     }
     if (n == 0) return;
+    shell_sound(2 /* UI_SND_SNAP */);
     i32 cols = 1;
     while (cols * cols < n) cols++;
     i32 rows = (n + cols - 1) / cols;
@@ -1525,7 +1527,17 @@ static void flow_apply(void) {
     if (theme_get_accent() != want) theme_set_accent(want);
     notify_set_dnd(g_flows.focus[g_current_desktop] != 0);
     notify_release();                                /* what waited for this Flow arrives now */
+    motion_set_reduced(g_flows.reduce_motion);
 }
+
+/* Shell preferences kept with the Flows (per user, ~/.flows). */
+bool wm_pref_reduce_motion(void) { return g_flows.reduce_motion; }
+bool wm_pref_ui_sounds(void)     { return g_flows.ui_sounds; }
+u32  wm_pref_care_key(void)      { return g_flows.care_key; }
+static void desks_save(void);
+void wm_pref_set_reduce_motion(bool on) { g_flows.reduce_motion = on; motion_set_reduced(on); desks_save(); }
+void wm_pref_set_ui_sounds(bool on)     { g_flows.ui_sounds = on; desks_save(); }
+void wm_pref_set_care_key(u32 k)        { g_flows.care_key = k ? 1 : 0; desks_save(); }
 
 void wm_desktops_load(void) {
     flows_init(&g_flows);
@@ -1624,8 +1636,10 @@ bool wm_desktop_switch_pending(u32 *from) {
 void wm_switch_desktop(u32 d) {
     if (d >= g_desks.count) return;
     if (d != g_current_desktop) {
+        wm_session_save();                              /* saved on every Flow switch */
         if (!s_desk_pending) s_desk_from = g_current_desktop;   /* two quick switches slide from where the eye was */
         s_desk_pending = true;
+        shell_sound(1 /* UI_SND_FLOW */);
     }
     g_current_desktop = d;
     window_t *top = NULL; u32 bz = 0;
@@ -1637,6 +1651,121 @@ void wm_switch_desktop(u32 d) {
     }
     if (top) top->focused = true;
     flow_apply();
+}
+
+/* ---- Session: what each Flow holds, across a log-out or a restart -------------
+ * ~/.session lists the open windows: app, Flow, rectangle, state and title.
+ * It is written when the Flow changes, before a lock, log-out, restart or
+ * shut-down, and a few seconds after windows move. At sign-in the windows are
+ * reopened through the normal wm_open path in their Flows. Open documents,
+ * scroll positions and terminal scrollback are not saved in this version, so
+ * apps come back empty. A missing or damaged file just means an empty session:
+ * every line is checked and anything odd is skipped. */
+#define SESSION_MAGIC "careos-session 1"
+#define SESSION_MAX   (MAX_WINDOWS * 96 + 64)
+
+static bool session_app_ok(app_id_t a) {
+    return a > APP_NONE && a <= APP_CAREFLOW && a != APP_SCRIPT && a != APP_DOOM;
+}
+
+/* Changes whenever something the session file records changes. */
+u32 wm_session_signature(void) {
+    u32 k = 2166136261u ^ g_current_desktop;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        const window_t *w = &windows[i];
+        if (!w->active || !session_app_ok(w->app) || w->anim_kind == WM_ANIM_CLOSE) continue;
+        rect_t r = w->animating ? w->target_rect : w->rect;
+        u32 parts[8] = { (u32)w->app, w->desktop, (u32)r.x, (u32)r.y, (u32)r.w, (u32)r.h, w->minimized, w->maximized };
+        for (u32 p = 0; p < 8; p++) k = (k ^ parts[p]) * 16777619u;
+    }
+    return k;
+}
+
+void wm_session_save(void) {
+    fs_node_t *f = carehub_home_file(".session", true);
+    if (!f) return;                                   /* guests without a home keep nothing */
+    static char buf[SESSION_MAX];
+    ksprintf(buf, "%s %u\n", SESSION_MAGIC, g_current_desktop);
+    u32 n = (u32)kstrlen(buf);
+    for (int i = 0; i < MAX_WINDOWS && n + 96 < SESSION_MAX; i++) {
+        const window_t *w = &windows[i];
+        if (!w->active || !session_app_ok(w->app) || w->desktop == 0xFF || w->anim_kind == WM_ANIM_CLOSE) continue;
+        rect_t r = w->maximized ? w->restore_rect : (w->animating ? w->target_rect : w->rect);
+        u32 flags = (w->minimized || w->anim_kind == WM_ANIM_MINIMIZE ? 1u : 0u) | (w->maximized ? 2u : 0u);
+        ksprintf(buf + n, "%u %u %d %d %d %d %u %s\n", (u32)w->app, w->desktop, r.x, r.y, r.w, r.h, flags, w->title);
+        n += (u32)kstrlen(buf + n);
+    }
+    vfs_write(f, buf, n);
+}
+
+/* Reads an integer and the space after it; false on anything else. */
+static bool session_int(const char **p, i32 *out) {
+    const char *s = *p;
+    bool neg = *s == '-';
+    if (neg) s++;
+    if (*s < '0' || *s > '9') return false;
+    i32 v = 0;
+    while (*s >= '0' && *s <= '9') { if (v > 100000) return false; v = v * 10 + (*s - '0'); s++; }
+    if (*s != ' ') return false;
+    *p = s + 1;
+    *out = neg ? -v : v;
+    return true;
+}
+
+/* Reopens last time's windows. Returns how many came back. */
+u32 wm_session_restore(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++) if (windows[i].active) return 0;   /* a lock, not a sign-in */
+    fs_node_t *f = carehub_home_file(".session", false);
+    if (!f || !f->size || f->size >= SESSION_MAX) return 0;
+    static char buf[SESSION_MAX];
+    kmemcpy(buf, vfs_file_str(f), f->size);
+    buf[f->size] = 0;
+    u32 ml = (u32)kstrlen(SESSION_MAGIC);
+    if (kstrncmp(buf, SESSION_MAGIC, ml) != 0 || buf[ml] != ' ') return 0;
+    const char *p = buf + ml + 1;
+    i32 cur = 0;
+    while (*p >= '0' && *p <= '9') { cur = cur * 10 + (*p - '0'); p++; if (cur > 64) return 0; }
+    if (*p != '\n') return 0;
+    p++;
+    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
+    u32 opened = 0;
+    while (*p && opened < MAX_WINDOWS) {
+        const char *eol = p;
+        while (*eol && *eol != '\n') eol++;
+        i32 app, flow, x, y, w, h, flags;
+        const char *q = p;
+        bool ok = session_int(&q, &app) && session_int(&q, &flow) && session_int(&q, &x) && session_int(&q, &y) &&
+                  session_int(&q, &w) && session_int(&q, &h) && session_int(&q, &flags);
+        ok = ok && session_app_ok((app_id_t)app) && flow >= 0 && (u32)flow < g_desks.count &&
+             w >= 120 && h >= 80 && w <= 8192 && h <= 8192 && q < eol;
+        if (ok) {
+            char title[32]; u32 tl = 0;
+            for (; q < eol && tl < sizeof title - 1; q++) if ((unsigned char)*q >= 32) title[tl++] = *q;
+            title[tl] = 0;
+            g_current_desktop = (u32)flow;
+            window_t *win = wm_open((app_id_t)app, title, x, y, w, h);
+            if (win && win->desktop == (u32)flow) {
+                rect_t r = win->rect;                     /* wm_open applied the app's minimum size */
+                r.x = x; r.y = y;
+                if (r.w > sw) r.w = sw;
+                if (r.h > uh) r.h = uh;
+                if (r.x + r.w > sw) r.x = sw - r.w;
+                if (r.y + r.h > uh) r.y = uh - r.h;
+                if (r.x < 0) r.x = 0;
+                if (r.y < 0) r.y = 0;
+                win->rect = win->restore_rect = win->target_rect = r;
+                win->animating = false; win->anim_kind = WM_ANIM_NONE; win->opacity = 255;   /* no 20 windows opening at once */
+                win->focused = false;
+                if (flags & 2) wm_maximize(win);
+                if (flags & 1) win->minimized = true;
+                opened++;
+            }
+        }
+        p = *eol ? eol + 1 : eol;
+    }
+    g_current_desktop = (u32)cur < g_desks.count ? (u32)cur : 0;
+    wm_switch_desktop(g_current_desktop);                /* focus the top window of the Flow in front */
+    return opened;
 }
 
 /* Instant part of the desktop layer's look: shortcut hover and whether the

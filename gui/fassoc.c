@@ -257,5 +257,7 @@ bool fassoc_open(const char *path) {
     nm = nm ? nm + 1 : path;
     app_id_t a = fassoc_default_app(nm);
     if (a == APP_NONE) return false;
-    return fassoc_open_with(path, a);
+    if (!fassoc_open_with(path, a)) return false;
+    shell_recent_note(path);                       /* Home: "Jump back in" */
+    return true;
 }

@@ -27,7 +27,7 @@ u32 font_role_fallback_size(u32 role, u32 slot) { return nearest_legacy(font_rol
 #include "gui.h"
 #include "font.h"
 
-extern const font_family_t font_figtree, font_figtree_bold;
+extern const font_family_t font_onest, font_onest_bold;        /* UI: Onest 500 / 700 */
 extern const font_family_t font_bricolage_bold, font_bricolage_xbold;
 extern const font_family_t font_jetbrains_mono, font_jetbrains_mono_bold;
 extern const font_family_t font_bricolage_clock;     /* digits, ':' and AM/PM only */
@@ -75,7 +75,7 @@ static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight
         return &(w == FONT_W_BOLD ? &font_jetbrains_mono_bold : &font_jetbrains_mono)
                     ->faces[font_role_fallback_size(FONT_ROLE_MONO, slot)];
     default:
-        return &(w == FONT_W_BOLD ? &font_figtree_bold : &font_figtree)->faces[slot];
+        return &(w == FONT_W_BOLD ? &font_onest_bold : &font_onest)->faces[slot];
     }
 }
 
