@@ -160,7 +160,11 @@ void gfx_flip(void) {
             present_rect(fb, d->x, d->y, d->w, d->h, gpu, gmr);
         }
     }
-    if (gpu) gpu_flush();                    /* one doorbell per frame, not per rect */
+    /* One doorbell per frame, not per rect. A GMR blit makes the host read the
+     * backbuffer itself, so wait until it has: otherwise the next frame is already
+     * being painted over what the host is still copying, and half-drawn frames
+     * reach the screen (seen as flicker on screens that repaint every frame). */
+    if (gpu) { if (gmr) gpu_sync(); else gpu_flush(); }
     u32 us = (u32)(perf_now_us() - t0);
     gfx_flip_count++; gfx_flip_us_total += us;
     if (us > gfx_flip_us_worst) gfx_flip_us_worst = us;

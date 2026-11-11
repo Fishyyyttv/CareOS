@@ -69,6 +69,24 @@ static bool s_held_down[HELD_N];
 
 static bool doom_window_open(void);
 
+/* Quit and fatal errors come from the DOOM task; the GUI loop acts on them. */
+static volatile bool s_quit_req = false;   /* close the window */
+static volatile bool s_dead = false;       /* the engine stopped for good (a fatal error) */
+static int s_doom_tid = -1;
+
+/* "Quit Game" in the menu: close the window, keep the engine and the game. */
+void DG_Quit(void) { s_quit_req = true; }
+
+/* exit() from the DOOM task (I_Error and friends) used to halt the whole system
+ * with a kernel panic. Only DOOM stops now: its task ends and its window closes. */
+bool app_doom_on_exit(int status) {
+    if (s_doom_tid < 0 || task_self_index() != s_doom_tid) return false;
+    serial_write(status ? "[doom] engine exited with an error; task ends\n" : "[doom] engine exited; task ends\n");
+    s_dead = true;
+    s_quit_req = true;
+    task_exit();
+}
+
 /* CareOS char / KEY_NAV_* code -> Doom key code, 0 = unmapped. */
 static unsigned char doom_map_key(u8 c) {
     switch (c) {
@@ -171,6 +189,12 @@ void doom_task_entry(void) {
  * GUI loop repaints at DOOM's frame rate while it runs. */
 bool app_doom_new_frame(void) {
     static u32 seen = 0;
+    if (s_quit_req) {                                 /* on the GUI loop, where closing a window is safe */
+        s_quit_req = false;
+        if (doom_window_open()) wm_close(doom_win);
+        if (s_dead) notify_push("DOOM", "DOOM stopped. Restart CareOS to play again.", g_theme->warning);
+        return false;
+    }
     u32 now = s_frame_seq;
     if (now == seen || !doom_window_open() || doom_win->minimized) return false;
     seen = now;
@@ -202,6 +226,11 @@ void app_doom_init(window_t *w) {
         return;
     }
     
+    if (s_dead) {                                     /* the engine cannot be started twice */
+        kstrncpy(w->title, "DOOM (stopped)", 31);
+        notify_push("DOOM", "DOOM stopped earlier. Restart CareOS to play again.", g_theme->warning);
+        return;
+    }
     /* Games run fullscreen, like a normal game. Ctrl+Alt+F drops back to a window. */
     wm_set_fullscreen(w, true);
     notify_push("DOOM", "Mouse captured. Ctrl+Alt+F: window, Alt+F4: quit", COL_ACCENT);
@@ -211,6 +240,7 @@ void app_doom_init(window_t *w) {
         {   /* 10 ms slices: the GUI loop yields to runnable tasks, so a
              * long slice here would stall desktop frames. */
             int tid = task_create("doom", doom_task_entry);
+            s_doom_tid = tid;
             task_set_timeslice(tid, 10 * PIT_HZ / 1000);
         }
         doom_started = true;

@@ -432,7 +432,10 @@ void *realloc(void *ptr, size_t size) {
     return new_ptr;
 }
 
+bool app_doom_on_exit(int status);          /* apps/app_doom.c: ends the DOOM task instead */
+
 void exit(int status) {
+    if (app_doom_on_exit(status)) for (;;) task_yield();
     kernel_panic(status, "Application exited");
 }
 

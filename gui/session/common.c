@@ -71,9 +71,14 @@ void session_avatar(i32 cx, i32 cy, i32 r, u32 color_idx, const char *name, bool
 void session_pet_slot(rect_t r, u32 mood) { pip_cameo(r, mood); }
 
 void session_frame_end(const mouse_t *m) {
+    /* These screens repaint everything each pass. One pass per interrupt meant
+     * hundreds of full-screen presents a second; about sixty is plenty, and a key
+     * press still ends the wait at once. */
+    static u32 last_ms;
     if (m) mouse_draw_cursor(m->x, m->y);
     gfx_flip();
-    __asm__ volatile("sti; hlt");
+    do { __asm__ volatile("sti; hlt"); } while (timer_ms() - last_ms < 16u && !keyboard_haschar());
+    last_ms = timer_ms();
 }
 
 static const char *const DAYS[7] = { "Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday" };
