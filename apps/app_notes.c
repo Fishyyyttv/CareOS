@@ -65,19 +65,20 @@ static void hit(nstate_t *s, rect_t r, u8 act, i32 arg) {
 }
 static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
 
-/* -- Palette (Notes' accent is honey) ------------------------------------------ */
+#include "tokens.h"
+/* -- Palette ------------------------------------------------------------------- */
 typedef struct { u32 body, side, line, ink, ink2, muted, sel, field, honey, quote, quote_ink; bool dark; } npal_t;
 static npal_t npal(void) {
-    npal_t p;
+    npal_t p;                       /* CareOS Next: the Flow accent, not a colour of its own */
     p.dark = g_theme->is_dark;
-    p.body = g_theme->window_body; p.side = g_theme->surface_alt;
-    p.line = p.dark ? rgb(0x26, 0x2d, 0x48) : rgb(0xe1, 0xe4, 0xee);
-    p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->muted;
-    p.honey = rgb(0xf5, 0xae, 0x2e);
-    p.sel = p.dark ? ui_mix(p.side, p.honey, 60) : rgb(0xff, 0xf1, 0xc9);
-    p.field = p.dark ? rgb(0x10, 0x15, 0x29) : rgb(0xf5, 0xf6, 0xfa);
-    p.quote = p.dark ? ui_mix(p.body, p.honey, 34) : rgb(0xff, 0xf8, 0xe3);
-    p.quote_ink = p.dark ? rgb(0xf3, 0xdd, 0xa8) : rgb(0x4a, 0x3a, 0x10);
+    p.body = g_theme->window_body; p.side = g_theme->pane;
+    p.line = g_theme->line;
+    p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->tx3;
+    p.honey = g_theme->ac;
+    p.sel = g_theme->ac_soft;
+    p.field = g_theme->field;
+    p.quote = g_theme->card;
+    p.quote_ink = g_theme->ink2;
     return p;
 }
 
@@ -322,36 +323,34 @@ static i32 layout_text(const char *t, u32 n, bool spans, const lstyle_t *st, i32
 static void folders_pane(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h) {
     gfx_rect(x, y, w, h, p->side);
     gfx_vline(x + w, y, h, p->line);
-    i32 ix = x + 12, iw = w - 24, iy = y + 16;
+    i32 ix = x + 8, iw = w - 16, iy = y + 10;
+    i32 mx, my; wm_pointer(&mx, &my);
     char num[12];
-    struct { const char *label; u32 count; i32 id; } rows[2 + NFOLD_MAX];
+    struct { const char *label; u32 count; i32 id; ui_glyph_t g; } rows[2 + NFOLD_MAX];
     u32 nr = 0;
-    rows[nr].label = "All notes"; rows[nr].count = s->nnotes; rows[nr].id = -1; nr++;
-    for (u32 i = 0; i < s->nfolders; i++) { rows[nr].label = s->folders[i]; rows[nr].count = s->fcount[i]; rows[nr].id = (i32)i; nr++; }
-    rows[nr].label = "Pinned"; rows[nr].count = s->npinned; rows[nr].id = -2; nr++;
+    rows[nr].label = "All notes"; rows[nr].count = s->nnotes; rows[nr].id = -1; rows[nr].g = UI_GLYPH_DOC; nr++;
+    for (u32 i = 0; i < s->nfolders; i++) { rows[nr].label = s->folders[i]; rows[nr].count = s->fcount[i]; rows[nr].id = (i32)i; rows[nr].g = UI_GLYPH_FOLDER; nr++; }
+    rows[nr].label = "Pinned"; rows[nr].count = s->npinned; rows[nr].id = -2; rows[nr].g = UI_GLYPH_STAR; nr++;
+    ui_label(ix + 10, iy + 6, "Notes");
+    iy += 6 + lh(0) + 6;
     for (u32 i = 0; i < nr; i++) {
-        bool on = rows[i].id == s->sel_folder;
-        if (on) gfx_rect_rounded(ix, iy, iw, 40, 11, p->sel);
+        rect_t r = rect_make(ix, iy, iw, TK_ROW_H);
+        ui_row(r, rows[i].g, rows[i].label, rect_contains(r, mx, my), rows[i].id == s->sel_folder, p->side);
         kutoa(rows[i].count, num, 10);
-        i32 nw = gfx_str_role_width(num, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        gfx_str_role_fit(ix + 12, iy + (40 - lh(2)) / 2, iw - nw - 36, rows[i].label, p->ink, FONT_ROLE_UI, 2, on ? FONT_W_BOLD : FONT_W_REGULAR);
-        gfx_str_role(ix + iw - 12 - nw, iy + (40 - lh(0)) / 2, num, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        hit(s, rect_make(ix, iy, iw, 40), NA_FOLDER, rows[i].id);
-        iy += 42;
+        gfx_str_role(ix + iw - 10 - gfx_str_role_width(num, FONT_ROLE_UI, 0, FONT_W_REGULAR), iy + (TK_ROW_H - lh(0)) / 2, num,
+                     p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        hit(s, r, NA_FOLDER, rows[i].id);
+        iy += TK_ROW_H + 2;
     }
-    /* New folder: a dashed button, or the name field while typing one */
-    i32 by = y + h - 16 - 40;
+    /* New folder: a quiet row, or the name field while typing one */
+    rect_t b = rect_make(ix, y + h - 10 - TK_ROW_H, iw, TK_ROW_H);
     if (s->focus == 2) {
-        gfx_rect_rounded(ix, by, iw, 40, 11, p->field);
-        gfx_rect_rounded_outline(ix, by, iw, 40, 11, p->honey);
-        if (s->fname_len) gfx_str_role_fit(ix + 12, by + (40 - lh(2)) / 2, iw - 24, s->fname, p->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        else gfx_str_role_fit(ix + 12, by + (40 - lh(2)) / 2, iw - 24, "Folder name, Enter", p->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        ui_field_frame(b, TK_R_CONTROL, true);
+        if (s->fname_len) gfx_str_role_fit(b.x + 10, b.y + (b.h - lh(1)) / 2, iw - 20, s->fname, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        else gfx_str_role_fit(b.x + 10, b.y + (b.h - lh(1)) / 2, iw - 20, "Folder name, Enter", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     } else {
-        for (i32 dx = 0; dx < iw; dx += 8) { gfx_hline(ix + dx, by, 4, p->muted); gfx_hline(ix + dx, by + 39, 4, p->muted); }
-        for (i32 dy = 0; dy < 40; dy += 8) { gfx_vline(ix, by + dy, 4, p->muted); gfx_vline(ix + iw - 1, by + dy, 4, p->muted); }
-        ui_glyph(UI_GLYPH_PLUS, ix + 12, by + 12, 16, p->ink2);
-        gfx_str_role(ix + 34, by + (40 - lh(2)) / 2, "New folder", p->ink2, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        hit(s, rect_make(ix, by, iw, 40), NA_NEW_FOLDER, 0);
+        ui_row(b, UI_GLYPH_PLUS, "New folder", rect_contains(b, mx, my), false, p->side);
+        hit(s, b, NA_NEW_FOLDER, 0);
     }
 }
 
@@ -379,48 +378,51 @@ static bool note_visible(const nstate_t *s, const note_t *n) {
 
 static void list_pane(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h) {
     gfx_vline(x + w, y, h, p->line);
-    /* search + new note */
-    rect_t sr = rect_make(x + 16, y + 16, w - 32 - 48, 40);
-    gfx_rect_rounded(sr.x, sr.y, sr.w, sr.h, 12, p->field);
-    gfx_rect_rounded_outline(sr.x, sr.y, sr.w, sr.h, 12, s->focus == 1 ? p->honey : p->line);
-    i32 ty = sr.y + (40 - lh(2)) / 2;
-    if (s->search_len) gfx_str_role_fit(sr.x + 12, ty, sr.w - 24, s->search, p->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-    else gfx_str_role_fit(sr.x + 12, ty, sr.w - 24, "Search notes", p->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+    i32 mx, my; wm_pointer(&mx, &my);
+    /* toolbar row: search + new note */
+    i32 th = TK_TBAR_H;
+    rect_t nb = rect_make(x + w - 10 - TK_IB, y + (th - TK_IB) / 2, TK_IB, TK_IB);
+    rect_t sr = rect_make(x + 10, y + (th - TK_BTN_SM_H) / 2, w - 20 - TK_IB - 6, TK_BTN_SM_H);
+    ui_field_frame(sr, TK_R_CONTROL, s->focus == 1);
+    ui_glyph(UI_GLYPH_SEARCH, sr.x + 9, sr.y + (sr.h - 14) / 2, 14, p->muted);
+    i32 ty = sr.y + (sr.h - lh(1)) / 2;
+    if (s->search_len) gfx_str_role_fit(sr.x + 29, ty, sr.w - 37, s->search, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else gfx_str_role_fit(sr.x + 29, ty, sr.w - 37, "Search notes", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (s->focus == 1 && ((timer_ms() / 500) & 1) == 0) {
-        i32 cxp = sr.x + 12 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 2, FONT_W_REGULAR) : 0);
-        if (cxp < sr.x + sr.w - 8) gfx_rect(cxp, ty, 2, lh(2), p->honey);
+        i32 cxp = sr.x + 29 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
+        if (cxp < sr.x + sr.w - 8) gfx_rect(cxp, ty + 1, 2, lh(1) - 2, g_theme->ac);
     }
     hit(s, sr, NA_SEARCH, 0);
-    rect_t nb = rect_make(x + w - 16 - 40, y + 16, 40, 40);
-    gfx_rect_rounded(nb.x, nb.y, nb.w, nb.h, 12, p->honey);
-    ui_glyph(UI_GLYPH_PLUS, nb.x + 11, nb.y + 11, 18, rgb(0x3a, 0x26, 0x00));
+    ui_icon_button(nb, UI_GLYPH_PLUS, rect_contains(nb, mx, my) ? UI_HOVER : UI_NORMAL, false);
     hit(s, nb, NA_NEW_NOTE, 0);
-    gfx_hline(x, y + 72, w, p->line);
+    gfx_hline(x, y + th, w, p->line);
 
-    i32 iy = y + 82, ix = x + 10, iw = w - 20;
+    i32 iy = y + th + 8, ix = x + 8, iw = w - 16;
     u32 shown = 0;
-    gfx_set_clip(x, y + 73, w, h - 73);
+    gfx_set_clip(x, y + th + 1, w, h - th - 1);
     for (u32 i = 0; i < s->nnotes && iy < y + h; i++) {
         const note_t *n = &s->notes[i];
         if (!note_visible(s, n)) continue;
         shown++;
         bool on = !kstrcmp(n->path, s->open);
-        i32 ch = 12 + lh(2) + 4 + lh(1) + 12;
-        if (on) gfx_rect_rounded(ix, iy, iw, ch, 14, p->sel);
-        i32 tx = ix + 14, tw = iw - 28;
-        if (n->pinned) { ui_glyph(UI_GLYPH_HEART, ix + iw - 30, iy + 12, 16, p->honey); tw -= 22; }
-        gfx_str_role_fit(tx, iy + 12, tw, n->title, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_str_role_fit(tx, iy + 12 + lh(2) + 4, iw - 28, n->snippet[0] ? n->snippet : "No more text", on ? p->ink2 : p->muted,
-                         FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        hit(s, rect_make(ix, iy, iw, ch), NA_NOTE, (i32)i);
-        iy += ch + 4;
+        i32 ch = 9 + lh(1) + 2 + lh(0) + 9;
+        rect_t r = rect_make(ix, iy, iw, ch);
+        if (on) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, p->sel);
+        else if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, g_theme->hover);
+        i32 tx = ix + 10, tw = iw - 20;
+        if (n->pinned) { ui_glyph(UI_GLYPH_STAR, ix + iw - 24, iy + 10, 14, g_theme->ac_tx); tw -= 20; }
+        gfx_str_role_fit(tx, iy + 9, tw, n->title, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(tx, iy + 9 + lh(1) + 2, iw - 20, n->snippet[0] ? n->snippet : "No more text", p->muted,
+                         FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        hit(s, r, NA_NOTE, (i32)i);
+        iy += ch + 2;
     }
     gfx_clear_clip();
     if (!shown) {
         const char *a = s->search_len ? "No notes match." : s->sel_folder == -2 ? "Nothing pinned yet." : "No notes yet.";
         const char *b = s->search_len ? "Try another word." : s->sel_folder == -2 ? "Pin a note from its toolbar." : "Press + to write one.";
-        gfx_str_role(ix + 14, y + 96, a, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_str_role(ix + 14, y + 96 + lh(2) + 2, b, p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role(ix + 10, y + th + 18, a, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(ix + 10, y + th + 18 + lh(1) + 2, b, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
 }
 
@@ -437,14 +439,14 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         gfx_str_role(x + (wd - tw) / 2, y + h / 2 - 10, b, p->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         i32 bw = gfx_str_role_width("New note", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
         rect_t r = rect_make(x + (wd - bw) / 2, y + h / 2 + 24, bw, 42);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, p->honey);
-        gfx_str_role(r.x + 18, r.y + (42 - lh(2)) / 2, "New note", rgb(0x3a, 0x26, 0x00), FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, p->honey);
+        gfx_str_role(r.x + 18, r.y + (42 - lh(2)) / 2, "New note", g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         hit(s, r, NA_NEW_NOTE, 0);
         return;
     }
     /* Toolbar: B I H checklist | pin, delete */
     i32 ty = y + 22;
-    gfx_rect_rounded(ex, ty, 4 * 40 + 8, 42, 12, p->field);
+    gfx_rect_rounded(ex, ty, 4 * 40 + 8, 42, TK_R_BUTTON, g_theme->card);
     static const u8 acts[4] = { NA_BOLD, NA_ITALIC, NA_HEAD, NA_CHECKLIST };
     for (i32 i = 0; i < 4; i++) {
         i32 bx = ex + 4 + i * 40;
@@ -466,15 +468,15 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         const char *dl = armed ? "Delete?" : NULL;
         i32 dw = dl ? gfx_str_role_width(dl, FONT_ROLE_UI, 2, FONT_W_BOLD) + 28 : 42;
         rx -= dw;
-        gfx_rect_rounded(rx, ty, dw, 42, 12, armed ? g_theme->error : p->field);
+        gfx_rect_rounded(rx, ty, dw, 42, TK_R_BUTTON, armed ? g_theme->error : g_theme->card);
         if (dl) gfx_str_role(rx + 14, ty + (42 - lh(2)) / 2, dl, rgb(0xff, 0xff, 0xff), FONT_ROLE_UI, 2, FONT_W_BOLD);
         else ui_glyph(UI_GLYPH_TRASH, rx + 12, ty + 12, 18, p->ink2);
         hit(s, rect_make(rx, ty, dw, 42), NA_DELETE, 0);
         const char *pl = pinned ? "Pinned" : "Pin";
         i32 pw = gfx_str_role_width(pl, FONT_ROLE_UI, 2, FONT_W_BOLD) + 44;
         rx -= 8 + pw;
-        gfx_rect_rounded(rx, ty, pw, 42, 12, pinned ? p->sel : p->field);
-        ui_glyph(UI_GLYPH_HEART, rx + 12, ty + 12, 18, pinned ? p->honey : p->ink2);
+        gfx_rect_rounded(rx, ty, pw, 42, TK_R_BUTTON, pinned ? p->sel : g_theme->card);
+        ui_glyph(UI_GLYPH_STAR, rx + 12, ty + 12, 18, pinned ? g_theme->ac_tx : p->ink2);
         gfx_str_role(rx + 34, ty + (42 - lh(2)) / 2, pl, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         hit(s, rect_make(rx, ty, pw, 42), NA_PIN, 0);
     }
@@ -515,7 +517,7 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         } else if (k == NL_CHECK || k == NL_CHECKED) {
             bool on = k == NL_CHECKED;
             i32 by = cy + (lh(3) - 20) / 2 + 1;
-            if (on) { gfx_rect_rounded(lx, by, 20, 20, 6, p->honey); ui_glyph(UI_GLYPH_CHECK, lx + 2, by + 2, 16, rgb(0xff, 0xff, 0xff)); }
+            if (on) { gfx_rect_rounded(lx, by, 20, 20, 6, p->honey); ui_glyph(UI_GLYPH_CHECK, lx + 2, by + 2, 16, g_theme->ac_ink); }
             else { gfx_rect_rounded_outline(lx, by, 20, 20, 5, p->muted); gfx_rect_rounded_outline(lx + 1, by + 1, 18, 18, 4, p->muted); }
             hit(s, rect_make(lx - 4, by - 4, 28, 28), NA_CHECKBOX, (i32)i);
             if (on) { st.col = st.bold_col = st.italic_col = p->muted; st.strike = true; }
@@ -524,7 +526,7 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
             st.col = st.bold_col = st.italic_col = p->quote_ink; st.slot = 3;
             lstyle_t ms = st; ms.draw = false;
             i32 qh = layout_text(t + off, n - off, true, &ms, lx + 18, cy + 14, lw - 36, -1, NULL, NULL) + 28 - 8;
-            gfx_rect_rounded(lx, cy + 4, lw, qh, 14, p->quote);
+            gfx_rect_rounded(lx, cy + 4, lw, qh, TK_R_TILE, p->quote);
             layout_text(t + off, n - off, true, &st, lx + 18, cy + 4 + 14, lw - 36, -1, NULL, NULL);
             hgt = qh + 12;
         } else if (k == NL_BULLET) {
@@ -577,8 +579,8 @@ void app_notes_draw(window_t *w){
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.body);
     if (!s) return;
     s->nhits = 0;
-    i32 fw = cr.w >= 900 ? 210 : 0;
-    i32 lw = cr.w >= 620 ? (cr.w >= 1100 ? 320 : 270) : 0;
+    i32 fw = cr.w >= 900 ? 190 : 0;
+    i32 lw = cr.w >= 620 ? (cr.w >= 1100 ? 290 : 250) : 0;
     if (fw) folders_pane(s, &p, cr.x, cr.y, fw, cr.h);
     if (lw) list_pane(s, &p, cr.x + fw + (fw ? 1 : 0), cr.y, lw, cr.h);
     i32 ex = cr.x + fw + (fw ? 1 : 0) + lw + (lw ? 1 : 0);
