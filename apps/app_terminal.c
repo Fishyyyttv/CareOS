@@ -1186,7 +1186,7 @@ static void term_draw_rich(window_t *w, term_state_t *st, const term_metrics_t *
         i32 x = m->text_x, lim = m->text_x + m->text_w;
         term_seg(&x, lim, ty, "Welcome back, ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, name, p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
-        term_seg(&x, lim, ty, ". CareOS v9 - Type ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
+        term_seg(&x, lim, ty, ". CareOS Next - Type ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, "help", p->light ? rgb(0xe0, 0x5a, 0x38) : rgb(0xff, 0x9a, 0x76),
                  FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, " to see what I can do.", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
