@@ -8,6 +8,7 @@
  * The package format and the colour maths are gui/theme_pkg.c (host-tested). */
 #include "apps_common.h"
 #include "ui.h"
+#include "tokens.h"
 #include "widgets.h"
 
 #define SHITS 96
@@ -90,36 +91,34 @@ void app_themestudio_open_pkg(const char *path) {
 }
 
 static void pill(sstate_t *s, rect_t r, const char *label, bool on, u8 act, i32 arg) {
-    bool dark = g_theme->is_dark;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, r.h / 2, on ? g_theme->care : (dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6)));
-    i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - slh(1)) / 2, label, on ? g_theme->on_care : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    /* Actions are buttons; choices are chips that show which one is picked. */
+    i32 mx, my; wm_pointer(&mx, &my);
+    ui_state_t st = rect_contains(r, mx, my) ? UI_HOVER : UI_NORMAL;
+    if (act == SA_APPLY || act == SA_EXPORT || act == SA_INSTALL || act == SA_RESET || act == SA_DEFAULT)
+        ui_button(r, label, on ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, st);
+    else ui_chip(r, label, UI_ICON_COUNT, on, st);
     sh(s, r, act, arg);
 }
 
 static void field(sstate_t *s, rect_t r, const char *text, u32 len, const char *hint, bool focus, u8 act) {
-    bool dark = g_theme->is_dark;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 10, dark ? rgb(0x10, 0x15, 0x29) : rgb(0xff, 0xff, 0xff));
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 10, focus ? g_theme->care : (dark ? rgb(0x26, 0x2d, 0x48) : rgb(0xe1, 0xe4, 0xee)));
+    ui_field_frame(r, TK_R_BUTTON, focus);
     i32 ty = r.y + (r.h - slh(1)) / 2;
     if (len) gfx_str_role_fit(r.x + 10, ty, r.w - 20, text, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    else gfx_str_role_fit(r.x + 10, ty, r.w - 20, hint, g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else gfx_str_role_fit(r.x + 10, ty, r.w - 20, hint, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (focus && ((timer_ms() / 500) & 1) == 0) {
         i32 cx = r.x + 10 + (len ? gfx_str_role_width(text, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
-        if (cx < r.x + r.w - 6) gfx_rect(cx, ty, 2, slh(1), g_theme->care);
+        if (cx < r.x + r.w - 6) gfx_rect(cx + 1, ty + 1, 2, slh(1) - 2, g_theme->ac);
     }
     sh(s, r, act, 0);
 }
 
-static void label(i32 x, i32 y, const char *t) { gfx_str_role(x, y, t, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD); }
+static void label(i32 x, i32 y, const char *t) { gfx_str_role(x, y, t, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_BOLD); }
 
 /* The live miniature desktop. Everything is drawn from the draft, not from g_theme. */
 static void draw_preview(const theme_pkg_t *t, rect_t p) {
     gfx_set_clip(p.x, p.y, p.w, p.h);
     gfx_rect_rounded(p.x, p.y, p.w, p.h, 16, t->bg);
     u32 bar = theme_color_mix(t->surface, t->bg, 60);
-    gfx_rect(p.x, p.y, p.w, 18, bar);
-    gfx_str_role(p.x + 10, p.y + 2, "CareOS", t->text, FONT_ROLE_UI, 0, FONT_W_BOLD);
     /* window */
     i32 dock_h = 34, wx = p.x + 24, wy = p.y + 34, ww = p.w * 56 / 100, wh = p.h - 34 - 22;
     if (t->dock_pos == 0) wh -= dock_h + 8;
@@ -128,7 +127,7 @@ static void draw_preview(const theme_pkg_t *t, rect_t p) {
     gfx_rect_rounded(wx, wy, ww, wh, 10, t->surface);
     gfx_rect_rounded(wx, wy, ww, 22, 10, theme_color_mix(t->surface, t->text, 18));
     gfx_rect(wx, wy + 12, ww, 10, theme_color_mix(t->surface, t->text, 18));
-    gfx_circle_fill(wx + 12, wy + 11, 4, 0xFF5F57); gfx_circle_fill(wx + 26, wy + 11, 4, 0xF5B83D); gfx_circle_fill(wx + 40, wy + 11, 4, 0x34C759);
+    gfx_rect_rounded(wx + ww - 46, wy + 6, 38, 10, 5, theme_color_mix(t->surface, t->text, 44));   /* the capsule */
     gfx_str_role_fit(wx + 14, wy + 30, ww - 28, "Hello from your theme", t->text, FONT_ROLE_UI, 1, FONT_W_BOLD);
     gfx_str_role_fit(wx + 14, wy + 30 + slh(1) + 2, ww - 28, "Secondary text sits a little quieter.", theme_color_mix(t->text, t->surface, 100), FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_rect_rounded(wx + 14, wy + 30 + slh(1) + slh(0) + 12, ww - 28, 22, 8, theme_color_mix(t->primary, t->surface, 110));
@@ -153,8 +152,9 @@ static void draw_preview(const theme_pkg_t *t, rect_t p) {
     u8 ga = (u8)(t->glass_pct * 255 / 100);
     i32 n = 5, ic = 20, gap = 8;
     if (t->dock_pos == 0) {
-        i32 dw = n * (ic + gap) + gap, dx = p.x + (p.w - dw) / 2, dy = p.y + p.h - dock_h - 8;
-        gfx_rect_rounded_blend(dx, dy, dw, dock_h, 12, t->surface, ga);
+        i32 dx = p.x + 6, dy = p.y + p.h - dock_h;      /* the Shelf: the full width, flat */
+        (void)ga;
+        gfx_rect(p.x, dy, p.w, dock_h, bar);
         for (i32 i = 0; i < n; i++) gfx_rect_rounded(dx + gap + i * (ic + gap), dy + (dock_h - ic) / 2, ic, ic, 6, i == 1 ? t->primary : theme_color_mix(t->surface, t->text, 60));
     } else {
         i32 dh = n * (ic + gap) + gap, dy = p.y + 20 + (p.h - 20 - dh) / 2;
@@ -174,50 +174,49 @@ static void contrast_line(i32 x, i32 y, i32 maxw, const char *what, u32 a, u32 b
 void app_themestudio_draw(window_t *w) {
     rect_t cr = wm_client_rect(w);
     sstate_t *s = sst(w);
-    bool dark = g_theme->is_dark;
     gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
     if (!s) return;
     s->nhits = 0;
     theme_pkg_t *t = &s->cur;
     i32 lw = cr.w >= 900 ? 380 : 330;
     i32 x = cr.x + 20, y = cr.y + 18, cw = lw - 20;
-    gfx_vline(cr.x + lw + 4, cr.y, cr.h, dark ? rgb(0x26, 0x2d, 0x48) : rgb(0xe1, 0xe4, 0xee));
+    gfx_vline(cr.x + lw + 4, cr.y, cr.h, g_theme->line);
 
     /* name + tabs */
     field(s, rect_make(x, y, cw, 36), s->name, s->name_len, "Theme name", s->focus == 1, SA_NAME);
-    y += 46;
-    pill(s, rect_make(x, y, bw("Colours"), 32), "Colours", s->view == SV_COLOURS, SA_TAB, SV_COLOURS);
-    pill(s, rect_make(x + bw("Colours") + 8, y, bw("Layout"), 32), "Layout", s->view == SV_LAYOUT, SA_TAB, SV_LAYOUT);
-    y += 44;
+    y += 50;
+    /* The old Layout tab (dock side, auto-hide, glass strength) is not offered:
+     * the Shelf has none of those, so its controls would do nothing. */
+    s->view = SV_COLOURS;
 
     if (s->view == SV_COLOURS) {
-        label(x, y, "MODE");
-        y += slh(0) + 4;
-        pill(s, rect_make(x, y, bw("Dark"), 32), "Dark", t->dark, SA_MODE, 1);
-        pill(s, rect_make(x + bw("Dark") + 8, y, bw("Light"), 32), "Light", !t->dark, SA_MODE, 0);
-        pill(s, rect_make(x + cw - bw("Start over"), y, bw("Start over"), 32), "Start over", false, SA_DEFAULT, 0);
-        y += 44;
+        label(x + 2, y, "MODE");
+        y += slh(0) + 6;
+        pill(s, rect_make(x, y, bw("Dark"), 28), "Dark", t->dark, SA_MODE, 1);
+        pill(s, rect_make(x + bw("Dark") + 6, y, bw("Light"), 28), "Light", !t->dark, SA_MODE, 0);
+        pill(s, rect_make(x + cw - bw("Start over"), y, bw("Start over"), 28), "Start over", false, SA_DEFAULT, 0);
+        y += 42;
         for (u32 i = 0; i < 4; i++) {
             bool on = s->sel == i;
             rect_t r = rect_make(x, y, cw, 34);
-            gfx_rect_rounded(r.x, r.y, r.w, r.h, 10, on ? theme_color_mix(g_theme->window_body, g_theme->care, 50) : (dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xf5, 0xf6, 0xfa)));
+            gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, on ? tk_soft(g_theme->window_body) : g_theme->card);
             gfx_rect_rounded(r.x + 8, r.y + 6, 22, 22, 6, *slot(s, i));
             gfx_rect_rounded_outline(r.x + 8, r.y + 6, 22, 22, 6, g_theme->hairline);
             gfx_str_role(r.x + 40, r.y + (34 - slh(1)) / 2, SLOT_NAME[i], g_theme->ink, FONT_ROLE_UI, 1, on ? FONT_W_BOLD : FONT_W_REGULAR);
             char hx[7]; theme_color_hex(*slot(s, i), hx);
-            gfx_str_role(r.x + r.w - 12 - gfx_str_role_width(hx, FONT_ROLE_UI, 0, FONT_W_REGULAR), r.y + (34 - slh(0)) / 2, hx, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            gfx_str_role(r.x + r.w - 12 - gfx_str_role_width(hx, FONT_ROLE_MONO, 0, FONT_W_REGULAR), r.y + (34 - slh(0)) / 2, hx, g_theme->tx3, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
             sh(s, r, SA_SEL, (i32)i);
             y += 38;
         }
         y += 6;
         label(x, y, "PICK A COLOUR FOR " );
-        gfx_str_role(x + gfx_str_role_width("PICK A COLOUR FOR ", FONT_ROLE_UI, 0, FONT_W_BOLD), y, SLOT_NAME[s->sel], g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_str_role(x + gfx_str_role_width("PICK A COLOUR FOR ", FONT_ROLE_UI, 0, FONT_W_BOLD), y, SLOT_NAME[s->sel], g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_BOLD);
         y += slh(0) + 6;
         i32 sw = (cw - 7 * 6) / 8;
         for (u32 i = 0; i < 24; i++) {
             rect_t r = rect_make(x + (i32)(i % 8) * (sw + 6), y + (i32)(i / 8) * (sw + 6), sw, sw);
             gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, PALETTE[i]);
-            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 8, *slot(s, s->sel) == PALETTE[i] ? g_theme->care : g_theme->hairline);
+            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 8, *slot(s, s->sel) == PALETTE[i] ? g_theme->ink : tk_hair(g_theme->window_body));
             sh(s, r, SA_SWATCH, (i32)i);
         }
         y += 3 * (sw + 6) + 4;
@@ -227,7 +226,8 @@ void app_themestudio_draw(window_t *w) {
         i32 sx = x + 144, sbw = (cw - 144 - 5 * 4) / 6;
         for (u32 i = 0; i < 6; i++) {
             rect_t r = rect_make(sx + (i32)i * (sbw + 4), y, sbw, 30);
-            gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6));
+            gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, g_theme->card);
+            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 8, tk_hair(g_theme->card));
             i32 tw = gfx_str_role_width(CH[i], FONT_ROLE_UI, 0, FONT_W_BOLD);
             gfx_str_role(r.x + (r.w - tw) / 2, r.y + (30 - slh(0)) / 2, CH[i], g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
             sh(s, r, SA_STEP, (i32)i);
@@ -249,7 +249,7 @@ void app_themestudio_draw(window_t *w) {
         label(x, y, g);
         y += slh(0) + 6;
         rect_t tr = rect_make(x, y, cw, 20);
-        gfx_rect_rounded(tr.x, tr.y + 7, tr.w, 6, 3, dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xd5, 0xda, 0xe8));
+        gfx_rect_rounded(tr.x, tr.y + 7, tr.w, 6, 3, g_theme->hover2);
         i32 kx = tr.x + (i32)(t->glass_pct - 40) * (tr.w - 16) / 60;
         gfx_rect_rounded(tr.x, tr.y + 7, kx - tr.x + 8, 6, 3, g_theme->care);
         gfx_circle_fill(kx + 8, tr.y + 10, 9, 0xFFFFFF);
@@ -272,10 +272,10 @@ void app_themestudio_draw(window_t *w) {
     draw_preview(t, rect_make(px, cr.y + 18, pw, ph));
     i32 ay = cr.y + 18 + ph + 14;
     i32 ax = px;
-    pill(s, rect_make(ax, ay, bw("Apply"), 36), "Apply", true, SA_APPLY, 0); ax += bw("Apply") + 8;
-    pill(s, rect_make(ax, ay, bw("Export package"), 36), "Export package", false, SA_EXPORT, 0); ax += bw("Export package") + 8;
-    pill(s, rect_make(ax, ay, bw("Export and install"), 36), "Export and install", false, SA_INSTALL, 0); ax += bw("Export and install") + 8;
-    pill(s, rect_make(ax, ay, bw("Reset desktop"), 36), "Reset desktop", false, SA_RESET, 0);
+    pill(s, rect_make(ax, ay, bw("Apply"), TK_BTN_H), "Apply", true, SA_APPLY, 0); ax += bw("Apply") + 8;
+    pill(s, rect_make(ax, ay, bw("Export package"), TK_BTN_H), "Export package", false, SA_EXPORT, 0); ax += bw("Export package") + 8;
+    pill(s, rect_make(ax, ay, bw("Export and install"), TK_BTN_H), "Export and install", false, SA_INSTALL, 0); ax += bw("Export and install") + 8;
+    pill(s, rect_make(ax, ay, bw("Reset desktop"), TK_BTN_H), "Reset desktop", false, SA_RESET, 0);
     if (s->status[0]) gfx_str_role_fit(px, ay + 44, pw, s->status, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
 }
 

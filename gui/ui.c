@@ -171,7 +171,8 @@ void ui_chip(rect_t r, const char *label, ui_icon_t icon, bool selected, ui_stat
     u32 fg = selected ? g_theme->ac_tx : g_theme->dim;
     gfx_rect_rounded(r.x, r.y, r.w, r.h, r.h / 2, bg);
     if (!selected) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, r.h / 2, tk_hair(bg));
-    i32 tx = r.x + 10;
+    i32 tx = r.x + (r.w - gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD)) / 2;   /* centred when there is no icon */
+    if (tx < r.x + 10) tx = r.x + 10;
     if (icon < UI_ICON_COUNT) { i32 s = r.h - 10; ui_app_icon(icon, r.x + 6, r.y + 5, s); tx = r.x + 6 + s + 6; }
     gfx_str_role(tx, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }

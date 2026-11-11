@@ -95,7 +95,12 @@ void app_3d_draw(window_t *w) {
         gfx_rect(cr.x + x, wall_top, 2, wall_h, color);
     }
     
-    gfx_str_centered_ex(cr.x, cr.y + 4, cr.w, "WASD to move", COL_WHITE, COL_TRANSPARENT, FONT_H2);
+    {
+        const char *t = "W A S D to move";
+        i32 tw = gfx_str_role_width(t, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_rect_rounded_blend(cr.x + (cr.w - tw) / 2 - 10, cr.y + 8, tw + 20, 24, 12, 0x000000, 120);
+        gfx_str_role(cr.x + (cr.w - tw) / 2, cr.y + 8 + (24 - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, t, 0xFFFFFF, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    }
 }
 
 void app_3d_key(window_t *w, char c) {

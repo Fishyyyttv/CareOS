@@ -4,6 +4,8 @@
  * preview each choice. Every change applies everywhere at once. */
 #include "apps_common.h"
 #include "ui.h"
+#include "tokens.h"
+#include "tokens.h"
 #include "../gui/pip/pip.h"
 #include "../gui/pip/pip_chat.h"
 #include "../gui/pip/pip_assist.h"
@@ -54,20 +56,28 @@ void app_pip_init(window_t *w) {
 }
 
 static void meter(i32 x, i32 y, i32 w, const char *label, const char *val, u32 pct, u32 col) {
-    gfx_str_role(x, y, label, rgb(0xEE, 0xF1, 0xFA), FONT_ROLE_UI, 1, FONT_W_BOLD);
-    i32 vw = gfx_str_role_width(val, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_str_role(x + w - vw, y, val, rgb(0xD5, 0xDA, 0xEA), FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_rect_rounded(x, y + lh(1) + 6, w, 8, 4, rgb(0x2E, 0x37, 0x57));
+    gfx_str_role(x, y, label, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    i32 vw = gfx_str_role_width(val, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role(x + w - vw, y, val, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_rect_rounded(x, y + lh(1) + 6, w, 6, 3, g_theme->hover2);
     i32 fw = w * (i32)(pct > 100 ? 100 : pct) / 100;
-    if (fw > 8) gfx_rect_rounded(x, y + lh(1) + 6, fw, 8, 4, col);
+    if (fw > 6) gfx_rect_rounded(x, y + lh(1) + 6, fw, 6, 3, col);
 }
+
+static i32 s_mx, s_my;                            /* the pointer, read once per draw */
+
+static i32 s_mx, s_my;                            /* the pointer, read once per draw */
 
 static i32 chip(hstate_t *s, i32 x, i32 y, const char *label, u32 dot, bool on, u8 act, i32 arg) {
     i32 w = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD) + (dot ? 34 : 24);
-    gfx_rect_rounded(x, y, w, 34, 17, on ? rgb(0xFF, 0xFF, 0xFF) : rgb(0x26, 0x2D, 0x4F));
-    if (dot) gfx_circle_fill(x + 15, y + 17, 5, dot);
-    gfx_str_role(x + (dot ? 26 : 12), y + (34 - lh(1)) / 2, label, on ? rgb(0x1A, 0x16, 0x30) : rgb(0xEE, 0xF1, 0xFA), FONT_ROLE_UI, 1, FONT_W_BOLD);
-    hit(s, rect_make(x, y, w, 34), act, arg);
+    rect_t r = rect_make(x, y, w, 30);
+    bool hot = rect_contains(r, s_mx, s_my);
+    u32 bg = on ? g_theme->ac_soft : (hot ? g_theme->hover2 : g_theme->card);
+    gfx_rect_rounded(x, y, w, 30, 15, bg);
+    if (!on) gfx_rect_rounded_outline(x, y, w, 30, 15, tk_hair(bg));
+    if (dot) gfx_circle_fill(x + 15, y + 15, 4, dot);
+    gfx_str_role(x + (dot ? 26 : 12), y + (30 - lh(1)) / 2, label, on ? g_theme->ac_tx : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    hit(s, r, act, arg);
     return w;
 }
 
@@ -106,13 +116,12 @@ static void typing_dots(i32 x, i32 y) {
     u32 ph = (timer_ms() / 280) % 4;
     for (u32 d = 0; d < 3; d++) {
         i32 up = (ph == d + 1) ? 3 : 0;
-        gfx_circle_fill(x + 12 + (i32)d * 12, y + 17 - up, 3, g_theme->muted);
+        gfx_circle_fill(x + 12 + (i32)d * 12, y + 17 - up, 3, g_theme->tx3);
     }
 }
 
 static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rect_t in_r) {
     pip_brain_t *b = pip_brain();
-    bool dark = g_theme->is_dark;
     /* conversation: measure everything, then draw what's visible */
     u32 n = pip_chat_count();
     i32 maxbw = (conv.w - 16) * 84 / 100, pad = 12, gap = 10, lhh = lh(1) + 3;
@@ -138,9 +147,10 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
         i32 bw = wd + 2 * pad, bh = (i32)nl * lhh + 2 * pad - 3;
         if (y + bh >= conv.y && y <= conv.y + conv.h) {
             i32 bx = m->pip ? conv.x + 8 : conv.x + conv.w - 8 - bw;
-            u32 fill = m->pip ? (dark ? rgb(0x26, 0x2F, 0x52) : rgb(0xFF, 0xFF, 0xFF)) : g_theme->care;
-            u32 ink = m->pip ? g_theme->ink : g_theme->on_care;
-            gfx_rect_rounded(bx, y, bw, bh, 16, fill);
+            u32 fill = m->pip ? g_theme->card : g_theme->ac;
+            u32 ink = m->pip ? g_theme->ink : g_theme->ac_ink;
+            gfx_rect_rounded(bx, y, bw, bh, 14, fill);
+            if (m->pip) gfx_rect_rounded_outline(bx, y, bw, bh, 14, tk_hair(fill));
             for (u32 k = 0; k < nl; k++) {
                 char line[PIP_MSG_LEN]; u32 L = ln[k] < sizeof line - 1 ? ln[k] : sizeof line - 1;
                 kmemcpy(line, m->text + st[k], L); line[L] = '\0';
@@ -151,7 +161,7 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
     }
     if (pip_chat_busy()) {
         i32 bw = 56;
-        gfx_rect_rounded(conv.x + 8, y, bw, 34, 17, dark ? rgb(0x26, 0x2F, 0x52) : rgb(0xFF, 0xFF, 0xFF));
+        gfx_rect_rounded(conv.x + 8, y, bw, 34, 14, g_theme->card);
         typing_dots(conv.x + 8 + 8, y);
     }
     gfx_clear_clip();
@@ -167,32 +177,34 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
         i32 cw = gfx_str_role_width(lab, FONT_ROLE_UI, 0, FONT_W_BOLD) + 22;
         if (cx + cw > chips_r.x + chips_r.w) { cx = chips_r.x; cy += 36; }
         if (cy + 30 > chips_r.y + chips_r.h) break;
-        gfx_rect_rounded(cx, cy, cw, 30, 15, dark ? rgb(0x26, 0x2D, 0x4F) : rgb(0xFF, 0xFF, 0xFF));
-        gfx_rect_rounded_outline(cx, cy, cw, 30, 15, dark ? rgb(0x3A, 0x44, 0x6E) : rgb(0xE1, 0xE4, 0xEE));
-        gfx_str_role(cx + 11, cy + (30 - lh(0)) / 2, lab, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        {
+            u32 cbg = (s_mx >= cx && s_mx < cx + cw && s_my >= cy && s_my < cy + 30) ? g_theme->hover2 : g_theme->card;
+            gfx_rect_rounded(cx, cy, cw, 30, 15, cbg);
+            gfx_rect_rounded_outline(cx, cy, cw, 30, 15, tk_hair(cbg));
+        }
+        gfx_str_role(cx + 11, cy + (30 - lh(0)) / 2, lab, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
         hit(s, rect_make(cx, cy, cw, 30), HA_CHIP, (i32)i);
         cx += cw + 6;
     }
     /* input */
-    gfx_rect_rounded(in_r.x, in_r.y, in_r.w, in_r.h, in_r.h / 2, dark ? rgb(0x10, 0x15, 0x29) : rgb(0xFF, 0xFF, 0xFF));
     bool focus = !s->name_focus;
-    gfx_rect_rounded_outline(in_r.x, in_r.y, in_r.w, in_r.h, in_r.h / 2, focus ? g_theme->care : (dark ? rgb(0x26, 0x2D, 0x48) : rgb(0xE1, 0xE4, 0xEE)));
+    ui_field_frame(in_r, in_r.h / 2, focus);
     i32 sendd = in_r.h - 10, tx = in_r.x + 18, tw = in_r.w - 18 - sendd - 14;
-    i32 ty = in_r.y + (in_r.h - lh(2)) / 2;
+    i32 ty = in_r.y + (in_r.h - lh(1)) / 2;
     if (s->in_len) {
-        i32 iw = gfx_str_role_width(s->input, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        i32 iw = gfx_str_role_width(s->input, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 sx = iw > tw ? iw - tw : 0;                        /* keep the end of the line in view */
         gfx_set_clip(tx, in_r.y, tw, in_r.h);
-        gfx_str_role(tx - sx, ty, s->input, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        gfx_str_role(tx - sx, ty, s->input, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         gfx_clear_clip();
-        if (focus && ((timer_ms() / 500) & 1) == 0) gfx_rect(tx + (iw > tw ? tw : iw) + 1, ty, 2, lh(2), g_theme->care);
+        if (focus && ((timer_ms() / 500) & 1) == 0) gfx_rect(tx + (iw > tw ? tw : iw) + 1, ty + 1, 2, lh(1) - 2, g_theme->ac);
     } else {
-        gfx_str_role_fit(tx, ty, tw, "Ask me anything...", g_theme->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        if (focus && ((timer_ms() / 500) & 1) == 0) gfx_rect(tx, ty, 2, lh(2), g_theme->care);
+        gfx_str_role_fit(tx + 4, ty, tw - 4, "Ask Pip anything", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        if (focus && ((timer_ms() / 500) & 1) == 0) gfx_rect(tx, ty + 1, 2, lh(1) - 2, g_theme->ac);
     }
     rect_t sb = rect_make(in_r.x + in_r.w - 5 - sendd, in_r.y + 5, sendd, sendd);
-    gfx_circle_fill(sb.x + sendd / 2, sb.y + sendd / 2, sendd / 2, s->in_len ? g_theme->care : (dark ? rgb(0x2E, 0x37, 0x57) : rgb(0xDD, 0xE0, 0xEC)));
-    ui_glyph(UI_GLYPH_ARROW_R, sb.x + (sendd - 18) / 2, sb.y + (sendd - 18) / 2, 18, s->in_len ? g_theme->on_care : g_theme->muted);
+    gfx_circle_fill(sb.x + sendd / 2, sb.y + sendd / 2, sendd / 2, s->in_len ? g_theme->ac : g_theme->hover2);
+    ui_glyph(UI_GLYPH_ARROW_R, sb.x + (sendd - 16) / 2, sb.y + (sendd - 16) / 2, 16, s->in_len ? g_theme->ac_ink : g_theme->tx3);
     hit(s, rect_make(in_r.x, in_r.y, in_r.w - sendd - 8, in_r.h), HA_INPUT, 0);
     hit(s, sb, HA_SEND, 0);
     (void)b;
@@ -203,8 +215,9 @@ void app_pip_draw(window_t *w) {
     hstate_t *s = hst(w);
     if (!s) return;
     s->nhits = 0;
+    wm_pointer(&s_mx, &s_my);
     pip_brain_t *b = pip_brain();
-    i32 aw = cr.w >= 1100 ? 420 : 340;
+    i32 aw = cr.w >= 1100 ? 400 : 340;
     rect_t room = rect_make(cr.x, cr.y, cr.w - aw, cr.h);
     /* the room: sky gradient, window, floor */
     gfx_gradient_rect(room.x, room.y, room.w, room.h * 3 / 4, rgb(0x24, 0x2C, 0x5A), rgb(0x3B, 0x2F, 0x6E));
@@ -222,7 +235,7 @@ void app_pip_draw(window_t *w) {
         gfx_str_role(room.x + 104, room.y + 44 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1), gs, rgb(0xFF, 0xC2, 0x4B), FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
     /* stats panel geometry; big Pip stands just above it */
-    const i32 ph = 252;
+    const i32 ph = 240;
     i32 px = room.x + 24, py = room.y + room.h - ph - 20, pw = room.w - 48 < 520 ? room.w - 48 : 520;
     u32 mood = (s->preview_mood >= 0 && timer_ms() < s->preview_until) ? (u32)s->preview_mood : PM_COUNT;
     {
@@ -230,21 +243,22 @@ void app_pip_draw(window_t *w) {
         i32 sz = bottom - top; if (sz > 280) sz = 280; if (sz < 120) sz = 120;
         pip_draw(room.x + room.w / 2 - sz / 2, bottom - sz * 152 / 160, sz, mood, false);
     }
-    ui_glass(0x9200, rect_make(px, py, pw, ph), 22, rgb(0x15, 0x1B, 0x2E), 200, 24, UI_GLASS_HAIRLINE);
-    gfx_str_role(px + 18, py + 16, "Name", rgb(0x9A, 0xA3, 0xBD), FONT_ROLE_UI, 0, FONT_W_BOLD);
-    rect_t nf = rect_make(px + 70, py + 8, 200, 34);
-    gfx_rect_rounded(nf.x, nf.y, nf.w, nf.h, 10, rgb(0x10, 0x15, 0x29));
-    if (s->name_focus) gfx_rect_rounded_outline(nf.x, nf.y, nf.w, nf.h, 10, g_theme->care);
-    gfx_str_role(nf.x + 10, nf.y + (34 - lh(2)) / 2, b->name, rgb(0xEE, 0xF1, 0xFA), FONT_ROLE_UI, 2, FONT_W_BOLD);
+    ui_pop(rect_make(px, py, pw, ph));                 /* a flat popover surface, no glass */
+    gfx_str_role(px + 18, py + 12 + (TK_FIELD_H - lh(0)) / 2, "Name", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    rect_t nf = rect_make(px + 70, py + 12, 200, TK_FIELD_H);
+    ui_field_frame(nf, TK_R_BUTTON, s->name_focus);
+    gfx_str_role(nf.x + 12, nf.y + (TK_FIELD_H - lh(1)) / 2, b->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    if (s->name_focus && ((timer_ms() / 500) & 1) == 0)
+        gfx_rect(nf.x + 13 + gfx_str_role_width(b->name, FONT_ROLE_UI, 1, FONT_W_BOLD), nf.y + (TK_FIELD_H - lh(1)) / 2 + 1, 2, lh(1) - 2, g_theme->ac);
     hit(s, nf, HA_NAME, 0);
     char hv[12], ev[12], lv[12];
     kutoa(b->happy, hv, 10); kstrcat(hv, "%");
     kutoa(b->energy, ev, 10); kstrcat(ev, "%");
     kstrcpy(lv, "Lv "); { char d[4]; kutoa(pip_brain_level(b), d, 10); kstrcat(lv, d); }
     i32 mw = (pw - 36 - 24) / 3;
-    meter(px + 18, py + 56, mw, "Happiness", hv, b->happy, rgb(0xFF, 0x8E, 0xC4));
-    meter(px + 18 + mw + 12, py + 56, mw, "Energy", ev, b->energy, rgb(0xFF, 0xC2, 0x4B));
-    meter(px + 18 + 2 * (mw + 12), py + 56, mw, "Friendship", lv, (b->friend_pts % 40) * 100 / 40, rgb(0x3D, 0xD6, 0x8C));
+    meter(px + 18, py + 60, mw, "Happiness", hv, b->happy, theme_accent_color(TK_AC_CREATE, g_theme->is_dark));
+    meter(px + 18 + mw + 12, py + 60, mw, "Energy", ev, b->energy, g_theme->warning);
+    meter(px + 18 + 2 * (mw + 12), py + 60, mw, "Friendship", lv, (b->friend_pts % 40) * 100 / 40, g_theme->success);
     /* mood row */
     i32 cx = px + 18, cy = py + 104;
     for (u32 m = 0; m < PM_COUNT && cx < px + pw - 60; m++) {
@@ -252,48 +266,47 @@ void app_pip_draw(window_t *w) {
         if (cx > px + pw - 120 && m + 1 < PM_COUNT) { cx = px + 18; cy += 40; }
     }
     /* actions */
-    i32 ay = py + ph - 48, ax = px + 18;
-    gfx_hline(px + 18, ay - 10, pw - 36, rgb(0x2E, 0x37, 0x57));
+    i32 ay = py + ph - 44, ax = px + 18;
+    gfx_hline(px + 18, ay - 10, pw - 36, g_theme->line);
     ax += chip(s, ax, ay, "Pat", 0xFF8EC4, false, HA_PAT, 0) + 8;
     ax += chip(s, ax, ay, "Tuck in", 0xB7C1FF, false, HA_TUCK, 0) + 8;
     ax += chip(s, ax, ay, "Surprise me", 0xFFC24B, false, HA_SURPRISE, 0) + 8;
     char out[32]; kstrcpy(out, "Let "); kstrcat(out, b->name); kstrcat(out, " out");
-    i32 ow = gfx_str_role_width(out, FONT_ROLE_UI, 2, FONT_W_BOLD) + 32;
-    gfx_rect_rounded(room.x + room.w - 24 - ow, room.y + room.h - 64, ow, 42, 21, g_theme->care);
-    gfx_str_role(room.x + room.w - 24 - ow + 16, room.y + room.h - 64 + (42 - lh(2)) / 2, out, g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    hit(s, rect_make(room.x + room.w - 24 - ow, room.y + room.h - 64, ow, 42), HA_OUT, 0);
+    i32 ow = gfx_str_role_width(out, FONT_ROLE_UI, 1, FONT_W_BOLD) + 30;
+    {
+        rect_t ob = rect_make(room.x + room.w - 24 - ow, room.y + room.h - 20 - TK_BTN_H, ow, TK_BTN_H);
+        if (ob.x < px + pw + 12) ob.y = py - 12 - TK_BTN_H;     /* no room beside the panel: sit above it */
+        ui_button(ob, out, UI_BTN_PRIMARY, rect_contains(ob, s_mx, s_my) ? UI_HOVER : UI_NORMAL);
+        hit(s, ob, HA_OUT, 0);
+    }
 
     /* aside: chat / dress up */
     i32 ax0 = cr.x + cr.w - aw;
-    gfx_rect(ax0, cr.y, aw, cr.h, g_theme->surface_alt);
-    gfx_vline(ax0, cr.y, cr.h, g_theme->is_dark ? rgb(0x26, 0x2D, 0x48) : rgb(0xE1, 0xE4, 0xEE));
+    gfx_rect(ax0, cr.y, aw, cr.h, g_theme->pane);
+    gfx_vline(ax0, cr.y, cr.h, g_theme->line);
     if (s_req_aside >= 0) { s->aside = (u32)s_req_aside; s_req_aside = -1; }
     {
         static const char *const AL[2] = { "Chat", "Dress up" };
-        i32 sx = ax0 + 16;
-        for (u32 t = 0; t < 2; t++) {
-            i32 tw = gfx_str_role_width(AL[t], FONT_ROLE_UI, 2, FONT_W_BOLD) + 28;
-            if (s->aside == t) gfx_rect_rounded(sx, cr.y + 12, tw, 36, 18, g_theme->is_dark ? rgb(0x2A, 0x33, 0x58) : rgb(0xFF, 0xFF, 0xFF));
-            gfx_str_role(sx + 14, cr.y + 12 + (36 - lh(2)) / 2, AL[t], s->aside == t ? g_theme->ink : g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_BOLD);
-            hit(s, rect_make(sx, cr.y + 12, tw, 36), HA_ASIDE, (i32)t);
-            sx += tw + 4;
-        }
+        rect_t seg = rect_make(ax0 + 16, cr.y + 14, 200, TK_SEG_H);
+        mouse_t pm; kmemset(&pm, 0, sizeof pm); pm.x = s_mx; pm.y = s_my;
+        ui_seg(seg, AL, 2, s->aside, &pm);
+        for (u32 t = 0; t < 2; t++) hit(s, rect_make(seg.x + (i32)t * seg.w / 2, seg.y, seg.w / 2, seg.h), HA_ASIDE, (i32)t);
     }
     if (s->aside == 0) {
         if (!b->enabled) {
             rect_t cd = rect_make(ax0 + 16, cr.y + 68, aw - 32, 170);
-            gfx_rect_rounded(cd.x, cd.y, cd.w, cd.h, 18, g_theme->is_dark ? rgb(0x1A, 0x20, 0x38) : rgb(0xFF, 0xFF, 0xFF));
+            ui_card(cd);
             char t1[40]; kstrcpy(t1, b->name); kstrcat(t1, " is turned off");
             gfx_str_role(cd.x + 18, cd.y + 16, t1, g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
             gfx_str_role_wrap(cd.x + 18, cd.y + 16 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 6, cd.w - 36,
                               "No chat, tips or desktop presence while he's off. Turn him back on here or in Settings > Pip.",
                               g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
-            i32 bw = gfx_str_role_width("Turn Pip on", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
-            gfx_rect_rounded(cd.x + 18, cd.y + cd.h - 56, bw, 40, 20, g_theme->care);
-            gfx_str_role(cd.x + 18 + 18, cd.y + cd.h - 56 + (40 - lh(2)) / 2, "Turn Pip on", g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
-            hit(s, rect_make(cd.x + 18, cd.y + cd.h - 56, bw, 40), HA_ENABLE, 0);
+            i32 bw = gfx_str_role_width("Turn Pip on", FONT_ROLE_UI, 1, FONT_W_BOLD) + 30;
+            rect_t eb = rect_make(cd.x + 18, cd.y + cd.h - 18 - TK_BTN_H, bw, TK_BTN_H);
+            ui_button(eb, "Turn Pip on", UI_BTN_PRIMARY, rect_contains(eb, s_mx, s_my) ? UI_HOVER : UI_NORMAL);
+            hit(s, eb, HA_ENABLE, 0);
         } else {
-            i32 in_h = 48, pad = 16;
+            i32 in_h = 40, pad = 16;
             rect_t in_r = rect_make(ax0 + pad, cr.y + cr.h - pad - in_h, aw - 2 * pad, in_h);
             i32 chip_rows = cr.h < 620 ? 2 : 3;
             rect_t chips_r = rect_make(ax0 + pad, in_r.y - 10 - chip_rows * 36 + 6, aw - 2 * pad, chip_rows * 36 - 6);
@@ -305,12 +318,13 @@ void app_pip_draw(window_t *w) {
     char dt[40]; kstrcpy(dt, "Dress up "); kstrcat(dt, b->name);
     i32 top = cr.y + 52;
     gfx_str_role(ax0 + 20, top + 12, dt, g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
-    gfx_str_role(ax0 + 20, top + 12 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1), "Changes show up right away, everywhere.", g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_str_role(ax0 + 20, top + 12 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1), "Changes show up right away, everywhere.", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     i32 tx = ax0 + 16, ty = top + 76;
     for (u32 t = 0; t < 5; t++) {
         i32 tw = gfx_str_role_width(TAB_L[t], FONT_ROLE_UI, 1, FONT_W_BOLD) + 20;
-        if (s->tab == t) gfx_rect_rounded(tx, ty, tw, 32, 10, g_theme->is_dark ? rgb(0x2A, 0x33, 0x58) : rgb(0xFF, 0xFF, 0xFF));
-        gfx_str_role(tx + 10, ty + (32 - lh(1)) / 2, TAB_L[t], s->tab == t ? g_theme->ink : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        if (s->tab == t) gfx_rect_rounded(tx, ty, tw, 32, TK_R_CONTROL, tk_soft(g_theme->pane));
+        else if (s_mx >= tx && s_mx < tx + tw && s_my >= ty && s_my < ty + 32) gfx_rect_rounded(tx, ty, tw, 32, TK_R_CONTROL, tk_hover(g_theme->pane));
+        gfx_str_role(tx + 10, ty + (32 - lh(1)) / 2, TAB_L[t], s->tab == t ? g_theme->ac_tx : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
         hit(s, rect_make(tx, ty, tw, 32), HA_TAB, (i32)t);
         tx += tw + 2;
     }
@@ -326,8 +340,8 @@ void app_pip_draw(window_t *w) {
         pip_look_t l = b->look;
         *look_field(&l, s->tab) = (u8)i;
         bool on = *look_field(&b->look, s->tab) == i;
-        gfx_rect_rounded(ox, oy, tile, tile + 18, 14, g_theme->is_dark ? rgb(0x1A, 0x20, 0x38) : rgb(0xFF, 0xFF, 0xFF));
-        if (on) gfx_rect_rounded_outline(ox, oy, tile, tile + 18, 14, g_theme->care);
+        gfx_rect_rounded(ox, oy, tile, tile + 18, 12, g_theme->card);
+        gfx_rect_rounded_outline(ox, oy, tile, tile + 18, 12, on ? g_theme->ac : tk_hair(g_theme->card));
         pip_brain_t saved = *b;
         b->look = l;                                   /* preview this choice */
         pip_draw(ox + (tile - 64) / 2, oy + 4, 64, PM_IDLE, true);
@@ -338,12 +352,12 @@ void app_pip_draw(window_t *w) {
     /* toggles */
     i32 tgy = cr.y + cr.h - 3 * 50 - 50;
     char wo[40]; kstrcpy(wo, "When "); kstrcat(wo, b->name); kstrcat(wo, " is out");
-    gfx_str_role(ax0 + 20, tgy, wo, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    ui_label(ax0 + 20, tgy, wo);
     static const char *const TL[3] = { "Roam around", "Follow my cursor", "Nap when I'm away" };
     bool vals[3] = { b->roam, b->follow, b->nap };
     for (u32 i = 0; i < 3; i++) {
         i32 y = tgy + 24 + (i32)i * 50;
-        gfx_str_role(ax0 + 20, y + (UI_TOGGLE_H - lh(2)) / 2, TL[i], g_theme->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        gfx_str_role(ax0 + 20, y + (UI_TOGGLE_H - lh(1)) / 2, TL[i], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         ui_toggle(ax0 + aw - 20 - UI_TOGGLE_W, y, vals[i], UI_NORMAL);
         hit(s, rect_make(ax0 + 12, y - 8, aw - 24, UI_TOGGLE_H + 16), HA_TOGGLE, (i32)i);
     }

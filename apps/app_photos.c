@@ -14,23 +14,25 @@
  * every mouse point is mapped screen -> image through ph_view().
  */
 #include "apps_common.h"
+#include "ui.h"
+#include "tokens.h"
 #include "image.h"
 #include "image_qoi.h"
 #include "../web/engine/web.h"
 
-#define PH_ROW_H      30
+#define PH_ROW_H      38
 #define PH_TB_H       (PH_ROW_H * 2)
-#define PH_SB_H       22
-#define PH_BTN_W      56
-#define PH_BTN_H      22
+#define PH_SB_H       28
+#define PH_BTN_W      60
+#define PH_BTN_H      28
 #define PH_BTN_GAP    4
 #define PH_PAL_N      8
 #define PH_PAL_GAP    18
 #define PH_PAL_R      7
 #define PH_MAX_PIXELS (2048u * 2048u)    /* larger images are shrunk on open */
 #define PH_LIB_MAX    48
-#define PH_LIB_TOP    64
-#define PH_LIB_ROW    26
+#define PH_LIB_TOP    76
+#define PH_LIB_ROW    40
 
 enum { PH_SEL = 0, PH_PEN = 1, PH_LINE = 2, PH_BOX = 3 };
 /* Toolbar button ids: row 1 = 0..4, row 2 = 5..9 (ph_btn_rect lays them out). */
@@ -484,32 +486,34 @@ static rect_t ph_size_btn(rect_t cr, bool plus) {
     return rect_make(cr.x + cr.w - (plus ? 28 : 100), cr.y + (PH_ROW_H - PH_BTN_H) / 2, 22, PH_BTN_H);
 }
 
-static rect_t ph_lib_new_btn(rect_t cr) { return rect_make(cr.x + cr.w - 112, cr.y + 10, 104, 26); }
-static rect_t ph_lib_back_btn(rect_t cr) { return rect_make(cr.x + cr.w - 112 - 80, cr.y + 10, 72, 26); }
+static rect_t ph_lib_new_btn(rect_t cr) { return rect_make(cr.x + cr.w - 18 - 108, cr.y + 20, 108, 28); }
+static rect_t ph_lib_back_btn(rect_t cr) { return rect_make(cr.x + cr.w - 18 - 108 - 78, cr.y + 20, 72, 28); }
 
 /* -- Drawing --------------------------------------------------------------- */
 
 static void ph_button(rect_t r, const char *label, bool sel, bool enabled) {
-    u32 bg = sel ? COL_PRIMARY : g_theme->surface3;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 6, bg);
-    if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 6, COL_ACCENT);
-    gfx_str_centered(r.x, r.y + (r.h - FONT_H) / 2, r.w, label,
-                     sel ? COL_WHITE : (enabled ? COL_TEXT : COL_DIM), bg);
+    /* Next: a neutral control; the chosen tool takes the accent tint. */
+    i32 mx, my; wm_pointer(&mx, &my);
+    u32 bg = sel ? g_theme->ac_soft : ((enabled && rect_contains(r, mx, my)) ? g_theme->hover2 : g_theme->card);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, 7, bg);
+    if (!sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 7, tk_hair(bg));
+    i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, label,
+                 sel ? g_theme->ac_tx : (enabled ? g_theme->ink : g_theme->tx3), FONT_ROLE_UI, 0, FONT_W_BOLD);
 }
 
 static void ph_draw_library(window_t *w, ph_t *s, rect_t cr) {
-    gfx_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE);
-    gfx_str(cr.x + 12, cr.y + 12, "Photos", COL_TEXT, COL_TRANSPARENT);
-    gfx_str_clipped(cr.x + 12, cr.y + 12 + FONT_H + 2, cr.w - 24 - 200,
-                    "Pick a picture to open it, or start a blank canvas.", g_theme->muted, COL_SURFACE);
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
+    gfx_str_role(cr.x + 18, cr.y + 16, "Photos", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    gfx_str_role_fit(cr.x + 18, cr.y + 16 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2, cr.w - 36 - 210,
+                     "Pick a picture to open it, or start a blank canvas.", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     ph_button(ph_lib_new_btn(cr), "New canvas", false, true);
     if (s->img) ph_button(ph_lib_back_btn(cr), "Back", false, true);
-    gfx_hline(cr.x, cr.y + PH_LIB_TOP - 6, cr.w, COL_BORDER);
 
     if (s->lib_n == 0) {
-        gfx_str_clipped(cr.x + 12, cr.y + PH_LIB_TOP + 8, cr.w - 24,
-                        "No pictures found. Open one from Files, or press N for a new canvas.",
-                        g_theme->muted, COL_SURFACE);
+        gfx_str_role_fit(cr.x + 18, cr.y + PH_LIB_TOP + 8, cr.w - 36,
+                         "No pictures found. Open one from Files, or press N for a new canvas.",
+                         g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         return;
     }
     i32 vis = (cr.h - PH_LIB_TOP) / PH_LIB_ROW;
@@ -520,11 +524,13 @@ static void ph_draw_library(window_t *w, ph_t *s, rect_t cr) {
     for (i32 r = 0; r < vis && (u32)((i32)w->scroll + r) < s->lib_n; r++) {
         const char *p = s->lib[(u32)w->scroll + (u32)r];
         i32 y = cr.y + PH_LIB_TOP + r * PH_LIB_ROW;
-        gfx_rect_rounded(cr.x + 8, y, cr.w - 16, PH_LIB_ROW - 3, 6, g_theme->surface2);
-        gfx_str_clipped(cr.x + 18, y + (PH_LIB_ROW - 3 - FONT_H) / 2, cr.w / 2 - 20, ph_base(p),
-                        COL_TEXT, g_theme->surface2);
-        gfx_str_clipped(cr.x + cr.w / 2, y + (PH_LIB_ROW - 3 - FONT_H) / 2, cr.w / 2 - 20, p,
-                        g_theme->muted, g_theme->surface2);
+        i32 rh = PH_LIB_ROW - 4, lh1 = gfx_role_line_h(FONT_ROLE_UI, 1);
+        i32 pmx, pmy; wm_pointer(&pmx, &pmy);
+        bool hot = pmx >= cr.x + 14 && pmx < cr.x + cr.w - 14 && pmy >= y && pmy < y + rh;
+        gfx_rect_rounded(cr.x + 14, y, cr.w - 28, rh, TK_R_CONTROL, hot ? g_theme->hover2 : g_theme->card);
+        ui_glyph(UI_GLYPH_IMAGE, cr.x + 24, y + (rh - 16) / 2, 16, g_theme->ink2);
+        gfx_str_role_fit(cr.x + 50, y + (rh - lh1) / 2, cr.w / 2 - 60, ph_base(p), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(cr.x + cr.w / 2, y + (rh - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, cr.w / 2 - 28, p, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
     gfx_clear_clip();
 }
@@ -540,9 +546,9 @@ static void ph_draw_overlay(const ph_t *s, i32 ox, i32 oy, i32 dw, i32 dh) {
         if (sy1 < oy + dh)      gfx_rect_alpha(ox, sy1, dw, oy + dh - sy1, COL_BLACK, 140);
         if (sx0 > ox)           gfx_rect_alpha(ox, sy0, sx0 - ox, sy1 - sy0, COL_BLACK, 140);
         if (sx1 < ox + dw)      gfx_rect_alpha(sx1, sy0, ox + dw - sx1, sy1 - sy0, COL_BLACK, 140);
-        gfx_rect_outline(sx0, sy0, sx1 - sx0, sy1 - sy0, COL_WHITE);
+        gfx_rect_outline(sx0, sy0, sx1 - sx0, sy1 - sy0, 0xFFFFFF);
         if (sx1 - sx0 > 4 && sy1 - sy0 > 4)
-            gfx_rect_outline(sx0 + 1, sy0 + 1, sx1 - sx0 - 2, sy1 - sy0 - 2, COL_ACCENT);
+            gfx_rect_outline(sx0 + 1, sy0 + 1, sx1 - sx0 - 2, sy1 - sy0 - 2, g_theme->ac);
     } else if (s->dragging && (s->tool == PH_LINE || s->tool == PH_BOX)) {
         u32 col = ph_palette[s->color] & 0xffffff;
         i32 ax = ox + s->ax * dw / iw + dw / iw / 2, ay = oy + s->ay * dh / ih + dh / ih / 2;
@@ -567,15 +573,15 @@ void app_photos_draw(window_t *w) {
     rect_t cr = wm_client_rect(w);
     ph_t *s = ph_get(w);
     if (!s) {
-        gfx_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE);
-        gfx_str(cr.x + 12, cr.y + 12, "Out of memory", COL_RED, COL_TRANSPARENT);
+        gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
+        gfx_str_role(cr.x + 18, cr.y + 16, "Not enough memory to open Photos", g_theme->error, FONT_ROLE_UI, 1, FONT_W_BOLD);
         return;
     }
     if (ph_in_library(s)) { ph_draw_library(w, s, cr); return; }
 
     /* Toolbar */
-    gfx_gradient_rect(cr.x, cr.y, cr.w, PH_TB_H, g_theme->surface3, COL_SURFACE2);
-    gfx_hline(cr.x, cr.y + PH_TB_H, cr.w, COL_BORDER);
+    gfx_rect(cr.x, cr.y, cr.w, PH_TB_H, g_theme->pane);
+    gfx_hline(cr.x, cr.y + PH_TB_H, cr.w, g_theme->line);
     for (u32 i = 0; i < B_COUNT; i++) {
         bool sel = (i >= B_SEL && i <= B_BOX && s->tool == i - B_SEL);
         bool en = true;
@@ -587,25 +593,26 @@ void app_photos_draw(window_t *w) {
     ph_button(ph_size_btn(cr, false), "-", false, true);
     ph_button(ph_size_btn(cr, true), "+", false, true);
     rect_t mr = ph_size_btn(cr, false);
-    gfx_str_centered(mr.x + 22, mr.y + (PH_BTN_H - FONT_H) / 2, 50, sz, COL_TEXT, COL_TRANSPARENT);
+    gfx_str_role(mr.x + 22 + (50 - gfx_str_role_width(sz, FONT_ROLE_UI, 1, FONT_W_BOLD)) / 2, mr.y + (PH_BTN_H - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, sz,
+                 g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     for (u32 i = 0; i < PH_PAL_N; i++) {
         i32 px = ph_pal_x(cr) + (i32)i * PH_PAL_GAP + PH_PAL_R;
         i32 py = cr.y + PH_ROW_H + PH_ROW_H / 2;
         gfx_circle_fill(px, py, PH_PAL_R, ph_palette[i] & 0xffffff);
-        gfx_circle(px, py, PH_PAL_R, COL_BORDER);
-        if (i == s->color) {
-            gfx_circle(px, py, PH_PAL_R + 3, COL_ACCENT);
-            gfx_circle(px, py, PH_PAL_R + 2, COL_WHITE);
+        gfx_circle(px, py, PH_PAL_R, tk_hair2(g_theme->pane));
+        if (i == s->color) {                       /* the chosen colour: a ring a little way out */
+            gfx_circle(px, py, PH_PAL_R + 3, g_theme->ink);
+            gfx_circle(px, py, PH_PAL_R + 2, g_theme->ink);
         }
     }
 
     /* Canvas */
     rect_t c = ph_canvas(cr);
-    gfx_rect(c.x, c.y, c.w, c.h, 0x1c1c22);
+    gfx_rect(c.x, c.y, c.w, c.h, g_theme->field);
     i32 ox, oy, dw, dh;
     ph_view(s, c, &ox, &oy, &dw, &dh);
     gfx_set_clip(c.x, c.y, c.w, c.h);
-    gfx_rect(ox - 1, oy - 1, dw + 2, dh + 2, COL_BORDER);
+    gfx_rect(ox - 1, oy - 1, dw + 2, dh + 2, g_theme->line2);
     gfx_rect(ox, oy, dw, dh, 0xffffff);                 /* under transparent pixels */
     gfx_draw_image_scaled(s->img, ox, oy, dw, dh);
     ph_draw_overlay(s, ox, oy, dw, dh);
@@ -613,8 +620,8 @@ void app_photos_draw(window_t *w) {
 
     /* Status bar */
     i32 sy = cr.y + cr.h - PH_SB_H;
-    gfx_rect(cr.x, sy, cr.w, PH_SB_H, COL_SURFACE2);
-    gfx_hline(cr.x, sy, cr.w, COL_BORDER);
+    gfx_rect(cr.x, sy, cr.w, PH_SB_H, g_theme->window_body);
+    gfx_hline(cr.x, sy, cr.w, g_theme->line);
     char info[64];
     if (s->has_sel) {
         i32 x0, y0, x1, y1;
@@ -623,10 +630,10 @@ void app_photos_draw(window_t *w) {
     } else {
         ksprintf(info, "%ux%u", s->img->width, s->img->height);
     }
-    gfx_str(cr.x + 8, sy + (PH_SB_H - FONT_H) / 2, info, COL_TEXT, COL_SURFACE2);
-    i32 ix = cr.x + 8 + (i32)kstrlen(info) * 8 + 24;
-    gfx_str_clipped(ix, sy + (PH_SB_H - FONT_H) / 2, cr.x + cr.w - ix - 8, s->status,
-                    s->status_col, COL_SURFACE2);
+    i32 sty = sy + (PH_SB_H - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2;
+    gfx_str_role(cr.x + 12, sty, info, g_theme->ink2, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
+    i32 ix = cr.x + 12 + gfx_str_role_width(info, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 20;
+    gfx_str_role_fit(ix, sty, cr.x + cr.w - ix - 12, s->status, s->status_col, FONT_ROLE_UI, 0, FONT_W_REGULAR);
 }
 
 /* -- Input ----------------------------------------------------------------- */

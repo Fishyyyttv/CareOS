@@ -7,6 +7,7 @@
  * computer. The model is kernel/timeline_core.c (host-tested). */
 #include "apps_common.h"
 #include "ui.h"
+#include "tokens.h"
 #include "../gui/timeline.h"
 
 #define THITS 80
@@ -44,41 +45,43 @@ static i32 tlh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
 
 static const char *kind_name(u32 k) { return k == TL_APP ? "Apps" : k == TL_FILE ? "Files" : "System"; }
 
+static i32 s_mx, s_my;                            /* the pointer, read once per draw */
+
+/* A button; tabs and filters are chips that show which one is chosen. */
 static void pill_btn(tstate_t *s, rect_t r, const char *label, bool primary, u8 act, i32 arg) {
-    bool dark = g_theme->is_dark;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, r.h / 2, primary ? g_theme->care : (dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6)));
-    i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - tlh(1)) / 2, label, primary ? g_theme->on_care : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    ui_state_t st = rect_contains(r, s_mx, s_my) ? UI_HOVER : UI_NORMAL;
+    if (act == TA_KIND || act == TA_TAB) ui_chip(r, label, UI_ICON_COUNT, primary, st);
+    else ui_button(r, label, primary ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, st);
     thit(s, r, act, arg);
 }
 
 static i32 btn_w(const char *label) { return gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD) + 28; }
 
+/* One setting: a card with a title, a line under it and the switch. The
+ * retention row cycles a value, so it shows "Change" in place of a switch. */
 static void toggle(tstate_t *s, i32 x, i32 y, i32 w, const char *title, const char *sub, bool on, u8 act, i32 arg) {
-    bool dark = g_theme->is_dark;
     i32 h = 58;
-    gfx_rect_rounded(x, y, w, h, 14, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
-    if (!dark) gfx_rect_rounded_outline(x, y, w, h, 14, rgb(0xe1, 0xe4, 0xee));
-    gfx_str_role_fit(x + 16, y + 8, w - 100, title, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    gfx_str_role_fit(x + 16, y + 8 + tlh(2) + 1, w - 100, sub, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-    rect_t t = rect_make(x + w - 62, y + (h - 28) / 2, 46, 28);
-    gfx_rect_rounded(t.x, t.y, t.w, t.h, 14, on ? g_theme->care : (dark ? rgb(0x3a, 0x43, 0x68) : rgb(0xc9, 0xcd, 0xdc)));
-    gfx_circle_fill(on ? t.x + t.w - 14 : t.x + 14, t.y + 14, 10, 0xFFFFFF);
+    ui_card(rect_make(x, y, w, h));
+    i32 th = tlh(1) + tlh(0) + 2;
+    gfx_str_role_fit(x + 14, y + (h - th) / 2, w - 100, title, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role_fit(x + 14, y + (h - th) / 2 + tlh(1) + 2, w - 100, sub, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    if (act == TA_RETAIN) {
+        i32 cw = gfx_str_role_width("Change", FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(x + w - 14 - cw, y + (h - tlh(1)) / 2, "Change", g_theme->ac_tx, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    } else ui_toggle(x + w - 14 - UI_TOGGLE_W, y + (h - UI_TOGGLE_H) / 2, on, UI_NORMAL);
     thit(s, rect_make(x, y, w, h), act, arg);
 }
 
 void app_timeline_init(window_t *w) { tstate_t *s = tst(w); (void)s; w->scroll = 0; }
 
 static void field(tstate_t *s, rect_t r, const char *text, u32 len, const char *hint, bool focus, u8 act) {
-    bool dark = g_theme->is_dark;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, dark ? rgb(0x10, 0x15, 0x29) : rgb(0xff, 0xff, 0xff));
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, focus ? g_theme->care : (dark ? rgb(0x26, 0x2d, 0x48) : rgb(0xe1, 0xe4, 0xee)));
+    ui_field_frame(r, TK_R_BUTTON, focus);
     i32 ty = r.y + (r.h - tlh(1)) / 2;
     if (len) gfx_str_role_fit(r.x + 12, ty, r.w - 24, text, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    else gfx_str_role_fit(r.x + 12, ty, r.w - 24, hint, g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else gfx_str_role_fit(r.x + 12, ty, r.w - 24, hint, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (focus && ((timer_ms() / 500) & 1) == 0) {
-        i32 cx = r.x + 12 + (len ? gfx_str_role_width(text, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
-        if (cx < r.x + r.w - 8) gfx_rect(cx, ty, 2, tlh(1), g_theme->care);
+        i32 cx = r.x + 12 + (len ? gfx_str_role_width(text, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0) + 1;
+        if (cx < r.x + r.w - 8) gfx_rect(cx, ty + 1, 2, tlh(1) - 2, g_theme->ac);
     }
     thit(s, r, act, 0);
 }
@@ -86,35 +89,36 @@ static void field(tstate_t *s, rect_t r, const char *text, u32 len, const char *
 static void draw_activity(window_t *w, tstate_t *s, rect_t cr, i32 x, i32 y, i32 cw) {
     tl_t *t = timeline_get();
     const tl_cfg_t *c = &t->cfg;
-    bool dark = g_theme->is_dark;
     if (!c->recording) {
-        i32 h = 210;
-        gfx_rect_rounded(x, y, cw, h, 22, dark ? rgb(0x15, 0x1b, 0x2e) : rgb(0xf5, 0xf6, 0xfa));
-        ui_glyph(UI_GLYPH_CLOCK, x + 24, y + 24, 30, g_theme->care);
-        gfx_str_role(x + 24, y + 66, "Activity is off", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
-        gfx_str_role_wrap(x + 24, y + 66 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 6, cw - 48,
+        i32 h = 204;
+        ui_card(rect_make(x, y, cw, h));
+        ui_glyph(UI_GLYPH_CLOCK, x + 20, y + 20, 26, g_theme->ac);
+        gfx_str_role(x + 20, y + 58, "Activity is off", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+        gfx_str_role_wrap(x + 20, y + 58 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 6, cw - 40,
                           "When on, CareOS remembers which apps you open and which files you edit so you can find them again. "
                           "It stays on this computer, keeps only file names by default, and you choose what to exclude and how long it is kept.",
                           g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 3);
-        pill_btn(s, rect_make(x + 24, y + h - 24 - 38, btn_w("Turn on Activity"), 38), "Turn on Activity", true, TA_REC, 1);
-        pill_btn(s, rect_make(x + 24 + btn_w("Turn on Activity") + 10, y + h - 24 - 38, btn_w("Privacy settings"), 38), "Privacy settings", false, TA_TAB, TV_PRIVACY);
+        pill_btn(s, rect_make(x + 20, y + h - 20 - TK_BTN_H, btn_w("Turn on Activity"), TK_BTN_H), "Turn on Activity", true, TA_REC, 1);
+        pill_btn(s, rect_make(x + 20 + btn_w("Turn on Activity") + 8, y + h - 20 - TK_BTN_H, btn_w("Privacy settings"), TK_BTN_H), "Privacy settings", false, TA_CLEAR_NO, 0);
+        thit(s, rect_make(x + 20 + btn_w("Turn on Activity") + 8, y + h - 20 - TK_BTN_H, btn_w("Privacy settings"), TK_BTN_H), TA_TAB, TV_PRIVACY);
         return;
     }
     /* search + kind chips */
-    rect_t f = rect_make(x, y, cw > 520 ? 260 : cw, 40);
+    rect_t f = rect_make(x, y, cw > 520 ? 260 : cw, TK_FIELD_H);
     field(s, f, s->search, s->search_len, "Search activity", s->focus == 1, TA_SEARCH);
-    i32 cx = f.x + f.w + 12;
+    i32 cx = f.x + f.w + 10;
     static const char *const CH[4] = { "All", "Apps", "Files", "System" };
     for (u32 i = 0; i < 4; i++) {
         i32 bw = btn_w(CH[i]);
         if (cx + bw > x + cw) break;
-        pill_btn(s, rect_make(cx, y + 3, bw, 34), CH[i], s->kind_filter == i, TA_KIND, (i32)i);
-        cx += bw + 8;
+        pill_btn(s, rect_make(cx, y + (TK_FIELD_H - 28) / 2, bw, 28), CH[i], s->kind_filter == i, TA_KIND, (i32)i);
+        cx += bw + 6;
     }
-    y += 52;
+    y += TK_FIELD_H + 12;
     if (c->paused) {
-        gfx_rect_rounded(x, y, cw, 34, 12, g_theme->warning);
-        gfx_str_role(x + 14, y + (34 - tlh(1)) / 2, "Recording is paused. Nothing new is being saved.", rgb(0x20, 0x16, 0x00), FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_rect_rounded(x, y, cw, 34, TK_R_BUTTON, g_theme->card);
+        ui_dot(x + 16, y + 17, 4, g_theme->warning);
+        gfx_str_role_fit(x + 28, y + (34 - tlh(1)) / 2, cw - 42, "Recording is paused. Nothing new is being saved.", g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         y += 44;
     }
     u32 mask = s->kind_filter ? (1u << (s->kind_filter - 1)) : TL_MASK_ALL;
@@ -124,27 +128,28 @@ static void draw_activity(window_t *w, tstate_t *s, rect_t cr, i32 x, i32 y, i32
     u32 rows = avail > rowh ? (u32)(avail / rowh) : 1;
     if (w->scroll + rows > n) w->scroll = n > rows ? n - rows : 0;
     if (!n) {
-        gfx_str_role_wrap(x, y + 8, cw, s->search_len || s->kind_filter ? "No activity matches." :
+        gfx_str_role_wrap(x + 2, y + 8, cw - 4, s->search_len || s->kind_filter ? "No activity matches." :
                           "Nothing recorded yet. Open an app or a file and it will show up here.",
-                          g_theme->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR, 2);
+                          g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
         return;
     }
     gfx_set_clip(x, y, cw, cr.y + cr.h - y);
     for (u32 r = 0; r < rows && w->scroll + r < n; r++) {
         const tl_event_t *e = &t->ev[g_idx[w->scroll + r]];
-        i32 ry = y + (i32)r * rowh;
-        gfx_rect_rounded(x, ry, cw, rowh - 6, 12, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
+        i32 ry = y + (i32)r * rowh, rh = rowh - 6;
+        bool hot = s_mx >= x && s_mx < x + cw && s_my >= ry && s_my < ry + rh;
+        gfx_rect_rounded(x, ry, cw, rh, TK_R_CONTROL, hot ? g_theme->hover2 : g_theme->card);
         char age[24]; tl_format_age(now, e->ts, age, sizeof age);
         i32 aw = gfx_str_role_width(age, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        gfx_rect_rounded(x + 10, ry + 9, 56, 24, 12, e->kind == TL_APP ? g_theme->care : e->kind == TL_FILE ? g_theme->info : g_theme->muted);
-        i32 kw = gfx_str_role_width(kind_name(e->kind), FONT_ROLE_UI, 0, FONT_W_BOLD);
-        gfx_str_role(x + 10 + (56 - kw) / 2, ry + 9 + (24 - tlh(0)) / 2, kind_name(e->kind), 0xFFFFFF, FONT_ROLE_UI, 0, FONT_W_BOLD);
-        i32 tx = x + 80, tmax = cw - 80 - aw - 54;
-        gfx_str_role_fit(tx, ry + 4, tmax, e->text[0] ? e->text : e->app, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        gfx_str_role_fit(tx, ry + 4 + tlh(1) + 1, tmax, e->app, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        gfx_str_role(x + cw - 44 - aw, ry + (rowh - 6 - tlh(0)) / 2, age, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        rect_t xb = rect_make(x + cw - 36, ry + (rowh - 6 - 24) / 2, 24, 24);
-        ui_glyph(UI_GLYPH_CLOSE, xb.x + 4, xb.y + 4, 16, g_theme->muted);
+        ui_dot(x + 16, ry + rh / 2, 4, e->kind == TL_APP ? g_theme->ac : e->kind == TL_FILE ? g_theme->info : g_theme->tx3);
+        gfx_str_role(x + 28, ry + (rh - tlh(0)) / 2, kind_name(e->kind), g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        i32 tx = x + 86, tmax = cw - 86 - aw - 54;
+        i32 th = tlh(1) + tlh(0);
+        gfx_str_role_fit(tx, ry + (rh - th) / 2, tmax, e->text[0] ? e->text : e->app, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(tx, ry + (rh - th) / 2 + tlh(1), tmax, e->app, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        gfx_str_role(x + cw - 44 - aw, ry + (rh - tlh(0)) / 2, age, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        rect_t xb = rect_make(x + cw - 36, ry + (rh - 24) / 2, 24, 24);
+        ui_glyph(UI_GLYPH_CLOSE, xb.x + 4, xb.y + 4, 16, rect_contains(xb, s_mx, s_my) ? g_theme->ink : g_theme->tx3);
         thit(s, xb, TA_EXCL_EVENT, (i32)g_idx[w->scroll + r]);   /* x: exclude this app from now on */
     }
     gfx_clear_clip();
@@ -153,69 +158,71 @@ static void draw_activity(window_t *w, tstate_t *s, rect_t cr, i32 x, i32 y, i32
 static void draw_privacy(tstate_t *s, i32 x, i32 y, i32 cw) {
     tl_t *t = timeline_get();
     tl_cfg_t *c = &t->cfg;
-    bool dark = g_theme->is_dark;
     bool two = cw >= 700;
     i32 colw = two ? (cw - 14) / 2 : cw;
     i32 yl = y;
-    toggle(s, x, yl, colw, "Record activity", "Off by default. Stays on this computer.", c->recording, TA_REC, c->recording ? 0 : 1); yl += 66;
-    toggle(s, x, yl, colw, "Pause for now", "Keep settings, stop saving new activity.", c->paused, TA_PAUSE, 0); yl += 66;
-    toggle(s, x, yl, colw, "Keep full file paths", "Off: only the file name is saved, not the folder.", c->log_paths, TA_PATHS, 0); yl += 66;
+    toggle(s, x, yl, colw, "Record activity", "Off by default. Stays on this computer.", c->recording, TA_REC, c->recording ? 0 : 1); yl += 64;
+    toggle(s, x, yl, colw, "Pause for now", "Keep settings, stop saving new activity.", c->paused, TA_PAUSE, 0); yl += 64;
+    toggle(s, x, yl, colw, "Keep full file paths", "Off: only the file name is saved, not the folder.", c->log_paths, TA_PATHS, 0); yl += 64;
     char rl[48]; ksprintf(rl, "Keep history for %u day%s", (unsigned)c->retention_days, c->retention_days == 1 ? "" : "s");
-    toggle(s, x, yl, colw, rl, "Tap to change: 1, 7, 30 or 90 days.", true, TA_RETAIN, 0); yl += 66;
-    gfx_str_role(x, yl + 2, "What to record", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD); yl += tlh(2) + 8;
+    toggle(s, x, yl, colw, rl, "Steps through 1, 7, 30 and 90 days.", true, TA_RETAIN, 0); yl += 64 + 10;
+    ui_label(x + 2, yl, "What to record"); yl += tlh(0) + 8;
     for (u32 k = 0; k < TL_KIND_COUNT; k++) {
         const char *sub = k == TL_APP ? "Apps you open" : k == TL_FILE ? "Files you open or save" : "System events";
-        toggle(s, x, yl, colw, kind_name(k), sub, (c->kind_mask >> k) & 1u, TA_MASK, (i32)k); yl += 66;
+        toggle(s, x, yl, colw, kind_name(k), sub, (c->kind_mask >> k) & 1u, TA_MASK, (i32)k); yl += 64;
     }
     i32 rx = two ? x + colw + 14 : x, ry = two ? y : yl + 8;
-    gfx_str_role(rx, ry, "Never record these", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD); ry += tlh(2) + 4;
-    gfx_str_role_wrap(rx, ry, colw, "An app name (Terminal) or a folder starting with / (/home/me/Private) is skipped, along with everything inside the folder.",
-                      g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR, 2);
+    ui_label(rx + 2, ry, "Never record these"); ry += tlh(0) + 8;
+    gfx_str_role_wrap(rx + 2, ry, colw - 4, "An app name (Terminal) or a folder starting with / (/home/me/Private) is skipped, along with everything inside the folder.",
+                      g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR, 2);
     ry += tlh(0) * 3 + 10;
     for (u32 i = 0; i < c->nexcl; i++) {
-        gfx_rect_rounded(rx, ry, colw, 36, 12, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
+        gfx_rect_rounded(rx, ry, colw, 36, TK_R_CONTROL, g_theme->card);
         gfx_str_role_fit(rx + 12, ry + (36 - tlh(1)) / 2, colw - 60, c->excl[i], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         rect_t xb = rect_make(rx + colw - 34, ry + 6, 24, 24);
-        ui_glyph(UI_GLYPH_CLOSE, xb.x + 4, xb.y + 4, 16, g_theme->muted);
+        ui_glyph(UI_GLYPH_CLOSE, xb.x + 4, xb.y + 4, 16, rect_contains(xb, s_mx, s_my) ? g_theme->ink : g_theme->tx3);
         thit(s, xb, TA_EXCL_DEL, (i32)i);
         ry += 42;
     }
     i32 aw = btn_w("Add");
-    field(s, rect_make(rx, ry, colw - aw - 8, 38), s->excl, s->excl_len, c->nexcl >= TL_EXCL_MAX ? "List is full" : "App or /folder", s->focus == 2, TA_EXCL_FIELD);
-    pill_btn(s, rect_make(rx + colw - aw, ry + 2, aw, 34), "Add", true, TA_EXCL_ADD, 0);
-    ry += 52;
+    field(s, rect_make(rx, ry, colw - aw - 8, TK_FIELD_H), s->excl, s->excl_len, c->nexcl >= TL_EXCL_MAX ? "List is full" : "App or /folder", s->focus == 2, TA_EXCL_FIELD);
+    pill_btn(s, rect_make(rx + colw - aw, ry, aw, TK_BTN_H), "Add", true, TA_EXCL_ADD, 0);
+    ry += TK_FIELD_H + 16;
     char st[64]; ksprintf(st, "%u event%s stored", (unsigned)t->count, t->count == 1 ? "" : "s");
-    gfx_str_role(rx, ry, st, g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR); ry += tlh(1) + 8;
-    if (!s->confirm_clear) pill_btn(s, rect_make(rx, ry, btn_w("Clear all activity"), 38), "Clear all activity", false, TA_CLEAR, 0);
+    gfx_str_role(rx + 2, ry, st, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR); ry += tlh(1) + 8;
+    if (!s->confirm_clear) pill_btn(s, rect_make(rx, ry, btn_w("Clear all activity"), TK_BTN_H), "Clear all activity", false, TA_CLEAR, 0);
     else {
-        gfx_str_role(rx, ry, "Delete everything recorded?", g_theme->error, FONT_ROLE_UI, 1, FONT_W_BOLD); ry += tlh(1) + 6;
-        pill_btn(s, rect_make(rx, ry, btn_w("Yes, delete"), 38), "Yes, delete", true, TA_CLEAR_YES, 0);
-        pill_btn(s, rect_make(rx + btn_w("Yes, delete") + 8, ry, btn_w("Keep it"), 38), "Keep it", false, TA_CLEAR_NO, 0);
+        gfx_str_role(rx + 2, ry, "Delete everything recorded?", g_theme->error, FONT_ROLE_UI, 1, FONT_W_BOLD); ry += tlh(1) + 6;
+        pill_btn(s, rect_make(rx, ry, btn_w("Yes, delete"), TK_BTN_H), "Yes, delete", true, TA_CLEAR_YES, 0);
+        pill_btn(s, rect_make(rx + btn_w("Yes, delete") + 8, ry, btn_w("Keep it"), TK_BTN_H), "Keep it", false, TA_CLEAR_NO, 0);
     }
 }
 
 void app_timeline_draw(window_t *w) {
     rect_t cr = wm_client_rect(w);
     tstate_t *s = tst(w);
-    bool dark = g_theme->is_dark;
     gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
     if (!s) return;
     s->nhits = 0;
-    i32 x = cr.x + 24, cw = cr.w - 48, y = cr.y + 20;
-    gfx_str_role(x, y, "Activity", g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    wm_pointer(&s_mx, &s_my);
+    i32 x = cr.x + 22, cw = cr.w - 44, y = cr.y + 18;
+    i32 dlh = gfx_role_line_h(FONT_ROLE_DISPLAY, 1);
+    gfx_str_role(x, y, "Activity", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     const tl_cfg_t *c = &timeline_get()->cfg;
     const char *st = !c->recording ? "Off" : c->paused ? "Paused" : "Recording";
-    i32 sw = gfx_str_role_width(st, FONT_ROLE_UI, 0, FONT_W_BOLD) + 30;
-    i32 tabw = btn_w("Timeline") + btn_w("Privacy") + 8;
-    i32 tx = x + cw - tabw;
-    pill_btn(s, rect_make(tx, y + 2, btn_w("Timeline"), 34), "Timeline", s->view == TV_ACTIVITY, TA_TAB, TV_ACTIVITY);
-    pill_btn(s, rect_make(tx + btn_w("Timeline") + 8, y + 2, btn_w("Privacy"), 34), "Privacy", s->view == TV_PRIVACY, TA_TAB, TV_PRIVACY);
-    i32 dx = x + gfx_str_role_width("Activity", FONT_ROLE_DISPLAY, 2, FONT_W_BOLD) + 16;
-    if (dx + sw < tx - 8) {
-        gfx_rect_rounded(dx, y + 6, sw, 26, 13, !c->recording ? (dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6)) : c->paused ? g_theme->warning : g_theme->success);
-        gfx_str_role(dx + 15, y + 6 + (26 - tlh(0)) / 2, st, !c->recording ? g_theme->ink2 : rgb(0x10, 0x1a, 0x14), FONT_ROLE_UI, 0, FONT_W_BOLD);
+    i32 sw = gfx_str_role_width(st, FONT_ROLE_UI, 0, FONT_W_BOLD) + 32;
+    i32 tabw = btn_w("Timeline") + btn_w("Privacy") + 6;
+    i32 tx = x + cw - tabw, ty = y + (dlh - 28) / 2;
+    pill_btn(s, rect_make(tx, ty, btn_w("Timeline"), 28), "Timeline", s->view == TV_ACTIVITY, TA_TAB, TV_ACTIVITY);
+    pill_btn(s, rect_make(tx + btn_w("Timeline") + 6, ty, btn_w("Privacy"), 28), "Privacy", s->view == TV_PRIVACY, TA_TAB, TV_PRIVACY);
+    i32 dx = x + gfx_str_role_width("Activity", FONT_ROLE_DISPLAY, 1, FONT_W_BOLD) + 14;
+    if (dx + sw < tx - 8) {                            /* state: a quiet pill with a status dot */
+        i32 py = y + (dlh - 24) / 2;
+        gfx_rect_rounded(dx, py, sw, 24, 12, g_theme->card);
+        ui_dot(dx + 12, py + 12, 3, !c->recording ? g_theme->tx3 : c->paused ? g_theme->warning : g_theme->success);
+        gfx_str_role(dx + 21, py + (24 - tlh(0)) / 2, st, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
-    y += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 14;
+    y += dlh + 16;
     gfx_set_clip(cr.x, cr.y, cr.w, cr.h);
     if (s->view == TV_PRIVACY) draw_privacy(s, x, y, cw);
     else draw_activity(w, s, cr, x, y, cw);

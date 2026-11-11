@@ -169,6 +169,7 @@ void app_users_draw(window_t *w){
             gfx_str_role_fit(dpx + dpw - 14 - vw, ty, room, vals[r], g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
 
+        if (user_is_root()) {                          /* only an administrator can act on accounts */
         /* Create an account. */
         i32 form_base = cr.y + UM_LIST_HDR;
         ui_label(dpx + 2, form_base + UM_FORM_Y + 4, "New account");
@@ -188,6 +189,7 @@ void app_users_draw(window_t *w){
         ui_button(b0, "Create", UI_BTN_PRIMARY, rect_contains(b0, mx, my) ? UI_HOVER : UI_NORMAL);
         ui_button(b1, selected->is_root ? "Make standard" : "Make administrator", UI_BTN_SECONDARY, rect_contains(b1, mx, my) ? UI_HOVER : UI_NORMAL);
         ui_button(b2, "Delete", UI_BTN_SECONDARY, rect_contains(b2, mx, my) ? UI_HOVER : UI_NORMAL);
+        }
     }
 
     /* Status bar */

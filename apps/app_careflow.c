@@ -5,6 +5,7 @@
  * run now or deleted. */
 #include "apps_common.h"
 #include "ui.h"
+#include "tokens.h"
 #include "../gui/careflow/careflow_runner.h"
 #include "../gui/pip/pip_actions.h"
 
@@ -34,89 +35,124 @@ static const struct { u32 bit; const char *label; } PERMS[] = {
 
 void app_careflow_init(window_t *w) { (void)cst(w); }
 
+static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
+static i32 bw_of(const char *l) { return gfx_str_role_width(l, FONT_ROLE_UI, 1, FONT_W_BOLD) + 26; }
+static ui_state_t hov(rect_t r, i32 mx, i32 my) { return rect_contains(r, mx, my) ? UI_HOVER : UI_NORMAL; }
+
+/* CareOS Next: the heading with the master switch, the rules in one outlined
+ * group (a sentence each, Run now / Delete / on-off at the right), templates,
+ * then what Pip may do and what Pip did. Everything shown is the live rule set,
+ * the live grants and the real audit log. */
 void app_careflow_draw(window_t *w) {
     cstate_t *s = cst(w);
     rect_t cr = wm_client_rect(w);
-    gfx_rect(cr.x, cr.y, cr.w, cr.h, COL_BG);
+    u32 body = g_theme->window_body;
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, body);
     if (!s) return;
     s->nhits = 0;
-    i32 x = cr.x + 14, y = cr.y + 10, iw = cr.w - 28;
+    i32 mx, my; wm_pointer(&mx, &my);
+    i32 pad = cr.w >= 560 ? 22 : 14, x = cr.x + pad, y = cr.y + 18, iw = cr.w - 2 * pad;
+    if (iw < 260) return;
+    gfx_set_clip(cr.x, cr.y, cr.w, cr.h);
 
-    gfx_str_ex(x, y, "CareFlow", COL_TEXT, COL_TRANSPARENT, FONT_H3);
-    gfx_str(x + 130, y + 4, careflow_running() ? "Automation is on" : "Automation is paused", COL_DIM, COL_TRANSPARENT);
-    rect_t mr = rect_make(cr.x + cr.w - 14 - UI_TOGGLE_W, y, UI_TOGGLE_W, UI_TOGGLE_H);
-    ui_toggle(mr.x, mr.y, careflow_running(), UI_NORMAL);
+    i32 dlh = gfx_role_line_h(FONT_ROLE_DISPLAY, 1);
+    gfx_str_role(x, y, "CareFlow", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    gfx_str_role_fit(x, y + dlh + 2, iw - UI_TOGGLE_W - 16, careflow_running() ? "Automation is on" : "Automation is paused",
+                     g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    rect_t mr = rect_make(x + iw - UI_TOGGLE_W, y + 6, UI_TOGGLE_W, UI_TOGGLE_H);
+    ui_toggle(mr.x, mr.y, careflow_running(), hov(mr, mx, my));
     hit(s, mr, CA_MASTER, 0);
-    y += 38;
+    y += dlh + 2 + lh(1) + 18;
 
     /* rules */
+    ui_label(x + 2, y, "Rules"); y += lh(0) + 8;
     cf_set_t *set = careflow_rules();
+    const i32 rh = 56;
     if (set->n == 0) {
-        gfx_str(x, y + 6, "No rules yet. Add one from a template below.", COL_DIM, COL_TRANSPARENT);
-        y += 30;
+        ui_group(rect_make(x, y, iw, 48), body);
+        gfx_str_role_fit(x + 14, y + (48 - lh(1)) / 2, iw - 28, "No rules yet. Add one from a template below.", g_theme->tx3,
+                         FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        y += 48;
+    } else {
+        ui_group(rect_make(x, y, iw, (i32)set->n * rh), body);
+        i32 runw = bw_of("Run now"), delw = bw_of("Delete");
+        for (u32 i = 0; i < set->n; i++) {
+            cf_rule_t *r = &set->rules[i];
+            i32 ry = y + (i32)i * rh;
+            if (i) gfx_hline(x + 1, ry, iw - 2, tk_hair(body));
+            rect_t tg = rect_make(x + iw - 14 - UI_TOGGLE_W, ry + (rh - UI_TOGGLE_H) / 2, UI_TOGGLE_W, UI_TOGGLE_H);
+            rect_t db = rect_make(tg.x - 12 - delw, ry + (rh - TK_BTN_SM_H) / 2, delw, TK_BTN_SM_H);
+            rect_t rb = rect_make(db.x - 6 - runw, db.y, runw, TK_BTN_SM_H);
+            i32 tw = rb.x - 12 - (x + 14), th = lh(1) + lh(0) + 1;
+            gfx_str_role_fit(x + 14, ry + (rh - th) / 2, tw, r->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            char d[160]; cf_describe(r, d, sizeof d);
+            gfx_str_role_fit(x + 14, ry + (rh - th) / 2 + lh(1) + 1, tw, d, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            ui_toggle(tg.x, tg.y, r->enabled, hov(tg, mx, my));
+            hit(s, tg, CA_TOGGLE, (i32)i);
+            ui_button(rb, "Run now", UI_BTN_SECONDARY, hov(rb, mx, my));
+            hit(s, rb, CA_RUN, (i32)i);
+            ui_button(db, "Delete", UI_BTN_GHOST, hov(db, mx, my));
+            hit(s, db, CA_DEL, (i32)i);
+        }
+        y += (i32)set->n * rh;
     }
-    for (u32 i = 0; i < set->n; i++) {
-        cf_rule_t *r = &set->rules[i];
-        rect_t row = rect_make(x, y, iw, 44);
-        gfx_rect_rounded(row.x, row.y, row.w, row.h, 8, COL_SURFACE);
-        gfx_str_clipped(row.x + 10, row.y + 5, iw - 230, r->name, COL_TEXT, COL_TRANSPARENT);
-        char d[160]; cf_describe(r, d, sizeof d);
-        gfx_str_clipped(row.x + 10, row.y + 24, iw - 230, d, COL_DIM, COL_TRANSPARENT);
-        rect_t tg = rect_make(row.x + row.w - 52, row.y + 7, UI_TOGGLE_W, UI_TOGGLE_H);
-        ui_toggle(tg.x, tg.y, r->enabled, UI_NORMAL);
-        hit(s, tg, CA_TOGGLE, (i32)i);
-        rect_t rb = rect_make(row.x + row.w - 52 - 150, row.y + 8, 66, 28);
-        ui_button(rb, "Run now", UI_BTN_SECONDARY, UI_NORMAL);
-        hit(s, rb, CA_RUN, (i32)i);
-        rect_t db = rect_make(row.x + row.w - 52 - 78, row.y + 8, 66, 28);
-        ui_button(db, "Delete", UI_BTN_GHOST, UI_NORMAL);
-        hit(s, db, CA_DEL, (i32)i);
-        y += 50;
-    }
+    y += 18;
 
     /* templates */
-    y += 4;
-    gfx_str(x, y, "Add a rule", COL_DIM, COL_TRANSPARENT); y += 20;
+    ui_label(x + 2, y, "Add a rule"); y += lh(0) + 8;
     static const char *const TPL[3] = { "Sort Downloads", "Morning notes", "Big file alert" };
-    for (u32 k = 0; k < 3; k++) {
-        rect_t b = rect_make(x + (i32)k * 150, y, 140, 30);
-        ui_button(b, TPL[k], UI_BTN_SECONDARY, UI_NORMAL);
-        hit(s, b, CA_TPL, (i32)k);
+    {
+        i32 bx = x;
+        for (u32 k = 0; k < 3; k++) {
+            i32 bw = bw_of(TPL[k]);
+            if (bx + bw > x + iw) { bx = x; y += TK_BTN_SM_H + 6; }
+            rect_t b = rect_make(bx, y, bw, TK_BTN_SM_H);
+            ui_button(b, TPL[k], UI_BTN_SECONDARY, hov(b, mx, my));
+            hit(s, b, CA_TPL, (i32)k);
+            bx += bw + 6;
+        }
     }
-    y += 40;
-    if (s->report[0]) { gfx_str_clipped(x, y, iw, s->report, COL_PRIMARY, COL_TRANSPARENT); }
-    else if (careflow_last_log()[0]) gfx_str_clipped(x, y, iw, careflow_last_log(), COL_DIM, COL_TRANSPARENT);
-    y += 26;
+    y += TK_BTN_SM_H + 8;
+    if (s->report[0]) gfx_str_role_fit(x + 2, y, iw - 4, s->report, g_theme->ac_tx, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    else if (careflow_last_log()[0]) gfx_str_role_fit(x + 2, y, iw - 4, careflow_last_log(), g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    y += lh(0) + 16;
 
     /* Pip permissions */
-    gfx_str(x, y, "What Pip may do (deleting, power, shell and network are never allowed)", COL_DIM, COL_TRANSPARENT); y += 20;
+    ui_label(x + 2, y, "What Pip may do"); y += lh(0) + 8;
     u32 g = pip_grants();
     i32 px = x;
     for (u32 k = 0; k < NPERMS; k++) {
-        i32 cw = 96;
-        if (px + cw > cr.x + cr.w - 10) { px = x; y += 34; }
+        i32 cw = gfx_str_role_width(PERMS[k].label, FONT_ROLE_UI, 1, FONT_W_BOLD) + 30;
+        if (px + cw > x + iw) { px = x; y += 34; }
         rect_t c = rect_make(px, y, cw, 28);
-        ui_chip(c, PERMS[k].label, UI_ICON_COUNT, (g & PERMS[k].bit) != 0, UI_NORMAL);
+        ui_chip(c, PERMS[k].label, UI_ICON_COUNT, (g & PERMS[k].bit) != 0, hov(c, mx, my));
         hit(s, c, CA_PERM, (i32)PERMS[k].bit);
-        px += cw + 8;
+        px += cw + 6;
     }
-    y += 40;
+    y += 28 + 8;
+    gfx_str_role_fit(x + 2, y, iw - 4, "Deleting, power, shell and network are never allowed.", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    y += lh(0) + 16;
 
     /* audit log */
-    gfx_str(x, y, "What Pip did recently", COL_DIM, COL_TRANSPARENT); y += 18;
+    ui_label(x + 2, y, "What Pip did recently"); y += lh(0) + 8;
     char log[420]; pip_audit_format(log, sizeof log, 4);
-    if (!log[0]) gfx_str(x, y, "Nothing yet.", COL_MUTED, COL_TRANSPARENT);
-    else {
-        char line[96]; u32 n = 0;
-        for (const char *p = log;; p++) {
-            if (*p == '\n' || *p == 0) {
-                line[n] = 0;
-                if (n && y + 16 < cr.y + cr.h) { gfx_str_clipped(x, y, iw, line, COL_MUTED, COL_TRANSPARENT); y += 16; }
-                n = 0;
-                if (!*p) break;
-            } else if (n + 1 < sizeof line) line[n++] = *p;
+    char lines[4][96]; u32 nl = 0, n = 0;
+    for (const char *p = log; nl < 4; p++) {
+        if (*p == '\n' || *p == 0) {
+            if (n) { lines[nl][n] = 0; nl++; }
+            n = 0;
+            if (!*p) break;
+        } else if (n + 1 < sizeof lines[0]) lines[nl][n++] = *p;
+    }
+    if (!nl) { kstrcpy(lines[0], "Nothing yet."); nl = 1; }
+    if (y + (i32)nl * 32 <= cr.y + cr.h - 6) {
+        ui_group(rect_make(x, y, iw, (i32)nl * 32), body);
+        for (u32 i = 0; i < nl; i++) {
+            if (i) gfx_hline(x + 1, y + (i32)i * 32, iw - 2, tk_hair(body));
+            gfx_str_role_fit(x + 14, y + (i32)i * 32 + (32 - lh(0)) / 2, iw - 28, lines[i], g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         }
     }
+    gfx_clear_clip();
 }
 
 void app_careflow_click(window_t *w, i32 x, i32 y) {
