@@ -559,9 +559,12 @@ fail:
 
 /* ── Public API ──────────────────────────────────────────────────── */
 
-/* HTTPS GET — returns body length or -1 on failure */
-int https_get(const char *hostname, const char *path,
-              char *resp_buf, u32 maxlen) {
+/* HTTPS request. method is "GET", "POST", ...; headers is extra "Name: value\r\n"
+ * lines or NULL; body may be NULL. Returns the bytes of the raw response
+ * (headers and body) or -1. The request is built on the heap: a long URL or a
+ * long Cookie line no longer has to fit a 512-byte stack buffer. */
+int https_request(const char *hostname, const char *method, const char *path, const char *headers,
+                  const u8 *body, u32 body_len, char *resp_buf, u32 maxlen) {
     /* resolve DNS */
     u32 ip=0;
     kstrcpy(g_net_diag,"DNS resolve failed");
@@ -578,20 +581,29 @@ int https_get(const char *hostname, const char *path,
     if(!tls){ sock_close(fd); return -1; }
     kstrcpy(g_net_diag,"OK");
 
-    /* Send HTTP/1.0 GET */
-    char req[512];
-    ksprintf(req,"GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: CareOS/9\r\nConnection: close\r\n\r\n",
-             path, hostname);
-    record_send_enc(tls, TLS_APPDATA,
-                    (const u8*)req, kstrlen(req),
-                    tls->client_ap_key, tls->client_ap_iv,
-                    &tls->send_seq);
+    u32 total=0;
+    u32 hl = headers ? (u32)kstrlen(headers) : 0;
+    u32 cap = (u32)kstrlen(method) + (u32)kstrlen(path) + (u32)kstrlen(hostname) + hl + 400;
+    char *req = (char*)kmalloc(cap);
+    u8 *tmp=(u8*)kmalloc(TLS_BUF_SZ);
+    if(!req || !tmp) goto done;
+    ksprintf(req,"%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: " CAREOS_HTTP_UA "\r\n"
+                 "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\n"
+                 "Connection: close\r\n", method, path, hostname);
+    if (hl) kstrcat(req, headers);
+    if (body && body_len) ksprintf(req + kstrlen(req), "Content-Length: %u\r\n", body_len);
+    kstrcat(req, "\r\n");
+    {
+        u32 rl = (u32)kstrlen(req);
+        for (u32 o = 0; o < rl; o += 8192)
+            record_send_enc(tls, TLS_APPDATA, (const u8*)req + o, rl - o > 8192 ? 8192 : rl - o,
+                            tls->client_ap_key, tls->client_ap_iv, &tls->send_seq);
+        for (u32 o = 0; body && o < body_len; o += 8192)
+            record_send_enc(tls, TLS_APPDATA, body + o, body_len - o > 8192 ? 8192 : body_len - o,
+                            tls->client_ap_key, tls->client_ap_iv, &tls->send_seq);
+    }
 
     /* receive response */
-    u32 total=0;
-    u8 *tmp=(u8*)kmalloc(TLS_BUF_SZ);
-    if(!tmp) goto done;
-
     for(int iter=0;iter<512&&total<maxlen-1;iter++){
         u8 inner;
         int n=record_recv_dec(tls,&inner,tmp,TLS_BUF_SZ-1,
@@ -605,12 +617,19 @@ int https_get(const char *hostname, const char *path,
             total+=copy;
         } else if(inner==TLS_ALERT) break;
     }
-    kfree(tmp);
     resp_buf[total]='\0';
 
 done:
+    if(tmp) kfree(tmp);
+    if(req) kfree(req);
     kfree(tls->hs_transcript);
     kfree(tls);
     sock_close(fd);
     return (int)total;
+}
+
+/* HTTPS GET — returns body length or -1 on failure */
+int https_get(const char *hostname, const char *path,
+              char *resp_buf, u32 maxlen) {
+    return https_request(hostname, "GET", path, NULL, NULL, 0, resp_buf, maxlen);
 }

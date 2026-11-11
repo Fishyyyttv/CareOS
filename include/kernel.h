@@ -669,13 +669,20 @@ void net_set_dns_server(u32 ip);
 u32  net_get_dns_server(void);
 u32  net_get_gateway(void);
 const char *net_last_error(void);
+/* What CareOS says it is. Sites pick their markup from this string, and the
+ * engine is tested against the pages a current desktop browser is given. */
+#define CAREOS_HTTP_UA "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 CareOS/10"
 int  http_get(const char *host, u16 port, const char *path,
               char *resp, u32 maxlen);
+int  http_request(const char *host, u16 port, const char *method, const char *path, const char *headers,
+                  const u8 *body, u32 body_len, char *resp, u32 maxlen);
 void icmp_ping(u32 dst, u32 seq);
 
 /* -- HTTPS/TLS (net/tls.c) ------------------------------------------------- */
 int  https_get(const char *hostname, const char *path,
                char *resp_buf, u32 maxlen);
+int  https_request(const char *hostname, const char *method, const char *path, const char *headers,
+                   const u8 *body, u32 body_len, char *resp_buf, u32 maxlen);
 
 /* -- Crypto (net/sha256.c, net/aes_gcm.c, net/x25519.c) -------------------- */
 void sha256(const u8 *data, u32 len, u8 *out);

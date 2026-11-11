@@ -158,6 +158,29 @@ static box_t *make_replaced(page_t *pg, lxb_dom_element_t *el, style_t *st, uint
         b->rkind = RK_IMG;
         char *u = svg_inline_url(el, st->color);
         if (u) { b->img = img_request(pg, u); free(u); }
+        /* The raster is drawn large to stay crisp, so it cannot be the natural
+         * size: an icon with no width or height would come out 256 px wide.
+         * Take the missing side from the viewBox. With neither side given the
+         * page sizes it in CSS; until that applies (or if it never matches) an
+         * icon-sized 24 px tall drawing is the harmless guess, not a 300 px one. */
+        if (b->iw < 0 || b->ih < 0) {
+            const char *vb = attr(el, "viewBox", &l);
+            float vw = 0, vh = 0;
+            if (vb && l) {
+                char tmp[64]; snprintf(tmp, sizeof tmp, "%.*s", (int)(l < 63 ? l : 63), vb);
+                for (char *q = tmp; *q; q++) if (*q == ',') *q = ' ';
+                char *p2 = tmp;
+                strtof(p2, &p2); strtof(p2, &p2);
+                vw = strtof(p2, &p2); vh = strtof(p2, NULL);
+            }
+            bool vbok = vw > 0 && vh > 0;
+            if (b->iw < 0 && b->ih > 0 && vbok) b->iw = b->ih * vw / vh;
+            else if (b->ih < 0 && b->iw > 0 && vbok) b->ih = b->iw * vh / vw;
+            else if (b->iw < 0 && b->ih < 0) {
+                if (vbok) { float hh = vh < 24 ? vh : 24; b->ih = hh; b->iw = hh * vw / vh; }
+                else { b->iw = 300; b->ih = 150; }
+            }
+        }
         return b;
     }
     if (tag == LXB_TAG_INPUT) {

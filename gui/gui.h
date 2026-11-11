@@ -347,7 +347,8 @@ typedef struct window {
     u32   settings_status_color;
 
     /* Browser app */
-    char  browser_url[256];
+#define BROW_URL_MAX 1024      /* search and sign-in URLs run well past 255 characters */
+    char  browser_url[BROW_URL_MAX];
     char  browser_content[65536];
     char  browser_title[128];
     bool  browser_loading;
@@ -373,12 +374,12 @@ typedef struct window {
     bool  browser_url_active;
     i32   browser_scroll;
     u32   browser_history_pos;
-    char  browser_history[10][256];
+    char  browser_history[10][BROW_URL_MAX];
     u32   browser_history_count;
     /* Browser tabs */
     u32   browser_tab_count;
     u32   browser_tab_sel;
-    char  browser_tab_url[4][256];
+    char  browser_tab_url[4][BROW_URL_MAX];
     char  browser_tab_title[4][48];
     i32   browser_tab_scroll[4];
     /* Browser bookmarks */

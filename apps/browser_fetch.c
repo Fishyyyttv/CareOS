@@ -22,7 +22,7 @@
 #include "../web/engine/web.h"
 
 #define BF_RESP_SZ 131072u
-#define BF_URL_MAX 512u
+#define BF_URL_MAX 1024u
 #define BF_DOC_MAX (4u << 20)     /* main document cap */
 #define BF_SUB_MAX (3u << 20)     /* stylesheets / images */
 #define BF_TIMESLICE_MS 5u        /* short slices: frames keep flowing during a load */
@@ -35,6 +35,11 @@ static volatile int s_n;
 static volatile u32 s_t0;
 static int  s_task = -1;
 static volatile int s_vw = 1024, s_vh = 700;
+
+/* A POST form: its urlencoded body and the page it was on, handed over with the request. */
+static char *s_req_post, *s_run_post;
+static char  s_req_ref[BF_URL_MAX], s_run_ref[BF_URL_MAX];
+void free(void *p);                            /* the engine's allocator (kernel/libc_shim.c) */
 
 static web_page_t *volatile s_page;            /* built, not yet taken */
 static web_page_t *volatile s_img_page;        /* taken page whose images we load */
@@ -58,14 +63,238 @@ static void split_host(const char *h, char *host, u32 host_max, const char **pat
     *path = sl ? sl : "/";
 }
 
-/* GET url into a fresh kmalloc buffer (cap bytes), following redirects and
- * removing headers / chunked framing. Returns the body or NULL. */
-static unsigned char *fetch_body(const char *url, u32 cap, size_t *len, char *final_url, size_t final_cap) {
+static char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+static bool has_word(const char *s, const char *w) {      /* case-insensitive substring */
+    u32 wl = (u32)kstrlen(w);
+    for (; *s; s++) { u32 i = 0; while (i < wl && s[i] && lower(s[i]) == w[i]) i++; if (i == wl) return true; }
+    return false;
+}
+static bool ieq_n(const char *a, const char *b, u32 n) {
+    for (u32 i = 0; i < n; i++) if (lower(a[i]) != lower(b[i])) return false;
+    return true;
+}
+
+/* ── Cookies ─────────────────────────────────────────────────────────
+ * One jar for the browser, kept in memory until CareOS restarts. Set-Cookie
+ * is honoured on every response (redirects included) and the matching
+ * cookies go out with every request, which is what signing in to a site
+ * needs. A cookie may only name its own host or a parent of it that has a
+ * dot; Secure cookies only travel over HTTPS; HttpOnly ones are kept from
+ * scripts. Expiry is only used to delete (Max-Age=0 or a past year). */
+#define CK_MAX     192
+#define CK_VAL_MAX 3072
+typedef struct { char domain[72], path[64], name[64]; char *value; bool host_only, secure, http_only; } cookie_t;
+static cookie_t s_ck[CK_MAX];
+static u32 s_nck;
+
+static bool ck_host_ok(const char *host, const cookie_t *c) {
+    if (!kstrcmp(host, c->domain)) return true;
+    if (c->host_only) return false;
+    u32 hl = (u32)kstrlen(host), dl = (u32)kstrlen(c->domain);
+    return hl > dl && host[hl - dl - 1] == '.' && !kstrcmp(host + hl - dl, c->domain);
+}
+static bool ck_path_ok(const char *path, const char *cpath) {
+    u32 cl = (u32)kstrlen(cpath);
+    if (!cl || kstrncmp(path, cpath, cl)) return false;
+    return cpath[cl - 1] == '/' || path[cl] == '\0' || path[cl] == '/' || path[cl] == '?';
+}
+
+static void cookie_store(const char *host, const char *line, u32 len, bool from_script) {
+    u32 i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+    u32 ns = i;
+    while (i < len && line[i] != '=' && line[i] != ';') i++;
+    if (i >= len || line[i] != '=') return;
+    u32 ne = i;
+    while (ne > ns && line[ne - 1] == ' ') ne--;
+    u32 vs = ++i;
+    while (i < len && line[i] != ';') i++;
+    u32 ve = i;
+    while (ve > vs && line[ve - 1] == ' ') ve--;
+    if (ne == ns || ne - ns >= 64 || ve - vs >= CK_VAL_MAX) return;
+    cookie_t nc;
+    kmemset(&nc, 0, sizeof nc);
+    kmemcpy(nc.name, line + ns, ne - ns);
+    kstrncpy(nc.domain, host, sizeof nc.domain - 1);
+    nc.host_only = true;
+    kstrcpy(nc.path, "/");
+    bool del = false;
+    while (i < len) {
+        i++;
+        while (i < len && line[i] == ' ') i++;
+        u32 as = i;
+        while (i < len && line[i] != ';') i++;
+        u32 al = i - as;
+        const char *a = line + as;
+        if (al > 7 && ieq_n(a, "domain=", 7)) {
+            const char *d = a + 7; u32 dl = al - 7;
+            if (*d == '.') { d++; dl--; }
+            if (!dl || dl >= sizeof nc.domain) return;
+            char dom[72]; bool dot = false;
+            for (u32 k = 0; k < dl; k++) { dom[k] = lower(d[k]); if (dom[k] == '.') dot = true; }
+            dom[dl] = '\0';
+            cookie_t probe; kmemset(&probe, 0, sizeof probe); kstrcpy(probe.domain, dom);
+            if (!dot || !ck_host_ok(host, &probe)) return;          /* somebody else's domain: refused */
+            kstrcpy(nc.domain, dom); nc.host_only = false;
+        } else if (al > 5 && ieq_n(a, "path=", 5)) {
+            if (a[5] == '/' && al - 5 < sizeof nc.path) { kmemcpy(nc.path, a + 5, al - 5); nc.path[al - 5] = '\0'; }
+        } else if (al == 6 && ieq_n(a, "secure", 6)) nc.secure = true;
+        else if (al == 8 && ieq_n(a, "httponly", 8)) nc.http_only = !from_script;
+        else if (al > 8 && ieq_n(a, "max-age=", 8)) { if (a[8] == '-' || (a[8] == '0' && al == 9)) del = true; }
+        else if (al > 8 && ieq_n(a, "expires=", 8)) {
+            rtc_time_t now; clock_read_local(&now);
+            for (u32 k = 8; k + 4 <= al; k++) {                     /* the four-digit year */
+                bool four = true;
+                for (u32 d = 0; d < 4; d++) if (a[k + d] < '0' || a[k + d] > '9') four = false;
+                if (!four || (k + 4 < al && a[k + 4] >= '0' && a[k + 4] <= '9') || (k > 8 && a[k - 1] >= '0' && a[k - 1] <= '9')) continue;
+                u32 y = (u32)(a[k] - '0') * 1000 + (u32)(a[k + 1] - '0') * 100 + (u32)(a[k + 2] - '0') * 10 + (u32)(a[k + 3] - '0');
+                if (now.year > 2000 && y < (u32)now.year) del = true;
+                break;
+            }
+        }
+    }
+    char *val = NULL;
+    if (!del) {
+        val = (char *)kmalloc(ve - vs + 1);
+        if (!val) return;
+        kmemcpy(val, line + vs, ve - vs); val[ve - vs] = '\0';
+        nc.value = val;
+    }
+    char *old = NULL;
+    u64 f = irq_off();
+    u32 at = s_nck;
+    for (u32 k = 0; k < s_nck; k++)
+        if (!kstrcmp(s_ck[k].name, nc.name) && !kstrcmp(s_ck[k].domain, nc.domain) && !kstrcmp(s_ck[k].path, nc.path)) { at = k; break; }
+    if (at < s_nck && from_script && s_ck[at].http_only) { irq_on(f); if (val) kfree(val); return; }   /* scripts cannot touch these */
+    if (at < s_nck) {
+        old = s_ck[at].value;
+        if (del) { for (u32 k = at + 1; k < s_nck; k++) s_ck[k - 1] = s_ck[k]; s_nck--; }
+        else s_ck[at] = nc;
+    } else if (!del) {
+        if (s_nck == CK_MAX) { old = s_ck[0].value; for (u32 k = 1; k < s_nck; k++) s_ck[k - 1] = s_ck[k]; s_nck--; }
+        s_ck[s_nck++] = nc;
+    }
+    irq_on(f);
+    if (old) kfree(old);
+}
+
+/* "a=1; b=2" for a request to host/path into out; returns its length. */
+static u32 cookie_line(const char *host, const char *path, bool tls, bool for_script, char *out, u32 cap) {
+    u32 n = 0;
+    out[0] = '\0';
+    u64 f = irq_off();
+    for (u32 k = 0; k < s_nck; k++) {
+        const cookie_t *c = &s_ck[k];
+        if ((c->secure && !tls) || (for_script && c->http_only) || !ck_host_ok(host, c) || !ck_path_ok(path, c->path)) continue;
+        u32 nl = (u32)kstrlen(c->name), vl = (u32)kstrlen(c->value);
+        if (n + nl + vl + 4 >= cap) break;
+        if (n) { out[n++] = ';'; out[n++] = ' '; }
+        kmemcpy(out + n, c->name, nl); n += nl;
+        out[n++] = '=';
+        kmemcpy(out + n, c->value, vl); n += vl;
+        out[n] = '\0';
+    }
+    irq_on(f);
+    return n;
+}
+
+static void cookies_from_response(const char *host, const char *raw, u32 n) {
+    u32 end = http_body_offset(raw, n);
+    if (!end || end > n) end = n;
+    u32 i = 0;
+    while (i < end) {
+        u32 ls = i;
+        while (i < end && raw[i] != '\n') i++;
+        u32 le = i;
+        if (i < end) i++;
+        if (le > ls && raw[le - 1] == '\r') le--;
+        if (le - ls > 11 && ieq_n(raw + ls, "set-cookie:", 11)) cookie_store(host, raw + ls + 11, le - ls - 11, false);
+    }
+}
+
+/* ── Resource cache ──────────────────────────────────────────────────
+ * Stylesheets, scripts and images by URL, for ten minutes, 24 MB in all. A
+ * page is built twice (without scripts, then with), and pages of one site
+ * share most of their files: without this every one was fetched again over a
+ * fresh TLS connection. Documents themselves are never cached. */
+#define RC_N       192
+#define RC_BUDGET  (24u << 20)
+#define RC_ONE_MAX (2u << 20)
+#define RC_TTL_MS  (10u * 60u * 1000u)
+typedef struct { char *url; u8 *data; u32 len, born, used; u32 pins; } rc_t;
+static rc_t s_rc[RC_N];
+static u32 s_rc_bytes, s_rc_tick;
+
+static u8 *rc_get(const char *url, u32 *len) {
+    u64 f = irq_off();
+    rc_t *hit = NULL;
+    for (u32 i = 0; i < RC_N; i++)
+        if (s_rc[i].url && !kstrcmp(s_rc[i].url, url)) { hit = &s_rc[i]; break; }
+    if (hit && timer_ms() - hit->born > RC_TTL_MS) hit = NULL;
+    if (hit) { hit->pins++; hit->used = ++s_rc_tick; }
+    irq_on(f);
+    if (!hit) return NULL;
+    u8 *copy = (u8 *)kmalloc(hit->len + 1);                 /* pinned: not evicted while we copy */
+    if (copy) { kmemcpy(copy, hit->data, hit->len); copy[hit->len] = '\0'; *len = hit->len; }
+    f = irq_off();
+    hit->pins--;
+    irq_on(f);
+    return copy;
+}
+
+static void rc_put(const char *url, const u8 *data, u32 len) {
+    if (!len || len > RC_ONE_MAX) return;
+    u32 ul = (u32)kstrlen(url);
+    char *u = (char *)kmalloc(ul + 1);
+    u8 *d = (u8 *)kmalloc(len);
+    if (!u || !d) { if (u) kfree(u); if (d) kfree(d); return; }
+    kmemcpy(u, url, ul + 1);
+    kmemcpy(d, data, len);
+    for (;;) {                                             /* make room: stale first, then least recently used */
+        char *fu = NULL; u8 *fd = NULL;
+        bool placed = false, full = false;
+        u64 f = irq_off();
+        int slot = -1, victim = -1;
+        for (int i = 0; i < RC_N; i++) {
+            if (!s_rc[i].url) { if (slot < 0) slot = i; continue; }
+            if (s_rc[i].pins) continue;
+            if (!kstrcmp(s_rc[i].url, url)) { victim = i; break; }             /* replace the old copy */
+            if (victim < 0 || s_rc[i].used < s_rc[victim].used) victim = i;
+        }
+        bool same = victim >= 0 && !kstrcmp(s_rc[victim].url, url);
+        if (!same && slot >= 0 && s_rc_bytes + len <= RC_BUDGET) {
+            s_rc[slot].url = u; s_rc[slot].data = d; s_rc[slot].len = len;
+            s_rc[slot].born = timer_ms(); s_rc[slot].used = ++s_rc_tick; s_rc[slot].pins = 0;
+            s_rc_bytes += len;
+            placed = true;
+        } else if (victim >= 0) {
+            fu = s_rc[victim].url; fd = s_rc[victim].data;
+            s_rc_bytes -= s_rc[victim].len;
+            kmemset(&s_rc[victim], 0, sizeof s_rc[victim]);
+        } else full = true;
+        irq_on(f);
+        if (fu) kfree(fu);
+        if (fd) kfree(fd);
+        if (placed) return;
+        if (full) { kfree(u); kfree(d); return; }
+    }
+}
+
+/* One request into a fresh kmalloc buffer (cap bytes): follows redirects,
+ * carries cookies both ways, removes headers and chunked framing. body may be
+ * NULL (a GET). cacheable is for stylesheets, scripts and images. Returns the
+ * body or NULL. */
+static unsigned char *fetch_core(const char *method, const char *url, const char *ctype,
+                                 const u8 *body, u32 body_len, const char *referer, u32 cap, bool cacheable,
+                                 size_t *len, char *final_url, size_t final_cap) {
     if (len) *len = 0;
     if (final_url && final_cap) final_url[0] = '\0';
-    char cur[1024];
+    char cur[BF_URL_MAX + 512];
     kstrncpy(cur, url ? url : "", sizeof cur - 1); cur[sizeof cur - 1] = '\0';
-    for (int hop = 0; hop < 6; hop++) {
+    bool get = !kstrcmp(method, "GET");
+    for (int hop = 0; hop < 8; hop++) {
+        char *hash = kstrchr(cur, '#');                    /* the fragment never goes to the server */
+        if (hash) *hash = '\0';
         char host[160]; const char *path;
         const char *p = cur;
         bool tls = !kstrncmp(p, "https://", 8);
@@ -73,6 +302,7 @@ static unsigned char *fetch_body(const char *url, u32 cap, size_t *len, char *fi
         else if (!kstrncmp(p, "http://", 7)) p += 7;
         else return NULL;
         split_host(p, host, sizeof host, &path);
+        for (char *h = host; *h; h++) *h = lower(*h);
         u16 port = 80;
         char *colon = kstrchr(host, ':');
         if (colon && !tls) {
@@ -80,29 +310,64 @@ static unsigned char *fetch_body(const char *url, u32 cap, size_t *len, char *fi
             for (char *d = colon + 1; *d >= '0' && *d <= '9'; d++) port = (u16)(port * 10 + (*d - '0'));
             if (!port) port = 80;
         }
+        if (get && cacheable) {
+            u32 cl = 0;
+            u8 *hit = rc_get(cur, &cl);
+            if (hit) {
+                if (len) *len = cl;
+                if (final_url && final_cap) { kstrncpy(final_url, cur, final_cap - 1); final_url[final_cap - 1] = '\0'; }
+                return hit;
+            }
+        }
+        /* Request headers: cookies, and for a body its type and where it came from. */
+        char *hdr = (char *)kmalloc(8192 + 1600);
         char *raw = (char *)kmalloc(cap);
-        if (!raw) return NULL;
+        if (!hdr || !raw) { if (hdr) kfree(hdr); if (raw) kfree(raw); return NULL; }
+        hdr[0] = '\0';
+        {
+            kstrcpy(hdr, "Cookie: ");
+            u32 cn = cookie_line(host, path, tls, false, hdr + 8, 8000);
+            if (cn) kstrcat(hdr, "\r\n"); else hdr[0] = '\0';
+        }
+        if (body && !get) {
+            ksprintf(hdr + kstrlen(hdr), "Content-Type: %s\r\nOrigin: %s://%s\r\n",
+                     ctype && ctype[0] ? ctype : "application/x-www-form-urlencoded", tls ? "https" : "http", host);
+        }
+        if (referer && referer[0] && kstrlen(referer) < 1000) {
+            char ref[1024]; kstrcpy(ref, referer);
+            char *rh = kstrchr(ref, '#'); if (rh) *rh = '\0';
+            ksprintf(hdr + kstrlen(hdr), "Referer: %s\r\n", ref);
+        }
         net_lock();
-        int n = tls ? https_get(host, path, raw, cap - 1) : http_get(host, port, path, raw, cap - 1);
+        int n = tls ? https_request(host, method, path, hdr, get ? NULL : body, get ? 0 : body_len, raw, cap - 1)
+                    : http_request(host, port, method, path, hdr, get ? NULL : body, get ? 0 : body_len, raw, cap - 1);
         net_unlock();
+        kfree(hdr);
         if (n <= 0) { kfree(raw); return NULL; }
         raw[n] = '\0';
+        cookies_from_response(host, raw, (u32)n);
         int code = http_status_code(raw, (u32)n);
         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-            char loc[768], next[1024];
+            char loc[768], next[BF_URL_MAX + 512];
             if (http_header(raw, (u32)n, "Location", loc, sizeof loc)) {
                 http_url_resolve(cur, loc, next, sizeof next);
                 kstrncpy(cur, next, sizeof cur - 1);
                 kfree(raw);
+                if (code != 307 && code != 308 && !get) { method = "GET"; get = true; }   /* a POST is answered with a page to GET */
                 continue;
             }
         }
+        char cc[96];
+        bool store = get && cacheable && code == 200 &&
+                     !(http_header(raw, (u32)n, "Cache-Control", cc, sizeof cc) && (has_word(cc, "no-store") || has_word(cc, "private"))) &&
+                     !http_header(raw, (u32)n, "Set-Cookie", cc, sizeof cc);
         u32 off = http_body_offset(raw, (u32)n);
         if (off > (u32)n) off = (u32)n;
         u32 blen = (u32)n - off;
         if (http_is_chunked(raw, (u32)n)) blen = http_dechunk(raw + off, blen);
         for (u32 i = 0; i < blen; i++) raw[i] = raw[off + i];   /* dst < src: forward copy */
         raw[blen] = '\0';
+        if (store) rc_put(cur, (const u8 *)raw, blen);
         if (len) *len = blen;
         if (final_url && final_cap) { kstrncpy(final_url, cur, final_cap - 1); final_url[final_cap - 1] = '\0'; }
         return (unsigned char *)raw;
@@ -112,7 +377,41 @@ static unsigned char *fetch_body(const char *url, u32 cap, size_t *len, char *fi
 
 static unsigned char *web_fetch_cb(void *ctx, const char *url, size_t *len, char *final_url, size_t final_cap) {
     (void)ctx;
-    return fetch_body(url, BF_SUB_MAX, len, final_url, final_cap);
+    return fetch_core("GET", url, NULL, NULL, 0, NULL, BF_SUB_MAX, true, len, final_url, final_cap);
+}
+
+/* fetch() / XMLHttpRequest with a method and a body. */
+static unsigned char *web_request_cb(void *ctx, const char *method, const char *url, const char *ctype,
+                                     const unsigned char *body, size_t body_len, const char *referer,
+                                     size_t *len, char *final_url, size_t final_cap) {
+    (void)ctx;
+    return fetch_core(method && method[0] ? method : "GET", url, ctype, body, (u32)body_len, referer, BF_SUB_MAX, false,
+                      len, final_url, final_cap);
+}
+
+/* document.cookie. */
+static bool url_parts(const char *url, char *host, u32 host_max, const char **path, bool *tls) {
+    const char *p = url;
+    *tls = !kstrncmp(p, "https://", 8);
+    if (*tls) p += 8;
+    else if (!kstrncmp(p, "http://", 7)) p += 7;
+    else return false;
+    split_host(p, host, host_max, path);
+    for (char *h = host; *h; h++) *h = lower(*h);
+    char *colon = kstrchr(host, ':');
+    if (colon) *colon = '\0';
+    return host[0] != '\0';
+}
+static void web_cookie_get_cb(void *ctx, const char *url, char *out, size_t cap) {
+    (void)ctx;
+    char host[160]; const char *path; bool tls;
+    if (cap) out[0] = '\0';
+    if (cap > 8 && url_parts(url, host, sizeof host, &path, &tls)) cookie_line(host, path, tls, true, out, (u32)cap);
+}
+static void web_cookie_set_cb(void *ctx, const char *url, const char *text) {
+    (void)ctx;
+    char host[160]; const char *path; bool tls;
+    if (text && url_parts(url, host, sizeof host, &path, &tls)) cookie_store(host, text, (u32)kstrlen(text), true);
 }
 
 extern const unsigned char web_font_sans_start[], web_font_sans_end[];
@@ -144,6 +443,9 @@ void browser_engine_init(void) {
     if (done) return;
     web_platform_t p = {0};
     p.fetch = web_fetch_cb;
+    p.request = web_request_cb;
+    p.cookie_get = web_cookie_get_cb;
+    p.cookie_set = web_cookie_set_cb;
     p.font_data = web_font_cb;
     p.now_ms = web_now_cb;
     p.log = web_log_cb;
@@ -181,6 +483,8 @@ static void worker(void) {
         if (!s_pending) continue;
         u64 f = irq_off();
         kmemcpy(s_run_url, s_req_url, BF_URL_MAX);
+        kmemcpy(s_run_ref, s_req_ref, BF_URL_MAX);
+        s_run_post = s_req_post; s_req_post = NULL;
         s_run = s_req;
         s_pending = false; s_done = false; s_running = true;
         web_page_t *stale = s_page, *stale_up = s_update;   /* superseded, never taken */
@@ -193,7 +497,10 @@ static void worker(void) {
 
         size_t len = 0;
         char final_url[BF_URL_MAX];
-        unsigned char *body = fetch_body(s_run_url, BF_DOC_MAX, &len, final_url, sizeof final_url);
+        unsigned char *body = fetch_core(s_run_post ? "POST" : "GET", s_run_url, "application/x-www-form-urlencoded",
+                                         (const u8 *)s_run_post, s_run_post ? (u32)kstrlen(s_run_post) : 0,
+                                         s_run_post ? s_run_ref : NULL, BF_DOC_MAX, false, &len, final_url, sizeof final_url);
+        if (s_run_post) { kfree(s_run_post); s_run_post = NULL; }
         web_page_t *pg = NULL;
         int n = -1;
         if (body) {
@@ -266,12 +573,25 @@ void browser_fetch_submit(u32 owner, u32 tab, const char *url) {
         s_task = task_create("browser-fetch", worker);
         if (s_task >= 0) task_set_timeslice(s_task, BF_TIMESLICE_MS * PIT_HZ / 1000);
     }
+    /* A POST form was just submitted in the engine: its body rides with this request. */
+    char ref[BF_URL_MAX]; ref[0] = '\0';
+    char *eb = web_take_post_body(ref, sizeof ref), *pb = NULL;
+    if (eb) {
+        u32 bl = (u32)kstrlen(eb);
+        pb = (char *)kmalloc(bl + 1);
+        if (pb) kmemcpy(pb, eb, bl + 1);
+        free(eb);
+    }
     u64 f = irq_off();
+    char *stale_post = s_req_post;
+    s_req_post = pb;
+    kmemcpy(s_req_ref, ref, BF_URL_MAX);
     s_cur.gen++; s_cur.owner = owner; s_cur.tab = tab;
     s_req = s_cur;
     kstrncpy(s_req_url, url, BF_URL_MAX - 1); s_req_url[BF_URL_MAX - 1] = '\0';
     s_pending = true;
     irq_on(f);
+    if (stale_post) kfree(stale_post);
     task_wake(s_task);
 }
 

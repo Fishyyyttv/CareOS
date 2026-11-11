@@ -31,7 +31,8 @@ static u32     g_nlinks;
 #define g_resp (browser_fetch_buffer())
 static char g_status[96] = "Ready";
 static bool s_redirecting = false;  /* navigate() called for a redirect or fallback */
-static char s_url_before_edit[256]; /* URL to restore if a Ctrl+L edit is cancelled */
+static char s_url_before_edit[BROW_URL_MAX]; /* URL to restore if a Ctrl+L edit is cancelled */
+static u32  s_keep_inst, s_keep_tab;      /* the window and tab whose last frame stays up while the next page loads */
 
 /* ── Native engine (Weave) glue ──────────────────────────────────────
  * Pages are built by the fetch task (browser_fetch.c); the GUI only lays
@@ -227,10 +228,10 @@ static void history_push(window_t *w, const char *url) {
         return;
     if (w->browser_history_count >= 10) {
         for (int i = 0; i < 9; i++)
-            kstrncpy(w->browser_history[i], w->browser_history[i+1], 255);
+            kstrncpy(w->browser_history[i], w->browser_history[i+1], BROW_URL_MAX - 1);
         w->browser_history_count = 9;
     }
-    kstrncpy(w->browser_history[w->browser_history_count], url, 255);
+    kstrncpy(w->browser_history[w->browser_history_count], url, BROW_URL_MAX - 1);
     w->browser_history_count++;
     w->browser_history_pos = w->browser_history_count - 1;
 }
@@ -600,8 +601,11 @@ static i32 render_html(rctx_t *c, const char *html) {
 
 /* ── Navigation ──────────────────────────────────────────────────── */
 static void app_browser_navigate(window_t *w, const char *url) {
+    /* The page being left stays on screen until the next one is ready. */
+    s_keep_inst = (w->browser_page && kstrncmp(url, "about:", 6) != 0) ? w->instance_id : 0;
+    s_keep_tab = w->browser_tab_sel;
     browser_engine_drop(w);
-    kstrncpy(w->browser_url, url, 255);
+    if (url != w->browser_url) { kstrncpy(w->browser_url, url, BROW_URL_MAX - 1); w->browser_url[BROW_URL_MAX - 1] = 0; }
     w->browser_scroll = 0;
     if (!s_redirecting) { w->browser_redirects = 0; }
 
@@ -935,7 +939,7 @@ static void bookmark_toggle(window_t *w) {
 }
 
 static void begin_url_edit(window_t *w, bool clear) {
-    if (!w->browser_url_active) { kstrncpy(s_url_before_edit, w->browser_url, 255); s_url_before_edit[255] = '\0'; }
+    if (!w->browser_url_active) { kstrncpy(s_url_before_edit, w->browser_url, BROW_URL_MAX - 1); s_url_before_edit[255] = '\0'; }
     w->browser_url_active = true;
     w->browser_find_active = false;
     if (clear || !kstrncmp(w->browser_url, "about:", 6)) w->browser_url[0] = '\0';
@@ -1234,6 +1238,19 @@ static void browser_draw_impl(window_t *w) {
     i32 cont_h = cr.h - bar_h - stat_h - find_bar_h;
     gfx_set_clip(cr.x, cont_y, cr.w, cont_h);
 
+    if (w->browser_loading && s_keep_inst == w->instance_id && s_keep_tab == w->browser_tab_sel &&
+        w->bview_px && w->bview_w == cr.w && w->bview_h >= cont_h) {       /* the status line takes a few rows while loading */
+        /* Like any browser: the page you are leaving stays put, and a bar
+         * under the toolbar shows the next one is on its way. */
+        gfx_blit_argb(cr.x, cont_y, w->bview_px, cr.w, w->bview_h, cr.x, cont_y, cr.w, cont_h);
+        i32 seg = cr.w / 5, span = cr.w + seg;
+        i32 px = (i32)((browser_fetch_elapsed_ms() * (u32)span / 1400u) % (u32)span) - seg;
+        gfx_rect(cr.x, cont_y, cr.w, 3, tk_soft(p.strip));
+        i32 x0 = px < 0 ? 0 : px, x1 = px + seg > cr.w ? cr.w : px + seg;
+        if (x1 > x0) gfx_rect(cr.x + x0, cont_y, x1 - x0, 3, g_theme->ac);
+        gfx_clear_clip();
+        goto menu;
+    }
     if (w->browser_loading) {
         const char *lt = browser_loading_text();
         i32 lw = gfx_str_role_width(lt, FONT_ROLE_UI, 2, FONT_W_REGULAR);
@@ -1484,8 +1501,8 @@ void app_browser_key(window_t *w, char c) {
         }
         if (c == 12) { /* Ctrl+L — focus address bar with a fresh, empty URL */
             if (!w->browser_url_active) {
-                kstrncpy(s_url_before_edit, w->browser_url, 255);
-                s_url_before_edit[255] = '\0';
+                kstrncpy(s_url_before_edit, w->browser_url, BROW_URL_MAX - 1);
+                s_url_before_edit[BROW_URL_MAX - 1] = '\0';
             }
             w->browser_url_active = true;
             w->browser_find_active = false;
@@ -1494,7 +1511,7 @@ void app_browser_key(window_t *w, char c) {
         }
         if (c == 18) { /* Ctrl+R — reload */
             if (w->browser_url_active) {   /* reload what is loaded, not the draft */
-                kstrncpy(w->browser_url, s_url_before_edit, 255);
+                kstrncpy(w->browser_url, s_url_before_edit, BROW_URL_MAX - 1);
                 w->browser_url_active = false;
             }
             if (w->browser_url[0]) app_browser_navigate(w, w->browser_url);
@@ -1508,7 +1525,7 @@ void app_browser_key(window_t *w, char c) {
         if (c == 27)   {   /* cancel: put back the page's URL if Ctrl+L cleared it */
             w->browser_url_active = false;
             if (!w->browser_url[0] && s_url_before_edit[0])
-                kstrncpy(w->browser_url, s_url_before_edit, 255);
+                kstrncpy(w->browser_url, s_url_before_edit, BROW_URL_MAX - 1);
             return;
         }
         if (c == '\b') {
@@ -1519,7 +1536,7 @@ void app_browser_key(window_t *w, char c) {
         if (c >= 32 && c < 127) {
             if (!kstrncmp(w->browser_url, "about:", 6)) w->browser_url[0] = '\0';   /* typing replaces about:home */
             u32 l = kstrlen(w->browser_url);
-            if (l < 254) { w->browser_url[l]=c; w->browser_url[l+1]='\0'; }
+            if (l < BROW_URL_MAX - 2) { w->browser_url[l]=c; w->browser_url[l+1]='\0'; }
         }
         return;
     }
@@ -1574,7 +1591,7 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
         s->menu_open = false;
         if (h->act != BA_URL && h->act != BA_HOME_SEARCH && h->act != BA_ADD_SITE && w->browser_url_active) {
             w->browser_url_active = false;
-            if (s_url_before_edit[0]) kstrncpy(w->browser_url, s_url_before_edit, 255);
+            if (s_url_before_edit[0]) kstrncpy(w->browser_url, s_url_before_edit, BROW_URL_MAX - 1);
         }
         switch (h->act) {
         case BA_BACK:
@@ -1624,7 +1641,7 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
     if (y < cont_y) return;
     if (w->browser_url_active) {
         w->browser_url_active = false;
-        if (s_url_before_edit[0]) kstrncpy(w->browser_url, s_url_before_edit, 255);
+        if (s_url_before_edit[0]) kstrncpy(w->browser_url, s_url_before_edit, BROW_URL_MAX - 1);
     }
     const blink_t *links = (const blink_t *)w->browser_links;
     i32 lx = x - (w->rect.x - w->browser_links_wx), ly = y - (w->rect.y - w->browser_links_wy);
@@ -1720,7 +1737,7 @@ void app_browser_tick(window_t *w) {
         return;
     }
     /* Success. The final URL may differ after redirects. */
-    kstrncpy(w->browser_url, url, 255);
+    kstrncpy(w->browser_url, url, BROW_URL_MAX - 1);
     const char *body = browser_fetch_buffer();
     u32 blen = (u32)kstrlen(body);
     if (blen >= BROW_CONT_MAX) blen = BROW_CONT_MAX - 1;
@@ -1773,7 +1790,7 @@ bool app_browser_clip_paste(window_t *w) {
     }
     if (w->browser_url_active) {
         u32 cur = (u32)kstrlen(w->browser_url);
-        for (u32 i = 0; i < n && cur < 255; i++)
+        for (u32 i = 0; i < n && cur < BROW_URL_MAX - 1; i++)
             if (line[i] >= 32 && line[i] < 127) w->browser_url[cur++] = line[i];
         w->browser_url[cur] = '\0';
         return true;

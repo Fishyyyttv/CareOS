@@ -2,7 +2,8 @@
  *
  * Live values are written back to the DOM (`value` / `checked` / `selected`
  * attributes) so submission -- and, later, scripts -- see what the user
- * typed. Submission is always a GET: the CareOS network stack has no POST,
+ * typed. GET forms become a URL; POST forms hand their body to the embedder
+ * (web_take_post_body). This comment once said: the CareOS network stack has no POST,
  * and the forms that matter here (search boxes) accept GET. */
 #include "engine.h"
 #include <stdio.h>
@@ -198,6 +199,17 @@ static void collect_fields(lxb_dom_node_t *n, lxb_dom_element_t *submitter, qbuf
     }
 }
 
+/* The body of the POST form submitted last, until the embedder takes it. */
+static char *g_post_body;
+static char  g_post_ref[1024];
+
+char *web_take_post_body(char *referer, size_t cap) {
+    char *b = g_post_body;
+    g_post_body = NULL;
+    if (referer && cap) snprintf(referer, cap, "%s", b ? g_post_ref : "");
+    return b;
+}
+
 static int submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submitter, char *url, size_t cap) {
     if (!form) return WEB_ACT_NONE;
     if (pg->js) {
@@ -218,6 +230,24 @@ static int submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submit
     snprintf(ref, sizeof ref, "%.*s", (int)(action ? (al < 1023 ? al : 1023) : 0), action ? action : "");
     if (strncmp(ref, "javascript:", 11) == 0) return WEB_ACT_NONE;
     url_resolve(pg->url, ref, base, sizeof base);
+    size_t ml; const char *method = attr(form, "method", &ml);
+    if (submitter) {
+        size_t fl; const char *fm = attr(submitter, "formmethod", &fl);
+        if (fm && fl) { method = fm; ml = fl; }
+    }
+    if (method && ml == 4 && strncasecmp(method, "post", 4) == 0 && g_web.request) {
+        /* POST: the fields travel in the body and the action keeps its own query. */
+        char *h = strchr(base, '#');
+        if (h) *h = 0;
+        qbuf_t pq = {0};
+        collect_fields(lxb_dom_interface_node(form), submitter, &pq, 0);
+        if (!pq.s) { pq.s = (char *)malloc(1); if (pq.s) pq.s[0] = 0; }
+        free(g_post_body);
+        g_post_body = pq.s;
+        snprintf(g_post_ref, sizeof g_post_ref, "%s", pg->url);
+        snprintf(url, cap, "%s", base);
+        return WEB_ACT_NAVIGATE;
+    }
     char *cut = strpbrk(base, "?#");
     if (cut) *cut = 0;
     qbuf_t q = {0};

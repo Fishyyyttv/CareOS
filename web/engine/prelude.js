@@ -80,7 +80,7 @@ def(P, 'scrollHeight', function () { return rect(this).height | 0; });
 def(P, 'scrollWidth', function () { return rect(this).width | 0; });
 def(P, 'scrollTop', () => 0, () => {}); def(P, 'scrollLeft', () => 0, () => {});
 def(P, 'readyState', () => 'complete');
-def(P, 'cookie', () => '', () => {});
+def(P, 'cookie', () => W.cookieGet(), v => { W.cookieSet(String(v)); });
 def(P, 'defaultView', () => g);
 def(P, 'activeElement', () => doc.body);
 def(P, 'forms', function () { return this.querySelectorAll('form'); });
@@ -359,7 +359,7 @@ g.history = { length: 1, state: null, scrollRestoration: 'auto', pushState(s) { 
 g.navigator = {
   userAgent: 'Mozilla/5.0 (X11; CareOS x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Weave/1.0 Chrome/124.0 Safari/537.36',
   appName: 'Netscape', appVersion: '5.0', appCodeName: 'Mozilla', product: 'Gecko', platform: 'CareOS', language: 'en-US', languages: ['en-US', 'en'],
-  cookieEnabled: false, onLine: true, vendor: '', hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: '1',
+  cookieEnabled: true, onLine: true, vendor: '', hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: '1',
   webdriver: false, plugins: [], mimeTypes: [], sendBeacon() { return true; }, javaEnabled() { return false; },
   clipboard: { writeText() { return Promise.resolve(); }, readText() { return Promise.resolve(''); } },
   permissions: { query() { return Promise.resolve({ state: 'denied' }); } },
@@ -404,12 +404,15 @@ g.IntersectionObserver = class {
   unobserve() {} disconnect() {} takeRecords() { return []; }
 };
 g.CSS = { supports: () => false, escape: s => String(s).replace(/([^\w-])/g, '\\$1') };
-// fetch() and XMLHttpRequest: GET only (the platform fetcher has no request bodies),
+// fetch() and XMLHttpRequest: GET, and other methods with a text body,
 // no CORS checks (a thin native client), trackers refused by the engine's blocklist.
 const toBytes = s => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255; return a; };
-const netGet = (method, url) => {
-  if (String(method || 'GET').toUpperCase() !== 'GET' && String(method).toUpperCase() !== 'HEAD') return null;
-  return W.fetchText(String(url));
+const hdrOf = (h, k) => { if (!h) return ''; if (typeof h.get === 'function') return h.get(k) || ''; for (const n of Object.keys(h)) if (n.toLowerCase() === k) return String(h[n]); return ''; };
+const bodyText = b => b == null ? '' : (typeof b === 'string' ? b : (typeof g.URLSearchParams === 'function' && b instanceof g.URLSearchParams) ? b.toString() : String(b));
+const netGet = (method, url, body, type) => {
+  const m = String(method || 'GET').toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return W.fetchText(String(url));
+  return W.fetchText(String(url), m, bodyText(body), type || (typeof g.URLSearchParams === 'function' && body instanceof g.URLSearchParams ? 'application/x-www-form-urlencoded' : ''));
 };
 g.Headers = class {
   constructor(init) { this.m = {}; if (init) for (const k of Object.keys(init)) this.m[k.toLowerCase()] = String(init[k]); }
@@ -436,7 +439,7 @@ g.fetch = (input, opts) => {
   const method = (opts && opts.method) || (input && input.method) || 'GET';
   return new Promise((resolve, reject) => {
     g.setTimeout(() => {
-      const body = netGet(method, url);
+      const body = netGet(method, url, (opts && opts.body), hdrOf((opts && opts.headers) || (input && input.headers), 'content-type'));
       if (body === null) reject(new TypeError('Failed to fetch'));
       else resolve(new g.Response(body, { status: 200, url: new URL(url, g.location.href).href, headers: { 'content-type': /^\s*[\[{]/.test(body) ? 'application/json' : 'text/html' } }));
     }, 0);
@@ -448,10 +451,10 @@ g.XMLHttpRequest = class {
   _on(t, f) { (this._l[t] = this._l[t] || []).push(f); }
   addEventListener(t, f) { this._on(t, f); } removeEventListener(t, f) { const a = this._l[t]; if (a) { const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } }
   _fire(t) { const e = new Event(t); try { if (typeof this['on' + t] === 'function') this['on' + t](e); } catch (x) {} for (const f of (this._l[t] || []).slice()) { try { f.call(this, e); } catch (x) {} } }
-  send() {
+  send(data) {
     g.setTimeout(() => {
       if (this._abort) return;
-      const body = netGet(this._m, this._u);
+      const body = netGet(this._m, this._u, data, hdrOf(this._h, 'content-type'));
       this.readyState = 2; this._fire('readystatechange');
       this.readyState = 3; this._fire('readystatechange');
       if (body === null) { this.status = 0; this.readyState = 4; this._fire('readystatechange'); this._fire('error'); this._fire('loadend'); return; }

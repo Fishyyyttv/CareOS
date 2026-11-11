@@ -30,9 +30,25 @@ typedef struct {
     /* Monotonic milliseconds (timers, load budgets). May be NULL. */
     uint64_t (*now_ms)(void *ctx);
     void (*log)(void *ctx, const char *msg);   /* may be NULL */
+    /* The fields below were added later and stay last, so an embedder that
+     * fills this struct in order keeps working. */
+    /* Optional. A request with a method and a body (POST from scripts); the
+     * same contract as fetch. referer may be NULL. */
+    unsigned char *(*request)(void *ctx, const char *method, const char *url, const char *content_type,
+                              const unsigned char *body, size_t body_len, const char *referer,
+                              size_t *len, char *final_url, size_t final_cap);
+    /* Optional: document.cookie. cookie_get writes "a=1; b=2" for the page at
+     * url; cookie_set takes one "name=value; attributes" string. */
+    void (*cookie_get)(void *ctx, const char *url, char *out, size_t cap);
+    void (*cookie_set)(void *ctx, const char *url, const char *text);
 } web_platform_t;
 
 typedef struct web_page web_page_t;
+
+/* After a click or key returned WEB_ACT_NAVIGATE for a method="post" form:
+ * the urlencoded body to send to that URL (malloc()ed, the caller free()s it)
+ * and the page it came from. NULL for every other navigation. Taking it clears it. */
+char *web_take_post_body(char *referer, size_t cap);
 
 /* Install the platform once (fonts are loaded lazily from it). */
 void web_init(const web_platform_t *p);

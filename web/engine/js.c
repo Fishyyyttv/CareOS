@@ -779,7 +779,25 @@ static JSValue h_scrollTo(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     return JS_UNDEFINED;
 }
 
-/* W.fetchText(url): blocking GET relative to the page; the body as text, or null
+/* W.cookieGet() / W.cookieSet(text): document.cookie, kept by the platform's jar. */
+static JSValue h_cookieGet(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    char buf[4096];
+    buf[0] = 0;
+    if (g_web.cookie_get) g_web.cookie_get(g_web.ctx, J(ctx)->pg->url, buf, sizeof buf);
+    return JS_NewString(ctx, buf);
+}
+static JSValue h_cookieSet(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (s && g_web.cookie_set) g_web.cookie_set(g_web.ctx, J(ctx)->pg->url, s);
+    if (s) JS_FreeCString(ctx, s);
+    return JS_UNDEFINED;
+}
+
+/* W.fetchText(url, method, body, type): a blocking request relative to the page
+ * (GET when only the URL is given). Before, this was:
+ * W.fetchText(url): blocking GET relative to the page; the body as text, or null
  * (blocked tracker, network error, empty, too large). Backs fetch() and XHR. */
 static JSValue h_fetchText(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
@@ -792,7 +810,20 @@ static JSValue h_fetchText(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     if (strncmp(url, "http", 4) != 0 && strncmp(url, "data:", 5) != 0) return JS_NULL;
     if (web_url_blocked(j->pg, url)) return JS_NULL;
     size_t len = 0;
-    unsigned char *body = g_web.fetch(g_web.ctx, url, &len, NULL, 0);
+    unsigned char *body = NULL;
+    const char *method = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+    if (method && strcasecmp(method, "GET") != 0 && strcasecmp(method, "HEAD") != 0) {
+        /* POST, PUT, ...: through the platform's request hook, with the body and its type */
+        size_t bl = 0;
+        const char *rb = argc > 2 ? JS_ToCStringLen(ctx, &bl, argv[2]) : NULL;
+        const char *ct = argc > 3 ? JS_ToCString(ctx, argv[3]) : NULL;
+        if (g_web.request && strncmp(url, "http", 4) == 0)
+            body = g_web.request(g_web.ctx, method, url, ct && ct[0] ? ct : "text/plain;charset=UTF-8",
+                                 (const unsigned char *)rb, rb ? bl : 0, j->pg->url, &len, NULL, 0);
+        if (rb) JS_FreeCString(ctx, rb);
+        if (ct) JS_FreeCString(ctx, ct);
+    } else body = g_web.fetch(g_web.ctx, url, &len, NULL, 0);
+    if (method) JS_FreeCString(ctx, method);
     if (!body) return JS_NULL;
     JSValue r = (len > 0 && len <= (2u << 20)) ? JS_NewStringLen(ctx, (const char *)body, len) : JS_NULL;
     free(body);
@@ -800,7 +831,9 @@ static JSValue h_fetchText(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 }
 
 static const JSCFunctionListEntry host_funcs[] = {
-    JS_CFUNC_DEF("fetchText", 1, h_fetchText),
+    JS_CFUNC_DEF("fetchText", 4, h_fetchText),
+    JS_CFUNC_DEF("cookieGet", 0, h_cookieGet),
+    JS_CFUNC_DEF("cookieSet", 1, h_cookieSet),
     JS_CFUNC_DEF("log", 1, h_log),
     JS_CFUNC_DEF("setTimer", 3, h_setTimer),
     JS_CFUNC_DEF("clearTimer", 1, h_clearTimer),

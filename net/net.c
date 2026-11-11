@@ -776,8 +776,10 @@ int dns_resolve(const char *host, u32 *out){
     return -1;
 }
 
-/* HTTP GET */
-int http_get(const char *host, u16 port, const char *path, char *resp, u32 maxlen){
+/* HTTP request: method, extra header lines ("Name: value\r\n", or NULL) and an
+ * optional body. Returns the bytes of the raw response or -1. */
+int http_request(const char *host, u16 port, const char *method, const char *path, const char *headers,
+                 const u8 *body, u32 body_len, char *resp, u32 maxlen){
     u32 ip;
     net_error_buf[0] = '\0';
     if (dns_resolve(host, &ip) != 0) {
@@ -796,14 +798,19 @@ int http_get(const char *host, u16 port, const char *path, char *resp, u32 maxle
         return -1;
     }
 
-    char req[1024];
-    kstrcpy(req, "GET ");
-    kstrcat(req, path);
-    kstrcat(req, " HTTP/1.0\r\nHost: ");
-    kstrcat(req, host);
-    kstrcat(req, "\r\nUser-Agent: CareOS/9\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n");
-
+    u32 hl = headers ? (u32)kstrlen(headers) : 0;
+    u32 cap = (u32)kstrlen(method) + (u32)kstrlen(path) + (u32)kstrlen(host) + hl + 400;
+    char *req = (char *)kmalloc(cap);
+    if (!req) { sock_close(sock); return -1; }
+    ksprintf(req, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: " CAREOS_HTTP_UA "\r\n"
+                  "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\n"
+                  "Connection: close\r\n", method, path, host);
+    if (hl) kstrcat(req, headers);
+    if (body && body_len) ksprintf(req + kstrlen(req), "Content-Length: %u\r\n", body_len);
+    kstrcat(req, "\r\n");
     sock_send(sock, (const u8*)req, (u32)kstrlen(req));
+    if (body && body_len) sock_send(sock, body, body_len);
+    kfree(req);
 
     u32 got = 0;
     u8 buf[512];
@@ -818,6 +825,11 @@ int http_get(const char *host, u16 port, const char *path, char *resp, u32 maxle
     sock_close(sock);
     if (got == 0) net_set_error("No response body", host);
     return (int)got;
+}
+
+/* HTTP GET */
+int http_get(const char *host, u16 port, const char *path, char *resp, u32 maxlen){
+    return http_request(host, port, "GET", path, NULL, NULL, 0, resp, maxlen);
 }
 
 /* Accessors expected by shell.c / apps.c / wm.c */
