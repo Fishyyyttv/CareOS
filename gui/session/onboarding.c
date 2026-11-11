@@ -10,6 +10,8 @@
 #include "kernel.h"
 #include "session/session.h"
 #include "font.h"
+#include "ui.h"
+#include "tokens.h"
 #include "../../kernel/account_rules.h"
 #include "../../kernel/kbd_layout.h"
 #include "../timeline.h"
@@ -101,16 +103,17 @@ static void olay(const ob_t *O, olayout_t *o) {
 }
 
 /* ---- Pieces ------------------------------------------------------------------- */
-static u32 raised(void) { return g_theme->is_dark ? 0x1C2440u : g_theme->raised; }
+static u32 raised(void) { return g_theme->card; }      /* Next: the card step, in both themes */
 
 static void caps(i32 x, i32 y, const char *s) {
-    gfx_str_role(x, y, s, g_theme->muted, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(x, y, s, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
 static void btn(rect_t r, const char *s, bool primary, bool arrow, bool hover) {
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 16, primary ? g_theme->care : raised());
-    if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 16, 0xFFFFFF, primary ? 40 : 18);
-    u32 fg = primary ? g_theme->on_care : g_theme->ink;
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, primary ? g_theme->ac : (hover ? g_theme->hover2 : raised()));
+    if (!primary) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, tk_hair(raised()));
+    else if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 12, 0xFFFFFF, 30);
+    u32 fg = primary ? g_theme->ac_ink : g_theme->ink;
     i32 sl = primary ? 3 : 2;
     i32 tw = gfx_str_role_width(s, FONT_ROLE_UI, (u32)sl, FONT_W_BOLD);
     i32 tx = arrow ? r.x + 28 : r.x + (r.w - tw) / 2;
@@ -310,31 +313,29 @@ static void draw_step3(const ob_t *O, const olayout_t *o) {
     kstrcpy(rows[2].text, line);
     for (u32 i = 0; i < 3; i++, y += 30) {
         ui_glyph(rows[i].g, x, y, 18, g_theme->ink2);
-        gfx_str_role(x + 28, y, rows[i].text, g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        gfx_str_role(x + 28, y, rows[i].text, g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     }
     {   /* Privacy: the Activity Timeline is a choice, and the default is no */
         rect_t t = o->tl_toggle;
-        gfx_rect_rounded(t.x, t.y, t.w, t.h, 18, raised());
+        ui_card(t);
         gfx_str_role(t.x + 16, t.y + 8, "Remember my activity?", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         gfx_str_role_fit(t.x + 16, t.y + 8 + gfx_role_line_h(FONT_ROLE_UI, 2) + 2, t.w - 96,
-                         "Apps and file names, on this computer only. Off by default.", g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        rect_t sw2 = rect_make(t.x + t.w - 62, t.y + (t.h - 28) / 2, 46, 28);
-        gfx_rect_rounded(sw2.x, sw2.y, sw2.w, sw2.h, 14, O->tl_opt ? g_theme->care : g_theme->track);
-        gfx_circle_fill(O->tl_opt ? sw2.x + sw2.w - 14 : sw2.x + 14, sw2.y + 14, 10, 0xFFFFFF);
+                         "Apps and file names, on this computer only. Off by default.", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        ui_toggle(t.x + t.w - 16 - UI_TOGGLE_W, t.y + (t.h - UI_TOGGLE_H) / 2, O->tl_opt, UI_NORMAL);
     }
 
     i32 rx = x + cw + 48, rw = cw, ry = o->body_y;
-    static const char *const TT[3] = { "All your apps live here", "Quick controls", "Make it yours" };
-    static const char *const TS[3] = { "The grid at the left of the dock, or tap the Super key.",
-                                       "Network, sound, brightness and Focus, top right.",
-                                       "Wallpapers and accent colours live in Settings." };
+    static const char *const TT[3] = { "Home has every app", "The Panel", "Flows" };
+    static const char *const TS[3] = { "The heart at the left of the Shelf, or tap the Super key. Type to search.",
+                                       "Click the clock at the right of the Shelf for sound, network and Focus.",
+                                       "Each Flow keeps its own windows and accent. Switch from the Shelf." };
     for (u32 i = 0; i < 3; i++, ry += 100 + 12) {
         rect_t c = rect_make(rx, ry, rw, 100);
-        gfx_rect_rounded(c.x, c.y, c.w, c.h, 20, raised());
-        if (i == 0) ui_app_icon(UI_ICON_LAUNCHER, c.x + 18, c.y + 24, 52);
+        ui_card(c);
+        if (i == 0) ui_care_logo(c.x + 18, c.y + 24, 52);
         else {
-            gfx_rect_rounded(c.x + 18, c.y + 24, 52, 52, 15, g_theme->track);
-            ui_glyph(i == 1 ? UI_GLYPH_SLIDERS : UI_GLYPH_HEART, c.x + 18 + 15, c.y + 24 + 15, 22, g_theme->ink);
+            gfx_rect_rounded(c.x + 18, c.y + 24, 52, 52, 12, g_theme->hover2);
+            ui_glyph(i == 1 ? UI_GLYPH_SLIDERS : UI_GLYPH_GRID, c.x + 18 + 15, c.y + 24 + 15, 22, g_theme->ink);
         }
         gfx_str_role(c.x + 86, c.y + 22, TT[i], g_theme->ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
         gfx_str_role_wrap(c.x + 86, c.y + 22 + gfx_role_line_h(FONT_ROLE_UI, 3) + 2, c.w - 104, TS[i],
@@ -345,16 +346,16 @@ static void draw_step3(const ob_t *O, const olayout_t *o) {
 static void draw(const ob_t *O, const olayout_t *o, const mouse_t *m) {
     gui_wallpaper_draw();
     rect_t c = o->card;
-    ui_glass(60, c, 32, g_theme->is_dark ? 0x12172Au : g_theme->panel_tint, 204, 30, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_L);
+    ui_pop(c);                                         /* a flat surface with a hairline and a shadow; no glass */
 
     /* progress */
     i32 py = c.y + 40, tw = gfx_str_role_width("Step 4 of 4", FONT_ROLE_UI, 1, FONT_W_BOLD);
     i32 bw = (o->w - tw - 16 - 18) / 4;
     for (u32 i = 0; i < ONBOARD_STEPS; i++)
-        gfx_rect_rounded(o->x + (i32)i * (bw + 6), py + 7, bw, 6, 3, i <= O->step ? g_theme->care : g_theme->track);
+        gfx_rect_rounded(o->x + (i32)i * (bw + 6), py + 7, bw, 6, 3, i <= O->step ? g_theme->ac : g_theme->hover2);
     char st[16];
     ksprintf(st, "Step %u of 4", O->step + 1);
-    gfx_str_role(o->x + o->w - tw, py, st, g_theme->muted, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(o->x + o->w - tw, py, st, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_BOLD);
 
     if (O->step == 0) draw_step0(O, o, m);
     else if (O->step == 1) draw_step1(o);
@@ -365,14 +366,14 @@ static void draw(const ob_t *O, const olayout_t *o, const mouse_t *m) {
     if (O->step == 1) {
         bool hv = m && rect_contains(o->skip, m->x, m->y);
         gfx_str_role(o->skip.x + 12, o->skip.y + (52 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, "Skip for now",
-                     hv ? g_theme->ink : (g_theme->is_dark ? 0xB7C1FFu : g_theme->calm), FONT_ROLE_UI, 1, FONT_W_BOLD);
+                     hv ? g_theme->ink : g_theme->ac_tx, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
     btn(o->next, O->step == 3 ? "Go to my desktop" : "Continue", true, true, m && rect_contains(o->next, m->x, m->y));
 
     if (O->confirm_exit) {
         gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, 0x050814, 120);
         rect_t b = o->confirm_box;
-        ui_panel(b, 24, g_theme->is_dark ? 0x151B2Eu : g_theme->surface, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_L);
+        ui_pop(b);
         gfx_str_role(b.x + 24, b.y + 24, "Finish setup later?", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR);
         gfx_str_role_wrap(b.x + 24, b.y + 24 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 6, b.w - 48,
                           "Everything you picked so far is saved. The rest lives in Settings.",
