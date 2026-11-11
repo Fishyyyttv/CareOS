@@ -4,7 +4,11 @@
 
 enum { WIFI, WIRED, BLUETOOTH, SOUND, MUTE, BATTERY, SEARCH, BELL, MOON, SUN, LOCK, POWER,
        RESTART, USER, CLOCK, PLUS, SLIDERS, GRID, CHEV_L, CHEV_R, CHEV_D, CLOSE, CHECK,
-       ARROW_R, EYE, CAMERA, HOME, FOLDER, TRASH, HEART, COUNT };
+       ARROW_R, EYE, CAMERA, HOME, FOLDER, TRASH, HEART,
+       /* CareOS Next */
+       MINUS, ARRANGE, FULL, HALF_L, HALF_R, CENTER, TILE, LIST, FILE_, DOC, CODE, IMAGE, STAR,
+       DOWNLOAD, PLAY, FOCUS, UNDO, MORE, LOGOUT, LAYERS, INFO, WARN, MOTION, PALETTE, PIP, KBD,
+       DISK, CPU, BOX, TERM, GLOBE, PAUSE, SPARK, CHEV_U, PULSE, COUNT };
 
 static u8 m[UI_GLYPH_MAX_SIZE * UI_GLYPH_MAX_SIZE];
 
@@ -38,10 +42,11 @@ int main(void) {
             u32 s = sizes[i], ink = 0;
             assert(ui_glyph_raster(g, s, m));
             for (u32 k = 0; k < s * s; k++) ink += m[k];
-            assert(ink > 255u * s / 2);
+            /* "More" is three dots: little ink by design. */
+            assert(ink > (g == MORE ? 255u * 2 : 255u * s / 2));
         }
     /* App icons: 23 of them; transparent outside the rounded corner, opaque
-     * gradient inside, glyph colour at the glyph's centre stroke. */
+     * tile inside, glyph colour at the glyph's centre stroke. */
     static u32 px[UI_ICON_MAX_SIZE * UI_ICON_MAX_SIZE];
     assert(ui_icon_raster_count() == 23);
     assert(!ui_icon_raster(23, 52, px));
@@ -58,9 +63,11 @@ int main(void) {
         u32 c = px[23 * 48 + 21] & 0xFFFFFF;
         assert(((c >> 8) & 0xFF) > 0xC0);                /* strong green */
     }
-    /* Gradient runs top-left light to bottom-right dark (Files: 6E9BFF -> 3F6DF2). */
+    /* Next icons are flat tiles: Files is 4F86E8 above and below its glyph, no
+     * gradient and no bevel on the top or bottom rows. */
     assert(ui_icon_raster(2, 52, px));
-    assert(((px[8 * 52 + 20] >> 8) & 0xFF) > ((px[44 * 52 + 32] >> 8) & 0xFF));
+    assert((px[8 * 52 + 20] & 0xFFFFFF) == 0x4F86E8 && (px[44 * 52 + 32] & 0xFFFFFF) == 0x4F86E8);
+    assert((px[0 * 52 + 26] & 0xFFFFFF) == 0x4F86E8 && (px[51 * 52 + 26] & 0xFFFFFF) == 0x4F86E8);
     puts("ui_glyph OK");
     return 0;
 }

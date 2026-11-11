@@ -112,6 +112,6 @@ image_t *wallpaper_thumb(u32 slot);
  * size + theme; the preview draws a small cached render for the picker. */
 bool     wallpaper_is_care(void);
 void     wallpaper_care_draw(i32 x, i32 y, i32 w, i32 h);
-void     wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h);
+void     wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h, u32 style);
 
 #endif /* CAREOS_ICON_H */

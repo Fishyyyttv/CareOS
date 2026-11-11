@@ -40,3 +40,4 @@ store/catalog.bundle
 sdk/build/
 iso/boot/native/
 iso/boot/native.cfg
+qa/next/shots/

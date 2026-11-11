@@ -371,6 +371,9 @@ static void usearch_register_builtins(void) {
     us_register_provider(&(us_provider_t){ "web",      US_K_WEB,     0,   web_search,       web_activate,      NULL });
 }
 
+/* Home (gui/launcher.c) searches through the same providers. */
+void usearch_register(void) { usearch_register_builtins(); }
+
 /* ---- overlay state ---------------------------------------------------------------------- */
 #define UP_W        680
 #define UP_FIELD_H  56

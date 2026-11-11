@@ -293,52 +293,62 @@ static image_t *wallpaper_load(u32 slot) {
  * (the login and lock screens redraw their backdrop every frame) and one small
  * copy for the Settings swatch. Each is keyed by size and theme. */
 _Static_assert(WALLPAPER_CARE == WALLPAPER_SLOTS, "Care background follows the photo slots");
-typedef struct { u32 *px; i32 w, h; bool dark; } care_cache_t;
-static care_cache_t care_full, care_small;
+typedef struct { u32 *px; i32 w, h; bool dark; u32 accent, style; } care_cache_t;
+static care_cache_t care_full, care_small[CARE_WALL_COUNT];
 
 bool wallpaper_is_care(void) {
     const careos_settings_t *cfg = settings_get();
-    return cfg && cfg->wallpaper == WALLPAPER_CARE;
+    return cfg && cfg->wallpaper >= WALLPAPER_CARE;
 }
 
-static const u32 *care_render_cached(care_cache_t *c, i32 w, i32 h) {
+/* Arc, Dunes or Plain: the settings value past the photo slots. */
+static u32 care_style(void) {
+    const careos_settings_t *cfg = settings_get();
+    u32 s = (cfg && cfg->wallpaper >= WALLPAPER_CARE) ? cfg->wallpaper - WALLPAPER_CARE : 0u;
+    return s < CARE_WALL_COUNT ? s : CARE_WALL_ARC;
+}
+
+static const u32 *care_render_cached(care_cache_t *c, i32 w, i32 h, u32 style) {
     bool dark = g_theme->is_dark;
+    u32 accent = g_theme->ac;
     if (w <= 0 || h <= 0) return NULL;
-    if (c->px && c->w == w && c->h == h && c->dark == dark) return c->px;
+    if (c->px && c->w == w && c->h == h && c->dark == dark && c->accent == accent && c->style == style) return c->px;
     if (!c->px || c->w * c->h < w * h) {
         if (c->px) kfree(c->px);
         c->px = (u32 *)kmalloc((size_t)w * (size_t)h * 4u);
         if (!c->px) { c->w = c->h = 0; return NULL; }
     }
-    care_wallpaper_render(c->px, (u32)w, (u32)h, (u32)w, dark);
-    c->w = w; c->h = h; c->dark = dark;
+    care_wallpaper_render(c->px, (u32)w, (u32)h, (u32)w, dark, accent, style);
+    c->w = w; c->h = h; c->dark = dark; c->accent = accent; c->style = style;
     return c->px;
 }
 
-static bool care_draw(care_cache_t *c, i32 x, i32 y, i32 w, i32 h) {
-    const u32 *px = care_render_cached(c, w, h);
+static bool care_draw(care_cache_t *c, i32 x, i32 y, i32 w, i32 h, u32 style) {
+    const u32 *px = care_render_cached(c, w, h, style);
     if (!px) return false;
     gfx_blit_argb(x, y, px, w, h, x, y, w, h);
     return true;
 }
 
 void wallpaper_care_draw(i32 x, i32 y, i32 w, i32 h) {
-    if (!care_draw(&care_full, x, y, w, h))
+    if (!care_draw(&care_full, x, y, w, h, care_style()))
         gfx_rect(x, y, w, h, g_theme->ground);
 }
 
-void wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h) {
-    if (!care_draw(&care_small, x, y, w, h))
+/* Settings swatch for one of the Next backgrounds (CARE_WALL_*). */
+void wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h, u32 style) {
+    if (style >= CARE_WALL_COUNT) style = CARE_WALL_ARC;
+    if (!care_draw(&care_small[style], x, y, w, h, style))
         gfx_rect(x, y, w, h, g_theme->ground);
 }
 
 bool wallpaper_draw(i32 x, i32 y, i32 w, i32 h) {
     const careos_settings_t *cfg = settings_get();
-    if (cfg && cfg->wallpaper == WALLPAPER_CARE) {
+    if (cfg && cfg->wallpaper >= WALLPAPER_CARE) {
         /* Drop the pinned photo; the Care render replaces it. */
         if (wallpaper_img) { res_release(wallpaper_img); wallpaper_img = NULL; }
         wallpaper_slot = -1;
-        return care_draw(&care_full, x, y, w, h);
+        return care_draw(&care_full, x, y, w, h, care_style());
     }
     i32 slot = cfg ? (i32)cfg->wallpaper : 0;
     if (slot < 0 || slot >= WALLPAPER_SLOTS) slot = 0;
@@ -367,7 +377,7 @@ bool wallpaper_dominant_color(u32 *out_rgb) {
     if (!out_rgb) return false;
     const careos_settings_t *cfg = settings_get();
     /* The Care background is built from the Care accent; "Auto" lands there. */
-    if (cfg && cfg->wallpaper == WALLPAPER_CARE) return false;
+    if (cfg && cfg->wallpaper >= WALLPAPER_CARE) return false;
     i32 slot = cfg ? (i32)cfg->wallpaper : 0;
     if (slot < 0 || slot >= WALLPAPER_SLOTS) slot = 0;
 

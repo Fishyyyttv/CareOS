@@ -14,10 +14,13 @@
 
 #define NOTE_MAX    24
 #define TOAST_MAX      3
-#define CARD_W       360
-#define CARD_PAD      16
-#define CARD_R        22
-#define ACTION_H      40
+/* Next toast: 340 wide, 12 padding, 14 radius, a 30 px icon, small buttons. */
+#define CARD_W       TK_TOAST_W
+#define CARD_PAD      12
+#define CARD_R        TK_R_POP
+#define ACTION_H      TK_BTN_SM_H
+#define CARD_ICON     30
+#define CARD_TEXT_X   (CARD_ICON + 11)
 
 typedef struct {
     bool     active;
@@ -32,6 +35,8 @@ typedef struct {
     u32      id;               /* handle returned by notify_post() */
     char     app_name[20];     /* third-party sender name; overrides the app_id label */
     u32      snooze_ms;        /* reminders: action 0 re-posts after this long */
+    u8       flow;             /* the Flow it belongs to (its app's window, else the Flow in front) */
+    bool     held;             /* waiting in Later: Focus was on, or it came from another Flow */
 } note_t;
 
 /* Delivery results (so a publishing app can ask what the user did). */
@@ -98,7 +103,14 @@ static u32 push_note(app_id_t app, const char *app_name, const char *title, cons
     }
     kmemset(n, 0, sizeof(*n));
     n->active = true;
-    n->toast = !s_dnd;
+    /* Later: a notification from another Flow, or one that arrives while Focus
+     * is on, waits instead of interrupting. It is released by notify_release(). */
+    {
+        window_t *aw = app != APP_NONE ? wm_find_app(app) : NULL;
+        n->flow = (u8)((aw && aw->desktop != 0xFF) ? aw->desktop : g_current_desktop);
+        n->held = s_dnd || n->flow != g_current_desktop;
+    }
+    n->toast = !n->held;
     if (n->toast) audio_notify_beep();
     n->app = app;
     copy(n->title, title, sizeof(n->title));
@@ -205,6 +217,37 @@ void notify_push(const char *title, const char *body, u32 icon_color) {
 void notify_set_dnd(bool on) { s_dnd = on; if (on) for (u32 i = 0; i < NOTE_MAX; i++) notes[i].toast = false; }
 bool notify_dnd(void) { return s_dnd; }
 
+/* Held notifications ("2 later" on the Shelf). */
+u32 notify_later_count(void) {
+    u32 c = 0;
+    for (u32 i = 0; i < NOTE_MAX; i++) if (notes[i].active && notes[i].held) c++;
+    return c;
+}
+
+/* Called when the Flow in front or its Focus switch changes: everything held
+ * for this Flow arrives now, as a toast, unless Focus is on here. */
+void notify_release(void) {
+    if (s_dnd) return;
+    u32 now = timer_ms();
+    bool any = false;
+    for (u32 i = 0; i < NOTE_MAX; i++) {
+        note_t *n = &notes[i];
+        if (!n->active || !n->held) continue;
+        if (n->flow != g_current_desktop && n->flow < wm_desktop_count()) continue;
+        n->held = false; n->toast = true; n->born_ms = now;
+        any = true;
+    }
+    if (any) audio_notify_beep();
+}
+
+void notify_dismiss(u32 id) {
+    for (u32 i = 0; i < NOTE_MAX; i++)
+        if (notes[i].active && notes[i].id == id) {
+            record_result(id, NOTIFY_RES_DISMISSED);
+            kmemset(&notes[i], 0, sizeof(notes[i]));
+        }
+}
+
 u32 notify_count(void) {
     u32 c = 0;
     for (u32 i = 0; i < NOTE_MAX; i++) if (notes[i].active) c++;
@@ -273,34 +316,33 @@ static u32 wrap_body(const char *s, i32 w, char out[2][96]) {
 
 static i32 card_h(const note_t *n) {
     char lines[2][96];
-    u32 nl = wrap_body(n->body, CARD_W - CARD_PAD * 2 - 52, lines);
-    i32 text = gfx_role_line_h(FONT_ROLE_UI, 0) + 2 + gfx_role_line_h(FONT_ROLE_UI, 2)
-             + (i32)nl * gfx_role_line_h(FONT_ROLE_UI, 1);
-    if (text < 40) text = 40;
-    return CARD_PAD + text + (n->act[0][0] ? 12 + ACTION_H : 0) + CARD_PAD;
+    u32 nl = wrap_body(n->body, CARD_W - CARD_PAD * 2 - CARD_TEXT_X - 24, lines);
+    i32 text = gfx_role_line_h(FONT_ROLE_UI, 1) + 2 + (i32)nl * gfx_role_line_h(FONT_ROLE_UI, 1);
+    if (text < CARD_ICON) text = CARD_ICON;
+    return CARD_PAD + text + (n->act[0][0] ? 8 + ACTION_H : 0) + CARD_PAD;
 }
 
-static rect_t action_rect(rect_t card, u32 which, bool two) {
-    i32 w = card.w - CARD_PAD * 2, y = card.y + card.h - CARD_PAD - ACTION_H;
-    if (!two) return rect_make(card.x + CARD_PAD, y, w, ACTION_H);
-    i32 half = (w - 8) / 2;
-    return rect_make(card.x + CARD_PAD + (i32)which * (half + 8), y, half, ACTION_H);
+/* Small buttons under the text, left-aligned and sized to their labels. */
+static rect_t action_rect(const note_t *n, rect_t card, u32 which) {
+    i32 y = card.y + card.h - CARD_PAD - ACTION_H, x = card.x + CARD_PAD + CARD_TEXT_X;
+    i32 w0 = gfx_str_role_width(n->act[0], FONT_ROLE_UI, 1, FONT_W_BOLD) + 20;
+    i32 w1 = gfx_str_role_width(n->act[1], FONT_ROLE_UI, 1, FONT_W_BOLD) + 20;
+    return which == 0 ? rect_make(x, y, w0, ACTION_H) : rect_make(x + w0 + 8, y, w1, ACTION_H);
 }
 
+static rect_t dismiss_rect(rect_t card) {
+    return rect_make(card.x + card.w - CARD_PAD - 24, card.y + CARD_PAD, 24, 24);
+}
+
+/* Toast (Component library): popover surface, 30 px app icon, title in semibold,
+ * body in the secondary colour, an optional small button, a dismiss button. */
 static void draw_card(const note_t *n, rect_t r, const mouse_t *m) {
-    ui_glass(40, r, CARD_R, g_theme->panel_tint, g_theme->is_dark ? 209 : 224, 30,
-             UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_M);
-    ui_app_icon(ui_icon_for_app(n->app), r.x + CARD_PAD, r.y + CARD_PAD, 40);
-    i32 tx = r.x + CARD_PAD + 52, tw = r.w - CARD_PAD * 2 - 52, y = r.y + CARD_PAD;
+    ui_pop(r);
+    ui_app_icon(ui_icon_for_app(n->app), r.x + CARD_PAD, r.y + CARD_PAD, CARD_ICON);
+    i32 tx = r.x + CARD_PAD + CARD_TEXT_X, tw = r.w - CARD_PAD * 2 - CARD_TEXT_X - 24, y = r.y + CARD_PAD;
 
-    char t[16];
-    when(n->born_ms, t);
-    gfx_str_role(tx, y, note_label(n), g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    i32 ww = gfx_str_role_width(t, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-    gfx_str_role(tx + tw - ww, y, t, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-    y += gfx_role_line_h(FONT_ROLE_UI, 0) + 2;
-    gfx_str_role_fit(tx, y, tw, n->title, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    y += gfx_role_line_h(FONT_ROLE_UI, 2);
+    gfx_str_role_fit(tx, y, tw, n->title[0] ? n->title : note_label(n), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    y += gfx_role_line_h(FONT_ROLE_UI, 1) + 2;
     char lines[2][96];
     u32 nl = wrap_body(n->body, tw, lines);
     for (u32 k = 0; k < nl; k++) {
@@ -310,10 +352,11 @@ static void draw_card(const note_t *n, rect_t r, const mouse_t *m) {
 
     bool two = n->act[1][0] != '\0';
     for (u32 a = 0; n->act[0][0] && a < (two ? 2u : 1u); a++) {
-        rect_t b = action_rect(r, a, two);
-        ui_button(b, n->act[a], a == 0 ? UI_BTN_PRIMARY : UI_BTN_SECONDARY,
-                  ui_state_for(b, m, false, false));
+        rect_t b = action_rect(n, r, a);
+        ui_button(b, n->act[a], UI_BTN_SECONDARY, ui_state_for(b, m, false, false));
     }
+    rect_t d = dismiss_rect(r);
+    ui_icon_button(d, UI_GLYPH_CLOSE, ui_state_for(d, m, false, false), false);
 }
 
 /* Click on a card: an action runs its callback; anywhere else dismisses it. */
@@ -321,7 +364,7 @@ static bool click_card(note_t *n, rect_t r, const mouse_t *m) {
     if (!rect_contains(r, m->x, m->y)) return false;
     bool two = n->act[1][0] != '\0';
     for (u32 a = 0; n->act[0][0] && a < (two ? 2u : 1u); a++) {
-        if (!rect_contains(action_rect(r, a, two), m->x, m->y)) continue;
+        if (!rect_contains(action_rect(n, r, a), m->x, m->y)) continue;
         void (*cb)(u32) = n->on_action;
         n->active = false;
         n->toast = false;
@@ -338,35 +381,74 @@ static bool click_card(note_t *n, rect_t r, const mouse_t *m) {
     return true;
 }
 
-/* ---- Toasts ------------------------------------------------------------------ */
-static i32 toast_x(void) { return (i32)SCREEN_W - 24 - CARD_W; }
+/* ---- Toasts ------------------------------------------------------------------
+ * They slide up from the status corner: stacked above the Shelf at the right
+ * edge, newest lowest. */
+static i32 s_toast_mx = -1, s_toast_my = -1;
+static i32 toast_x(void) { return (i32)SCREEN_W - 12 - CARD_W; }
+
+/* Rise 16 px over 320 ms as it arrives (Arrive curve: ease-out). */
+static i32 toast_rise(const note_t *n) {
+    u32 age = timer_ms() - n->born_ms;
+    if (age >= TK_T4 || motion_reduced()) return 0;
+    u32 t = cdl_ease_out(age, TK_T4);            /* 0..256 */
+    return (i32)(16u * (256u - t) / 256u);
+}
 
 void notify_draw(void) {
     if (s_center_visible) return;
     note_t *list[TOAST_MAX];
     u32 n = ordered(list, TOAST_MAX, true);
-    i32 y = TOPBAR_H + 12;
+    i32 y = (i32)SCREEN_H - TASKBAR_H - 12;
+    mouse_t m; kmemset(&m, 0, sizeof m); m.x = s_toast_mx; m.y = s_toast_my;
     for (u32 i = 0; i < n; i++) {
-        rect_t r = rect_make(toast_x(), y, CARD_W, card_h(list[i]));
-        draw_card(list[i], r, NULL);
-        y += r.h + 10;
+        i32 h = card_h(list[i]);
+        y -= h;
+        draw_card(list[i], rect_make(toast_x(), y + toast_rise(list[i]), CARD_W, h), &m);
+        y -= 8;
     }
 }
 
+bool notify_toast_animating(void) {
+    if (s_center_visible || motion_reduced()) return false;
+    for (u32 i = 0; i < NOTE_MAX; i++)
+        if (notes[i].toast && timer_ms() - notes[i].born_ms < TK_T4) return true;
+    return false;
+}
+
 bool notify_handle_mouse(mouse_t *m) {
-    if (s_center_visible || !m || !m->left_clicked) return false;
+    if (!m) return false;
+    s_toast_mx = m->x; s_toast_my = m->y;
+    if (s_center_visible || !m->left_clicked) return false;
     note_t *list[TOAST_MAX];
     u32 n = ordered(list, TOAST_MAX, true);
-    i32 y = TOPBAR_H + 12;
+    i32 y = (i32)SCREEN_H - TASKBAR_H - 12;
     for (u32 i = 0; i < n; i++) {
-        rect_t r = rect_make(toast_x(), y, CARD_W, card_h(list[i]));
-        if (click_card(list[i], r, m)) return true;
-        y += r.h + 10;
+        i32 h = card_h(list[i]);
+        y -= h;
+        if (click_card(list[i], rect_make(toast_x(), y, CARD_W, h), m)) return true;
+        y -= 8;
     }
     return false;
 }
 
-/* ---- Notification Center column ----------------------------------------------- */
+/* Everything in the store, newest first, for the Panel. */
+u32 notify_items(notify_item_t *out, u32 max) {
+    note_t *list[NOTE_MAX];
+    u32 n = ordered(list, max < NOTE_MAX ? max : NOTE_MAX, false);
+    for (u32 i = 0; i < n; i++) {
+        out[i].id = list[i]->id;
+        out[i].app = list[i]->app;
+        out[i].flow = list[i]->flow;
+        out[i].held = list[i]->held;
+        copy(out[i].app_name, note_label(list[i]), sizeof(out[i].app_name));
+        copy(out[i].title, list[i]->title, sizeof(out[i].title));
+        copy(out[i].body, list[i]->body, sizeof(out[i].body));
+        when(list[i]->born_ms, out[i].when);
+    }
+    return n;
+}
+
 #define HEADER_H 30
 
 static rect_t clear_rect(i32 x) {

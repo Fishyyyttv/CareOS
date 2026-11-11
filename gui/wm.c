@@ -29,6 +29,8 @@
 #include "pip/pip.h"
 #include "shadow.h"
 #include "desktops.h"
+#include "flows.h"
+#include "tokens.h"
 
 static window_t windows[MAX_WINDOWS];
 static u32 next_window_instance_id;
@@ -44,7 +46,11 @@ bool g_clipboard_is_cut = false;
 
 /* -- Multi-desktop -------------------------------------------------------- */
 u32  g_current_desktop = 0;
-static desks_t g_desks = { 1, { "Desktop 1" } };
+static flows_t g_flows = { { 3, { "Develop", "Study", "Create" } },
+                           { TK_AC_DEVELOP, TK_AC_STUDY, TK_AC_CREATE }, { 0 }, true };
+#define g_desks (g_flows.desks)
+void wm_center(window_t *w);
+void wm_tile_all(void);
 static bool s_desk_pending = false;     /* a switch the frame loop has not shown yet */
 static u32  s_desk_from = 0;
 
@@ -121,33 +127,25 @@ static void wm_cache_capture(window_t *w, i32 wx, i32 wy, i32 wd, i32 ht) {
 /* -- Idle tracking (for screensaver / auto-lock) -------------------------- */
 u32  g_last_activity_tick = 0;
 
-/* -- Desktop shortcut column (visual-system spec §10, Desktop artboard) ----
- * Left 28, top 68, 96 px buttons with 56 px icons and a 13 px semibold label.
- * Only shortcuts with something real behind them: Home opens Files, Wallpapers
- * opens Settings. "Care scripts" and "Trash" join when CareOS has them. */
+/* -- Desktop layer (CareOS Next) --------------------------------------------
+ * A column of shortcuts at the top left (84 px tiles: a 52x44 glyph plate and
+ * a 12 px label), and, when the Flow has no windows, the "<Flow> is empty"
+ * message with a button that opens Home. Only shortcuts with something real
+ * behind them. The greeting lives in Home now, not on the wallpaper. */
 static desktop_icon_t icons[] = {
     {"Home",       APP_FILES,    0,0,false,false, 0},
     {"Wallpapers", APP_SETTINGS, 0,0,false,false, 0},
 };
 #define ICON_COUNT ((int)(sizeof(icons) / sizeof(icons[0])))
-#define SHORTCUT_W     96
-#define SHORTCUT_ICON  56
-#define SHORTCUT_GAP   14
+#define SHORTCUT_W     84
+#define SHORTCUT_PLATE_W 52
+#define SHORTCUT_PLATE_H 44
+#define SHORTCUT_GAP   4
 
-/* Taskbar layout constants */
-#define TB_LAUNCHER_W  54
-#define TB_TRAY_W     190
-#define TB_SLOT_W     140
-#define TB_SLOT_H     (TASKBAR_H - 14)
-#define TB_PAD          7
-#define TB_SHOWDESK_W  22   /* "show desktop" nub at far-right edge */
-
-/* Taskbar clock cache */
-static u32        tb_last_tick = 0;
 static rtc_time_t tb_time;
 
 static i32 shortcut_h(void) {
-    return 8 + SHORTCUT_ICON + 8 + gfx_role_line_h(FONT_ROLE_UI, 1) + 8;
+    return 8 + SHORTCUT_PLATE_H + 6 + gfx_role_line_h(FONT_ROLE_UI, 0) + 8;
 }
 
 static rect_t sidebar_icon_rect(int idx) {
@@ -155,9 +153,9 @@ static rect_t sidebar_icon_rect(int idx) {
 }
 
 static void layout_icons(void) {
-    i32 y = TOPBAR_H + 28;
+    i32 y = 14;
     for (int i = 0; i < ICON_COUNT; i++) {
-        icons[i].x = 28;
+        icons[i].x = 14;
         icons[i].y = y;
         y += shortcut_h() + SHORTCUT_GAP;
     }
@@ -166,34 +164,27 @@ static void layout_icons(void) {
 static void draw_desktop_icon(const desktop_icon_t *ic) {
     rect_t r = sidebar_icon_rect((int)(ic - icons));
     if (ic->hover)
-        gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 16, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 20);
-    /* Wallpapers opens Settings but is pictured as the photo icon, as on the artboard. */
-    ui_icon_t art = ic->label[0] == 'W' ? UI_ICON_PHOTOS : ui_icon_for_app(ic->app);
-    ui_app_icon(art, r.x + (r.w - SHORTCUT_ICON) / 2, r.y + 8, SHORTCUT_ICON);
-    /* Label with the artboard's soft text shadow, so it reads on any wallpaper. */
-    i32 tw = gfx_str_role_width(ic->label, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    i32 tx = r.x + (r.w - tw) / 2, ty = r.y + 8 + SHORTCUT_ICON + 8;
-    u32 ink = g_theme->is_dark ? g_theme->ink : g_theme->ink;
-    if (g_theme->is_dark) gfx_str_role(tx, ty + 1, ic->label, 0x000000, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_str_role(tx, ty, ic->label, ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_TILE, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink,
+                               g_theme->is_dark ? 15 : 14);
+    bool folder = ic->app == APP_FILES;
+    i32 px = r.x + (r.w - SHORTCUT_PLATE_W) / 2, py = r.y + 8;
+    gfx_rect_rounded(px, py, SHORTCUT_PLATE_W, SHORTCUT_PLATE_H, TK_R_BUTTON,
+                     folder ? tk_soft(g_theme->ground) : g_theme->card);
+    ui_glyph(folder ? UI_GLYPH_FOLDER : UI_GLYPH_IMAGE, px + (SHORTCUT_PLATE_W - 26) / 2,
+             py + (SHORTCUT_PLATE_H - 26) / 2, 26, folder ? g_theme->ac_tx : g_theme->dim);
+    i32 tw = gfx_str_role_width(ic->label, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role(r.x + (r.w - tw) / 2, py + SHORTCUT_PLATE_H + 6, ic->label, g_theme->ink,
+                 FONT_ROLE_UI, 0, FONT_W_BOLD);
 }
 
-/* -- Desktop hero (visual-system spec §10) --------------------------------
- * Date, "Good <part of day>, <name>." and the bar reserved for the coming AI
- * assistant (a placeholder; it does not open anything). Artboard position left 260 / top 200 / width 700 at 1440x900,
- * scaled to the screen. Resume chips need a real source (last session, recent
- * files, pending updates); none exists yet, so none are shown. Hidden on short
- * screens and while a maximized window covers the desktop. */
-static bool hero_visible(void) {
-    if ((i32)SCREEN_H < 720) return false;
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        window_t *w = &windows[i];
-        if (w->active && !w->minimized && w->maximized && wm_on_current_desktop(w)) return false;
-    }
+/* True when the current Flow holds no window at all (minimized ones count). */
+static bool flow_empty(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && windows[i].desktop == g_current_desktop) return false;
     return true;
 }
 
-/* A maximized window covers the desktop: the dock tucks itself away. */
+/* A maximized window covers the desktop. */
 bool wm_fullscreen_active(void) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
@@ -203,54 +194,34 @@ bool wm_fullscreen_active(void) {
     return false;
 }
 
-static rect_t hero_search_rect(void) {
-    i32 x = 260 * (i32)SCREEN_W / 1440, y = 200 * (i32)SCREEN_H / 900;
-    i32 head = gfx_role_line_h(FONT_ROLE_UI, 4) + 6 + gfx_role_line_h(FONT_ROLE_DISPLAY, 4);
-    return rect_make(x, y + head + 22, 700, 60);
+static bool s_empty_hover = false;
+static rect_t empty_button_rect(void) {
+    i32 bw = gfx_str_role_width("Open Home", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
+    i32 y = 300 * (i32)SCREEN_H / 900;
+    y += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 10 + 2 * gfx_role_line_h(FONT_ROLE_UI, 1) + 16;
+    return rect_make(((i32)SCREEN_W - bw) / 2, y, bw, TK_BTN_H);
 }
 
-static void desktop_draw_hero(void) {
-    if (!hero_visible()) return;
-    rtc_time_t t;
-    clock_read_local(&t);
-    static const char *const DAYS[7] = { "Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday" };
-    static const char *const MONS[12] = { "January","February","March","April","May","June","July",
-                                          "August","September","October","November","December" };
-    i32 x = 260 * (i32)SCREEN_W / 1440, y = 200 * (i32)SCREEN_H / 900;
-
-    char line[40];
-    ksprintf(line, "%s, %s %d", DAYS[clock_day_of_week((i32)t.year, (i32)t.month, (i32)t.day)],
-             (t.month >= 1 && t.month <= 12) ? MONS[t.month - 1] : "", (int)t.day);
-    gfx_str_role(x, y, line, g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2, FONT_ROLE_UI, 4, FONT_W_REGULAR);
-    y += gfx_role_line_h(FONT_ROLE_UI, 4) + 6;
-
-    /* Greeting by local hour: 5-12 morning, 12-18 afternoon, otherwise evening. */
-    const char *part = (t.hour >= 5 && t.hour < 12) ? "morning" : (t.hour >= 12 && t.hour < 18) ? "afternoon" : "evening";
-    const char *name = user_current_name();
-    char greet[80];
-    ksprintf(greet, "Good %s, %s.", part, (name && name[0]) ? name : "friend");
-    gfx_str_role_fit(x, y, (i32)SCREEN_W - x - 360, greet, g_theme->ink, FONT_ROLE_DISPLAY, 4, FONT_W_BOLD);
-
-    /* Search bar: glass, 20 radius, hairline, the artboard's soft drop shadow. */
-    rect_t s = hero_search_rect();
-    ui_glass(30, s, 20, g_theme->panel_tint, g_theme->is_dark ? 184 : 199, 24,
-             UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_M);
-    /* Reserved for the AI assistant: a placeholder, not wired to anything yet. */
-    ui_care_logo(s.x + 18, s.y + (s.h - 22) / 2, 22);
-    gfx_str_role(s.x + 52, s.y + (s.h - gfx_role_line_h(FONT_ROLE_UI, 3)) / 2,
-                 "Ask Care anything", g_theme->muted, FONT_ROLE_UI, 3, FONT_W_REGULAR);
-    {
-        const char *soon = "Coming soon";
-        i32 cw = gfx_str_role_width(soon, FONT_ROLE_UI, 0, FONT_W_BOLD) + 20, ch = 26;
-        i32 cx = s.x + s.w - 14 - cw, cy = s.y + (s.h - ch) / 2;
-        gfx_rect_rounded(cx, cy, cw, ch, ch / 2, g_theme->raised2);
-        gfx_str_role(cx + 10, cy + (ch - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, soon,
-                     g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
+static void desktop_draw_empty(void) {
+    if (!flow_empty()) return;
+    i32 sw = (i32)SCREEN_W, y = 300 * (i32)SCREEN_H / 900;
+    char head[DESK_NAME_MAX + 12];
+    ksprintf(head, "%s is empty", wm_desktop_name(g_current_desktop));
+    i32 w = gfx_str_role_width(head, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    gfx_str_role((sw - w) / 2, y, head, g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    y += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 10;
+    static const char *const body[2] = { "Open anything here and CareOS remembers it",
+                                         "as part of this Flow." };
+    for (int i = 0; i < 2; i++) {
+        w = gfx_str_role_width(body[i], FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role((sw - w) / 2, y, body[i], g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        y += gfx_role_line_h(FONT_ROLE_UI, 1);
     }
+    ui_button(empty_button_rect(), "Open Home", UI_BTN_PRIMARY, s_empty_hover ? UI_HOVER : UI_NORMAL);
 }
 
 void desktop_draw(void) {
-    desktop_draw_hero();
+    desktop_draw_empty();
     for (int i = 0; i < ICON_COUNT; i++) draw_desktop_icon(&icons[i]);
 }
 
@@ -263,6 +234,7 @@ void wm_init(void) {
     launcher_open = false;
     layout_icons();
     rtc_read(&tb_time);
+    (void)tb_time;
 }
 
 /* -- Window size helpers -------------------------------------------------- */
@@ -501,7 +473,8 @@ window_t *wm_open(app_id_t app, const char *title,
         /* macOS-style open: scale up from ~95% about the centre + fade in.
          * opacity starts at 0 so the full-size rect never flashes before the
          * first animation tick moves it. */
-        wm_transition(win, WM_ANIM_OPEN, wm_dock_rect_for(app), win->rect, 0, SPRING_ONE, MOTION_WINDOW);
+        /* Open: grows from 96 % and fades in, so it reads as coming forward. */
+        wm_transition(win, WM_ANIM_OPEN, rect_scale_center(win->rect, 96), win->rect, 0, SPRING_ONE, MOTION_WINDOW);
 
 
         /* Initialize structural UI root */
@@ -573,7 +546,7 @@ void wm_close(window_t *w) {
      * (slot free + cascade decrement + buffer free) then runs in wm_finish_close()
      * from wm_animate_all(). Hand focus off now so input stops routing to it. */
     if (wm_in_transition(w)) wm_reverse(w, WM_ANIM_CLOSE, 0, MOTION_EXIT);
-    else wm_transition(w, WM_ANIM_CLOSE, rect_scale_center(w->rect, 92), w->rect, SPRING_ONE, 0, MOTION_EXIT);
+    else wm_transition(w, WM_ANIM_CLOSE, rect_scale_center(w->rect, 97), w->rect, SPRING_ONE, 0, MOTION_EXIT);
     w->focused = false;
     wm_refocus_after(w);
 }
@@ -656,12 +629,8 @@ void wm_maximize(window_t *w) {
         w->maximized = false;
     } else {
         w->restore_rect = w->rect;
-        /* Start below the top bar (which draws over windows) so the titlebar and
-         * its min/max/close buttons stay reachable, and run to the bottom edge:
-         * the dock slides away while a maximized window shows and comes back
-         * when the pointer touches the bottom of the screen (taskbar.c). */
-        w->rect = rect_make(0, (i32)TOPBAR_H, (i32)SCREEN_W,
-                            (i32)SCREEN_H - (i32)TOPBAR_H);
+        /* Fill the screen above the Shelf: a window never sits under it. */
+        w->rect = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H - (i32)TASKBAR_H);
         w->maximized = true;
     }
 }
@@ -762,6 +731,51 @@ void wm_snap_focused(int mode) {
     }
 }
 
+/* Center: back to a floating window in the middle of the usable area. */
+void wm_center(window_t *w) {
+    if (!w) return;
+    rect_t r = w->maximized ? w->restore_rect : w->rect;
+    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
+    if (r.w < MIN_WIN_W || r.h < MIN_WIN_H || r.w > sw - 80 || r.h > uh - 60)
+        app_default_size(w->app, sw, (i32)SCREEN_H, &r.w, &r.h);
+    if (r.w > sw - 16) r.w = sw - 16;
+    if (r.h > uh - 16) r.h = uh - 16;
+    r.x = (sw - r.w) / 2; r.y = (uh - r.h) / 2;
+    if (w->maximized) { w->maximized = false; w->rect = rect_make(0, 0, sw, uh); }
+    w->restore_rect = r;
+    w->target_rect = r;
+    w->animating = true;
+    w->anim_start_tick = timer_ms();
+}
+
+/* Tile every window of this Flow in a grid (8 px gutters). */
+void wm_tile_all(void) {
+    window_t *list[MAX_WINDOWS]; i32 n = 0;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (w->active && !w->minimized && !w->fullscreen && wm_on_current_desktop(w) &&
+            w->anim_kind != WM_ANIM_CLOSE && w->anim_kind != WM_ANIM_MINIMIZE) list[n++] = w;
+    }
+    if (n == 0) return;
+    i32 cols = 1;
+    while (cols * cols < n) cols++;
+    i32 rows = (n + cols - 1) / cols;
+    const i32 g = 8;
+    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
+    i32 ch = (uh - g * (rows + 1)) / rows;
+    for (i32 k = 0; k < n; k++) {
+        i32 row = k / cols, col = k % cols;
+        i32 in_row = (row == rows - 1) ? n - row * cols : cols;      /* the last row shares the full width */
+        i32 cw = (sw - g * (in_row + 1)) / in_row;
+        window_t *w = list[k];
+        w->maximized = false;
+        w->restore_rect = w->rect;
+        w->target_rect = rect_make(g + col * (cw + g), g + row * (ch + g), cw, ch);
+        w->animating = true;
+        w->anim_start_tick = timer_ms();
+    }
+}
+
 /* -- Detect resize edge under cursor. A wider zone is much easier to grab, and
  *    corners get an even wider hit box so diagonal resize is forgiving. */
 #define EDGE_ZONE 14
@@ -777,7 +791,7 @@ static cursor_shape_t edge_to_cursor(u32 edge) {
 static u32 detect_resize_edge(window_t *w, i32 mx, i32 my) {
     rect_t r = w->rect;
     if (mx < r.x || mx >= r.x + r.w || my < r.y || my >= r.y + r.h) return RESIZE_NONE;
-    if (wm_control_hit(r.x, r.y, TITLEBAR_H, mx, my) != WM_CONTROL_NONE) return RESIZE_NONE;
+    if (wm_control_hit(r.x, r.y, r.w, TITLEBAR_H, mx, my) != WM_CONTROL_NONE) return RESIZE_NONE;
 
     /* Corners get a larger square so diagonal resize is easy to hit; edges use
      * the base zone. Corners are tested first. */
@@ -877,35 +891,32 @@ bool wm_animate_all(void) {
 }
 
 
+/* ---- Arrange menu ------------------------------------------------------------
+ * The middle capsule button opens it: fill, halves, center, and "Tile every
+ * window". A popover hanging 8 px in from the window's right edge. */
 static rect_t wm_snap_rect(const window_t *w) {
-    return rect_make(wm_snap_x(w->rect.x, (i32)SCREEN_W),
+    return rect_make(wm_snap_x(w->rect.x, w->rect.w, (i32)SCREEN_W),
                      w->rect.y + TITLEBAR_H + 4, WM_SNAP_WIDTH, WM_SNAP_HEIGHT);
+}
+
+static rect_t wm_snap_row_rect(rect_t menu, i32 row) {
+    i32 y = menu.y + WM_SNAP_PAD + row * WM_SNAP_ROW + (row == 4 ? WM_SNAP_SEP : 0);
+    return rect_make(menu.x + WM_SNAP_PAD, y, menu.w - 2 * WM_SNAP_PAD, WM_SNAP_ROW);
 }
 
 void wm_draw_snap_layouts(window_t *w) {
     if (!w->showing_snap_layouts) return;
+    static const char *const LABEL[WM_SNAP_ROWS] = {
+        "Fill the screen", "Left half", "Right half", "Center", "Tile every window" };
+    static const ui_glyph_t GLYPH[WM_SNAP_ROWS] = {
+        UI_GLYPH_FULL, UI_GLYPH_HALF_L, UI_GLYPH_HALF_R, UI_GLYPH_CENTER, UI_GLYPH_TILE };
     rect_t r = wm_snap_rect(w);
-    i32 x = r.x, y = r.y, wd = r.w, ht = r.h;
-
-    gfx_shadow(x, y, wd, ht);
-    gfx_rect_rounded(x, y, wd, ht, 8, COL_SURFACE);
-    gfx_rect_rounded_outline(x, y, wd, ht, 8, COL_BORDER);
-
-    /* Draw 6 layout icons */
-    for (int i=0; i<6; i++) {
-        i32 lx = x + 8 + (i%3) * 56;
-        i32 ly = y + 8 + (i/3) * 54;
-        gfx_rect_outline(lx, ly, 48, 44, COL_DIM);
-        /* Visual indicators for where it will snap */
-        switch(i) {
-            case 0: gfx_rect(lx+2, ly+2, 21, 40, COL_PRIMARY); break; /* Left half */
-            case 1: gfx_rect(lx+2, ly+2, 44, 40, COL_PRIMARY); break; /* Full */
-            case 2: gfx_rect(lx+24, ly+2, 21, 40, COL_PRIMARY); break; /* Right half */
-            case 3: gfx_rect(lx+2, ly+2, 21, 19, COL_PRIMARY); break; /* TL quadrant */
-            case 4: gfx_rect(lx+2, ly+2, 44, 19, COL_PRIMARY); break; /* Top half */
-            case 5: gfx_rect(lx+24, ly+2, 21, 19, COL_PRIMARY); break; /* TR quadrant */
-        }
+    ui_pop(r);
+    for (i32 i = 0; i < WM_SNAP_ROWS; i++) {
+        rect_t row = wm_snap_row_rect(r, i);
+        ui_row(row, GLYPH[i], LABEL[i], rect_contains(row, s_wm_mouse_x, s_wm_mouse_y), false, g_theme->pop);
     }
+    gfx_hline(r.x + 12, r.y + WM_SNAP_PAD + 4 * WM_SNAP_ROW + WM_SNAP_SEP / 2, r.w - 24, tk_hair(g_theme->pop));
 }
 
 /* Only these small corner tiles need preserving around legacy apps, whose
@@ -932,29 +943,22 @@ static void wm_corners(i32 x, i32 y, i32 w, i32 h, bool restore) {
     }
 }
 
+/* One capsule of three controls: minimize, arrange, close. */
 static void wm_draw_controls(window_t *w, const wm_chrome_palette_t *p) {
-    i32 cy = w->rect.y + TITLEBAR_H / 2;
+    static const i32 ORDER[3] = { WM_CONTROL_MIN, WM_CONTROL_MAX, WM_CONTROL_CLOSE };
+    static const ui_glyph_t GLYPH[3] = { UI_GLYPH_MINUS, UI_GLYPH_ARRANGE, UI_GLYPH_CLOSE };
+    i32 cx = wm_caps_x(w->rect.x, w->rect.w), cy = wm_caps_y(w->rect.y, TITLEBAR_H);
+    gfx_rect_rounded(cx, cy, WM_CAPS_W, WM_CAPS_H, TK_R_TILE, p->caps);
     i32 hover = w == s_wm_hover_top
-              ? wm_control_hit(w->rect.x, w->rect.y, TITLEBAR_H, s_wm_mouse_x, s_wm_mouse_y)
+              ? wm_control_hit(w->rect.x, w->rect.y, w->rect.w, TITLEBAR_H, s_wm_mouse_x, s_wm_mouse_y)
               : WM_CONTROL_NONE;
-    u32 colors[] = {p->close, p->minimize, p->maximize};
     for (i32 i = 0; i < 3; i++) {
-        i32 cx = wm_control_x(w->rect.x, i);
-        u32 color = w->focused || hover != WM_CONTROL_NONE ? colors[i] : p->inactive;
-        /* Rounded fill has an exact 14px footprint (circle_fill is 2r+1). */
-        gfx_rect_rounded_blend(cx - 7, cy - 7, 14, 14, 7, color, 255);
-        if (hover == WM_CONTROL_NONE) continue;
-        if (i == WM_CONTROL_CLOSE) {
-            gfx_line(cx - 3, cy - 3, cx + 2, cy + 2, p->glyph);
-            gfx_line(cx - 3, cy + 2, cx + 2, cy - 3, p->glyph);
-        } else if (i == WM_CONTROL_MIN) {
-            gfx_hline(cx - 3, cy, 6, p->glyph);
-        } else if (w->maximized) {
-            gfx_rect_outline(cx - 2, cy - 3, 5, 5, p->glyph);
-            gfx_rect_outline(cx - 3, cy - 1, 5, 4, p->glyph);
-        } else {
-            gfx_rect_outline(cx - 3, cy - 3, 6, 6, p->glyph);
-        }
+        i32 bx = wm_control_x(w->rect.x, w->rect.w, ORDER[i]), by = cy + TK_CAP_PAD;
+        bool hot = hover == ORDER[i] || (ORDER[i] == WM_CONTROL_MAX && w->showing_snap_layouts);
+        bool close = ORDER[i] == WM_CONTROL_CLOSE;
+        if (hot) gfx_rect_rounded(bx, by, TK_CAP_W, TK_CAP_H, 7, close ? p->close : p->caps_hover);
+        ui_glyph(GLYPH[i], bx + (TK_CAP_W - 14) / 2, by + (TK_CAP_H - 14) / 2, 14,
+                 hot ? (close ? 0xFFFFFFu : p->glyph_hover) : p->glyph);
     }
 }
 
@@ -978,24 +982,17 @@ static void draw_window(window_t *w) {
         return;
     }
 
-    /* Soft floating drop shadow (CDL). Focused windows float higher (full CDL
-     * defaults); unfocused ones sit lower with a fainter, tighter halo. Drawn
-     * before the surface. */
-    /* Settled windows use the hollow variant: the opaque body drawn next hides
-     * everything under it, so blending there was wasted work. Transitions keep
-     * the full shadow (their body is faded over the backdrop). */
-    bool hollow = (w->opacity == 255 && !transition);
-    if (w->focused) {
-        if (hollow) gfx_shadow_soft_hollow(wx, wy, wd, ht, CDL_R_WINDOW,
-                                           CDL_SHADOW_BLUR, CDL_SHADOW_ALPHA, CDL_SHADOW_DY);
-        else        gfx_shadow_soft(wx, wy, wd, ht, CDL_R_WINDOW);
-    } else {
-        if (hollow) gfx_shadow_soft_hollow(wx, wy, wd, ht, CDL_R_WINDOW,
-                                           CDL_SHADOW_BLUR * 3 / 4, CDL_SHADOW_ALPHA / 2,
-                                           CDL_SHADOW_DY / 2);
-        else        gfx_shadow_soft_ex(wx, wy, wd, ht, CDL_R_WINDOW,
-                                       CDL_SHADOW_BLUR * 3 / 4, CDL_SHADOW_ALPHA / 2,
-                                       CDL_SHADOW_DY / 2);
+    /* Depth: a resting window casts --sh2, the focused one --sh3. Settled
+     * windows use the hollow variant: the opaque body drawn next hides
+     * everything under it, so blending there is wasted work. Transitions keep
+     * the full shadow (their body is faded over the backdrop). A maximized
+     * window has nothing to cast a shadow on. */
+    if (!w->maximized || transition) {
+        bool d = g_theme->is_dark, hollow = (w->opacity == 255 && !transition);
+        i32 blur = w->focused ? 40 : 20, dy = w->focused ? (d ? 20 : 16) : (d ? 6 : 4);
+        u8 alpha = (u8)(w->focused ? (d ? 128 : 56) : (d ? 82 : 31));
+        if (hollow) gfx_shadow_soft_hollow(wx, wy, wd, ht, CDL_R_WINDOW, blur, alpha, dy);
+        else        gfx_shadow_soft_ex(wx, wy, wd, ht, CDL_R_WINDOW, blur, alpha, dy);
     }
 
     /* Unfocused, settled windows are blitted from their cached pixels. */
@@ -1008,45 +1005,43 @@ static void draw_window(window_t *w) {
     wm_corners(wx, wy, wd, ht, false);
     const wm_chrome_palette_t *chrome = theme_window_chrome();
     /* Opaque scanline fill: avoid alpha arithmetic across the whole window.
-     * The saved corner tiles restore the rounded silhouette after app paint. */
+     * The saved corner tiles restore the rounded silhouette after app paint.
+     * The bar is the window surface; a hairline separates it from the body. */
     gfx_rect(wx, wy, wd, ht, chrome->body);
-
-    /* Round only the top corners; the titlebar meets the client along a
-     * straight hairline, without the old rectangular highlight leaking out. */
-    i32 bar_h = ht < TITLEBAR_H ? ht : TITLEBAR_H;
-    for (i32 row = 0; row < bar_h; row++) {
-        i32 x0, x1;
-        if (rr_row_span(wx, wy, wd, ht, CDL_R_WINDOW, wy + row, &x0, &x1))
-            gfx_hline(x0, wy + row, x1 - x0, chrome->bar);
-    }
     if (ht > TITLEBAR_H)
         gfx_hline(wx + 1, wy + TITLEBAR_H - 1, wd - 2, chrome->divider);
 
     /* Resize affordance: light up the edge/corner under the cursor so it is
      * obvious what a drag will grab. Corners get an L of two short bars. */
     if (!transition && w->hover_edge != RESIZE_NONE) {
-        u32 hc = COL_ACCENT;
-        i32 t = 3, seg = 28, R = CDL_R_WINDOW;
+        u32 hc = g_theme->ac;
+        i32 t = 2, seg = 24, R = CDL_R_WINDOW;
         switch (w->hover_edge) {
-        case RESIZE_LEFT:   gfx_rect_rounded(wx, wy + R, t, ht - 2 * R, 1, hc); break;
-        case RESIZE_RIGHT:  gfx_rect_rounded(wx + wd - t, wy + R, t, ht - 2 * R, 1, hc); break;
-        case RESIZE_TOP:    gfx_rect_rounded(wx + R, wy, wd - 2 * R, t, 1, hc); break;
-        case RESIZE_BOTTOM: gfx_rect_rounded(wx + R, wy + ht - t, wd - 2 * R, t, 1, hc); break;
-        case RESIZE_TL: gfx_rect_rounded(wx, wy, seg, t, 1, hc); gfx_rect_rounded(wx, wy, t, seg, 1, hc); break;
-        case RESIZE_TR: gfx_rect_rounded(wx + wd - seg, wy, seg, t, 1, hc); gfx_rect_rounded(wx + wd - t, wy, t, seg, 1, hc); break;
-        case RESIZE_BL: gfx_rect_rounded(wx, wy + ht - t, seg, t, 1, hc); gfx_rect_rounded(wx, wy + ht - seg, t, seg, 1, hc); break;
-        case RESIZE_BR: gfx_rect_rounded(wx + wd - seg, wy + ht - t, seg, t, 1, hc); gfx_rect_rounded(wx + wd - t, wy + ht - seg, t, seg, 1, hc); break;
+        case RESIZE_LEFT:   gfx_rect(wx, wy + R, t, ht - 2 * R, hc); break;
+        case RESIZE_RIGHT:  gfx_rect(wx + wd - t, wy + R, t, ht - 2 * R, hc); break;
+        case RESIZE_TOP:    gfx_rect(wx + R, wy, wd - 2 * R, t, hc); break;
+        case RESIZE_BOTTOM: gfx_rect(wx + R, wy + ht - t, wd - 2 * R, t, hc); break;
+        case RESIZE_TL: gfx_rect(wx, wy, seg, t, hc); gfx_rect(wx, wy, t, seg, hc); break;
+        case RESIZE_TR: gfx_rect(wx + wd - seg, wy, seg, t, hc); gfx_rect(wx + wd - t, wy, t, seg, hc); break;
+        case RESIZE_BL: gfx_rect(wx, wy + ht - t, seg, t, hc); gfx_rect(wx, wy + ht - seg, t, seg, hc); break;
+        case RESIZE_BR: gfx_rect(wx + wd - seg, wy + ht - t, seg, t, hc); gfx_rect(wx + wd - t, wy + ht - seg, t, seg, hc); break;
         }
     }
 
-    /* Tiny transition frames have no room for controls or a title. */
-    if (wd >= WM_TITLE_LEFT + 14 && ht >= TITLEBAR_H) {
+    /* Bar: app icon, title, then the capsule. Tiny transition frames have no
+     * room for any of it. Inactive windows keep full-contrast content; only
+     * their title and icon fade. */
+    if (wd >= WM_TITLE_LEFT + WM_BAR_RIGHT + 24 && ht >= TITLEBAR_H) {
+        i32 iy = wy + (TITLEBAR_H - TK_BAR_ICON) / 2;
+        ui_app_icon(ui_icon_for_app(w->app), wx + WM_BAR_PAD_L, iy, TK_BAR_ICON);
+        if (!w->focused)
+            gfx_rect_blend(wx + WM_BAR_PAD_L, iy, TK_BAR_ICON, TK_BAR_ICON, chrome->bar, 110);
         wm_draw_controls(w, chrome);
-        /* App toolbar if the app has one, else the title: UI 13 bold (spec §7). */
-        rect_t bar = rect_make(wx + WM_TITLE_LEFT, wy, wd - WM_TITLE_LEFT - 14, TITLEBAR_H);
+        /* App toolbar if the app has one, else the title: UI 13 semibold. */
+        rect_t bar = rect_make(wx + WM_TITLE_LEFT, wy, wd - WM_TITLE_LEFT - WM_BAR_RIGHT, TITLEBAR_H);
         if (transition || !app_toolbar_draw(w, bar)) {
             i32 title_y = wy + (TITLEBAR_H - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2;
-            gfx_str_role_fit(wx + WM_TITLE_LEFT, title_y, wd - WM_TITLE_LEFT - 14, w->title,
+            gfx_str_role_fit(bar.x, title_y, bar.w, w->title,
                              w->focused ? chrome->title : chrome->muted, FONT_ROLE_UI, 1, FONT_W_BOLD);
         }
     }
@@ -1082,19 +1077,34 @@ static void draw_window(window_t *w) {
     default: break;
     }
     gfx_clear_clip_base();
-
-    if (w->showing_snap_layouts) wm_draw_snap_layouts(w);
     }
 
-    gfx_rect_rounded_outline(wx, wy, wd, ht, CDL_R_WINDOW, chrome->border);
+    /* The focused window's edge carries the Flow accent. */
+    gfx_rect_rounded_outline(wx, wy, wd, ht, CDL_R_WINDOW, w->focused ? chrome->border_focus : chrome->border);
     wm_corners(wx, wy, wd, ht, true);
     if (wc == WC_DRAW_AND_CAPTURE) wm_cache_capture(w, wx, wy, wd, ht);
+
+    /* The arrange menu hangs below the bar and may pass the window's edge, so
+     * it is drawn after the corners and never lands in the pixel cache. */
+    if (!transition && w->showing_snap_layouts) wm_draw_snap_layouts(w);
 
     /* Fade: overlay the background colour at (255-opacity) inside the rounded
      * window shape so open/restore read as a fade-in and close/minimise as a
      * fade-out. Opacity is 255 for settled windows, so this is a no-op then. */
     if (w->opacity < 255)
         gfx_rect_rounded_blend(wx, wy, wd, ht, CDL_R_WINDOW, COL_BG, 255 - w->opacity);
+}
+
+/* Snap preview while a window is dragged to an edge (set by wm_handle_mouse,
+ * drawn above the windows): accent tint with a 2 px accent edge. */
+static struct { bool on; rect_t r; int mode; } s_ghost;
+
+static void wm_draw_ghost(void) {
+    if (!s_ghost.on) return;
+    rect_t r = s_ghost.r;
+    gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->ac, g_theme->is_dark ? TK_SOFT_DARK : TK_SOFT_LIGHT);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_POP, tk_line(g_theme->ground));
+    gfx_rect_rounded_outline(r.x + 1, r.y + 1, r.w - 2, r.h - 2, TK_R_POP - 1, tk_line(g_theme->ground));
 }
 
 /* Sort windows by z_order before drawing so layering is always correct.
@@ -1123,7 +1133,7 @@ void wm_draw_all(void) {
     }
     for (int i = 0; i < cnt; i++)
         draw_window(&windows[order[i]]);
-    notify_draw();
+    wm_draw_ghost();
 }
 
 /* -- Mouse handling ------------------------------------------------------- */
@@ -1230,21 +1240,28 @@ void wm_handle_mouse(mouse_t *m) {
             if (w->rect.y > (i32)SCREEN_H - (i32)TASKBAR_H - TITLEBAR_H)
                 w->rect.y = (i32)SCREEN_H - (i32)TASKBAR_H - TITLEBAR_H;
 
-            /* Snap-to-maximize preview when the cursor hits the very top. Mirror
-             * the maximised bounds: below the top bar, above the dock. */
-            if (m->y < 4) {
-                i32 pt = (i32)TOPBAR_H;
-                i32 ph = (i32)SCREEN_H - pt - (i32)TASKBAR_H;
-                gfx_rect_blend(0, pt, (i32)SCREEN_W, ph, COL_PRIMARY, 40);
-                gfx_rect_rounded_outline(8, pt + 8, (i32)SCREEN_W - 16, ph - 16, CDL_R_WINDOW, COL_PRIMARY);
+            /* Drag to an edge to snap: the top edge fills, the left and
+             * right edges take a half. The ghost shows where it will land. */
+            {
+                i32 uh = (i32)SCREEN_H - (i32)TASKBAR_H, sw = (i32)SCREEN_W;
+                s_ghost.on = true;
+                if (m->y < 4)            { s_ghost.mode = SNAP_FULL;  s_ghost.r = rect_make(6, 6, sw - 12, uh - 12); }
+                else if (m->x < 4)       { s_ghost.mode = SNAP_LEFT;  s_ghost.r = rect_make(6, 6, sw / 2 - 9, uh - 12); }
+                else if (m->x >= sw - 4) { s_ghost.mode = SNAP_RIGHT; s_ghost.r = rect_make(sw / 2 + 3, 6, sw - sw / 2 - 9, uh - 12); }
+                else s_ghost.on = false;
             }
         } else {
-            /* If released at the top: Maximize */
-            if (m->y < 4) wm_maximize(w);
             w->dragging = false;
+            if (s_ghost.on) {
+                s_ghost.on = false;
+                wm_focus(w);
+                if (s_ghost.mode == SNAP_FULL) wm_maximize(w);
+                else wm_snap_focused(s_ghost.mode);
+            }
         }
         return;
     }
+    s_ghost.on = false;
 
     /* -- 3. Find topmost window under cursor ------------------------------ */
     window_t *hit = NULL; u32 hz = 0;
@@ -1256,26 +1273,11 @@ void wm_handle_mouse(mouse_t *m) {
         }
     }
 
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        window_t *w = &windows[i];
-        if (w != hit) { w->hover_start_tick = 0; w->showing_snap_layouts = false; }
-    }
-    if (hit) {
-        /* Keep the open flyout alive while crossing the short gap from the
-         * green light, and while choosing a layout inside the flyout. */
-        rect_t sr = wm_snap_rect(hit);
-        rect_t bridge = rect_make(sr.x, hit->rect.y + TITLEBAR_H / 2,
-                                  sr.w, TITLEBAR_H / 2 + 4);
-        i32 control = wm_control_hit(hit->rect.x, hit->rect.y, TITLEBAR_H, m->x, m->y);
-        if (control == WM_CONTROL_MAX) {
-            if (hit->hover_start_tick == 0) hit->hover_start_tick = timer_ms();
-            if (timer_ms() - hit->hover_start_tick > 500) hit->showing_snap_layouts = true;
-        } else if (!(hit->showing_snap_layouts && control == WM_CONTROL_NONE &&
-                     (rect_contains(sr, m->x, m->y) || rect_contains(bridge, m->x, m->y)))) {
-            hit->hover_start_tick = 0;
-            hit->showing_snap_layouts = false;
-        }
-    }
+    /* The arrange menu belongs to one window; it closes on any click that is
+     * not inside it (handled below) and when another window is under a click. */
+    if (m->left_clicked)
+        for (int i = 0; i < MAX_WINDOWS; i++)
+            if (&windows[i] != hit) windows[i].showing_snap_layouts = false;
 
     /* -- 3b. Scroll wheel -> the window under the cursor. Handled here, BEFORE
      *        the click gate below, so a bare wheel spin (no click) works. Most
@@ -1336,39 +1338,37 @@ void wm_handle_mouse(mouse_t *m) {
     /* Focus the clicked window */
     wm_focus(hit);
 
-    /* Click in Snap Layout Flyout */
+    /* Click in the arrange menu */
     if (hit->showing_snap_layouts) {
         rect_t sr = wm_snap_rect(hit);
-        i32 sx = sr.x, sy = sr.y;
         if (rect_contains(sr, m->x, m->y)) {
-            /* Check which grid item was clicked */
-            for (int i=0; i<6; i++) {
-                i32 lx = sx + 8 + (i%3) * 56;
-                i32 ly = sy + 8 + (i/3) * 54;
-                if (rect_contains(rect_make(lx, ly, 48, 44), m->x, m->y)) {
-                    static const int modes[] = {SNAP_LEFT, SNAP_FULL, SNAP_RIGHT,
-                                                 SNAP_TL, SNAP_TOP, SNAP_TR};
-                    wm_snap_focused(modes[i]);
-                    hit->showing_snap_layouts = false;
-                    return;
-                }
-            }
-            return; /* Padding belongs to the flyout, not the app underneath. */
-        }
-    }
-
-    /* -- 5. Titlebar buttons (same geometry as painting and hover) ---------- */
-    if (!hit->fullscreen) {
-        i32 control = wm_control_hit(hit->rect.x, hit->rect.y, TITLEBAR_H, m->x, m->y);
-        if (control != WM_CONTROL_NONE) {
+            i32 row = wm_snap_row(m->y - sr.y);
+            if (row < 0) return;                 /* padding belongs to the menu, not the app underneath */
             hit->showing_snap_layouts = false;
-            hit->hover_start_tick = 0;
-            if (control == WM_CONTROL_CLOSE) wm_close(hit);
-            if (control == WM_CONTROL_MIN) wm_minimize(hit);
-            if (control == WM_CONTROL_MAX) wm_maximize(hit);
+            switch (row) {
+            case 0: if (!hit->maximized) wm_maximize(hit); break;
+            case 1: wm_snap_focused(SNAP_LEFT); break;
+            case 2: wm_snap_focused(SNAP_RIGHT); break;
+            case 3: wm_center(hit); break;
+            default: wm_tile_all(); break;
+            }
             return;
         }
     }
+
+    /* -- 5. The capsule (same geometry as painting and hover) --------------- */
+    if (!hit->fullscreen) {
+        i32 control = wm_control_hit(hit->rect.x, hit->rect.y, hit->rect.w, TITLEBAR_H, m->x, m->y);
+        if (control != WM_CONTROL_NONE) {
+            bool was = hit->showing_snap_layouts;
+            hit->showing_snap_layouts = false;
+            if (control == WM_CONTROL_CLOSE) wm_close(hit);
+            if (control == WM_CONTROL_MIN) wm_minimize(hit);
+            if (control == WM_CONTROL_MAX) hit->showing_snap_layouts = !was;
+            return;
+        }
+    }
+    hit->showing_snap_layouts = false;
 
     /* -- 6. Edge/corner resize -------------------------------------------- */
     if (!hit->maximized) {
@@ -1387,7 +1387,27 @@ void wm_handle_mouse(mouse_t *m) {
     if (!hit->fullscreen && m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H &&
         app_toolbar_click(hit, m->x, m->y))
         return;
-    if (m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H && !hit->maximized) {
+    if (m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H) {
+        /* Double-click the title bar to fill (or to come back from it). */
+        static u32 last_ms = 0, last_id = 0;
+        u32 now = timer_ms();
+        if (last_id == hit->instance_id && now - last_ms < 400) {
+            last_id = 0;
+            wm_maximize(hit);
+            return;
+        }
+        last_ms = now; last_id = hit->instance_id;
+        /* Drag away from a fill to get the old size back, under the pointer. */
+        if (hit->maximized) {
+            rect_t r = hit->restore_rect;
+            if (r.w < MIN_WIN_W || r.h < MIN_WIN_H) app_default_size(hit->app, (i32)SCREEN_W, (i32)SCREEN_H, &r.w, &r.h);
+            r.x = m->x - r.w / 2;
+            if (r.x < 0) r.x = 0;
+            if (r.x + r.w > (i32)SCREEN_W) r.x = (i32)SCREEN_W - r.w;
+            r.y = 0;
+            hit->rect = hit->target_rect = r;
+            hit->maximized = false;
+        }
         hit->dragging = true;
         hit->drag_ox  = m->x - hit->rect.x;
         hit->drag_oy  = m->y - hit->rect.y;
@@ -1449,45 +1469,9 @@ void wm_handle_key(char c, window_t *w) {
     }
 }
 
-/* -- Desktop -------------------------------------------------------------- */
-static void draw_wallpaper(u32 wallpaper, i32 h) {
-    i32 sw = (i32)SCREEN_W;
-    i32 sh = (i32)SCREEN_H;
-    switch (wallpaper) {
-    case 1: /* Midnight Ridge */
-        gfx_gradient_rect(0, 0, sw, h, rgb(0x0f,0x17,0x2a), rgb(0x1e,0x29,0x3b));
-        gfx_line(0, h * 3/4, sw, h * 4/5, rgb(0x33,0x41,0x55));
-        gfx_line(0, h * 3/4 + 2, sw, h * 4/5 + 2, rgb(0x0f,0x17,0x2a));
-        break;
-    case 2: /* Forest Fog */
-        gfx_gradient_rect(0, 0, sw, h, rgb(0x06,0x4e,0x3b), rgb(0x02,0x2c,0x22));
-        for (i32 i = 0; i < sw; i += 120)
-            gfx_rect_blend(i, h/2, 60, h/2, rgb(0x05,0x96,0x69), 10);
-        break;
-    case 3: /* Dark Carbon */
-        gfx_gradient_rect(0, 0, sw, h, rgb(0x11,0x11,0x11), rgb(0x1a,0x1a,0x1a));
-        for (i32 y = 0; y < h; y += 4)
-            gfx_hline(0, y, sw, rgb(0x0a,0x0a,0x0a));
-        break;
-    case 4: /* Arctic Slate */
-        gfx_gradient_rect(0, 0, sw, h, rgb(0x1e,0x29,0x3b), rgb(0x0f,0x17,0x2a));
-        gfx_rect_blend(sw/2, 0, sw/2, h, rgb(0xff,0xff,0xff), 5);
-        break;
-    case 5: /* Crimson Night */
-        gfx_gradient_rect(0, 0, sw, h, rgb(0x45,0x0a,0x0a), rgb(0x11,0x11,0x11));
-        gfx_rect_blend(0, h/2, sw, 2, rgb(0x7f,0x1d,0x1d), 20);
-        break;
-    default: /* System Default — Azure Depth */
-        gfx_gradient_rect(0, 0, sw, h, rgb(0x0d, 0x1a, 0x3c), rgb(0x14, 0x20, 0x44));
-        /* Large decorative arc overlay */
-        gfx_rect_blend(sw/6, 0, sw*3/4, h, rgb(0x1e, 0x3a, 0x8a), 14);
-        gfx_rect_blend(sw/2, h/4, sw/2, h*3/4, rgb(0x3b, 0x6c, 0xd4), 8);
-        break;
-    }
-}
-
-
 void desktop_handle_mouse(mouse_t *m) {
+    s_empty_hover = flow_empty() && rect_contains(empty_button_rect(), m->x, m->y);
+    if (s_empty_hover && m->left_clicked) { launcher_open = true; return; }
     for (int i = 0; i < ICON_COUNT; i++) {
         rect_t r = sidebar_icon_rect(i);
         icons[i].hover = rect_contains(r, m->x, m->y);
@@ -1513,33 +1497,44 @@ void wm_minimize_all(void) {
 /* -- App Launcher overlay (Now in launcher.c) ----------------------------- */
 /* Legacy code removed to resolve conflicts with new launcher.c */
 
-/* Switch workspace: focus the topmost visible window there, if any. */
-/* ~/.desktops of the signed-in user, or NULL (no user, or no home folder). */
-static fs_node_t *desks_file(bool create) {
+/* ---- Flows ---------------------------------------------------------------------
+ * A Flow is a desktop with a name, an accent and a Focus switch (gui/flows.h).
+ * The list lives in ~/.flows of the signed-in user. Switching a Flow moves the
+ * accent (Shelf, focused edge, selection, main button) and its Focus state. */
+static fs_node_t *flows_file(bool create) {
     const char *u = user_current_name();
     if (!u || !u[0]) return NULL;
     char home[64]; ksprintf(home, "/home/%s", u);
     fs_node_t *h = vfs_resolve_path(home);
     if (!h) return NULL;
-    fs_node_t *f = vfs_find(h, ".desktops");
-    return f ? f : (create ? vfs_mkfile(h, ".desktops") : NULL);
+    fs_node_t *f = vfs_find(h, ".flows");
+    return f ? f : (create ? vfs_mkfile(h, ".flows") : NULL);
 }
 
 static void desks_save(void) {
-    fs_node_t *f = desks_file(true);
+    fs_node_t *f = flows_file(true);
     if (!f) return;                                  /* guests keep theirs until reboot */
-    char buf[DESK_MAX * DESK_NAME_MAX + 8];
-    u32 n = desks_serialize(&g_desks, buf, sizeof buf);
+    char buf[FLOWS_FILE_MAX];
+    u32 n = flows_serialize(&g_flows, buf, sizeof buf);
     vfs_write(f, buf, n);
 }
 
+/* The accent and Focus state of the Flow in front. */
+static void flow_apply(void) {
+    u32 want = g_flows.follow ? g_flows.accent[g_current_desktop] : settings_get()->accent;
+    if (theme_get_accent() != want) theme_set_accent(want);
+    notify_set_dnd(g_flows.focus[g_current_desktop] != 0);
+    notify_release();                                /* what waited for this Flow arrives now */
+}
+
 void wm_desktops_load(void) {
-    desks_init(&g_desks);
-    fs_node_t *f = desks_file(false);
-    if (f && f->size && f->size < DESK_MAX * DESK_NAME_MAX + 8) desks_parse(&g_desks, vfs_file_str(f), f->size);
+    flows_init(&g_flows);
+    fs_node_t *f = flows_file(false);
+    if (f && f->size && f->size < FLOWS_FILE_MAX) flows_parse(&g_flows, vfs_file_str(f), f->size);
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].active && windows[i].desktop != 0xFF && windows[i].desktop >= g_desks.count) windows[i].desktop = 0;
     if (g_current_desktop >= g_desks.count) g_current_desktop = 0;
+    flow_apply();
     gfx_wallpaper_cache_invalidate();
     gfx_desktop_cache_invalidate();
 }
@@ -1551,8 +1546,41 @@ void wm_desktop_rename(u32 d, const char *name) {
     if (desks_rename(&g_desks, d, name)) desks_save();
 }
 
+u32  wm_flow_accent(u32 d) { return d < g_desks.count ? g_flows.accent[d] : 0; }
+bool wm_flow_focus(u32 d)  { return d < g_desks.count && g_flows.focus[d]; }
+bool wm_flow_follow(void)  { return g_flows.follow; }
+bool wm_flow_can_add(void) { return g_desks.count < FLOW_MAX; }
+
+void wm_flow_set_accent(u32 d, u32 accent) {
+    if (d >= g_desks.count || accent >= TK_AC_COUNT) return;
+    g_flows.accent[d] = (u8)accent;
+    desks_save();
+    flow_apply();
+}
+
+void wm_flow_set_focus(u32 d, bool on) {
+    if (d >= g_desks.count) return;
+    g_flows.focus[d] = on;
+    desks_save();
+    flow_apply();
+}
+
+void wm_flow_set_follow(bool on) {
+    g_flows.follow = on;
+    desks_save();
+    flow_apply();
+}
+
+/* Number of windows a Flow holds (minimized ones count). */
+u32 wm_flow_window_count(u32 d) {
+    u32 n = 0;
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && windows[i].desktop == d) n++;
+    return n;
+}
+
 int wm_desktop_new(void) {
-    int i = desks_add(&g_desks);
+    int i = flows_add(&g_flows);
     if (i < 0) return -1;
     desks_save();
     wm_switch_desktop((u32)i);
@@ -1569,12 +1597,12 @@ bool wm_desktop_delete(u32 d) {
         if (w->desktop > d) w->desktop--;
     }
     u32 cur = g_current_desktop;
-    desks_remove(&g_desks, d);
+    flows_remove(&g_flows, d);
     if (cur == d) cur = into > d ? into - 1 : into;
     else if (cur > d) cur--;
     desks_save();
     g_current_desktop = cur;
-    gfx_wallpaper_cache_invalidate();               /* desktops renumbered, so their tints moved */
+    gfx_wallpaper_cache_invalidate();
     gfx_desktop_cache_invalidate();
     wm_switch_desktop(cur);
     return true;
@@ -1604,17 +1632,20 @@ void wm_switch_desktop(u32 d) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
         w->focused = false;
+        w->showing_snap_layouts = false;
         if (w->active && !w->minimized && wm_on_current_desktop(w) && w->z_order >= bz) { top = w; bz = w->z_order; }
     }
     if (top) top->focused = true;
+    flow_apply();
 }
 
 /* Instant part of the desktop layer's look: shortcut hover and whether the
  * hero shows (a maximized window hides it). */
 u32 desktop_layer_key(void) {
-    u32 k = hero_visible() ? 1u : 0u;
-    for (int i = 0; i < ICON_COUNT; i++) if (icons[i].hover) k |= 2u << i;
-    return k;
+    u32 k = flow_empty() ? 1u : 0u;
+    if (s_empty_hover) k |= 2u;
+    for (int i = 0; i < ICON_COUNT; i++) if (icons[i].hover) k |= 4u << i;
+    return k | (g_current_desktop << 16) | (theme_get_accent() << 24);
 }
 
 /* Pointer routing (gui.c): the window manager owns the pointer while a window

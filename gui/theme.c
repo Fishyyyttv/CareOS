@@ -1,180 +1,139 @@
+/* gui/theme.c -- CareOS Next themes: Dusk (dark) and Daylight (light).
+ *
+ * Values come from the "Design language" artboard of the CareOS Next page.
+ * Dusk lifts closer surfaces by making them lighter; Daylight lifts them with
+ * shadow. Chrome is neutral; the single accent belongs to the Flow and shows on
+ * the Shelf, the focused window's edge, selection and the main button.
+ *
+ * The legacy fields (surface, primary, ink, care, ...) are mapped onto the Next
+ * roles so every app that still reads COL_* or a v10 token takes on the new
+ * palette before its own restyle. */
 #include "kernel.h"
 #include "gui.h"
 #include "window_chrome.h"
 #include "ui.h"
+#include "tokens.h"
 
-/* CareOS v10 Terminal / Settings artboards. Kept separate from legacy app
- * colours until the shared v10 token migration lands. Hairlines are already
- * composited over the opaque fallback, avoiding per-frame backdrop blur. */
-static const wm_chrome_palette_t chrome_dark = {
-    .body = 0x0D1120, .bar = 0x151B2E, .border = 0x2D3243,
-    .divider = 0x23293B, .title = 0xEEF1FA, .muted = 0x9AA3BD,
-    .inactive = 0x222A48, .close = 0xFF5F57, .minimize = 0xF5B83D,
-    .maximize = 0x3DD68C, .glyph = 0x2A120A
-};
-static const wm_chrome_palette_t chrome_light = {
-    .body = 0xFFFFFF, .bar = 0xFAFAFD, .border = 0xE3E3E8,
-    .divider = 0xECECEF, .title = 0x161A2B, .muted = 0x5A6178,
-    .inactive = 0xD5DAE8, .close = 0xFF5F57, .minimize = 0xF5B83D,
-    .maximize = 0x3DD68C, .glyph = 0x2A120A
-};
-
-const wm_chrome_palette_t *theme_window_chrome(void) {
-    return g_theme->is_dark ? &chrome_dark : &chrome_light;
-}
-
-/* Legacy fields are mapped onto the v10 tokens (spec §1) so every app that
- * still reads COL_* takes on the canvas palette before its own restyle.
- * border = the hairline composited over ground; primary/accent/selection are
- * owned by the accent engine below. */
 static theme_t theme_dark = {
-    .bg          = rgb(0x0B, 0x10, 0x20),
-    .surface     = rgb(0x15, 0x1B, 0x2E),
-    .surface2    = rgb(0x1C, 0x24, 0x40),
-    .surface3    = rgb(0x22, 0x2A, 0x48),
-    .border      = rgb(0x23, 0x28, 0x36),
-    .primary     = rgb(0xFF, 0x7A, 0x59),
-    .accent      = rgb(0xFF, 0x9A, 0x76),
-    .hover       = rgb(0x1C, 0x24, 0x40),
-    .selection   = rgb(0x9C, 0x3F, 0x27),
-    .text        = rgb(0xEE, 0xF1, 0xFA),
-    .dim         = rgb(0xB4, 0xBB, 0xD2),
-    .muted       = rgb(0x9A, 0xA3, 0xBD),
-    .success     = rgb(0x3D, 0xD6, 0x8C),
-    .warning     = rgb(0xF5, 0xB8, 0x3D),
-    .error       = rgb(0xFF, 0x5F, 0x57),
-    .info        = rgb(0x8C, 0x9B, 0xFF),
-    .taskbar     = rgb(0x12, 0x17, 0x2C),
-    .winbar      = rgb(0x15, 0x1B, 0x2E),
-    .shadow      = rgb(0x00, 0x00, 0x00),
-    .input_bg    = rgb(0x16, 0x1C, 0x33),
-    .cursor      = rgb(0xff, 0xff, 0xff),
-    .glass_tint  = rgb(0x15, 0x1B, 0x2E),
-    .glass_alpha = 184,
-    .shadow_alpha = 140,
-    .ground = rgb(0x0B,0x10,0x20), .surface_alt = rgb(0x16,0x1C,0x33),
-    .raised = rgb(0x1C,0x24,0x40), .raised2 = rgb(0x22,0x2A,0x48), .track = rgb(0x2E,0x37,0x57),
-    .ink = rgb(0xEE,0xF1,0xFA), .ink2 = rgb(0xB4,0xBB,0xD2),
-    .care = rgb(0xFF,0x7A,0x59), .on_care = rgb(0x2A,0x12,0x0A), .care_soft = rgb(0xFF,0x9A,0x76),
-    .calm = rgb(0x8C,0x9B,0xFF),
-    .hairline = rgb(0xFF,0xFF,0xFF), .hairline_alpha = 26,
-    .menubar_tint = rgb(0x0A,0x0E,0x1E), .menubar_alpha = 158,
-    .dock_tint = rgb(0x12,0x17,0x2C), .dock_alpha = 168,
-    .panel_tint = rgb(0x15,0x1B,0x2E), .panel_alpha = 184,
-    .window_body = rgb(0x0D,0x11,0x20), .window_alpha = 235,
-    .term_green = rgb(0x7C,0xF0,0xB5),
-    .is_dark     = true
+    /* Next roles */
+    .pane = 0x12151E, .card = 0x1F2433, .field = 0x0F1219, .pop = 0x1C2130,
+    .shelf = 0x12151E, .hover2 = 0x283044,
+    .line = 0x2A2D37, .line2 = 0x3A3D47,          /* white 8 % / 15 % over the window */
+    .tx3 = 0x838AA0,
+    .wb = 0x141A28, .wring = 0xFFFFFF, .wring_alpha = 9,
+    .term = 0x0C0E14, .scrim = 0x07090F, .scrim_alpha = 153,
+    /* Legacy mapping */
+    .bg = 0x0F131D, .ground = 0x0F131D,
+    .surface = 0x171B26, .window_body = 0x171B26, .winbar = 0x171B26,
+    .surface2 = 0x1F2433, .surface3 = 0x283044,
+    .surface_alt = 0x12151E, .raised = 0x1F2433, .raised2 = 0x283044,
+    .border = 0x2A2D37, .track = 0x3A3D47,
+    .hover = 0x252933,                            /* white 6 % over the window */
+    .text = 0xE8EAF1, .ink = 0xE8EAF1,
+    .dim = 0xA7ADC0, .ink2 = 0xA7ADC0,
+    .muted = 0x838AA0,
+    .success = 0x4CC38A, .warning = 0xE5B34B, .error = 0xF27F78, .info = 0x8B9BFF,
+    .taskbar = 0x12151E, .shadow = 0x000000, .shadow_alpha = 82,
+    .input_bg = 0x0F1219, .cursor = 0xE8EAF1,
+    .glass_tint = 0x1C2130, .glass_alpha = 255,
+    .hairline = 0xFFFFFF, .hairline_alpha = 20,
+    .menubar_tint = 0x12151E, .menubar_alpha = 255,
+    .dock_tint = 0x12151E, .dock_alpha = 255,
+    .panel_tint = 0x1C2130, .panel_alpha = 255,
+    .window_alpha = 255,
+    .term_green = 0x4CC38A,
+    .is_dark = true
 };
 
 static theme_t theme_light = {
-    .bg          = rgb(0xE9, 0xEC, 0xF7),
-    .surface     = rgb(0xFF, 0xFF, 0xFF),
-    .surface2    = rgb(0xF5, 0xF6, 0xFA),
-    .surface3    = rgb(0xE1, 0xE4, 0xEE),
-    .border      = rgb(0xD4, 0xD7, 0xE3),
-    .primary     = rgb(0xFF, 0x7A, 0x59),
-    .accent      = rgb(0xE5, 0x53, 0x2E),
-    .hover       = rgb(0xE1, 0xE4, 0xEE),
-    .selection   = rgb(0xFF, 0xB4, 0x9E),
-    .text        = rgb(0x16, 0x1A, 0x2B),
-    .dim         = rgb(0x4A, 0x51, 0x68),
-    .muted       = rgb(0x5A, 0x61, 0x78),
-    .success     = rgb(0x1F, 0xA5, 0x62),
-    .warning     = rgb(0xD9, 0x8A, 0x06),
-    .error       = rgb(0xE5, 0x48, 0x4D),
-    .info        = rgb(0x4F, 0x5E, 0xF2),
-    .taskbar     = rgb(0xFF, 0xFF, 0xFF),
-    .winbar      = rgb(0xFA, 0xFA, 0xFD),
-    .shadow      = rgb(0x28, 0x32, 0x6E),
-    .input_bg    = rgb(0xF5, 0xF6, 0xFA),
-    .cursor      = rgb(0x00, 0x00, 0x00),
-    .glass_tint  = rgb(0xFA, 0xFA, 0xFD),
-    .glass_alpha = 199,
-    .shadow_alpha = 52,
-    .ground = rgb(0xE9,0xEC,0xF7), .surface_alt = rgb(0xF5,0xF6,0xFA),
-    .raised = rgb(0xE1,0xE4,0xEE), .raised2 = rgb(0xE1,0xE4,0xEE), .track = rgb(0xD5,0xDA,0xE8),
-    .ink = rgb(0x16,0x1A,0x2B), .ink2 = rgb(0x4A,0x51,0x68),
-    .care = rgb(0xFF,0x7A,0x59), .on_care = rgb(0x2A,0x12,0x0A), .care_soft = rgb(0xE5,0x53,0x2E),
-    .calm = rgb(0x4F,0x5E,0xF2),
-    .hairline = rgb(0x16,0x1A,0x2B), .hairline_alpha = 22,
-    .menubar_tint = rgb(0xFA,0xFA,0xFD), .menubar_alpha = 199,
-    .dock_tint = rgb(0xFF,0xFF,0xFF), .dock_alpha = 184,
-    .panel_tint = rgb(0xFA,0xFA,0xFD), .panel_alpha = 199,
-    .window_body = rgb(0xFF,0xFF,0xFF), .window_alpha = 255,
-    .term_green = rgb(0x1F,0xA5,0x62),
-    .is_dark     = false
+    .pane = 0xF4F5F8, .card = 0xF2F3F7, .field = 0xFFFFFF, .pop = 0xFFFFFF,
+    .shelf = 0xF7F8FA, .hover2 = 0xE6E9F0,
+    .line = 0xE8E8E9, .line2 = 0xD5D5D8,          /* ink 10 % / 18 % over the window */
+    .tx3 = 0x6B7186,
+    .wb = 0xD2D9E7, .wring = 0xFFFFFF, .wring_alpha = 140,
+    .term = 0xFBFBFD, .scrim = 0xE1E5EE, .scrim_alpha = 178,
+    .bg = 0xDDE2EC, .ground = 0xDDE2EC,
+    .surface = 0xFFFFFF, .window_body = 0xFFFFFF, .winbar = 0xFFFFFF,
+    .surface2 = 0xF2F3F7, .surface3 = 0xE6E9F0,
+    .surface_alt = 0xF4F5F8, .raised = 0xF2F3F7, .raised2 = 0xE6E9F0,
+    .border = 0xE8E8E9, .track = 0xD5D5D8,
+    .hover = 0xF2F2F3,                            /* ink 5.5 % over the window */
+    .text = 0x1A1D27, .ink = 0x1A1D27,
+    .dim = 0x555B6E, .ink2 = 0x555B6E,
+    .muted = 0x6B7186,
+    .success = 0x1E8E5A, .warning = 0x8F6400, .error = 0xC6403A, .info = 0x4A58D9,
+    .taskbar = 0xF7F8FA, .shadow = 0x1E2850, .shadow_alpha = 40,
+    .input_bg = 0xFFFFFF, .cursor = 0x1A1D27,
+    .glass_tint = 0xFFFFFF, .glass_alpha = 255,
+    .hairline = 0x141828, .hairline_alpha = 26,
+    .menubar_tint = 0xF7F8FA, .menubar_alpha = 255,
+    .dock_tint = 0xF7F8FA, .dock_alpha = 255,
+    .panel_tint = 0xFFFFFF, .panel_alpha = 255,
+    .window_alpha = 255,
+    .term_green = 0x1E8E5A,
+    .is_dark = false
 };
 
 theme_t *g_theme = &theme_dark;
 
-/* Window glass (Settings > Appearance): scale the glass alphas of both
- * themes from their designed values; 100 % = as designed, 40 % = most
- * see-through. Reduce transparency makes glass draw its tint only. */
+void theme_set_accent(u32 idx);
+static u32 g_accent_idx = TK_AC_CARE;
+
+/* Window chrome: one palette built from the active theme. Focus is carried by
+ * the accent edge, never by a different surface colour. */
+const wm_chrome_palette_t *theme_window_chrome(void) {
+    static wm_chrome_palette_t p;
+    p.body = g_theme->surface;      p.bar = g_theme->surface;
+    p.border = g_theme->line;       p.border_focus = g_theme->ac_line;
+    p.divider = g_theme->line;
+    p.title = g_theme->text;        p.muted = g_theme->tx3;
+    p.caps = g_theme->card;         p.caps_hover = g_theme->hover2;
+    p.glyph = g_theme->dim;         p.glyph_hover = g_theme->text;
+    p.close = g_theme->error;
+    return &p;
+}
+
+/* Next has no glass (blur is used in one place: behind Home). The Settings
+ * control is kept for stored settings; it now only carries "reduce". */
 void theme_set_glass(u32 pct, bool reduce) {
-    static bool saved;
-    static u8 base[2][5];
-    theme_t *t[2] = { &theme_dark, &theme_light };
-    if (pct < 40) pct = 40;
-    if (pct > 100) pct = 100;
-    for (u32 i = 0; i < 2; i++) {
-        if (!saved) {
-            base[i][0] = t[i]->menubar_alpha; base[i][1] = t[i]->dock_alpha;
-            base[i][2] = t[i]->panel_alpha;   base[i][3] = t[i]->window_alpha;
-            base[i][4] = t[i]->glass_alpha;
-        }
-        t[i]->menubar_alpha = (u8)(base[i][0] * pct / 100);
-        t[i]->dock_alpha    = (u8)(base[i][1] * pct / 100);
-        t[i]->panel_alpha   = (u8)(base[i][2] * pct / 100);
-        t[i]->window_alpha  = (u8)(base[i][3] * pct / 100);
-        t[i]->glass_alpha   = (u8)(base[i][4] * pct / 100);
-    }
-    saved = true;
+    (void)pct;
     ui_set_reduce_transparency(reduce);
 }
 
 void theme_switch(bool dark) {
+    if (!theme_dark.ac) theme_set_accent(g_accent_idx);   /* first use: fill the accent roles */
     g_theme = dark ? &theme_dark : &theme_light;
-    /* The procedural wallpaper fallback is drawn from theme colours, so a theme
-     * change must drop the cached backdrop. */
+    /* The procedural wallpaper is drawn from theme colours, so a theme change
+     * must drop the cached backdrop. */
     gfx_wallpaper_cache_invalidate();
+    gfx_desktop_cache_invalidate();
 }
 
-/* ── Accent colour engine ──────────────────────────────────────────────────
- * A single chosen accent drives primary + accent + selection across the whole
- * UI, because every surface already reads COL_PRIMARY / COL_ACCENT. We mutate
- * both theme structs so the choice survives a dark/light toggle. Each accent
- * carries its own dark- and light-theme triple so contrast stays right. */
+/* ── Accent engine ─────────────────────────────────────────────────────────
+ * One accent drives ac / ac_ink / ac_tx plus the soft tint and the 50 % edge,
+ * and the legacy primary / accent / selection / care tokens. Both theme structs
+ * are updated so the choice survives a Dusk / Daylight toggle. */
 typedef struct {
     const char *name;
-    u32 d_primary, d_accent, d_selection;   /* dark theme */
-    u32 l_primary, l_accent, l_selection;   /* light theme */
+    u32 d_ac, d_ink, d_tx;      /* Dusk: fill, text on fill, accent text */
+    u32 l_ac, l_ink, l_tx;      /* Daylight */
 } accent_t;
 
-static const accent_t ACCENTS[] = {
-    { "Care",   rgb(0xff,0x7a,0x59), rgb(0xff,0x9a,0x76), rgb(0x9c,0x3f,0x27),
-                rgb(0xff,0x7a,0x59), rgb(0xe5,0x53,0x2e), rgb(0xff,0xb4,0x9e) },
-    { "Calm",   rgb(0x8c,0x9b,0xff), rgb(0xb0,0xbb,0xff), rgb(0x3d,0x4a,0xa8),
-                rgb(0x4f,0x5e,0xf2), rgb(0x6f,0x7c,0xf5), rgb(0xb8,0xc0,0xfb) },
-    { "Blue",   rgb(0x55,0x9a,0xff), rgb(0x82,0xbc,0xff), rgb(0x2a,0x56,0xb8),
-                rgb(0x2f,0x6f,0xc8), rgb(0x4f,0x8e,0xe6), rgb(0x4f,0x8e,0xe6) },
-    { "Green",  rgb(0x34,0xc7,0x59), rgb(0x6e,0xe7,0xa0), rgb(0x1f,0x8f,0x46),
-                rgb(0x1a,0xa3,0x4a), rgb(0x34,0xc7,0x59), rgb(0x1a,0xa3,0x4a) },
-    { "Purple", rgb(0xa8,0x55,0xf7), rgb(0xc9,0x9b,0xff), rgb(0x7c,0x3a,0xed),
-                rgb(0x8b,0x3d,0xe0), rgb(0xa8,0x55,0xf7), rgb(0x8b,0x3d,0xe0) },
-    { "Red",    rgb(0xff,0x5f,0x57), rgb(0xff,0x90,0x89), rgb(0xc0,0x39,0x2b),
-                rgb(0xdc,0x4c,0x4c), rgb(0xff,0x5f,0x57), rgb(0xc0,0x39,0x2b) },
+static const accent_t ACCENTS[TK_AC_COUNT] = {
+    [TK_AC_CARE]    = { "Care",    0xFF8562, 0x2E1108, 0xFFA387,  0xC8461F, 0xFFFFFF, 0xB53C17 },
+    [TK_AC_DEVELOP] = { "Develop", 0x8B9BFF, 0x10142E, 0xAAB6FF,  0x4A58D9, 0xFFFFFF, 0x3F4CC4 },
+    [TK_AC_STUDY]   = { "Study",   0xE9B04F, 0x2B1C00, 0xF0C273,  0xA66300, 0xFFFFFF, 0x8F5500 },
+    [TK_AC_CREATE]  = { "Create",  0xEE82AA, 0x33091C, 0xF5A0C0,  0xC43A72, 0xFFFFFF, 0xB02F64 },
+    [TK_AC_FRESH]   = { "Fresh",   0x52C7B2, 0x052A24, 0x7ADBC9,  0x0F8573, 0xFFFFFF, 0x0C7262 },
 };
-/* Fixed accents, plus one trailing "Auto" slot that pulls its colour from the
- * wallpaper (Material-You style). ACCENT_DYNAMIC is that last index. */
-#define ACCENT_STATIC  ((u32)(sizeof(ACCENTS) / sizeof(ACCENTS[0])))
+/* Fixed accents, plus one trailing "Auto" slot that pulls its colour from a
+ * photo wallpaper. ACCENT_DYNAMIC is that last index. */
+#define ACCENT_STATIC  ((u32)TK_AC_COUNT)
 #define ACCENT_DYNAMIC ACCENT_STATIC
 
-static u32  g_accent_idx = 0;
-static u32  g_dyn_color  = rgb(0xff, 0x7a, 0x59);   /* last extracted / fallback */
+static u32  g_dyn_color  = 0xFF8562;
 static bool g_dyn_valid  = false;
 
-/* Blend c toward t (white/black) by amt (0..255), and lift a dim colour so an
- * accent pulled from a dark wallpaper still reads on dark surfaces. */
 static u32 mix(u32 c, u32 t, u32 amt) {
     u32 inv = 255 - amt;
     u32 r = (((c >> 16) & 0xFF) * inv + ((t >> 16) & 0xFF) * amt) / 255;
@@ -182,6 +141,7 @@ static u32 mix(u32 c, u32 t, u32 amt) {
     u32 b = (( c        & 0xFF) * inv + ( t        & 0xFF) * amt) / 255;
     return (r << 16) | (g << 8) | b;
 }
+static u32 luma(u32 c) { return (((c >> 16) & 0xFF) * 2 + ((c >> 8) & 0xFF) * 5 + (c & 0xFF)) / 8; }
 static u32 ensure_bright(u32 c) {
     u32 r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
     u32 mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
@@ -193,33 +153,28 @@ static u32 ensure_bright(u32 c) {
     return (r << 16) | (g << 8) | b;
 }
 
+/* Everything that follows from ac / ac_ink / ac_tx. */
+static void derive(theme_t *t) {
+    t->ac_soft = mix(t->surface, t->ac, t->is_dark ? TK_SOFT_DARK : TK_SOFT_LIGHT);
+    t->ac_line = mix(t->surface, t->ac, TK_LINE_ALPHA);
+    t->primary = t->care = t->calm = t->ac;
+    t->accent = t->care_soft = t->ac_tx;
+    t->on_care = t->ac_ink;
+    t->selection = t->ac_soft;
+}
+
+static void set_triplet(theme_t *t, u32 ac, u32 ink, u32 tx) {
+    t->ac = ac; t->ac_ink = ink; t->ac_tx = tx;
+    derive(t);
+}
+
 static void apply_dynamic(void) {
     u32 c;
     if (wallpaper_dominant_color(&c)) { g_dyn_color = c; g_dyn_valid = true; }
-    u32 base = ensure_bright(g_dyn_valid ? g_dyn_color : ACCENTS[0].d_primary);
-    theme_dark.primary    = base;
-    theme_dark.accent     = mix(base, 0xFFFFFF, 90);
-    theme_dark.selection  = mix(base, 0x000000, 110);
-    theme_light.primary   = mix(base, 0x000000, 60);
-    theme_light.accent    = base;
-    theme_light.selection = mix(base, 0x000000, 40);
-}
-
-/* The v10 widgets read the care/on_care/care_soft/calm tokens, not the legacy
- * primary/accent pair, so the accent has to drive both or it never shows. */
-static u32 on_accent(u32 c) {
-    u32 r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
-    return (r * 2 + g * 5 + b) / 8 > 150 ? 0x2A120Au : 0xFFFFFFu;
-}
-static void sync_care_tokens(u32 idx) {
-    theme_dark.care  = theme_dark.primary;   theme_dark.care_soft  = theme_dark.accent;
-    theme_light.care = theme_light.primary;  theme_light.care_soft = theme_light.accent;
-    theme_dark.on_care  = on_accent(theme_dark.care);
-    theme_light.on_care = on_accent(theme_light.care);
-    /* "Calm" is the secondary highlight (focus rings, Focus tile). The default
-     * Care accent keeps the designed indigo; any other accent recolours it. */
-    theme_dark.calm  = idx == 0 ? rgb(0x8c,0x9b,0xff) : theme_dark.accent;
-    theme_light.calm = idx == 0 ? rgb(0x4f,0x5e,0xf2) : theme_light.primary;
+    u32 d = ensure_bright(g_dyn_valid ? g_dyn_color : ACCENTS[0].d_ac);
+    u32 l = mix(d, 0x000000, 80);
+    set_triplet(&theme_dark, d, luma(d) > 150 ? 0x14161Eu : 0xFFFFFFu, mix(d, 0xFFFFFF, 60));
+    set_triplet(&theme_light, l, luma(l) > 150 ? 0x14161Eu : 0xFFFFFFu, mix(l, 0x000000, 30));
 }
 
 void theme_set_accent(u32 idx) {
@@ -229,31 +184,38 @@ void theme_set_accent(u32 idx) {
         apply_dynamic();
     } else {
         const accent_t *a = &ACCENTS[idx];
-        theme_dark.primary   = a->d_primary;
-        theme_dark.accent    = a->d_accent;
-        theme_dark.selection = a->d_selection;
-        theme_light.primary   = a->l_primary;
-        theme_light.accent    = a->l_accent;
-        theme_light.selection = a->l_selection;
+        set_triplet(&theme_dark, a->d_ac, a->d_ink, a->d_tx);
+        set_triplet(&theme_light, a->l_ac, a->l_ink, a->l_tx);
     }
-    sync_care_tokens(idx);
     gfx_wallpaper_cache_invalidate();
+    gfx_desktop_cache_invalidate();
     gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
 }
 
 u32         theme_get_accent(void)        { return g_accent_idx; }
 u32         theme_accent_count(void)       { return ACCENT_STATIC + 1u; }   /* + Auto */
 const char *theme_accent_name(u32 idx)     { return idx >= ACCENT_STATIC ? "Auto" : ACCENTS[idx].name; }
-u32         theme_accent_swatch(u32 idx)   {
-    if (idx >= ACCENT_STATIC) return g_dyn_valid ? g_dyn_color : rgb(0x8a, 0x99, 0xba);
-    return ACCENTS[idx].d_primary;
+u32         theme_accent_swatch(u32 idx)   { return theme_accent_color(idx, g_theme->is_dark); }
+/* The fill colour of accent idx in a given theme, for Flow dots and swatches. */
+u32 theme_accent_color(u32 idx, bool dark) {
+    if (idx >= ACCENT_STATIC) return g_dyn_valid ? g_dyn_color : 0x8A99BA;
+    return dark ? ACCENTS[idx].d_ac : ACCENTS[idx].l_ac;
 }
+
+/* Accent tints over a surface other than the window (panes, popovers, Shelf). */
+u32 tk_soft(u32 under) { return mix(under, g_theme->ac, g_theme->is_dark ? TK_SOFT_DARK : TK_SOFT_LIGHT); }
+u32 tk_line(u32 under) { return mix(under, g_theme->ac, TK_LINE_ALPHA); }
+/* Neutral hover over any surface: white 6 % (Dusk) or ink 5.5 % (Daylight). */
+u32 tk_hover(u32 under) { return mix(under, g_theme->is_dark ? 0xFFFFFFu : 0x141828u, g_theme->is_dark ? 15 : 14); }
+/* Hairlines over any surface: 8 % / 15 % (Dusk), 10 % / 18 % (Daylight). */
+u32 tk_hair(u32 under)  { return mix(under, g_theme->hairline, g_theme->hairline_alpha); }
+u32 tk_hair2(u32 under) { return mix(under, g_theme->hairline, g_theme->is_dark ? 38 : 46); }
 
 /* ── Custom themes (Theme Studio / CareHub theme packages) ────────────────
  * A theme package recolours the active light or dark theme (primary, ground,
- * surface, text) and sets glass and dock. The designed palettes are
- * snapshotted first so "Reset" can bring them back. The applied package is
- * kept in ~/.theme.ctheme and re-applied at sign-in. */
+ * surface, text). The designed palettes are snapshotted first so "Reset" can
+ * bring them back. The applied package is kept in ~/.theme.ctheme and
+ * re-applied at sign-in. */
 #include "theme_pkg.h"
 #include "widgets.h"
 
@@ -267,22 +229,23 @@ static void theme_snapshot(void) {
 
 static void recolour(theme_t *th, const theme_pkg_t *t) {
     u32 p = t->primary, bg = t->bg, sf = t->surface, tx = t->text;
-    th->primary = p;
-    th->accent = theme_color_mix(p, t->dark ? 0xFFFFFF : 0x000000, t->dark ? 60 : 40);
-    th->selection = theme_color_mix(p, bg, t->dark ? 140 : 90);
-    th->care = p; th->care_soft = th->accent;
-    th->on_care = theme_color_luma(p) > 150 ? 0x2A120Au : 0xFFFFFFu;
     th->bg = th->ground = bg;
-    th->surface = th->window_body = th->taskbar = th->winbar = sf;
-    th->panel_tint = th->dock_tint = th->menubar_tint = th->glass_tint = sf;
-    th->surface2 = th->surface_alt = th->input_bg = theme_color_mix(sf, tx, 12);
-    th->surface3 = th->raised = th->raised2 = th->hover = theme_color_mix(sf, tx, 28);
-    th->border = theme_color_mix(sf, tx, 40);
-    th->track = theme_color_mix(sf, tx, 34);
-    th->text = th->ink = tx;
+    th->surface = th->window_body = th->winbar = sf;
+    th->pop = th->panel_tint = th->glass_tint = theme_color_mix(sf, tx, 6);
+    th->shelf = th->taskbar = th->dock_tint = th->menubar_tint = th->pane = th->surface_alt = theme_color_mix(sf, bg, 110);
+    th->card = th->surface2 = th->raised = theme_color_mix(sf, tx, 14);
+    th->hover2 = th->surface3 = th->raised2 = theme_color_mix(sf, tx, 28);
+    th->hover = theme_color_mix(sf, tx, 15);
+    th->field = th->input_bg = theme_color_mix(sf, bg, 150);
+    th->line = th->border = theme_color_mix(sf, tx, 22);
+    th->line2 = th->track = theme_color_mix(sf, tx, 40);
+    th->text = th->ink = th->cursor = tx;
     th->dim = th->ink2 = theme_color_mix(tx, bg, 70);
-    th->muted = theme_color_mix(tx, bg, 100);
+    th->muted = th->tx3 = theme_color_mix(tx, bg, 100);
     th->hairline = tx;
+    th->wb = theme_color_mix(bg, tx, 8);
+    set_triplet(th, p, theme_color_luma(p) > 150 ? 0x14161Eu : 0xFFFFFFu,
+                theme_color_mix(p, t->dark ? 0xFFFFFF : 0x000000, t->dark ? 60 : 40));
 }
 
 void theme_apply_custom(const theme_pkg_t *t) {
@@ -293,9 +256,6 @@ void theme_apply_custom(const theme_pkg_t *t) {
     s_custom_on = true;
     widgets_set_mask(t->widgets);
     settings_set_theme_mode(t->dark ? 0u : 1u);
-    settings_set_dock(t->dock_pos, t->dock_autohide);
-    settings_set_glass(t->glass_pct, settings_get()->reduce_transparency != 0);
-    theme_set_glass(t->glass_pct, settings_get()->reduce_transparency != 0);
     theme_switch(t->dark);
     gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
 }
@@ -304,8 +264,7 @@ void theme_custom_reset(void) {
     if (!s_snapped) return;
     theme_dark = s_snap_dark; theme_light = s_snap_light; s_custom_on = false;
     widgets_set_mask(7u);
-    theme_set_accent(settings_get()->accent);
-    theme_set_glass(settings_get()->glass_alpha_pct, settings_get()->reduce_transparency != 0);
+    theme_set_accent(g_accent_idx);
     theme_switch(g_theme->is_dark);
     fs_node_t *f = carehub_home_file(".theme.ctheme", false);
     if (f) vfs_delete(f);

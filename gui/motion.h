@@ -10,15 +10,19 @@
 #include "spring.h"
 
 typedef enum {
-    MOTION_QUICK,      /* ~150 ms, critically damped: hover, press, small controls */
-    MOTION_STANDARD,   /* ~250 ms, critically damped: menus, popovers, fades       */
-    MOTION_WINDOW,     /* ~300 ms, ~2 % overshoot: windows opening / restoring      */
-    MOTION_SPATIAL,    /* ~450 ms, ~3 % overshoot: desktop slides, overview         */
-    MOTION_EXIT,       /* ~200 ms, critically damped: closing, minimising           */
-    MOTION_SLIDE       /* ~350 ms, critically damped, no overshoot: whole-screen slides */
+    MOTION_QUICK,      /*  90 ms (TK_T1): hover, press, selection                  */
+    MOTION_STANDARD,   /* 160 ms (TK_T2): menus, popovers, switches                */
+    MOTION_WINDOW,     /* 240 ms (TK_T3): windows opening / restoring, snap, pages */
+    MOTION_SPATIAL,    /* 320 ms (TK_T4): Flow switch, Home, notifications in      */
+    MOTION_EXIT,       /* 140 ms: closing, minimising -- exits are always shorter  */
+    MOTION_SLIDE       /* 320 ms: whole-screen slides                              */
 } motion_preset_t;
 
+/* CareOS Next: all presets are critically damped -- nothing bounces. */
 void motion_params(motion_preset_t p, i32 *k, i32 *c);
+/* Reduce motion (Settings > Accessibility): transitions land almost at once. */
+void motion_set_reduced(bool on);
+bool motion_reduced(void);
 void motion_init(spring_t *s, i32 pos, motion_preset_t p);
 /* New target with this preset's feel; position and velocity carry over. */
 void motion_go(spring_t *s, i32 target, motion_preset_t p);

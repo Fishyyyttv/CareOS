@@ -70,16 +70,9 @@ static void draw_elite_wallpaper(void) {
 
 void gui_wallpaper_draw(void) { draw_elite_wallpaper(); }
 
-/* Desktop backdrop for the main loop: blit the cached wallpaper when it is
- * valid (one memcpy), otherwise render it the slow way once and cache the
- * result. draw_elite_wallpaper() is still used directly on the login/lock
- * screens, which composite changing overlays on top and are not hot paths. */
 /* =============================================================================
- * CareOS Control Center & Notification Center State & Core Implementation
+ * Shell state shared with the Shelf and the Panel (gui/taskbar.c)
  * ============================================================================= */
-
-/* Control Center State */
-static bool s_control_center_open = false;
 static int  s_brightness = 100;      /* 10% to 100%, software dimming (persisted) */
 
 void gui_set_brightness_live(u32 pct) {
@@ -87,9 +80,15 @@ void gui_set_brightness_live(u32 pct) {
     if (pct > 100) pct = 100;
     s_brightness = (int)pct;
 }
+u32  gui_brightness(void) { return (u32)s_brightness; }
+void gui_brightness_set(u32 pct) { gui_set_brightness_live(pct); }
 
-/* Notification Center: the store and cards live in gui/notify.c. */
-static bool s_notif_center_open = false;
+/* The Shelf and its popovers (gui/taskbar.c). */
+bool shelf_handle_mouse(mouse_t *m);
+void shelf_popovers_draw(void);
+void shelf_close_popovers(void);
+bool shelf_popover_open(void);
+bool shelf_key(char c);
 
 /* Read one key, collapsing the driver's "ESC [ X" navigation sequences into a
  * single KEY_NAV_* code. The driver pushes all three bytes from one IRQ, so if
@@ -114,564 +113,11 @@ char gui_read_key(void) {
 
 /* Honoured by the desktop loop: lock the session on the next iteration. */
 volatile bool g_lock_request = false;
-/* Shell-originated notifications (Control Center, screenshots). */
-static void control_center_add_notif(const char *title, const char *body, u32 color) {
-    (void)color;
-    notify_push_ex(APP_NONE, title, body, NULL, NULL, NULL);
-}
-
-/* ── Menu bar (visual-system spec §8, TopBar artboard) ──────────────────────
- * 40 px glass band. Left: the CareOS menu, the focused app's name. Right:
- * Network, Sound, Control Center and the date/time (the artboard's Search
- * button waits for the AI assistant; the launcher has Super and the dock); every icon is
- * backed by real state (e1000 link, speaker mute) and battery is omitted
- * because nothing reports one. Draw and click share menubar_layout(). */
-typedef struct {
-    rect_t logo, app, net, sound, cc, clock;
-    char   date_s[24], time_s[16];   /* drawn as "date · time" */
-    char   app_s[32];
-} menubar_layout_t;
-
-static bool s_care_menu_open = false;
-
-#define MB_BTN_H   30
-#define MB_BTN_Y   ((TOPBAR_H - MB_BTN_H) / 2)
-#define MB_ICON_W  34
-#define MB_DOT_GAP 15                 /* room for the "·" between date and time */
-
-/* Local wall-clock time: one helper for the whole shell (gui/widgets.c). */
-static void menubar_local_time(rtc_time_t *t) { clock_read_local(t); }
-/* 0 = Sunday (Sakamoto). */
-static int weekday_of(int y, int m, int d) {
-    static const int k[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
-    if (m < 3) y -= 1;
-    return (y + y / 4 - y / 100 + y / 400 + k[(m - 1) % 12] + d) % 7;
-}
-
-static void menubar_layout(menubar_layout_t *L) {
-    i32 sw = (i32)SCREEN_W;
-
-    rtc_time_t t;
-    menubar_local_time(&t);
-    static const char *const DAYS[7] = { "Sun","Mon","Tue","Wed","Thu","Fri","Sat" };
-    static const char *const MONS[12] = { "Jan","Feb","Mar","Apr","May","Jun",
-                                          "Jul","Aug","Sep","Oct","Nov","Dec" };
-    const char *mon = (t.month >= 1 && t.month <= 12) ? MONS[t.month - 1] : "---";
-    const char *day = DAYS[weekday_of((int)t.year, (int)t.month, (int)t.day)];
-    const careos_settings_t *cfg = settings_get();
-    ksprintf(L->date_s, "%s %s %d", day, mon, (int)t.day);
-    if (cfg && cfg->clock_24h) {
-        ksprintf(L->time_s, "%02d:%02d", (int)t.hour, (int)t.minute);
-    } else {
-        int h = (int)t.hour % 12;
-        if (h == 0) h = 12;
-        ksprintf(L->time_s, "%d:%02d %s", h, (int)t.minute, t.hour >= 12 ? "PM" : "AM");
-    }
-
-    window_t *fw = wm_focused();
-    const char *app = launcher_open ? "Launcher"
-                    : (fw && fw->active && !fw->minimized && fw->title[0]) ? fw->title : "Desktop";
-    kstrncpy(L->app_s, app, sizeof(L->app_s) - 1);
-    L->app_s[sizeof(L->app_s) - 1] = '\0';
-
-    i32 logo_w = 10 + 18 + 8 + gfx_str_role_width("CareOS", FONT_ROLE_DISPLAY, 0, FONT_W_BOLD) + 10;
-    L->logo = rect_make(14, MB_BTN_Y, logo_w, MB_BTN_H);
-    L->app  = rect_make(L->logo.x + logo_w + 4, MB_BTN_Y,
-                        gfx_str_role_width(L->app_s, FONT_ROLE_UI, 1, FONT_W_BOLD) + 20, MB_BTN_H);
-
-    i32 cw = gfx_str_role_width(L->date_s, FONT_ROLE_UI, 1, FONT_W_BOLD) + MB_DOT_GAP
-           + gfx_str_role_width(L->time_s, FONT_ROLE_UI, 1, FONT_W_BOLD) + 20;
-    i32 x = sw - 14 - cw;
-    L->clock  = rect_make(x, MB_BTN_Y, cw, MB_BTN_H);
-    x -= 2 + MB_ICON_W; L->cc     = rect_make(x, MB_BTN_Y, MB_ICON_W, MB_BTN_H);
-    x -= 2 + MB_ICON_W; L->sound  = rect_make(x, MB_BTN_Y, MB_ICON_W, MB_BTN_H);
-    x -= 2 + MB_ICON_W; L->net    = rect_make(x, MB_BTN_Y, MB_ICON_W, MB_BTN_H);
-}
-
-/* The CareOS menu (heart logo). Real actions only. */
-enum { CM_ABOUT, CM_SETTINGS, CM_SEP, CM_LOCK, CM_LOGOUT, CM_POWER, CM_COUNT };
-static const char *const CARE_MENU[CM_COUNT] = {
-    "About this computer", "Settings...", NULL, "Lock", "Log out", "Power..."
-};
-#define CM_ITEM_H 34
-#define CM_SEP_H  9
-#define CM_W      232
-
-static rect_t care_menu_rect(void) {
-    i32 h = 8 * 2 + (CM_COUNT - 1) * CM_ITEM_H + CM_SEP_H;
-    return rect_make(14, TOPBAR_H + 6, CM_W, h);
-}
-
-static rect_t care_menu_item(u32 i) {
-    rect_t r = care_menu_rect();
-    i32 y = r.y + 8;
-    for (u32 k = 0; k < i; k++) y += (k == CM_SEP) ? CM_SEP_H : CM_ITEM_H;
-    return rect_make(r.x + 6, y, r.w - 12, i == CM_SEP ? CM_SEP_H : CM_ITEM_H);
-}
-
-static void shell_open_app(app_id_t app, const char *name) {
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        window_t *w = wm_get_window(i);
-        if (w && w->active && w->app == app) {
-            if (w->minimized) wm_minimize(w);
-            wm_focus(w);
-            return;
-        }
-    }
-    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
-    app_default_size(app, sw, sh, &ww, &wh);
-    wm_open(app, name, (sw - ww) / 2, (sh - wh) / 2 - 10, ww, wh);
-}
-
-static void draw_care_menu(const mouse_t *m) {
-    if (!s_care_menu_open) return;
-    rect_t r = care_menu_rect();
-    ui_glass(2, r, 14, g_theme->panel_tint, (u8)(g_theme->panel_alpha + 30 > 255 ? 255 : g_theme->panel_alpha + 30),
-             30, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_M);
-    for (u32 i = 0; i < CM_COUNT; i++) {
-        rect_t it = care_menu_item(i);
-        if (i == CM_SEP) {
-            gfx_hline(it.x + 8, it.y + it.h / 2, it.w - 16,
-                      ui_mix(g_theme->panel_tint, g_theme->hairline, g_theme->hairline_alpha));
-            continue;
-        }
-        if (m && rect_contains(it, m->x, m->y))
-            gfx_rect_rounded(it.x, it.y, it.w, it.h, 8, g_theme->care);
-        bool hot = m && rect_contains(it, m->x, m->y);
-        gfx_str_role(it.x + 12, it.y + (it.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, CARE_MENU[i],
-                     hot ? g_theme->on_care : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    }
-}
-
-static bool handle_care_menu_mouse(mouse_t *m) {
-    if (!s_care_menu_open || !m || !m->left_clicked) return false;
-    rect_t r = care_menu_rect();
-    if (!rect_contains(r, m->x, m->y)) {
-        /* A click on the logo itself toggles; let the bar handle that one. */
-        if (m->y < TOPBAR_H) return false;
-        s_care_menu_open = false;
-        return true;
-    }
-    for (u32 i = 0; i < CM_COUNT; i++) {
-        if (i == CM_SEP || !rect_contains(care_menu_item(i), m->x, m->y)) continue;
-        s_care_menu_open = false;
-        switch (i) {
-        case CM_ABOUT:    shell_open_app(APP_ABOUT, "About"); break;
-        case CM_SETTINGS: shell_open_app(APP_SETTINGS, "Settings"); break;
-        case CM_LOCK:     g_session_action = SESSION_ACT_LOCK; break;
-        case CM_LOGOUT:   g_session_action = SESSION_ACT_LOGOUT; break;   /* closes this user's windows */
-        case CM_POWER:
-            if (session_power_menu(m, false) == POWER_LOGOUT) g_session_action = SESSION_ACT_LOGOUT;
-            break;
-        default: break;
-        }
-        return true;
-    }
-    return true;
-}
-
-/* ── Network popover (spec §13, WifiMenu artboard) ──────────────────────────
- * Wired only today: the real e1000 link and IP, a note that there is no
- * wireless adapter, and a link to Network settings. The e1000 driver cannot
- * be switched off, so the header shows the link state rather than a toggle
- * that would do nothing. The Wi-Fi list and join dialog arrive with a
- * wireless driver. */
-static bool s_net_popover_open = false;
-
-#define NP_W   340
-#define NP_PAD 14
-
-typedef struct { rect_t panel, card, settings; } netpop_layout_t;
-
-static void netpop_layout(netpop_layout_t *P, rect_t anchor) {
-    i32 x = anchor.x + anchor.w / 2 - NP_W / 2;
-    if (x + NP_W > (i32)SCREEN_W - 12) x = (i32)SCREEN_W - 12 - NP_W;
-    i32 y = TOPBAR_H + 10;
-    i32 cy = y + NP_PAD + 4 + 30 + 6;                    /* header row */
-    P->card = rect_make(x + NP_PAD, cy, NP_W - 2 * NP_PAD, 60);
-    cy += 60 + 6 + 8 + gfx_role_line_h(FONT_ROLE_UI, 0) + 2 + 40 + 6 + 1 + 6;
-    P->settings = rect_make(x + NP_PAD, cy, NP_W - 2 * NP_PAD, 40);
-    P->panel = rect_make(x, y, NP_W, cy + 40 + NP_PAD - y);
-}
-
-static void draw_net_popover(const mouse_t *m, rect_t anchor) {
-    if (!s_net_popover_open) return;
-    netpop_layout_t P;
-    netpop_layout(&P, anchor);
-    ui_glass(6, P.panel, UI_R_PANEL, g_theme->panel_tint, g_theme->is_dark ? 230 : 235, 36,
-             UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_L);
-
-    bool up = net_is_up();
-    i32 x = P.panel.x + NP_PAD, w = NP_W - 2 * NP_PAD, y = P.panel.y + NP_PAD + 4;
-    i32 dh = gfx_role_line_h(FONT_ROLE_DISPLAY, 0);
-    gfx_str_role(x + 6, y + (30 - dh) / 2, "Ethernet", g_theme->ink, FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR);
-    const char *st = up ? "Connected" : "Disconnected";
-    i32 sw = gfx_str_role_width(st, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role(x + w - 6 - sw, y + (30 - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, st,
-                 up ? g_theme->success : g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
-
-    /* The connection card: coral wash while connected. */
-    rect_t c = P.card;
-    gfx_rect_rounded_blend(c.x, c.y, c.w, c.h, 16, up ? g_theme->care : g_theme->raised2, up ? 36 : 255);
-    i32 ccx = c.x + 12 + 18, ccy = c.y + c.h / 2;
-    gfx_circle_fill(ccx, ccy, 18, up ? g_theme->care : g_theme->track);
-    ui_glyph(UI_GLYPH_WIRED, ccx - 9, ccy - 9, 18, up ? g_theme->on_care : g_theme->ink2);
-    char sub[48];
-    if (up) {
-        u32 ip = net_get_ip();
-        ksprintf(sub, "Connected  %d.%d.%d.%d", (int)((ip >> 24) & 0xFF), (int)((ip >> 16) & 0xFF),
-                 (int)((ip >> 8) & 0xFF), (int)(ip & 0xFF));
-    } else {
-        kstrcpy(sub, "Cable unplugged or no link");
-    }
-    i32 h1 = gfx_role_line_h(FONT_ROLE_UI, 2), h2 = gfx_role_line_h(FONT_ROLE_UI, 0);
-    i32 ty = c.y + (c.h - h1 - h2) / 2;
-    gfx_str_role(c.x + 12 + 36 + 12, ty, "Wired network", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    gfx_str_role(c.x + 12 + 36 + 12, ty + h1, sub, g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2,
-                 FONT_ROLE_UI, 0, FONT_W_REGULAR);
-
-    y = c.y + c.h + 6 + 8;
-    gfx_str_role(x + 6, y, "WI-FI", g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    y += gfx_role_line_h(FONT_ROLE_UI, 0) + 2;
-    ui_glyph(UI_GLYPH_WIFI, x + 12, y + 10, 20, g_theme->muted);
-    gfx_str_role(x + 44, y + (40 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, "No wireless adapter",
-                 g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    y += 40 + 6;
-    gfx_hline(x + 4, y, w - 8, ui_mix(g_theme->panel_tint, g_theme->hairline, g_theme->hairline_alpha));
-
-    rect_t s = P.settings;
-    if (m && rect_contains(s, m->x, m->y))
-        gfx_rect_rounded_blend(s.x, s.y, s.w, s.h, 12, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 20);
-    gfx_str_role(s.x + 12, s.y + (s.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, "Network settings...",
-                 g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-}
-
-/* True when the click belonged to the popover (or closed it). */
-static bool handle_net_popover_mouse(mouse_t *m, rect_t anchor) {
-    if (!s_net_popover_open || !m || !m->left_clicked) return false;
-    netpop_layout_t P;
-    netpop_layout(&P, anchor);
-    if (rect_contains(P.settings, m->x, m->y)) {
-        s_net_popover_open = false;
-        shell_open_app(APP_SETTINGS, "Settings");
-        return true;
-    }
-    if (rect_contains(P.panel, m->x, m->y)) return true;
-    if (m->y < TOPBAR_H) return false;      /* the bar handles its own buttons */
-    s_net_popover_open = false;
-    return true;
-}
-
-static void mb_text_button(rect_t r, const char *s, u32 fg, font_role_t role, font_weight_t w,
-                           const mouse_t *m, bool active) {
-    bool hover = m && rect_contains(r, m->x, m->y);
-    if (active || hover) {
-        u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
-        gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 8, over, active ? (g_theme->is_dark ? 36 : 26) : (g_theme->is_dark ? 22 : 16));
-    }
-    gfx_str_role(r.x + 10, r.y + (r.h - gfx_role_line_h(role, 1)) / 2, s, fg, role, 1, w);
-}
-
-/* The strip of desktop dots after the app name; clicking it opens the overview. */
-static rect_t topbar_dots_rect(const menubar_layout_t *L) {
-    return rect_make(L->app.x + L->app.w + 4, 0, (i32)wm_desktop_count() * 12 + 12, TOPBAR_H);
-}
-
-static void draw_top_bar(const mouse_t *m) {
-    i32 sw = (i32)SCREEN_W;
-    menubar_layout_t L;
-    menubar_layout(&L);
-
-    ui_glass(1, rect_make(0, 0, sw, TOPBAR_H), 0, g_theme->menubar_tint, g_theme->menubar_alpha, 24, 0);
-    gfx_hline(0, TOPBAR_H - 1, sw, ui_mix(g_theme->menubar_tint, g_theme->hairline,
-                                          g_theme->is_dark ? 15 : 20));
-
-    /* CareOS menu: heart logo + wordmark */
-    {
-        bool hover = m && rect_contains(L.logo, m->x, m->y);
-        if (s_care_menu_open || hover) {
-            u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
-            gfx_rect_rounded_blend(L.logo.x, L.logo.y, L.logo.w, L.logo.h, 8, over,
-                                   s_care_menu_open ? (g_theme->is_dark ? 36 : 26) : (g_theme->is_dark ? 22 : 16));
-        }
-        ui_care_logo(L.logo.x + 10, L.logo.y + (MB_BTN_H - 18) / 2, 18);
-        gfx_str_role(L.logo.x + 36, L.logo.y + (MB_BTN_H - gfx_role_line_h(FONT_ROLE_DISPLAY, 0)) / 2,
-                     "CareOS", g_theme->ink, FONT_ROLE_DISPLAY, 0, FONT_W_BOLD);
-    }
-    mb_text_button(L.app, L.app_s, g_theme->ink, FONT_ROLE_UI, FONT_W_BOLD, m, false);
-
-    /* Desktop dots: one per desktop, the current one in the accent colour. A click opens the overview. */
-    {
-        extern u32 g_current_desktop;
-        i32 dx = L.app.x + L.app.w + 10, dcy = TOPBAR_H / 2;
-        if (overview_open() || rect_contains(topbar_dots_rect(&L), m->x, m->y))
-            gfx_rect_rounded_blend(topbar_dots_rect(&L).x, 8, topbar_dots_rect(&L).w, TOPBAR_H - 16, 8, COL_WHITE, 18);
-        for (u32 d = 0; d < wm_desktop_count(); d++) {
-            if (d == g_current_desktop) gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 3, g_theme->care);
-            else gfx_circle_fill(dx + (i32)d * 12 + 3, dcy, 2, g_theme->ink2);
-        }
-    }
-
-    {
-        bool up = net_is_up();
-        ui_state_t st = ui_state_for(L.net, m, false, false);
-        if (!up && st == UI_NORMAL) st = UI_DISABLED;
-        ui_icon_button(L.net, UI_GLYPH_WIRED, st, s_net_popover_open);
-    }
-    ui_icon_button(L.sound, speaker_muted() ? UI_GLYPH_MUTE : UI_GLYPH_SOUND,
-                   ui_state_for(L.sound, m, false, false), false);
-    ui_icon_button(L.cc, UI_GLYPH_SLIDERS, ui_state_for(L.cc, m, false, false), s_control_center_open);
-    mb_text_button(L.clock, L.date_s, g_theme->ink, FONT_ROLE_UI, FONT_W_BOLD, m, s_notif_center_open);
-    {
-        i32 dx = L.clock.x + 10 + gfx_str_role_width(L.date_s, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        gfx_circle_fill(dx + MB_DOT_GAP / 2, L.clock.y + MB_BTN_H / 2, 1, g_theme->ink);
-        gfx_str_role(dx + MB_DOT_GAP, L.clock.y + (MB_BTN_H - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
-                     L.time_s, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    }
-
-    draw_care_menu(m);
-    draw_net_popover(m, L.net);
-}
-
-static bool handle_top_bar_mouse(mouse_t *m) {
-    if (handle_care_menu_mouse(m)) return true;
-    if (!m || !m->left_clicked) return false;
-
-    menubar_layout_t L;
-    menubar_layout(&L);
-    if (handle_net_popover_mouse(m, L.net)) return true;
-    if (m->y >= TOPBAR_H) return false;
-
-    if (rect_contains(topbar_dots_rect(&L), m->x, m->y)) {
-        s_care_menu_open = false; s_net_popover_open = false; s_control_center_open = false; s_notif_center_open = false;
-        overview_toggle();
-        return true;
-    }
-    if (rect_contains(L.logo, m->x, m->y)) {
-        s_care_menu_open = !s_care_menu_open;
-        if (s_care_menu_open) { s_notif_center_open = false; s_control_center_open = false; launcher_open = false; }
-        return true;
-    }
-    s_care_menu_open = false;
-    if (rect_contains(L.net, m->x, m->y)) {
-        s_net_popover_open = !s_net_popover_open;
-        if (s_net_popover_open) { s_control_center_open = false; s_notif_center_open = false; }
-        return true;
-    }
-    s_net_popover_open = false;
-    if (rect_contains(L.sound, m->x, m->y)) {
-        mixer_ui_toggle(L.sound.x + L.sound.w / 2);
-        return true;
-    }
-    if (rect_contains(L.cc, m->x, m->y)) {
-        s_control_center_open = !s_control_center_open;
-        if (s_control_center_open) s_notif_center_open = false;
-        return true;
-    }
-    if (rect_contains(L.clock, m->x, m->y)) {
-        s_notif_center_open = !s_notif_center_open;
-        if (s_notif_center_open) s_control_center_open = false;
-        return true;
-    }
-    return true;   /* the bar itself swallows clicks */
-}
-
-/* ── Control Center (visual-system spec §12, ControlCenter artboard) ───────
- * Real state only: the e1000 link, theme, Do Not Disturb, lock, screenshot,
- * software brightness and uptime. Bluetooth, the sound slider, media and the
- * battery stay hidden until CareOS has a device behind them. */
-#define CC_W    384
-#define CC_PAD  16
-#define CC_GAP  12
-
-typedef struct {
-    rect_t panel, net, dark, dnd, lock, shot, sliders, bright, settings, power;
-} cc_layout_t;
-
-static bool s_screenshot_pending = false;
-
-static void cc_layout(cc_layout_t *L) {
-    i32 x = (i32)SCREEN_W - 24 - CC_W, y = TOPBAR_H + 12;
-    i32 ix = x + CC_PAD, iw = CC_W - 2 * CC_PAD, cy = y + CC_PAD;
-    L->net = rect_make(ix, cy, iw, 72);                     cy += 72 + CC_GAP;
-    i32 tw = (iw - 3 * 10) / 4;
-    L->dark = rect_make(ix,                cy, tw, 76);
-    L->dnd  = rect_make(ix + (tw + 10),     cy, tw, 76);
-    L->lock = rect_make(ix + 2 * (tw + 10), cy, tw, 76);
-    L->shot = rect_make(ix + 3 * (tw + 10), cy, tw, 76);    cy += 76 + CC_GAP;
-    L->sliders = rect_make(ix, cy, iw, 14 + 20 + 8 + 24 + 14);
-    L->bright  = rect_make(ix + 14 + 28, cy + 14 + 20 + 8, iw - 28 - 28 - 10, 24);
-    cy += L->sliders.h + CC_GAP;
-    L->power    = rect_make(ix + iw - 40, cy, 40, 40);
-    L->settings = rect_make(ix + iw - 86, cy, 40, 40);
-    cy += 40;
-    L->panel = rect_make(x, y, CC_W, cy + CC_PAD - y);
-}
-
-static void cc_round_button(rect_t r, ui_glyph_t g, const mouse_t *m) {
-    bool hover = m && rect_contains(r, m->x, m->y);
-    gfx_circle_fill(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, g_theme->raised2);
-    if (hover) gfx_circle_fill(r.x + r.w / 2, r.y + r.h / 2, r.w / 2,
-                               ui_mix(g_theme->raised2, g_theme->ink, 30));
-    ui_glyph(g, r.x + (r.w - 18) / 2, r.y + (r.h - 18) / 2, 18, g_theme->ink);
-}
-
-static void cc_square_tile(rect_t r, ui_glyph_t g, const char *label, bool on, u32 on_bg, u32 on_fg,
-                           const mouse_t *m) {
-    bool hover = m && rect_contains(r, m->x, m->y);
-    u32 bg = on ? on_bg : g_theme->raised2, fg = on ? on_fg : g_theme->ink;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 20, bg);
-    if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 20, 0xFFFFFF, 20);
-    i32 lh = gfx_role_line_h(FONT_ROLE_UI, 0);
-    i32 top = r.y + (r.h - (20 + 6 + lh)) / 2;
-    ui_glyph(g, r.x + (r.w - 20) / 2, top, 20, fg);
-    i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role_fit(r.x + (r.w - (tw < r.w - 8 ? tw : r.w - 8)) / 2, top + 26, r.w - 8, label, fg,
-                     FONT_ROLE_UI, 0, FONT_W_BOLD);
-}
-
-static void draw_control_center(mouse_t *m) {
-    if (!s_control_center_open) return;
-    cc_layout_t L;
-    cc_layout(&L);
-
-    ui_glass(3, L.panel, UI_R_CC, g_theme->panel_tint,
-             (u8)(g_theme->is_dark ? 219 : 224), 36, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_L);
-
-    /* Network: wired today, Wi-Fi once a wireless driver exists. */
-    {
-        bool up = net_is_up();
-        bool hover = m && rect_contains(L.net, m->x, m->y);
-        u32 bg = up ? g_theme->care : g_theme->raised2;
-        u32 fg = up ? g_theme->on_care : g_theme->ink;
-        gfx_rect_rounded(L.net.x, L.net.y, L.net.w, L.net.h, 20, bg);
-        if (hover) gfx_rect_rounded_blend(L.net.x, L.net.y, L.net.w, L.net.h, 20, 0xFFFFFF, 20);
-        i32 ccx = L.net.x + 14 + 20, ccy = L.net.y + L.net.h / 2;
-        gfx_circle_fill(ccx, ccy, 20, ui_mix(bg, fg, 36));
-        ui_glyph(UI_GLYPH_WIRED, ccx - 10, ccy - 10, 20, fg);
-        char sub[48];
-        if (up) {
-            u32 ip = net_get_ip();
-            ksprintf(sub, "Connected  %d.%d.%d.%d", (int)((ip >> 24) & 0xFF), (int)((ip >> 16) & 0xFF),
-                     (int)((ip >> 8) & 0xFF), (int)(ip & 0xFF));
-        } else {
-            kstrcpy(sub, "Not connected");
-        }
-        i32 tx = L.net.x + 14 + 40 + 12;
-        i32 h1 = gfx_role_line_h(FONT_ROLE_UI, 2), h2 = gfx_role_line_h(FONT_ROLE_UI, 0);
-        i32 ty = L.net.y + (L.net.h - h1 - h2) / 2;
-        gfx_str_role(tx, ty, "Ethernet", fg, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_str_role(tx, ty + h1, sub, fg, FONT_ROLE_UI, 0, FONT_W_BOLD);
-        ui_glyph(UI_GLYPH_CHEVRON_R, L.net.x + L.net.w - 14 - 18, ccy - 9, 18, fg);
-    }
-
-    cc_square_tile(L.dark, UI_GLYPH_MOON, "Dark mode", g_theme->is_dark, g_theme->calm, 0x12163A, m);
-    cc_square_tile(L.dnd, UI_GLYPH_BELL, "Focus", notify_dnd(), g_theme->calm, 0x12163A, m);
-    cc_square_tile(L.lock, UI_GLYPH_LOCK, "Lock", false, 0, 0, m);
-    cc_square_tile(L.shot, UI_GLYPH_CAMERA, "Screenshot", false, 0, 0, m);
-
-    /* Sliders card: software brightness. Sound joins when there is a mixer. */
-    {
-        rect_t c = L.sliders;
-        u32 card = g_theme->is_dark ? 0x1A2140u : g_theme->raised;
-        gfx_rect_rounded(c.x, c.y, c.w, c.h, 20, card);
-        gfx_str_role(c.x + 14, c.y + 14, "Display", g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        ui_glyph(UI_GLYPH_SUN, c.x + 14, L.bright.y + 2, 20, g_theme->ink2);
-        ui_slider(L.bright, (u32)s_brightness, ui_state_for(L.bright, m, false, false));
-    }
-
-    /* Footer: uptime (no battery to report), Settings, Power. */
-    {
-        u32 s = timer_ms() / 1000u, h = s / 3600u, mi = (s / 60u) % 60u;
-        char up[40];
-        if (h) ksprintf(up, "Up %u hr %u min", h, mi);
-        else   ksprintf(up, "Up %u min", mi);
-        gfx_str_role(L.panel.x + CC_PAD + 4, L.power.y + (40 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
-                     up, g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        cc_round_button(L.settings, UI_GLYPH_SLIDERS, m);
-        cc_round_button(L.power, UI_GLYPH_POWER, m);
-    }
-}
-
-static bool handle_control_center_mouse(mouse_t *m) {
-    if (!s_control_center_open || !m) return false;
-    cc_layout_t L;
-    cc_layout(&L);
-
-    /* Dragging the brightness slider. */
-    if (m->left && rect_contains(rect_make(L.bright.x - 10, L.bright.y, L.bright.w + 20, L.bright.h), m->x, m->y)) {
-        i32 b = ui_clampi(((m->x - L.bright.x) * 100) / L.bright.w, 10, 100);
-        if (b != s_brightness) { s_brightness = b; settings_set_brightness((u32)b); }
-        return true;
-    }
-    if (!m->left_clicked) return false;
-
-    if (!rect_contains(L.panel, m->x, m->y)) {
-        if (m->y > TOPBAR_H) s_control_center_open = false;
-        return false;
-    }
-    if (rect_contains(L.net, m->x, m->y)) {
-        s_control_center_open = false;
-        shell_open_app(APP_SETTINGS, "Settings");
-    } else if (rect_contains(L.dark, m->x, m->y)) {
-        bool dark = !g_theme->is_dark;
-        theme_switch(dark);
-        settings_set_theme(dark ? 0 : 1);
-        user_set_current_theme_preference(dark ? 0 : 1);
-    } else if (rect_contains(L.dnd, m->x, m->y)) {
-        notify_set_dnd(!notify_dnd());
-        settings_set_dnd(notify_dnd());
-    } else if (rect_contains(L.lock, m->x, m->y)) {
-        s_control_center_open = false;
-        g_lock_request = true;
-    } else if (rect_contains(L.shot, m->x, m->y)) {
-        s_control_center_open = false;
-        s_screenshot_pending = true;      /* taken next frame, without the panel */
-    } else if (rect_contains(L.settings, m->x, m->y)) {
-        s_control_center_open = false;
-        shell_open_app(APP_SETTINGS, "Settings");
-    } else if (rect_contains(L.power, m->x, m->y)) {
-        s_control_center_open = false;
-        if (session_power_menu(m, false) == POWER_LOGOUT) g_session_action = SESSION_ACT_LOGOUT;
-    }
-    return true;
-}
-
-static void take_screenshot(void) {
-    char path[160];
-    screenshot_save_rect(NULL, path, sizeof path);   /* gui/screenshot.c posts the notification */
-}
-
-/* The notification column (spec §12): beside the Control Center when that is
- * open, otherwise on its own at the right edge when the clock is clicked. */
-static i32 notif_column_x(void) {
-    i32 sw = (i32)SCREEN_W;
-    return s_control_center_open ? sw - 24 - CC_W - 16 - 360 : sw - 24 - 360;
-}
-
-static bool notif_column_shown(void) {
-    return s_notif_center_open || (s_control_center_open && notify_count() > 0);
-}
-
-static void draw_notification_center(mouse_t *m) {
-    bool shown = notif_column_shown();
-    notify_center_set_visible(shown);
-    if (shown) notify_center_draw(notif_column_x(), m);
-}
-
-static bool handle_notification_center_mouse(mouse_t *m) {
-    if (!notif_column_shown() || !m || !m->left_clicked) return false;
-    if (notify_center_click(notif_column_x(), m)) return true;
-    /* A click elsewhere below the menu bar closes the stand-alone column. */
-    if (s_notif_center_open && m->y > TOPBAR_H) s_notif_center_open = false;
-    return false;
-}
-
 void gui_desktop_fade_in(mouse_t *m);
 static void desktop_fade_in(mouse_t *mouse) { gui_desktop_fade_in(mouse); }
 void gui_desktop_fade_in(mouse_t *mouse) {
     for (int step = 10; step >= 0; step--) {
-        gfx_clear(COL_BG);
+        gui_wallpaper_draw();
         desktop_draw();
         wm_draw_all();
         taskbar_draw();
@@ -756,7 +202,6 @@ static void render_scene(mouse_t *mouse, u32 now) {
     if (rebuild || !gfx_desktop_cache_blit()) {
         if (!gfx_wallpaper_cache_blit()) {
             draw_elite_wallpaper();
-            gfx_hue_rotate_screen(desks_hue(g_current_desktop));   /* each desktop has its own tint */
             gfx_wallpaper_cache_capture();
         }
         desktop_draw();
@@ -880,8 +325,7 @@ static void enter_desktop(mouse_t *mouse) {
     i32 tw = sw * 62 / 100;
     i32 th = sh * 66 / 100;
 
-    if (!wm_find_app(APP_TERMINAL))
-        wm_open(APP_TERMINAL, "Terminal", (sw - tw) / 2, (sh - th) / 2 - 24, tw, th);
+    (void)tw; (void)th;
 #ifdef CAREOS_QA_STORE
     {   /* QA only (make QA_STORE=1|2): 1 = open the store; 2 = also install CareStudio + Snake and open them */
         i32 qw = sw * 46 / 100, qh = sh * 60 / 100;
@@ -909,6 +353,9 @@ static void enter_desktop(mouse_t *mouse) {
     recovery_post_boot_notice();
     audio_startup_chime(); /* HDA/AC97 chime; PC-speaker melody if no audio device */
     desktop_fade_in(mouse);
+    /* Home opens once after login: a greeting, your Flows as you left them,
+     * what is open, every app. */
+    launcher_open = true;
 }
 
 void gui_run(void) {
@@ -952,6 +399,7 @@ void gui_run(void) {
                 session_action_t act = g_session_action;
                 g_session_action = SESSION_ACT_NONE;
                 launcher_open = false;
+                shelf_close_popovers();
                 if (act == SESSION_ACT_LOCK) {
                     /* Real lock screen: re-authenticate the current user only.
                        No picker, no signup, windows/session stay exactly as
@@ -990,15 +438,16 @@ void gui_run(void) {
                 /* Global Activity Trigger */
                 g_last_activity_tick = timer_ms();
 
-                /* Universal Search: Ctrl+Space or Super+Space toggles; while it
-                 * is open it owns the keyboard. */
+                /* The Care key opens Home: Super on real hardware (tapped,
+                 * polled below), and Ctrl+Space inside a virtual machine, where
+                 * the host usually keeps Super for itself. */
                 if ((keyboard_ctrl_held() || keyboard_super_held()) && c == ' ') {
-                    usearch_toggle();
-                    if (usearch_open) { s_notif_center_open = false; s_control_center_open = false; }
+                    launcher_open = !launcher_open;
+                    shelf_close_popovers();
                     activity = true;
                     continue;
                 }
-                if (usearch_open) { usearch_handle_key(c); activity = true; continue; }
+                if (shelf_key(c)) { activity = true; continue; }          /* Esc closes the Flow menu / Panel */
 
                 /* Global Hotkeys */
                 if (keyboard_alt_held() && c == '\t') { wm_cycle_focus(1); continue; }
@@ -1010,10 +459,22 @@ void gui_run(void) {
                 /* Alt+F4 detection if scan is mapped to F4 */
                 // if (keyboard_alt_held() && is_f4(c)) ...
 
-                /* Super+L locks the screen. */
-                if (keyboard_super_held() && (c == 'l' || c == 'L')) {
-                    g_session_action = SESSION_ACT_LOCK;
-                    continue;
+                /* Care + key (Keyboard sheet of the design): L lock, T tile every
+                 * window, W close, arrows snap / fill / minimize, 1..6 switch Flow. */
+                if (keyboard_super_held() && !launcher_open) {
+                    window_t *fw = wm_focused();
+                    if (c == 'l' || c == 'L') { g_session_action = SESSION_ACT_LOCK; continue; }
+                    if (c == 't' || c == 'T') { wm_tile_all(); activity = true; continue; }
+                    if ((c == 'w' || c == 'W') && fw) { wm_close(fw); activity = true; continue; }
+                    if (c == (char)KEY_NAV_LEFT)  { wm_snap_focused(SNAP_LEFT);  activity = true; continue; }
+                    if (c == (char)KEY_NAV_RIGHT) { wm_snap_focused(SNAP_RIGHT); activity = true; continue; }
+                    if (c == (char)KEY_NAV_UP)    { wm_snap_focused(SNAP_FULL);  activity = true; continue; }
+                    if (c == (char)KEY_NAV_DOWN && fw) { wm_minimize(fw); activity = true; continue; }
+                    if (c >= '1' && c <= '6' && (u32)(c - '1') < wm_desktop_count()) {
+                        wm_switch_desktop((u32)(c - '1'));
+                        activity = true;
+                        continue;
+                    }
                 }
 
                 /* The overview owns the keyboard while it is open (renaming types into it). */
@@ -1046,7 +507,7 @@ void gui_run(void) {
                     continue;
                 }
                 if (keyboard_ctrl_held() && keyboard_shift_held() && (c == 'n' || c == 'N' || c == 0x0E)) {
-                    if (wm_desktop_new() < 0) notify_push("Desktops", "That's the most there can be (8).", COL_ACCENT);
+                    if (wm_desktop_new() < 0) notify_push("Flows", "Six Flows is the most there can be.", COL_ACCENT);
                     activity = true;
                     continue;
                 }
@@ -1082,12 +543,9 @@ void gui_run(void) {
 
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
              * or Windows. Polled every frame (it is a modifier, not a char). */
-            if (usearch_open && keyboard_super_tapped()) {
-                usearch_open = false;               /* Super dismisses search first */
-                activity = true;
-            } else if (keyboard_super_tapped()) {
+            if (keyboard_super_tapped()) {
                 launcher_open = !launcher_open;
-                if (launcher_open) { s_notif_center_open = false; s_control_center_open = false; }
+                shelf_close_popovers();
                 g_last_activity_tick = timer_ms();
                 activity = true;
             }
@@ -1137,7 +595,7 @@ void gui_run(void) {
             if (wm_animate_all()) activity = true;
             if (launcher_animating()) activity = true;
             usearch_tick();                         /* background file index, a few nodes a frame */
-            if (usearch_open) activity = true;      /* caret blink */
+            if (notify_toast_animating()) activity = true;
             if (scene_slide_active()) activity = true;
             if (overview_animating()) activity = true;
             if (taskbar_animate(&mouse)) activity = true;
@@ -1238,9 +696,6 @@ void gui_run(void) {
             g_cursor_shape = CURSOR_ARROW;
             if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
                 needs_redraw = true;
-            } else if (usearch_open) {
-                usearch_handle_mouse(&mouse);
-                needs_redraw = true;
             } else if (dnd_handle_mouse(&mouse)) {
                 needs_redraw = true;
             } else if (clip_popup_handle_mouse(&mouse)) {
@@ -1249,39 +704,34 @@ void gui_run(void) {
                 needs_redraw = true;
             } else if (overview_visible() && overview_handle_mouse(&mouse)) {
                 needs_redraw = true;
-            } else if (!notify_handle_mouse(&mouse)) {
-                if (handle_control_center_mouse(&mouse)) {
+            } else if (shelf_handle_mouse(&mouse)) {        /* the Shelf, or an open Flow menu / Panel */
+                desktop_clear_hover();
+                needs_redraw = true;
+            } else if (notify_handle_mouse(&mouse)) {       /* toasts sit above Home and the windows */
+                needs_redraw = true;
+            } else if (launcher_open) {
+                launcher_handle_mouse(&mouse);
+                needs_redraw = true;
+            } else if (widgets_dragging()) {
+                widgets_handle_mouse(&mouse);
+                needs_redraw = true;
+            } else {
+                /* One owner per event, topmost first: a live window drag, Pip,
+                 * a window under the pointer, then the desktop layer (the
+                 * glance, shortcuts, the empty-Flow button). */
+                if (wm_busy()) {
+                    wm_handle_mouse(&mouse);
+                } else if (pip_desktop_mouse(&mouse)) {
+                    desktop_clear_hover();
                     needs_redraw = true;
-                } else if (handle_notification_center_mouse(&mouse)) {
-                    needs_redraw = true;
-                } else if (handle_top_bar_mouse(&mouse)) {
-                    needs_redraw = true;
-                } else if (launcher_open) {
-                    launcher_handle_mouse(&mouse);
-                } else if (widgets_dragging()) {
-                    widgets_handle_mouse(&mouse);
+                } else if (wm_pointer_owner(mouse.x, mouse.y)) {
+                    desktop_clear_hover();
+                    wm_handle_mouse(&mouse);
+                } else if (widgets_handle_mouse(&mouse)) {
                     needs_redraw = true;
                 } else {
-                    /* One owner per event, topmost first: a live window drag,
-                     * the dock (drawn above windows), a window under the
-                     * pointer, then the desktop layer (widgets, shortcuts). */
-                    taskbar_handle_mouse(&mouse);       /* tracks the pointer; acts only inside the dock */
-                    if (wm_busy()) {
-                        wm_handle_mouse(&mouse);
-                    } else if (pip_desktop_mouse(&mouse)) {
-                        desktop_clear_hover();             /* Pip is above the dock and windows */
-                        needs_redraw = true;
-                    } else if (taskbar_contains(mouse.x, mouse.y)) {
-                        desktop_clear_hover();
-                    } else if (wm_pointer_owner(mouse.x, mouse.y)) {
-                        desktop_clear_hover();
-                        wm_handle_mouse(&mouse);
-                    } else if (widgets_handle_mouse(&mouse)) {
-                        needs_redraw = true;
-                    } else {
-                        desktop_handle_mouse(&mouse);
-                        wm_handle_mouse(&mouse);
-                    }
+                    desktop_handle_mouse(&mouse);
+                    wm_handle_mouse(&mouse);
                 }
             }
             if (dnd_active() || clip_popup_visible() || fassoc_ui_visible()) activity = true;
@@ -1305,24 +755,17 @@ void gui_run(void) {
                 scene_slide_begin(&mouse, now);                      /* a desktop switch starts its slide here */
                 if (scene_slide_active()) scene_slide_draw();
                 else render_scene(&mouse, now);
-                overview_draw(&mouse);              /* above the scene, below the dock and menu bar */
-                taskbar_draw();
+                overview_draw(&mouse);              /* above the scene, below Home and the Shelf */
                 pip_desktop_draw();
-                if (!wm_chrome_hidden() || launcher_open) draw_top_bar(&mouse);
-                launcher_draw(&mouse);             /* also plays the close animation */
-                if (launcher_visible()) taskbar_draw();   /* the dock stays crisp above it */
+                launcher_draw(&mouse);              /* Home: dims and blurs what is above; also plays its exit */
+                taskbar_draw();                     /* the Shelf stays put and crisp */
+                notify_draw();                      /* toasts rise from the status corner */
+                shelf_popovers_draw();              /* Flow menu, Panel */
 
-                draw_notification_center(&mouse);
-                draw_control_center(&mouse);
                 clip_popup_draw(&mouse);
                 fassoc_ui_draw(&mouse);
-                usearch_draw(&mouse);               /* above everything but screenshots/dimming */
                 dnd_draw(&mouse);                   /* the drag ghost rides above the overlays */
                 shell_ext_draw(&mouse);             /* screenshot overlay, Sound popover, recording badge */
-                if (s_screenshot_pending) {
-                    s_screenshot_pending = false;
-                    take_screenshot();
-                }
 
                 if (s_brightness < 100) {
                     /* 10 % brightness = a 60 % black overlay (spec §12). */

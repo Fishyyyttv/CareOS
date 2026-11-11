@@ -1,0 +1,44 @@
+#include "pure.h"
+#include "flows.h"
+#include <assert.h>
+
+int main(void) {
+    flows_t f; flows_init(&f);
+    /* Three ship by default, each with its own accent, and the accent follows the Flow. */
+    assert(f.desks.count == 3 && f.follow);
+    assert(!strcmp(desks_name(&f.desks, 0), "Develop") && f.accent[0] == TK_AC_DEVELOP);
+    assert(!strcmp(desks_name(&f.desks, 1), "Study")   && f.accent[1] == TK_AC_STUDY);
+    assert(!strcmp(desks_name(&f.desks, 2), "Create")  && f.accent[2] == TK_AC_CREATE);
+
+    /* Up to six; a new Flow takes an accent nobody is using while one is free. */
+    assert(flows_add(&f) == 3 && !strcmp(desks_name(&f.desks, 3), "Flow 4") && f.accent[3] == TK_AC_FRESH);
+    assert(flows_add(&f) == 4 && f.accent[4] == TK_AC_CARE);
+    assert(flows_add(&f) == 5 && f.accent[5] < TK_AC_COUNT);
+    assert(flows_add(&f) == -1 && f.desks.count == FLOW_MAX);
+
+    /* Removing shifts names, accents and Focus together. */
+    f.focus[2] = 1;
+    assert(flows_remove(&f, 1) && f.desks.count == 5);
+    assert(!strcmp(desks_name(&f.desks, 1), "Create") && f.accent[1] == TK_AC_CREATE && f.focus[1] == 1);
+    assert(!flows_remove(&f, 9));
+
+    /* Round trip. */
+    desks_rename(&f.desks, 0, "Deep work");
+    f.follow = false;
+    char buf[FLOWS_FILE_MAX]; u32 n = flows_serialize(&f, buf, sizeof buf);
+    flows_t g; flows_parse(&g, buf, n);
+    assert(g.desks.count == 5 && !g.follow);
+    for (u32 i = 0; i < 5; i++) {
+        assert(!strcmp(desks_name(&g.desks, i), desks_name(&f.desks, i)));
+        assert(g.accent[i] == f.accent[i] && g.focus[i] == f.focus[i]);
+    }
+
+    /* Garbage, an empty file and an over-long list all leave something usable. */
+    flows_parse(&g, "", 0);                 assert(g.desks.count == 3 && g.follow);
+    flows_parse(&g, "hello\nworld\n", 12);  assert(g.desks.count == 3);
+    flows_parse(&g, "9 0 Odd\n", 8);        assert(g.desks.count == 1 && g.accent[0] < TK_AC_COUNT);
+    const char *many = "1 0 a\n1 0 b\n1 0 c\n1 0 d\n1 0 e\n1 0 f\n1 0 g\n1 0 h\n";
+    flows_parse(&g, many, (u32)strlen(many)); assert(g.desks.count == FLOW_MAX);
+    puts("flows OK");
+    return 0;
+}

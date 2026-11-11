@@ -356,22 +356,24 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     }
     y += th + 24;
 
-    /* Wallpaper strip: the Care background, then installed wallpapers. */
+    /* Wallpaper strip: Arc, Dunes and Plain (drawn from the theme and the Flow
+     * accent), then installed photo wallpapers. */
     heading(p, x, y, "Wallpaper"); y += lh(1) + 10;
     {
         i32 ww = 132, wh = 64, gap = 10, cols = (cw + gap) / (ww + gap);
         if (cols < 1) cols = 1;
         i32 n = 0;
-        for (u32 t = 0; t <= WALLPAPER_SLOTS; t++) {
-            u32 value = t == 0 ? WALLPAPER_CARE : t - 1u;
-            image_t *thumb = value == WALLPAPER_CARE ? NULL : wallpaper_thumb(value);
-            if (value != WALLPAPER_CARE && !thumb) continue;          /* empty slot: hide */
+        for (u32 t = 0; t < CARE_WALL_COUNT + WALLPAPER_SLOTS; t++) {
+            bool care = t < CARE_WALL_COUNT;
+            u32 value = care ? WALLPAPER_CARE + t : t - CARE_WALL_COUNT;
+            image_t *thumb = care ? NULL : wallpaper_thumb(value);
+            if (!care && !thumb) continue;                            /* empty slot: hide */
             i32 wx = x + (n % cols) * (ww + gap), wy = y + (n / cols) * (wh + gap);
-            if (value == WALLPAPER_CARE) wallpaper_care_preview(wx, wy, ww, wh);
-            else gfx_blit_argb_rounded(wx, wy, thumb->pixels, ww, wh, 12);
+            if (care) { wallpaper_care_preview(wx, wy, ww, wh, t); gfx_rect_outline(wx, wy, ww, wh, g_theme->line); }
+            else gfx_blit_argb_rounded(wx, wy, thumb->pixels, ww, wh, TK_R_BUTTON);
             if (cfg->wallpaper == value) {
-                gfx_rect_rounded_outline(wx - 3, wy - 3, ww + 6, wh + 6, 15, g_theme->care);
-                gfx_rect_rounded_outline(wx - 2, wy - 2, ww + 4, wh + 4, 14, g_theme->care);
+                gfx_rect_rounded_outline(wx - 3, wy - 3, ww + 6, wh + 6, TK_R_BUTTON + 3, g_theme->ac);
+                gfx_rect_rounded_outline(wx - 2, wy - 2, ww + 4, wh + 4, TK_R_BUTTON + 2, g_theme->ac);
             }
             hit(rect_make(wx, wy, ww, wh), A_WALL, (i16)value, true);
             n++;

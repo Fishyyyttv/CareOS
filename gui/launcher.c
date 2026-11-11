@@ -1,36 +1,40 @@
-/* CareOS -- gui/launcher.c
+/* CareOS -- gui/launcher.c: Home (CareOS Next)
  *
- * The full-screen launcher (visual-system spec §11, Launcher artboard): the
- * screen behind it blurred and tinted, a search field, category chips and a
- * 7-column grid of 76 px app icons with page dots. Typing filters the
- * application registry (include/appdb.h) and the system actions with the
- * fuzzy scorer; arrows move the selection, Enter launches, Esc closes.
+ * One surface for search, Flows, recent work and every app. It opens once
+ * after login, from the Shelf's Home button and on the Care key (Super, or
+ * Ctrl+Space inside a virtual machine). The desktop behind it dims and blurs
+ * -- the one place CareOS uses blur -- and the sheet rises 14 px.
+ *
+ *   browsing   greeting + "Resume <Flow>", the Flows as you left them, what is
+ *              open across them ("Jump back in"), all apps
+ *   searching  apps, files, settings and actions in one ranked list, from the
+ *              Universal Search core (apps/usearch.h); Enter opens the first
+ *              result, Esc closes Home
+ *
+ * The file keeps the launcher_* entry points the frame loop already calls.
  */
-
 #include "kernel.h"
 #include "appdb.h"
 #include "gui.h"
 #include "ui.h"
-#include "image.h"
-#include "resource_cache.h"
+#include "tokens.h"
 #include "icon.h"
 #include "glass.h"
+#include "desktops.h"
 #include "spring.h"
+#include "../apps/usearch.h"
 
-#define LAUNCHER_MAX_MATCHES 64
-#define LN_W        1000            /* content column width            */
-#define LN_COLS     7
-#define LN_COL_GAP  12
-#define LN_ROW_GAP  26
-#define LN_ICON     76
-#define LN_SEARCH_W 560
-#define LN_SEARCH_H 52
-#define LN_CHIP_H   38
+void shell_launch(app_id_t app, const char *name);       /* gui/taskbar.c */
+void usearch_register(void);                             /* gui/usearch_ui.c: the built-in providers */
 
-typedef struct {
-    const char *token;
-    app_id_t    app;
-} launcher_token_t;
+#define HOME_ROW_H   44
+#define HOME_ROWS    8
+#define HOME_CARD_H  (12 + 104 + 10 + 18 + 12)
+#define HOME_APP_W   88
+#define HOME_APP_H   84
+#define HOME_ADD_W   120
+
+typedef struct { const char *token; app_id_t app; } launcher_token_t;
 
 /* exec "builtin:<token>" -> window to open. */
 static const launcher_token_t launcher_apps[] = {
@@ -63,109 +67,6 @@ static const launcher_token_t launcher_icons[] = {
     { "pip",      APP_PIP      }, { "careflow", APP_CAREFLOW },
 };
 
-/* Categories (spec §11): a static table per app. */
-enum { CAT_ALL = 0, CAT_MAKE, CAT_SYSTEM, CAT_INTERNET, CAT_GAMES, CAT_COUNT };
-static const char *const CAT_NAMES[CAT_COUNT] = { "All apps", "Make", "System", "Internet", "Games" };
-
-static u32 app_category(app_id_t app) {
-    switch (app) {
-    case APP_NOTES: case APP_EDITOR: case APP_PAINT: case APP_PHOTOS: case APP_TERMINAL: case APP_THEMESTUDIO: return CAT_MAKE;
-    case APP_BROWSER: case APP_NETMON:                                  return CAT_INTERNET;
-    case APP_MAZE: case APP_3D: case APP_DOOM: case APP_PIP:            return CAT_GAMES;
-    case APP_NONE:                                                      return CAT_ALL;
-    default:                                                            return CAT_SYSTEM;
-    }
-}
-
-typedef struct {
-    u32  app_index;  /* index in appdb, OR index in launcher_actions if is_action */
-    int  score;
-    bool is_action;
-} matched_app_t;
-
-/* System actions searchable alongside apps ("shut", "lock", "theme"). */
-typedef enum { ACT_SHUTDOWN, ACT_RESTART, ACT_LOCK, ACT_THEME } launcher_act_t;
-typedef struct {
-    const char *title;
-    const char *keywords;
-    u8          kind;
-    ui_glyph_t  glyph;
-} launcher_action_t;
-
-static const launcher_action_t launcher_actions[] = {
-    { "Shut Down",    "shutdown power off poweroff halt", ACT_SHUTDOWN, UI_GLYPH_POWER   },
-    { "Restart",      "restart reboot",                   ACT_RESTART,  UI_GLYPH_RESTART },
-    { "Lock Screen",  "lock screen signout logout",       ACT_LOCK,     UI_GLYPH_LOCK    },
-    { "Toggle Theme", "theme dark light appearance mode", ACT_THEME,    UI_GLYPH_MOON    },
-};
-#define LAUNCHER_ACTION_COUNT ((u32)(sizeof(launcher_actions) / sizeof(launcher_actions[0])))
-
-/* State */
-static char search_query[64] = {0};
-static u32  search_len = 0;
-static int  selected_index = 0;
-static matched_app_t matched_apps[LAUNCHER_MAX_MATCHES];
-static u32  matched_count = 0;
-static bool prev_launcher_open = false;
-static u32  s_category = CAT_ALL;
-static u32  s_page = 0;
-static bool s_kbd_used = false;   /* show the selection once the keyboard moves it */
-
-/* The blurred, tinted screen behind the launcher, built once per opening. */
-static u32 *s_backdrop = NULL;
-static i32  s_backdrop_w = 0, s_backdrop_h = 0;
-static bool s_backdrop_ok = false;
-
-static u32 launcher_strlen(const char *s) {
-    u32 len = 0;
-    while (s && s[len]) len++;
-    return len;
-}
-
-static char launcher_tolower(char c) {
-    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-}
-
-/* Fuzzy match score of pattern against target; 0 = no match. */
-static int fuzzy_score_string(const char *pattern, const char *target) {
-    if (!pattern || !target || pattern[0] == '\0') return 1;
-    int score = 100, p_idx = 0, t_idx = 0, consecutive = 0, last_match_pos = -1;
-    bool is_prefix = true;
-    while (pattern[p_idx] && target[t_idx]) {
-        char p = launcher_tolower(pattern[p_idx]), t = launcher_tolower(target[t_idx]);
-        if (p == t) {
-            if (p_idx == 0 && t_idx == 0) score += 300;
-            if (t_idx == 0 || target[t_idx - 1] == ' ' || target[t_idx - 1] == '-' ||
-                target[t_idx - 1] == '_' || target[t_idx - 1] == '/' || target[t_idx - 1] == ':')
-                score += 100;
-            if (last_match_pos != -1 && t_idx == last_match_pos + 1) { consecutive++; score += 50 * consecutive; }
-            else consecutive = 0;
-            last_match_pos = t_idx;
-            p_idx++;
-        } else {
-            if (p_idx == 0) is_prefix = false;
-            score -= 3;
-        }
-        t_idx++;
-    }
-    if (pattern[p_idx] != '\0') return 0;
-    if (t_idx == p_idx) score += 400;
-    if (is_prefix) score += 200;
-    int len_diff = (int)launcher_strlen(target) - p_idx;
-    if (len_diff > 0) score -= len_diff * 2;
-    return score > 0 ? score : 1;
-}
-
-static int launcher_score_entry(const app_entry_t *entry, const char *query) {
-    if (!entry) return 0;
-    if (!query || query[0] == '\0') return 1;
-    int best = fuzzy_score_string(query, entry->name) * 3;
-    int s = fuzzy_score_string(query, entry->id) * 2;      if (s > best) best = s;
-    s = fuzzy_score_string(query, entry->category);        if (s > best) best = s;
-    s = fuzzy_score_string(query, entry->exec);            if (s > best) best = s;
-    return best;
-}
-
 static app_id_t launcher_lookup(const launcher_token_t *table, u32 n, const char *token, app_id_t fallback) {
     if (!token) return fallback;
     for (u32 i = 0; i < n; i++)
@@ -186,65 +87,106 @@ static app_id_t launcher_icon_id(const app_entry_t *e) {
 /* Shared with Universal Search (gui/usearch_ui.c). */
 app_id_t launcher_entry_app(const app_entry_t *e) { return launcher_app_id(e); }
 
-/* Matches in display order: actions (only while searching), then apps. With an
- * empty query the apps keep registry order; while searching they sort by score. */
-static void launcher_update_matches(void) {
-    matched_count = 0;
-    if (search_len > 0) {
-        for (u32 i = 0; i < LAUNCHER_ACTION_COUNT && matched_count < LAUNCHER_MAX_MATCHES; i++) {
-            int s1 = fuzzy_score_string(search_query, launcher_actions[i].title);
-            int s2 = fuzzy_score_string(search_query, launcher_actions[i].keywords);
-            int sc = s1 > s2 ? s1 : s2;
-            if (sc > 0) {
-                matched_apps[matched_count].app_index = i;
-                matched_apps[matched_count].score = sc + 40;
-                matched_apps[matched_count].is_action = true;
-                matched_count++;
-            }
-        }
-    }
-    u32 total = appdb_count();
-    for (u32 i = 0; i < total && matched_count < LAUNCHER_MAX_MATCHES; i++) {
-        const app_entry_t *entry = appdb_get(i);
-        if (!entry) continue;
-        if (s_category != CAT_ALL && app_category(launcher_app_id(entry)) != s_category) continue;
-        int score = launcher_score_entry(entry, search_query);
-        if (score > 0) {
-            matched_apps[matched_count].app_index = i;
-            matched_apps[matched_count].score = score;
-            matched_apps[matched_count].is_action = false;
-            matched_count++;
-        }
-    }
-    if (search_len > 0) {
-        for (u32 i = 0; i < matched_count; i++)
-            for (u32 j = i + 1; j < matched_count; j++)
-                if (matched_apps[j].score > matched_apps[i].score) {
-                    matched_app_t tmp = matched_apps[i];
-                    matched_apps[i] = matched_apps[j];
-                    matched_apps[j] = tmp;
-                }
-    }
-    if (selected_index >= (int)matched_count) selected_index = matched_count ? (int)matched_count - 1 : 0;
-    if (selected_index < 0) selected_index = 0;
+/* ---- State ------------------------------------------------------------------------- */
+static char        s_q[US_QUERY_MAX];
+static u32         s_qlen = 0;
+static us_result_t s_res[US_MAX_RESULTS];
+static u32         s_nres = 0;
+static int         s_sel = 0;
+static bool        prev_open = false;
+static i32         s_app_scroll = 0;          /* rows scrolled in the Apps grid */
+
+/* The blurred, dimmed desktop behind Home, built once per opening. */
+static u32 *s_backdrop = NULL;
+static i32  s_backdrop_w = 0, s_backdrop_h = 0;
+static bool s_backdrop_ok = false;
+
+static spring_t s_anim;                       /* 0 = closed, SPRING_ONE = open */
+static bool     s_anim_ready = false;
+static u32      s_anim_ms = 0;
+
+static void home_close(void) { launcher_open = false; }
+
+static void run_search(void) {
+    usearch_register();
+    us_query_t parsed;
+    s_nres = s_qlen ? us_search(s_q, s_res, US_MAX_RESULTS, &parsed) : 0;
+    if (s_sel >= (int)s_nres) s_sel = s_nres ? (int)s_nres - 1 : 0;
+    if (s_sel < 0) s_sel = 0;
 }
 
-/* Closing only drops the flag; launcher_draw() sees the edge and plays the
- * exit animation, then frees the backdrop. */
-static void launcher_close(void) {
-    launcher_open = false;
+/* ---- Actions that only Home knows: Flows and window arrangement ---------------------- */
+enum { HA_TILE = 1, HA_FOCUS, HA_NEW_FLOW, HA_FLOW0 = 16 };
+
+static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) {
+    (void)ctx;
+    if (!q->text[0]) return;
+    us_result_t r;
+    {
+        static const char *const kw[] = { "tile every window", "tile windows arrange grid", NULL };
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, "Tile every window");
+        us_set(r.subtitle, sizeof r.subtitle, "Arrange this Flow in a grid");
+        r.id = HA_TILE; r.nact = 1; r.act[0] = "Run";
+        r.score = us_match_any(q->text, kw);
+        if (r.score) us_emit(out, &r);
+    }
+    {
+        bool on = wm_flow_focus(g_current_desktop);
+        static const char *const kw[] = { "focus", "do not disturb dnd quiet hold notifications", NULL };
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, on ? "Turn Focus off" : "Start Focus");
+        us_set(r.subtitle, sizeof r.subtitle, "Hold notifications while this Flow is in front");
+        r.id = HA_FOCUS; r.nact = 1; r.act[0] = "Run";
+        r.score = us_match_any(q->text, kw);
+        if (r.score) us_emit(out, &r);
+    }
+    if (wm_flow_can_add()) {
+        static const char *const kw[] = { "new flow", "add flow workspace desktop", NULL };
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, "New Flow");
+        us_set(r.subtitle, sizeof r.subtitle, "A workspace with a memory");
+        r.id = HA_NEW_FLOW; r.nact = 1; r.act[0] = "Run";
+        r.score = us_match_any(q->text, kw);
+        if (r.score) us_emit(out, &r);
+    }
+    for (u32 i = 0; i < wm_desktop_count(); i++) {
+        if (i == g_current_desktop) continue;
+        char t[US_TITLE_MAX];
+        ksprintf(t, "Switch to %s", wm_desktop_name(i));
+        const char *const kw[] = { wm_desktop_name(i), t, "flow switch", NULL };
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, t);
+        us_set(r.subtitle, sizeof r.subtitle, "Flow");
+        r.id = HA_FLOW0 + i; r.nact = 1; r.act[0] = "Switch";
+        r.score = us_match_any(q->text, kw);
+        if (r.score) us_emit(out, &r);
+    }
 }
 
-static void launcher_open_entry(const app_entry_t *entry) {
+static bool home_actions_activate(const us_result_t *r, u32 act, void *ctx) {
+    (void)act; (void)ctx;
+    if (r->id == HA_TILE) wm_tile_all();
+    else if (r->id == HA_FOCUS) wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop));
+    else if (r->id == HA_NEW_FLOW) wm_desktop_new();
+    else if (r->id >= HA_FLOW0) wm_switch_desktop(r->id - HA_FLOW0);
+    return true;
+}
+
+static void home_register(void) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    usearch_register();
+    us_register_provider(&(us_provider_t){ "home", US_K_ACTION, 80, home_actions_search, home_actions_activate, NULL });
+}
+
+/* ---- Launching --------------------------------------------------------------------------- */
+static void home_open_entry(const app_entry_t *entry) {
     if (!entry) return;
-    launcher_close();
+    home_close();
     app_id_t app = launcher_app_id(entry);
-    if (app != APP_NONE) {
-        i32 scrw = (i32)SCREEN_W, scrh = (i32)SCREEN_H, ww, wh;
-        app_default_size(app, scrw, scrh, &ww, &wh);
-        wm_open(app, entry->name, (scrw - ww) / 2, (scrh - wh) / 2, ww, wh);
-        return;
-    }
+    if (app != APP_NONE) { shell_launch(app, entry->name); return; }
     /* A package whose exec is a .cl file is a script app: it gets a window. */
     u32 el = (u32)kstrlen(entry->exec);
     if (el > 3 && !kstrcmp(entry->exec + el - 3, ".cl")) {
@@ -254,92 +196,38 @@ static void launcher_open_entry(const app_entry_t *entry) {
         return;
     }
     char out[512];
-    if (appdb_launch(entry, out, sizeof(out)) != 0) {
-        notify_push(entry->name, "Failed to launch", COL_RED);
-        return;
-    }
+    if (appdb_launch(entry, out, sizeof(out)) != 0) { notify_push(entry->name, "Failed to launch", COL_RED); return; }
     notify_push(entry->name, out[0] ? out : "Finished", COL_ACCENT);
 }
 
-static void launcher_run_action(u8 kind) {
-    launcher_close();
-    switch (kind) {
-    case ACT_SHUTDOWN: power_shutdown(); break;   /* does not return */
-    case ACT_RESTART:  power_reboot();   break;   /* does not return */
-    case ACT_LOCK:     g_session_action = SESSION_ACT_LOCK; break;
-    case ACT_THEME:
-        theme_switch(!g_theme->is_dark);
-        settings_set_theme(g_theme->is_dark ? 0u : 1u);
-        break;
-    default: break;
+static void activate_result(u32 i) {
+    if (i >= s_nres) return;
+    us_result_t r = s_res[i];
+    if (r.kind == US_K_APP) {                     /* through the shell, so other-Flow windows are handled */
+        const app_entry_t *e = appdb_find(r.payload);
+        if (e) { home_open_entry(e); return; }
     }
+    if (us_activate(&r, 0)) home_close();
 }
 
-static void launcher_activate(u32 idx) {
-    if (idx >= matched_count) return;
-    if (matched_apps[idx].is_action) launcher_run_action(launcher_actions[matched_apps[idx].app_index].kind);
-    else launcher_open_entry(appdb_get(matched_apps[idx].app_index));
+/* ---- Hit list (shared by draw and click) ---------------------------------------------------- */
+enum { H_NONE = 0, H_RESULT, H_RESUME, H_FLOW, H_ADD_FLOW, H_WINDOW, H_APP };
+typedef struct { rect_t r; u8 kind; u32 arg; } hit_t;
+#define HIT_MAX 96
+static hit_t s_hits[HIT_MAX];
+static u32   s_nhits;
+static rect_t s_apps_area;
+
+static void hit(rect_t r, u8 kind, u32 arg) {
+    if (s_nhits < HIT_MAX) { s_hits[s_nhits].r = r; s_hits[s_nhits].kind = kind; s_hits[s_nhits].arg = arg; s_nhits++; }
 }
+static bool hov(const mouse_t *m, rect_t r) { return m && rect_contains(r, m->x, m->y); }
+static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
+static i32 tw(const char *s, u32 slot, font_weight_t w) { return gfx_str_role_width(s, FONT_ROLE_UI, slot, w); }
 
-/* ---- Layout (shared by draw and hit-testing) ------------------------------ */
-typedef struct {
-    i32    x, w;                 /* content column */
-    rect_t search;
-    rect_t chips[CAT_COUNT];
-    i32    grid_y, col_w, tile_h, rows, per_page, pages;
-    i32    dots_y;
-} ln_layout_t;
-
-static void launcher_layout(ln_layout_t *L) {
-    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
-    L->w = sw - 48 < LN_W ? sw - 48 : LN_W;
-    L->x = (sw - L->w) / 2;
-    i32 y = TOPBAR_H + 44;
-    L->search = rect_make((sw - LN_SEARCH_W) / 2, y, LN_SEARCH_W, LN_SEARCH_H);
-    y += LN_SEARCH_H + 22;
-
-    i32 total = 0;
-    i32 cw[CAT_COUNT];
-    for (u32 i = 0; i < CAT_COUNT; i++) {
-        cw[i] = gfx_str_role_width(CAT_NAMES[i], FONT_ROLE_UI, 1, FONT_W_BOLD) + 32;
-        total += cw[i] + (i ? 8 : 0);
-    }
-    i32 cx = (sw - total) / 2;
-    for (u32 i = 0; i < CAT_COUNT; i++) {
-        L->chips[i] = rect_make(cx, y, cw[i], LN_CHIP_H);
-        cx += cw[i] + 8;
-    }
-    y += LN_CHIP_H + 22 + 14;
-
-    L->grid_y = y;
-    L->col_w = (L->w - (LN_COLS - 1) * LN_COL_GAP) / LN_COLS;
-    L->tile_h = 10 + LN_ICON + 10 + gfx_role_line_h(FONT_ROLE_UI, 1) + 10;
-    /* Rows that fit above the dock, leaving room for the page dots. */
-    i32 avail = sh - TASKBAR_H - 40 - y;
-    L->rows = (avail + LN_ROW_GAP) / (L->tile_h + LN_ROW_GAP);
-    if (L->rows < 1) L->rows = 1;
-    L->per_page = L->rows * LN_COLS;
-    L->pages = matched_count ? ((i32)matched_count + L->per_page - 1) / L->per_page : 1;
-    L->dots_y = y + L->rows * (L->tile_h + LN_ROW_GAP) - LN_ROW_GAP + 18;
-}
-
-static rect_t tile_rect(const ln_layout_t *L, i32 slot) {
-    i32 col = slot % LN_COLS, row = slot / LN_COLS;
-    return rect_make(L->x + col * (L->col_w + LN_COL_GAP), L->grid_y + row * (L->tile_h + LN_ROW_GAP),
-                     L->col_w, L->tile_h);
-}
-
-static rect_t dot_rect(const ln_layout_t *L, i32 p) {
-    i32 total = L->pages * 8 + (L->pages - 1) * 8 + 14;   /* active dot is 22 wide */
-    i32 x = ((i32)SCREEN_W - total) / 2;
-    for (i32 k = 0; k < p; k++) x += ((u32)k == s_page ? 22 : 8) + 8;
-    return rect_make(x, L->dots_y, (u32)p == s_page ? 22 : 8, 8);
-}
-
-/* ---- Drawing --------------------------------------------------------------- */
+/* ---- Backdrop -------------------------------------------------------------------------------- */
 static void build_backdrop(void) {
-    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
-    i32 y0 = TOPBAR_H, h = sh - y0;
+    i32 sw = (i32)SCREEN_W, h = (i32)SCREEN_H - TASKBAR_H;
     if (!s_backdrop || s_backdrop_w != sw || s_backdrop_h != h) {
         if (s_backdrop) kfree(s_backdrop);
         s_backdrop = (u32 *)kmalloc((size_t)sw * (size_t)h * 4u);
@@ -347,177 +235,310 @@ static void build_backdrop(void) {
     }
     s_backdrop_ok = false;
     if (!s_backdrop || !g_target || !g_target->pixels) return;
-    /* The artboard's blur(30px) of the live screen, then its rgba(7,10,22,.55)
-     * tint (white at 55 % on the light theme), baked in once. The screen
-     * itself is left untouched so the animation can fade between the two. */
-    u32 *scratch = (u32 *)kmalloc((size_t)glass_scratch_words((u32)sw, (u32)h) * 4u);
-    if (!scratch) return;
     u32 st = g_target->pitch / 4u;
-    glass_blur(g_target->pixels + (u32)y0 * st, st, (u32)sw, (u32)h, 30, s_backdrop, scratch);
-    kfree(scratch);
-    u32 tint = g_theme->is_dark ? 0x070A16u : 0xFFFFFFu;
-    for (u32 i = 0; i < (u32)sw * (u32)h; i++) s_backdrop[i] = ui_mix(s_backdrop[i], tint, 140);
+    /* blur(18px) of the live desktop, then the --scrim tint, baked in once. The
+     * screen itself is left untouched so the opening can fade between the two.
+     * With "Reduce transparency" the scrim is drawn without the blur. */
+    bool blurred = false;
+    if (!ui_reduce_transparency()) {
+        u32 *scratch = (u32 *)kmalloc((size_t)glass_scratch_words((u32)sw, (u32)h) * 4u);
+        if (scratch) {
+            glass_blur(g_target->pixels, st, (u32)sw, (u32)h, 18, s_backdrop, scratch);
+            kfree(scratch);
+            blurred = true;
+        }
+    }
+    if (!blurred)
+        for (i32 y = 0; y < h; y++) kmemcpy(s_backdrop + (u32)y * (u32)sw, g_target->pixels + (u32)y * st, (size_t)sw * 4u);
+    u32 tint = g_theme->scrim;
+    u8 a = blurred ? g_theme->scrim_alpha : (u8)(g_theme->scrim_alpha + 50 > 255 ? 255 : g_theme->scrim_alpha + 50);
+    for (u32 i = 0; i < (u32)sw * (u32)h; i++) s_backdrop[i] = ui_mix(s_backdrop[i], tint, a);
     s_backdrop_ok = true;
 }
 
-static void draw_search(const ln_layout_t *L) {
-    rect_t r = L->search;
-    u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
-    gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 18, over, g_theme->is_dark ? 26 : 14);
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 18,
-                             ui_mix(g_theme->is_dark ? 0x1A1F33u : 0xDDE0EAu, over, g_theme->is_dark ? 41 : 30));
-    ui_glyph(UI_GLYPH_SEARCH, r.x + 18, r.y + (r.h - 20) / 2, 20, g_theme->ink2);
-    i32 tx = r.x + 50, ty = r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 3)) / 2;
-    if (search_len == 0) {
-        gfx_str_role(tx, ty, "Type to find an app", g_theme->muted, FONT_ROLE_UI, 3, FONT_W_REGULAR);
+/* ---- Drawing ------------------------------------------------------------------------------------- */
+static ui_glyph_t kind_glyph(const us_result_t *r) {
+    switch (r->kind) {
+    case US_K_FILE:    return r->nact == 2 ? UI_GLYPH_FOLDER : UI_GLYPH_DOC;
+    case US_K_SETTING: return UI_GLYPH_SLIDERS;
+    case US_K_COMMAND: return UI_GLYPH_TERM;
+    case US_K_HISTORY: return UI_GLYPH_CLOCK;
+    case US_K_ACTION:  return UI_GLYPH_SPARK;
+    case US_K_WEB:     return UI_GLYPH_GLOBE;
+    case US_K_CALC:    return UI_GLYPH_PLUS;
+    default:           return UI_GLYPH_TILE;
+    }
+}
+static const char *const KIND_NAME[US_K_COUNT] = { "App", "File", "Setting", "Command", "History", "Action", "Web", "Answer" };
+
+static void entry_icon(const app_entry_t *e, i32 x, i32 y, i32 size) {
+    app_id_t app = launcher_app_id(e);
+    if (app != APP_NONE) ui_app_icon(ui_icon_for_app(app), x, y, size);
+    else icon_draw(e->icon, x, y, size, launcher_icon_id(e), g_theme->ac);
+}
+
+/* A list surface: window colour, hairline, 14 radius, 6 padding. */
+static void list_frame(rect_t r) {
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->surface);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->line);
+}
+
+static void draw_find(rect_t r) {
+    ui_shadow(r, TK_R_FIND, false);
+    u32 soft = tk_soft(g_theme->ground);
+    for (i32 k = 3; k >= 1; k--)                         /* the field always has focus in Home */
+        gfx_rect_rounded_outline(r.x - k, r.y - k, r.w + 2 * k, r.h + 2 * k, TK_R_FIND + k, soft);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_FIND, g_theme->surface);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_FIND, g_theme->ac);
+    ui_glyph(UI_GLYPH_SEARCH, r.x + 16, r.y + (r.h - 20) / 2, 20, g_theme->dim);
+    const char *key = "Super";                           /* the Care key; Ctrl Space does the same job in a VM */
+    i32 kw = gfx_str_role_width(key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12;
+    ui_kbd(r.x + r.w - 16 - kw, r.y + (r.h - 20) / 2, key);
+    i32 tx = r.x + 16 + 20 + 12, ty = r.y + (r.h - lh(3)) / 2, maxw = r.w - 48 - 16 - kw - 12;
+    if (s_qlen == 0) {
+        gfx_str_role_fit(tx, ty, maxw, "Find apps, files and settings, or type what you want to do",
+                         g_theme->tx3, FONT_ROLE_UI, 3, FONT_W_REGULAR);
+        if ((timer_ms() / 500) % 2 == 0) gfx_rect(tx - 1, ty + 1, 2, lh(3) - 2, g_theme->ac);
     } else {
-        gfx_str_role_fit(tx, ty, r.w - 70, search_query, g_theme->ink, FONT_ROLE_UI, 3, FONT_W_REGULAR);
+        gfx_str_role_fit(tx, ty, maxw, s_q, g_theme->ink, FONT_ROLE_UI, 3, FONT_W_REGULAR);
         if ((timer_ms() / 500) % 2 == 0) {
-            i32 cw = gfx_str_role_width(search_query, FONT_ROLE_UI, 3, FONT_W_REGULAR);
-            if (cw > r.w - 70) cw = r.w - 70;
-            gfx_rect(tx + cw + 1, ty + 1, 2, gfx_role_line_h(FONT_ROLE_UI, 3) - 2, g_theme->care);
+            i32 cw = gfx_str_role_width(s_q, FONT_ROLE_UI, 3, FONT_W_REGULAR);
+            if (cw > maxw) cw = maxw;
+            gfx_rect(tx + cw + 1, ty + 1, 2, lh(3) - 2, g_theme->ac);
         }
     }
 }
 
-static void draw_tile(rect_t t, u32 idx, bool hover, bool sel) {
-    u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
-    if (sel)        gfx_rect_rounded_blend(t.x, t.y, t.w, t.h, 22, over, g_theme->is_dark ? 31 : 20);
-    else if (hover) gfx_rect_rounded_blend(t.x, t.y, t.w, t.h, 22, over, g_theme->is_dark ? 20 : 13);
-
-    i32 ix = t.x + (t.w - LN_ICON) / 2, iy = t.y + 10;
-    const char *label;
-    if (matched_apps[idx].is_action) {
-        const launcher_action_t *a = &launcher_actions[matched_apps[idx].app_index];
-        i32 r = (LN_ICON * 28 + 50) / 100;
-        gfx_shadow_soft_ex(ix, iy, LN_ICON, LN_ICON, r, 14, 40, 4);
-        gfx_rect_rounded(ix, iy, LN_ICON, LN_ICON, r, g_theme->raised2);
-        ui_glyph(a->glyph, ix + (LN_ICON - 40) / 2, iy + (LN_ICON - 40) / 2, 40, g_theme->ink);
-        label = a->title;
-    } else {
-        const app_entry_t *e = appdb_get(matched_apps[idx].app_index);
-        if (!e) return;
-        app_id_t app = launcher_app_id(e);
-        if (app != APP_NONE) ui_app_icon(ui_icon_for_app(app), ix, iy, LN_ICON);
-        else icon_draw(e->icon, ix, iy, LN_ICON, launcher_icon_id(e), g_theme->care);
-        label = e->name;
-    }
-    i32 lw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    if (lw > t.w - 8) lw = t.w - 8;
-    gfx_str_role_fit(t.x + (t.w - lw) / 2, iy + LN_ICON + 10, t.w - 8, label, g_theme->ink,
-                     FONT_ROLE_UI, 1, FONT_W_BOLD);
-}
-
-/* Search, chips, grid and page dots (everything above the backdrop). */
-static void draw_content(mouse_t *m) {
-    ln_layout_t L;
-    launcher_layout(&L);
-    if ((i32)s_page >= L.pages) s_page = (u32)(L.pages - 1);
-
-    draw_search(&L);
-    for (u32 i = 0; i < CAT_COUNT; i++) {
-        bool hover = m && rect_contains(L.chips[i], m->x, m->y);
-        if (i == s_category) {
-            gfx_rect_rounded(L.chips[i].x, L.chips[i].y, L.chips[i].w, L.chips[i].h, LN_CHIP_H / 2, g_theme->ink);
-        } else {
-            u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
-            gfx_rect_rounded_blend(L.chips[i].x, L.chips[i].y, L.chips[i].w, L.chips[i].h, LN_CHIP_H / 2, over,
-                                   hover ? (g_theme->is_dark ? 46 : 30) : (g_theme->is_dark ? 26 : 16));
-        }
-        gfx_str_role(L.chips[i].x + 16, L.chips[i].y + (LN_CHIP_H - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
-                     CAT_NAMES[i], i == s_category ? g_theme->ground : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    }
-
-    if (matched_count == 0) {
-        const char *msg = search_len ? "No apps or commands match" : "Nothing in this category yet";
-        i32 w = gfx_str_role_width(msg, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        gfx_str_role(((i32)SCREEN_W - w) / 2, L.grid_y + 40, msg, g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
+    u32 shown = s_nres > HOME_ROWS ? HOME_ROWS : s_nres;
+    if (shown == 0) {
+        rect_t box = rect_make(x, y, w, 120);
+        list_frame(box);
+        char head[US_QUERY_MAX + 24];
+        ksprintf(head, "Nothing matches \"%s\"", s_q);
+        i32 hw = gfx_str_role_width(head, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        if (hw > w - 40) hw = w - 40;
+        gfx_str_role_fit(x + (w - hw) / 2, y + 36, w - 40, head, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        const char *tip = "Try an app name, a file, a setting, or an action like \"dark\" or \"tile\".";
+        i32 tipw = tw(tip, 1, FONT_W_REGULAR);
+        gfx_str_role((x + (w - tipw) / 2), y + 36 + lh(2) + 8, tip, g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         return;
     }
+    rect_t box = rect_make(x, y, w, 12 + (i32)shown * HOME_ROW_H);
+    list_frame(box);
+    for (u32 i = 0; i < shown; i++) {
+        const us_result_t *r = &s_res[i];
+        rect_t row = rect_make(x + 6, y + 6 + (i32)i * HOME_ROW_H, w - 12, HOME_ROW_H);
+        bool sel = (int)i == s_sel;
+        if (sel || hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
+        if (sel) {
+            gfx_rect_rounded_outline(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->ac_line);
+        }
+        i32 ix = row.x + 10, iy = row.y + (row.h - 28) / 2;
+        const app_entry_t *e = r->kind == US_K_APP ? appdb_find(r->payload) : NULL;
+        if (e) entry_icon(e, ix, iy, 28);
+        else {
+            gfx_rect_rounded(ix, iy, 28, 28, TK_R_CONTROL, g_theme->card);
+            ui_glyph(kind_glyph(r), ix + 6, iy + 6, 16, g_theme->dim);
+        }
+        const char *kind = r->kind < US_K_COUNT ? KIND_NAME[r->kind] : "";
+        i32 kw = tw(kind, 0, FONT_W_REGULAR);
+        i32 tx = ix + 28 + 12, maxw = row.w - (tx - row.x) - kw - 24;
+        gfx_str_role_fit(tx, row.y + (row.h - lh(2)) / 2, maxw, r->title, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        i32 tused = gfx_str_role_width(r->title, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        if (r->subtitle[0] && tused + 16 < maxw)
+            gfx_str_role_fit(tx + tused + 12, row.y + (row.h - lh(1)) / 2, maxw - tused - 12, r->subtitle,
+                             g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role(row.x + row.w - 10 - kw, row.y + (row.h - lh(0)) / 2, kind, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        hit(row, H_RESULT, i);
+    }
+    const char *foot = "Enter opens the first result  -  Esc closes Home";
+    i32 fw = tw(foot, 0, FONT_W_REGULAR);
+    gfx_str_role(x + (w - fw) / 2, box.y + box.h + 12, foot, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+}
 
-    u32 first_idx = s_page * (u32)L.per_page;
-    for (i32 slot = 0; slot < L.per_page; slot++) {
-        u32 idx = first_idx + (u32)slot;
-        if (idx >= matched_count) break;
-        rect_t t = tile_rect(&L, slot);
-        draw_tile(t, idx, m && rect_contains(t, m->x, m->y), (int)idx == selected_index && (search_len > 0 || s_kbd_used));
+/* A Flow card: a miniature of its windows (from their rectangles, not live
+ * pixels) over a mini Shelf, then its dot, name and window count. */
+static void draw_flow_card(rect_t r, u32 flow, const mouse_t *m) {
+    bool on = flow == g_current_desktop, h = hov(m, r);
+    if (h) { r.y -= 3; ui_shadow(r, TK_R_POP, false); }
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->surface);
+    u32 edge = on ? theme_accent_color(wm_flow_accent(flow), g_theme->is_dark) : g_theme->line;
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_POP, edge);
+    if (on) gfx_rect_rounded_outline(r.x + 1, r.y + 1, r.w - 2, r.h - 2, TK_R_POP - 1, edge);
+
+    rect_t mini = rect_make(r.x + 12, r.y + 12, r.w - 24, 104);
+    gfx_rect_rounded(mini.x, mini.y, mini.w, mini.h, TK_R_CONTROL, g_theme->ground);
+    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - TASKBAR_H;
+    gfx_set_clip(mini.x, mini.y, mini.w, mini.h);
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = wm_get_window(i);
+        if (!w || !w->active || w->minimized || w->desktop != flow) continue;
+        i32 x = mini.x + w->rect.x * mini.w / sw, y = mini.y + w->rect.y * (mini.h - 7) / uh;
+        i32 ww = w->rect.w * mini.w / sw, wh = w->rect.h * (mini.h - 7) / uh;
+        if (ww < 6) ww = 6;
+        if (wh < 5) wh = 5;
+        gfx_rect_rounded(x, y, ww, wh, 3, g_theme->surface);
+        gfx_rect_rounded_outline(x, y, ww, wh, 3, g_theme->line2);
+    }
+    gfx_rect(mini.x, mini.y + mini.h - 7, mini.w, 7, g_theme->shelf);
+    gfx_hline(mini.x, mini.y + mini.h - 7, mini.w, g_theme->line);
+    gfx_clear_clip();
+
+    i32 ty = mini.y + mini.h + 10;
+    ui_dot(r.x + 12 + 4, ty + 9, 4, theme_accent_color(wm_flow_accent(flow), g_theme->is_dark));
+    char meta[24];
+    u32 wc = wm_flow_window_count(flow);
+    if (wc == 0) kstrcpy(meta, "Empty"); else ksprintf(meta, "%u %s", wc, wc == 1 ? "window" : "windows");
+    i32 mw = tw(meta, 0, FONT_W_REGULAR);
+    gfx_str_role_fit(r.x + 12 + 9 + 8, ty + (18 - lh(2)) / 2, r.w - 24 - 17 - mw - 8, wm_desktop_name(flow),
+                     g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+    gfx_str_role(r.x + r.w - 12 - mw, ty + (18 - lh(0)) / 2, meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+}
+
+static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
+    i32 bottom = (i32)SCREEN_H - TASKBAR_H - 16;
+
+    /* Greeting + Resume. */
+    {
+        rtc_time_t t;
+        clock_read_local(&t);
+        const char *part = (t.hour >= 5 && t.hour < 12) ? "morning" : (t.hour >= 12 && t.hour < 18) ? "afternoon" : "evening";
+        const char *name = user_current_name();
+        char hello[80], line[96], resume[DESK_NAME_MAX + 12];
+        ksprintf(hello, "Good %s, %s", part, (name && name[0]) ? name : "friend");
+        const char *flow = wm_desktop_name(g_current_desktop);
+        u32 wc = wm_flow_window_count(g_current_desktop);
+        if (wc) ksprintf(line, "%s has %u %s waiting, just as you left %s.", flow, wc, wc == 1 ? "window" : "windows", wc == 1 ? "it" : "them");
+        else    ksprintf(line, "%s is empty. Open anything and it stays with this Flow.", flow);
+        ksprintf(resume, "%s %s", wc ? "Resume" : "Start in", flow);
+        i32 h1 = gfx_role_line_h(FONT_ROLE_DISPLAY, 2), h2 = lh(2);
+        i32 bw = tw(resume, 2, FONT_W_BOLD) + 40 + 8 + 16;
+        rect_t b = rect_make(x + w - bw, y + h1 + 4 + h2 - TK_BTN_LG_H, bw, TK_BTN_LG_H);
+        gfx_str_role_fit(x, y, w - bw - 20, hello, g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+        gfx_str_role_fit(x, y + h1 + 4, w - bw - 20, line, g_theme->dim, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        bool bh = hov(m, b);
+        gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R_WINDOW, g_theme->ac);
+        if (bh) gfx_rect_rounded_blend(b.x, b.y, b.w, b.h, TK_R_WINDOW, 0xFFFFFF, 20);
+        gfx_str_role(b.x + 20, b.y + (b.h - lh(2)) / 2, resume, g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        ui_glyph(UI_GLYPH_ARROW_R, b.x + b.w - 20 - 16, b.y + (b.h - 16) / 2, 16, g_theme->ac_ink);
+        hit(b, H_RESUME, 0);
+        y += h1 + 4 + h2 + 22;
     }
 
-    if (L.pages > 1) {
-        for (i32 p = 0; p < L.pages; p++) {
-            rect_t d = dot_rect(&L, p);
-            u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
-            if ((u32)p == s_page) gfx_rect_rounded(d.x, d.y, d.w, d.h, 4, g_theme->ink);
-            else gfx_rect_rounded_blend(d.x, d.y, d.w, d.h, 4, over, 77);
+    /* Flows. */
+    {
+        ui_label(x, y, "Flows");
+        y += lh(0) + 9;
+        u32 n = wm_desktop_count();
+        bool add = wm_flow_can_add();
+        i32 cw = (w - (add ? HOME_ADD_W + 12 : 0) - (i32)(n - 1) * 12) / (i32)n;
+        for (u32 i = 0; i < n; i++) {
+            rect_t r = rect_make(x + (i32)i * (cw + 12), y, cw, HOME_CARD_H);
+            draw_flow_card(r, i, m);
+            hit(r, H_FLOW, i);
+        }
+        if (add) {
+            rect_t r = rect_make(x + w - HOME_ADD_W, y, HOME_ADD_W, HOME_CARD_H);
+            bool h = hov(m, r);
+            if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 14);
+            /* dashed outline */
+            u32 lc = tk_hair2(g_theme->ground);
+            for (i32 k = TK_R_POP; k < r.w - TK_R_POP; k += 8) { gfx_hline(r.x + k, r.y, 4, lc); gfx_hline(r.x + k, r.y + r.h - 1, 4, lc); }
+            for (i32 k = TK_R_POP; k < r.h - TK_R_POP; k += 8) { gfx_vline(r.x, r.y + k, 4, lc); gfx_vline(r.x + r.w - 1, r.y + k, 4, lc); }
+            ui_glyph(UI_GLYPH_PLUS, r.x + (r.w - 20) / 2, r.y + r.h / 2 - 20, 20, g_theme->ink);
+            i32 lw = tw("New Flow", 1, FONT_W_BOLD);
+            gfx_str_role(r.x + (r.w - lw) / 2, r.y + r.h / 2 + 8, "New Flow", g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            hit(r, H_ADD_FLOW, 0);
+        }
+        y += HOME_CARD_H + 22;
+    }
+
+    i32 colw = (w - 20) / 2;
+
+    /* Jump back in: what is open, in every Flow, most recently used first. */
+    {
+        ui_label(x, y, "Jump back in");
+        i32 ly = y + lh(0) + 9;
+        window_t *list[MAX_WINDOWS]; u32 n = 0;
+        for (int i = 0; i < MAX_WINDOWS; i++) {
+            window_t *wd = wm_get_window(i);
+            if (wd && wd->active && wd->desktop != 0xFF) list[n++] = wd;
+        }
+        for (u32 a = 0; a < n; a++)
+            for (u32 b = a + 1; b < n; b++)
+                if (list[b]->z_order > list[a]->z_order) { window_t *t = list[a]; list[a] = list[b]; list[b] = t; }
+        u32 max = (u32)((bottom - ly - 12) / HOME_ROW_H);
+        if (max > 6) max = 6;
+        if (n > max) n = max;
+        rect_t box = rect_make(x, ly, colw, 12 + (i32)(n ? n : 1) * HOME_ROW_H);
+        list_frame(box);
+        if (n == 0)
+            gfx_str_role(x + 16, ly + 6 + (HOME_ROW_H - lh(1)) / 2, "Nothing is open yet.", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        for (u32 i = 0; i < n; i++) {
+            window_t *wd = list[i];
+            rect_t row = rect_make(x + 6, ly + 6 + (i32)i * HOME_ROW_H, colw - 12, HOME_ROW_H);
+            if (hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
+            ui_app_icon(ui_icon_for_app(wd->app), row.x + 10, row.y + (row.h - 26) / 2, 26);
+            char meta[DESK_NAME_MAX + 16];
+            ksprintf(meta, "%s%s", wm_desktop_name(wd->desktop), wd->minimized ? ", tucked away" : "");
+            i32 mw = tw(meta, 0, FONT_W_REGULAR);
+            i32 tx = row.x + 10 + 26 + 12;
+            gfx_str_role_fit(tx, row.y + (row.h - lh(1)) / 2, row.w - (tx - row.x) - mw - 30, wd->title,
+                             g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            ui_dot(row.x + row.w - 10 - mw - 10, row.y + row.h / 2, 3, theme_accent_color(wm_flow_accent(wd->desktop), g_theme->is_dark));
+            gfx_str_role(row.x + row.w - 10 - mw, row.y + (row.h - lh(0)) / 2, meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            hit(row, H_WINDOW, wd->instance_id);
+        }
+    }
+
+    /* Apps. */
+    {
+        i32 ax = x + colw + 20;
+        ui_label(ax, y, "Apps");
+        i32 ay = y + lh(0) + 9 - 4;
+        i32 cols = colw / HOME_APP_W;
+        if (cols < 1) cols = 1;
+        i32 rows_fit = (bottom - ay) / HOME_APP_H;
+        if (rows_fit < 1) rows_fit = 1;
+        u32 total = appdb_count();
+        i32 rows_all = ((i32)total + cols - 1) / cols;
+        if (s_app_scroll > rows_all - rows_fit) s_app_scroll = rows_all - rows_fit;
+        if (s_app_scroll < 0) s_app_scroll = 0;
+        s_apps_area = rect_make(ax - 8, ay, colw + 8, rows_fit * HOME_APP_H);
+        for (u32 i = (u32)(s_app_scroll * cols); i < total; i++) {
+            i32 slot = (i32)i - s_app_scroll * cols;
+            if (slot / cols >= rows_fit) break;
+            const app_entry_t *e = appdb_get(i);
+            if (!e) continue;
+            rect_t t = rect_make(ax - 8 + (slot % cols) * HOME_APP_W, ay + (slot / cols) * HOME_APP_H, HOME_APP_W, HOME_APP_H - 2);
+            bool h = hov(m, t);
+            i32 lift = h ? 2 : 0;
+            if (h) gfx_rect_rounded_blend(t.x, t.y - lift, t.w, t.h, TK_R_WINDOW, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
+            entry_icon(e, t.x + (t.w - 44) / 2, t.y + 10 - lift, 44);
+            i32 lw = tw(e->name, 0, FONT_W_BOLD);
+            if (lw > t.w - 6) lw = t.w - 6;
+            gfx_str_role_fit(t.x + (t.w - lw) / 2, t.y + 10 + 44 + 8 - lift, t.w - 6, e->name, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
+            hit(t, H_APP, i);
+        }
+        if (rows_all > rows_fit) {                        /* a quiet scroll thumb */
+            i32 th = s_apps_area.h * rows_fit / rows_all, tyy = s_apps_area.y + s_apps_area.h * s_app_scroll / rows_all;
+            gfx_rect_rounded(ax + colw - 3, tyy, 3, th, 1, tk_hair2(g_theme->ground));
         }
     }
 }
 
-/* ---- Open / close animation ----------------------------------------------------
- * Launchpad-style: the grid starts slightly small and recessed and springs
- * forward to full size (a ~1.5 % overshoot gives the "pop") while it fades in,
- * and the desktop behind it blurs and darkens at the same rate -- the work
- * recedes as the apps come forward. Closing plays it back on a quicker,
- * critically damped spring. While the spring runs, the launcher is a sprite
- * rendered once and scaled each frame; once it settles it draws live again so
- * hover, typing and paging respond normally. */
-#define LN_SCALE_FROM 56360            /* 0.86 in Q16 */
-
-static spring_t s_anim;                /* 0 = closed, SPRING_ONE = open */
-static bool     s_anim_ready = false;
-static u32      s_anim_ms = 0;
-static u32     *s_layer = NULL;        /* ARGB sprite of draw_content() */
-static rect_t   s_layer_r;
-
-static void free_layer(void) {
-    if (s_layer) { kfree(s_layer); s_layer = NULL; }
-}
-
-static rect_t content_bounds(void) {
-    ln_layout_t L;
-    launcher_layout(&L);
-    i32 x0 = L.x < L.search.x ? L.x : L.search.x;
-    i32 x1 = L.x + L.w > L.search.x + L.search.w ? L.x + L.w : L.search.x + L.search.w;
-    for (u32 i = 0; i < CAT_COUNT; i++) {
-        if (L.chips[i].x < x0) x0 = L.chips[i].x;
-        if (L.chips[i].x + L.chips[i].w > x1) x1 = L.chips[i].x + L.chips[i].w;
-    }
-    i32 y0 = L.search.y - 4, y1 = L.dots_y + 16;
-    x0 -= 24; x1 += 24;                /* icon shadows */
-    if (x0 < 0) x0 = 0;
-    if (x1 > (i32)SCREEN_W) x1 = (i32)SCREEN_W;
-    if (y1 > (i32)SCREEN_H) y1 = (i32)SCREEN_H;
-    return rect_make(x0, y0, x1 - x0, y1 - y0);
-}
-
-/* Render draw_content() over the backdrop off-screen and keep the pixels that
- * differ from the backdrop: that is the content, as an ARGB sprite. */
-static void render_layer(void) {
-    free_layer();
-    if (!s_backdrop_ok) return;
-    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
-    u32 *tmp = (u32 *)kmalloc((size_t)sw * (size_t)sh * 4u);
-    if (!tmp) return;
-    kmemset(tmp, 0, (size_t)sw * (size_t)TOPBAR_H * 4u);
-    kmemcpy(tmp + (u32)sw * (u32)TOPBAR_H, s_backdrop, (size_t)s_backdrop_w * (size_t)s_backdrop_h * 4u);
-    gfx_buffer_t off = { tmp, (u32)sw, (u32)sh, (u32)sw * 4u };
-    gfx_buffer_t *prev = g_target;
-    gfx_set_target(&off);
-    draw_content(NULL);
-    gfx_set_target(prev);
-
-    rect_t r = content_bounds();
-    s_layer = (u32 *)kmalloc((size_t)r.w * (size_t)r.h * 4u);
-    if (s_layer) {
-        for (i32 y = 0; y < r.h; y++) {
-            const u32 *t = tmp + (u32)(r.y + y) * (u32)sw + (u32)r.x;
-            const u32 *b = s_backdrop + (u32)(r.y + y - TOPBAR_H) * (u32)s_backdrop_w + (u32)r.x;
-            u32 *o = s_layer + (u32)y * (u32)r.w;
-            for (i32 x = 0; x < r.w; x++) o[x] = (t[x] == b[x]) ? 0u : (0xFF000000u | t[x]);
-        }
-        s_layer_r = r;
-    }
-    kfree(tmp);
+static void draw_content(const mouse_t *m, i32 rise) {
+    s_nhits = 0;
+    i32 sw = (i32)SCREEN_W;
+    i32 w = sw - 48 < TK_HOME_W ? sw - 48 : TK_HOME_W;
+    i32 x = (sw - w) / 2, y = 44 + rise;
+    if ((i32)SCREEN_H < 800) y = 24 + rise;
+    rect_t find = rect_make(x, y, w, TK_FIND_H);
+    draw_find(find);
+    y += TK_FIND_H + 22;
+    if (s_qlen) draw_results(x, y, w, m);
+    else draw_browse(x, y, w, m);
 }
 
 bool launcher_visible(void) {
@@ -525,140 +546,93 @@ bool launcher_visible(void) {
 }
 
 bool launcher_animating(void) {
-    return s_anim_ready && !spring_settled(&s_anim);
+    return (s_anim_ready && !spring_settled(&s_anim)) || launcher_open;   /* open: the caret blinks */
 }
 
 void launcher_draw(mouse_t *m) {
     u32 now = timer_ms();
-    if (!s_anim_ready) { spring_init(&s_anim, 0, SPRING_POP_K, SPRING_POP_C); s_anim_ready = true; }
+    if (!s_anim_ready) { motion_init(&s_anim, 0, MOTION_SPATIAL); s_anim_ready = true; }
 
-    if (launcher_open && !prev_launcher_open) {            /* opening */
-        search_query[0] = '\0';
-        search_len = 0;
-        selected_index = 0;
-        s_category = CAT_ALL;
-        s_page = 0;
-        s_kbd_used = false;
-        launcher_update_matches();
-        if (!s_backdrop_ok) build_backdrop();               /* reopening mid-close keeps it */
-        render_layer();
-        s_anim.k = SPRING_POP_K; s_anim.c = SPRING_POP_C;
-        spring_set_target(&s_anim, SPRING_ONE);
+    if (launcher_open && !prev_open) {                     /* opening */
+        home_register();
+        s_q[0] = '\0'; s_qlen = 0; s_nres = 0; s_sel = 0; s_app_scroll = 0;
+        if (!s_backdrop_ok) build_backdrop();              /* reopening mid-close keeps it */
+        motion_go(&s_anim, SPRING_ONE, MOTION_SPATIAL);    /* 320 ms, Arrive */
         s_anim_ms = now;
-    } else if (!launcher_open && prev_launcher_open) {     /* closing */
-        render_layer();                                     /* as it looks right now */
-        s_anim.k = SPRING_EXIT_K; s_anim.c = SPRING_EXIT_C;
-        spring_set_target(&s_anim, 0);
+    } else if (!launcher_open && prev_open) {              /* closing: quicker than arriving */
+        motion_go(&s_anim, 0, MOTION_STANDARD);
         s_anim_ms = now;
     }
-    prev_launcher_open = launcher_open;
+    prev_open = launcher_open;
 
     if (!s_backdrop_ok) return;
-    spring_step(&s_anim, now - s_anim_ms);
+    spring_step(&s_anim, motion_scale(now - s_anim_ms));
     s_anim_ms = now;
 
-    if (!launcher_open && spring_settled(&s_anim)) {        /* fully closed: release ~10 MB */
-        free_layer();
+    if (!launcher_open && spring_settled(&s_anim)) {       /* fully closed: release the backdrop */
         if (s_backdrop) { kfree(s_backdrop); s_backdrop = NULL; }
         s_backdrop_ok = false;
         return;
     }
-    if (launcher_open && spring_settled(&s_anim)) {         /* at rest: live and interactive */
-        free_layer();
-        gfx_blit_argb(0, TOPBAR_H, s_backdrop, s_backdrop_w, s_backdrop_h,
-                      0, TOPBAR_H, s_backdrop_w, s_backdrop_h);
-        draw_content(m);
-        return;
+    i32 p = s_anim.pos < 0 ? 0 : (s_anim.pos > SPRING_ONE ? SPRING_ONE : s_anim.pos);
+    if (p >= SPRING_ONE - 256)
+        gfx_blit_argb(0, 0, s_backdrop, s_backdrop_w, s_backdrop_h, 0, 0, s_backdrop_w, s_backdrop_h);
+    else
+        gfx_blend_image(0, 0, s_backdrop, s_backdrop_w, s_backdrop_h, (u8)((u32)p * 255u / SPRING_ONE));
+    /* The sheet rises 14 px as it arrives; on the way out only the dimming fades. */
+    if (launcher_open) {
+        gfx_set_clip(0, 0, (i32)SCREEN_W, (i32)SCREEN_H - TASKBAR_H);
+        draw_content(m, (i32)(((i64)(SPRING_ONE - p) * 14) / SPRING_ONE));
+        gfx_clear_clip();
     }
-
-    /* In motion. p may pass 1.0 briefly (the overshoot). */
-    i32 p = s_anim.pos;
-    i32 pc = p < 0 ? 0 : (p > SPRING_ONE ? SPRING_ONE : p);
-    gfx_blend_image(0, TOPBAR_H, s_backdrop, s_backdrop_w, s_backdrop_h, (u8)((u32)pc * 255u / SPRING_ONE));
-    if (!s_layer) return;
-    u32 scale = (u32)(LN_SCALE_FROM + (i32)(((i64)(SPRING_ONE - LN_SCALE_FROM) * p) >> 16));
-    u32 fade = (u32)pc * 3u / 2u;                           /* content is opaque by ~2/3 */
-    if (fade > SPRING_ONE) fade = SPRING_ONE;
-    gfx_blit_argb_scaled(s_layer_r.x + s_layer_r.w / 2, s_layer_r.y + s_layer_r.h / 2,
-                         s_layer, s_layer_r.w, s_layer_r.h, scale, (u8)(fade * 255u / SPRING_ONE));
 }
 
 void launcher_handle_mouse(mouse_t *m) {
-    if (!launcher_open || !m->left_clicked) return;
-    ln_layout_t L;
-    launcher_layout(&L);
-
-    for (u32 i = 0; i < CAT_COUNT; i++) {
-        if (!rect_contains(L.chips[i], m->x, m->y)) continue;
-        s_category = i;
-        s_page = 0;
-        selected_index = 0;
-        launcher_update_matches();
-        return;
+    if (!launcher_open) return;
+    if (m->scroll_delta && rect_contains(s_apps_area, m->x, m->y)) s_app_scroll -= m->scroll_delta;
+    if (!m->left_clicked) return;
+    for (u32 i = 0; i < s_nhits; i++) {
+        if (!rect_contains(s_hits[i].r, m->x, m->y)) continue;
+        u32 arg = s_hits[i].arg;
+        switch (s_hits[i].kind) {
+        case H_RESULT: activate_result(arg); return;
+        case H_RESUME: home_close(); return;
+        case H_FLOW:   home_close(); wm_switch_desktop(arg); return;
+        case H_ADD_FLOW: wm_desktop_new(); return;
+        case H_WINDOW: {
+            window_t *w = wm_find_instance(arg);
+            home_close();
+            if (w) shell_launch(w->app, w->title);
+            return;
+        }
+        case H_APP:    home_open_entry(appdb_get(arg)); return;
+        default: break;
+        }
     }
-    if (rect_contains(L.search, m->x, m->y)) return;
-    for (i32 p = 0; L.pages > 1 && p < L.pages; p++) {
-        rect_t d = dot_rect(&L, p);
-        if (rect_contains(rect_make(d.x - 6, d.y - 8, d.w + 12, d.h + 16), m->x, m->y)) { s_page = (u32)p; return; }
-    }
-    u32 first_idx = s_page * (u32)L.per_page;
-    for (i32 slot = 0; slot < L.per_page; slot++) {
-        u32 idx = first_idx + (u32)slot;
-        if (idx >= matched_count) break;
-        if (rect_contains(tile_rect(&L, slot), m->x, m->y)) { launcher_activate(idx); return; }
-    }
-    /* A click anywhere else on the backdrop closes the launcher. */
-    launcher_close();
-}
-
-/* Keep the selection on the visible page. */
-static void follow_selection(void) {
-    ln_layout_t L;
-    launcher_layout(&L);
-    if (L.per_page > 0) s_page = (u32)(selected_index / L.per_page);
+    /* The find field keeps Home open; a click on the dimmed desktop closes it. */
+    i32 sw = (i32)SCREEN_W, w = sw - 48 < TK_HOME_W ? sw - 48 : TK_HOME_W;
+    if (rect_contains(rect_make((sw - w) / 2, 0, w, 44 + TK_FIND_H + 8), m->x, m->y)) return;
+    if (m->y < (i32)SCREEN_H - TASKBAR_H) home_close();
 }
 
 void launcher_handle_key(char c) {
     if (!launcher_open) return;
     u8 k = (u8)c;
-
-    if (c == 27) { launcher_close(); search_query[0] = '\0'; search_len = 0; return; }
-    if (c == '\n' || c == 13) {
-        launcher_update_matches();
-        if (matched_count) launcher_activate((u32)selected_index);
-        return;
-    }
-    if (matched_count) {
-        int n = (int)matched_count;
-        if (c == '	' || c == 14 || c == 16 || k == KEY_NAV_RIGHT || k == KEY_NAV_LEFT ||
-            k == KEY_NAV_DOWN || k == KEY_NAV_UP) s_kbd_used = true;
-        if (c == '\t' || c == 14 || k == KEY_NAV_RIGHT) { selected_index = (selected_index + 1) % n; follow_selection(); return; }
-        if (c == 16 || k == KEY_NAV_LEFT) { selected_index = (selected_index - 1 + n) % n; follow_selection(); return; }
-        if (k == KEY_NAV_DOWN) { if (selected_index + LN_COLS < n) selected_index += LN_COLS; follow_selection(); return; }
-        if (k == KEY_NAV_UP)   { if (selected_index - LN_COLS >= 0) selected_index -= LN_COLS; follow_selection(); return; }
-        if (k == KEY_NAV_PGDN || k == KEY_NAV_PGUP) {
-            ln_layout_t L;
-            launcher_layout(&L);
-            if (k == KEY_NAV_PGDN && (i32)s_page + 1 < L.pages) s_page++;
-            if (k == KEY_NAV_PGUP && s_page > 0) s_page--;
-            selected_index = (int)(s_page * (u32)L.per_page);
-            return;
-        }
+    if (c == 27) { home_close(); return; }
+    if (c == '\n' || c == 13) { if (s_qlen && s_nres) activate_result((u32)s_sel); return; }
+    if (s_nres) {
+        int n = (int)(s_nres > HOME_ROWS ? HOME_ROWS : s_nres);
+        if (c == '\t' || k == KEY_NAV_DOWN) { s_sel = (s_sel + 1) % n; return; }
+        if (k == KEY_NAV_UP) { s_sel = (s_sel - 1 + n) % n; return; }
     }
     if (c == '\b') {
-        if (search_len > 0) {
-            search_query[--search_len] = '\0';
-            selected_index = 0;
-            s_page = 0;
-            launcher_update_matches();
-        }
+        if (s_qlen > 0) { s_q[--s_qlen] = '\0'; s_sel = 0; run_search(); }
         return;
     }
-    if (c >= 32 && c <= 126 && search_len < 63) {
-        search_query[search_len++] = c;
-        search_query[search_len] = '\0';
-        selected_index = 0;
-        s_page = 0;
-        launcher_update_matches();
+    if (c >= 32 && c <= 126 && s_qlen < US_QUERY_MAX - 1) {
+        s_q[s_qlen++] = c;
+        s_q[s_qlen] = '\0';
+        s_sel = 0;
+        run_search();
     }
 }

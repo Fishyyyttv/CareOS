@@ -190,7 +190,7 @@ static void settings_clamp(void) {
     if (g_settings.mouse_sensitivity < 40) g_settings.mouse_sensitivity = 40;
     if (g_settings.mouse_sensitivity > 200) g_settings.mouse_sensitivity = 200;
     if (g_settings.theme > 1) g_settings.theme = 0;
-    if (g_settings.wallpaper > WALLPAPER_CARE_INDEX) g_settings.wallpaper = WALLPAPER_CARE_INDEX;
+    if (g_settings.wallpaper > WALLPAPER_CARE_INDEX + 2u) g_settings.wallpaper = WALLPAPER_CARE_INDEX;   /* 6 Arc, 7 Dunes, 8 Plain */
     g_settings.taskbar_centered = g_settings.taskbar_centered ? 1u : 0u;
     if (g_settings.font_family >= font_registry_count()) g_settings.font_family = 0;
     if (g_settings.accent >= theme_accent_count()) g_settings.accent = 0;

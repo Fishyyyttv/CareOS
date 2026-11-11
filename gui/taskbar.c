@@ -1,61 +1,53 @@
 /* =============================================================================
- * CareOS gui/taskbar.c -- the dock (visual-system spec §9, Dock artboard)
+ * CareOS gui/taskbar.c -- the Shelf, the Flow menu and the Panel (CareOS Next)
  *
- * A glass pill bottom-centre, 8 px above the screen edge: the launcher, a
- * hairline separator, the pinned apps plus any other running apps. The active
- * app gets an 18x5 coral bar under its icon, running apps a 5x5 dot. Hover
- * magnifies (phase 5 replaces this with a spring) and shows a glass label.
- * Every app has a home in the launcher, so the dock has no folder popover.
+ * The Shelf is one bar attached to the bottom edge, so every target reaches
+ * the screen border. Three zones answer three questions:
+ *   left    Where am I?           Home, the Flow pill
+ *   middle  What is here?         only this Flow's apps
+ *   right   How is the machine?   Focus, Later, status and clock
+ * A short mark under an icon means running, a wide accent mark means in front,
+ * a faded icon means minimized. The Flow pill opens the Flow menu; status and
+ * clock open the Panel (quick settings + notifications). Every status glyph is
+ * backed by a real device: no battery, Wi-Fi or brightness hardware is shown
+ * until a driver reports it.
+ *
+ * The file keeps its name and the taskbar_* entry points the window manager
+ * and the frame loop already call.
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
 #include "ui.h"
-#include "image.h"
-#include "icon.h"
+#include "tokens.h"
+#include "desktops.h"
 #include "spring.h"
+#include "mixer.h"
+#include "shellext.h"
+#include "session/session.h"
 
-#define DOCK_SLOT      56      /* slot (button) size            */
-#define DOCK_ICON      52      /* icon size inside a slot       */
-#define DOCK_GAP        8      /* gap between slots             */
-#define DOCK_PAD_T     10      /* pill padding: top             */
-#define DOCK_PAD_X     12      /*               left / right    */
-#define DOCK_PAD_B     14      /*               bottom (dots)   */
-#define DOCK_RADIUS    26
-#define DOCK_EDGE       8      /* gap to the bottom of the screen */
-#define DOCK_SEP_H     40
-#define DOCK_SHOW_DESK_W 20    /* show-desktop nub at the far right */
+#define SH_H        TK_SHELF_H
+#define SH_PAD      8
+#define SH_GAP      6
+#define SH_HOME     40
+#define SH_PILL_W   132
+#define SH_PILL_H   36
+#define SH_APP      TK_SHELF_APP
+#define SH_ICON     TK_SHELF_ICON
+#define SH_STATUS_H 40
+#define POP_GAP     8          /* popovers float 8 px above the Shelf */
 
-/* Magnification: visual only, click rects stay on the base layout. */
-#define DOCK_MAG_EXTRA  14
-#define DOCK_MAG_RANGE (DOCK_SLOT * 2)
+static i32 s_mx = -10000, s_my = -10000;
+static bool s_pressed = false;
 
-static i32 g_dock_mouse_x = -10000;
-static i32 g_dock_mouse_y = -10000;
+enum { POP_NONE = 0, POP_FLOW, POP_PANEL };
+static int      s_pop = POP_NONE;
+static spring_t s_pop_sp;                 /* 0 = just opened (8 px low), 1 = in place */
+static u32      s_pop_ms = 0;
+static bool     s_pop_ready = false;
+static int      s_drag = 0;               /* Panel slider being dragged: 1 volume, 2 brightness */
 
-/* Auto-hide: while a maximized window shows, the dock slides below the screen
- * edge. Touching the bottom edge springs it back up; it tucks away again a
- * moment after the pointer leaves it. 0 = shown, SPRING_ONE = hidden. */
-#define DOCK_REVEAL_EDGE   3      /* px band at the bottom that summons it   */
-#define DOCK_KEEP_MARGIN  28      /* px around the pill that keeps it up     */
-#define DOCK_HIDE_DELAY  450      /* ms after the pointer leaves             */
-#define DOCK_HIDE_TRAVEL (DOCK_PAD_T + DOCK_SLOT + DOCK_PAD_B + DOCK_EDGE + 40)  /* + shadow */
-static spring_t s_hide;
-static bool     s_hide_ready = false;
-static bool     s_revealed = false;
-static u32      s_hide_ms = 0, s_leave_ms = 0;
-static i32      g_hide_px = 0;
-
-static bool dock_hidden(void) { return g_hide_px >= DOCK_HIDE_TRAVEL; }
-
-/* Pinned apps, in the artboard's order (Pip's Home arrives with phase 4). */
-static const app_id_t pinned_apps[] = {
-    APP_TERMINAL, APP_FILES, APP_BROWSER, APP_NOTES, APP_PKGMGR, APP_SETTINGS
-};
-#define PINNED_COUNT ((i32)(sizeof(pinned_apps) / sizeof(pinned_apps[0])))
-
-static u32 slot_click_tick[32] = {0};
-
-static const char *taskbar_app_name(app_id_t app) {
+/* ---- Apps ------------------------------------------------------------------------ */
+const char *shell_app_name(app_id_t app) {
     switch (app) {
         case APP_TERMINAL: return "Terminal";
         case APP_FILES:    return "Files";
@@ -84,264 +76,591 @@ static const char *taskbar_app_name(app_id_t app) {
     }
 }
 
-/* ---- Layout -------------------------------------------------------------- */
-#define DOCK_SLOT_MAX 24
+/* Open, focus or bring back an app. CareOS has one window per app today, so an
+ * app that is already open in another Flow is not opened twice: the shell goes
+ * to its Flow and says so, rather than failing silently. */
+void shell_launch(app_id_t app, const char *name) {
+    window_t *w = wm_find_app(app);
+    if (w) {
+        if (w->desktop != 0xFF && w->desktop != g_current_desktop) {
+            char msg[96];
+            ksprintf(msg, "It is open in %s, so you are there now.", wm_desktop_name(w->desktop));
+            wm_switch_desktop(w->desktop);
+            notify_push_ex(app, name ? name : shell_app_name(app), msg, NULL, NULL, NULL);
+        }
+        if (w->minimized) wm_minimize(w);      /* toggles: plays the restore */
+        else wm_focus(w);
+        return;
+    }
+    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
+    app_default_size(app, sw, sh, &ww, &wh);
+    wm_open(app, name ? name : shell_app_name(app), (sw - ww) / 2, (sh - SH_H - wh) / 2, ww, wh);
+}
 
+/* Pinned apps differ per Flow, so the bar stays short. */
+#define PIN_MAX 5
+static const app_id_t PINS[4][PIN_MAX] = {
+    { APP_TERMINAL, APP_EDITOR, APP_FILES, APP_BROWSER, APP_NONE },      /* Develop */
+    { APP_NOTES, APP_BROWSER, APP_FILES, APP_CALC, APP_NONE },           /* Study   */
+    { APP_PAINT, APP_PHOTOS, APP_NOTES, APP_FILES, APP_NONE },           /* Create  */
+    { APP_FILES, APP_BROWSER, APP_NOTES, APP_SETTINGS, APP_NONE },       /* any Flow the user adds */
+};
+
+/* ---- Layout ------------------------------------------------------------------------- */
+#define SLOT_MAX 20
+typedef struct { rect_t rect; app_id_t app; window_t *win; } shelf_slot_t;
 typedef struct {
-    rect_t   rect;
-    app_id_t app;
-    window_t *win;     /* NULL if pinned-only (not open) */
-} dock_slot_t;
+    rect_t bar, home, pill, status, focus, later;
+    bool   has_focus, has_later, net, sound;
+    i32    vr_x;
+    shelf_slot_t slots[SLOT_MAX];
+    i32    n;
+    char   time_s[16], date_s[16], later_s[16];
+} shelf_t;
 
-typedef struct {
-    rect_t      dock_rect;
-    rect_t      launcher_rect;
-    i32         sep_x;
-    dock_slot_t slots[DOCK_SLOT_MAX];
-    i32         slot_count;
-} dock_layout_t;
+static bool shelf_hidden(void) { return wm_chrome_hidden() && !launcher_open; }
 
-static window_t *window_for(app_id_t app) {
-    window_t *best = NULL;
+/* The app's window in this Flow, if it has one. */
+static window_t *window_here(app_id_t app) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
-        if (!w || !w->active || w->app != app) continue;
-        if (!best || (w->focused && !w->minimized)) best = w;
+        if (w && w->active && w->app == app && wm_on_current_desktop(w)) return w;
     }
-    return best;
+    return NULL;
 }
 
-static void dock_build_layout(dock_layout_t *L) {
+static i32 text_w(const char *s, u32 slot, font_weight_t w) { return gfx_str_role_width(s, FONT_ROLE_UI, slot, w); }
+static i32 line_h(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
+
+static void shelf_layout(shelf_t *L) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
-    kmemset(L, 0, sizeof(*L));
+    kmemset(L, 0, sizeof *L);
+    L->bar = rect_make(0, sh - SH_H, sw, SH_H);
+    i32 x = SH_PAD, cy = L->bar.y + SH_H / 2;
+    L->home = rect_make(x, cy - SH_HOME / 2, SH_HOME, SH_HOME);       x += SH_HOME + SH_GAP;
+    L->pill = rect_make(x, cy - SH_PILL_H / 2, SH_PILL_W, SH_PILL_H); x += SH_PILL_W + SH_GAP;
+    L->vr_x = x;                                                       x += 1 + SH_GAP;
 
-    for (int p = 0; p < PINNED_COUNT && L->slot_count < DOCK_SLOT_MAX; p++) {
-        dock_slot_t *s = &L->slots[L->slot_count++];
-        s->app = pinned_apps[p];
-        s->win = window_for(pinned_apps[p]);
+    /* This Flow's pins, then anything else running here. */
+    const app_id_t *pins = PINS[g_current_desktop < 3 ? g_current_desktop : 3];
+    for (int p = 0; p < PIN_MAX && pins[p] != APP_NONE; p++) {
+        L->slots[L->n].app = pins[p];
+        L->slots[L->n].win = window_here(pins[p]);
+        L->n++;
     }
-    /* Running apps that are not pinned, one slot per app. */
-    for (int i = 0; i < MAX_WINDOWS && L->slot_count < DOCK_SLOT_MAX; i++) {
+    for (int i = 0; i < MAX_WINDOWS && L->n < SLOT_MAX; i++) {
         window_t *w = wm_get_window(i);
-        if (!w || !w->active) continue;
+        if (!w || !w->active || !wm_on_current_desktop(w)) continue;
         bool seen = false;
-        for (int k = 0; k < L->slot_count; k++) if (L->slots[k].app == w->app) { seen = true; break; }
+        for (int k = 0; k < L->n; k++) if (L->slots[k].app == w->app) { seen = true; break; }
         if (seen) continue;
-        dock_slot_t *s = &L->slots[L->slot_count++];
-        s->app = w->app;
-        s->win = window_for(w->app);
+        L->slots[L->n].app = w->app;
+        L->slots[L->n].win = w;
+        L->n++;
+    }
+    for (int i = 0; i < L->n; i++) {
+        L->slots[i].rect = rect_make(x, cy - SH_APP / 2, SH_APP, SH_APP);
+        x += SH_APP + SH_GAP + 2;
     }
 
-    i32 n = L->slot_count;
-    i32 inner = DOCK_SLOT + DOCK_GAP + 1 + DOCK_GAP + n * (DOCK_SLOT + DOCK_GAP) - DOCK_GAP;
-    i32 dock_w = DOCK_PAD_X * 2 + inner;
-    i32 dock_h = DOCK_PAD_T + DOCK_SLOT + DOCK_PAD_B;
-    i32 dock_x = (sw - dock_w) / 2;
-    i32 dock_y = sh - DOCK_EDGE - dock_h + g_hide_px;
-    L->dock_rect = rect_make(dock_x, dock_y, dock_w, dock_h);
+    /* Right zone, laid out from the edge inwards. */
+    rtc_time_t t;
+    clock_read_local(&t);
+    static const char *const DAYS[7] = { "Sun","Mon","Tue","Wed","Thu","Fri","Sat" };
+    static const char *const MONS[12] = { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" };
+    const careos_settings_t *cfg = settings_get();
+    if (cfg && cfg->clock_24h) ksprintf(L->time_s, "%02d:%02d", (int)t.hour, (int)t.minute);
+    else {
+        int h = (int)t.hour % 12; if (h == 0) h = 12;
+        ksprintf(L->time_s, "%d:%02d %s", h, (int)t.minute, t.hour >= 12 ? "PM" : "AM");
+    }
+    ksprintf(L->date_s, "%s %s %d", DAYS[clock_day_of_week((i32)t.year, (i32)t.month, (i32)t.day)],
+             (t.month >= 1 && t.month <= 12) ? MONS[t.month - 1] : "", (int)t.day);
 
-    i32 x = dock_x + DOCK_PAD_X, y = dock_y + DOCK_PAD_T;
-    L->launcher_rect = rect_make(x, y, DOCK_SLOT, DOCK_SLOT);
-    x += DOCK_SLOT + DOCK_GAP;
-    L->sep_x = x;
-    x += 1 + DOCK_GAP;
-    for (int i = 0; i < n; i++) {
-        L->slots[i].rect = rect_make(x, y, DOCK_SLOT, DOCK_SLOT);
-        x += DOCK_SLOT + DOCK_GAP;
+    L->net = net_is_up();
+    L->sound = mixer_has_backend();
+    i32 cw = text_w(L->time_s, 1, FONT_W_BOLD), dw = text_w(L->date_s, 0, FONT_W_REGULAR);
+    if (dw > cw) cw = dw;
+    i32 stw = 10 + (L->net ? 16 + 12 : 0) + (L->sound ? 16 + 12 : 0) + cw + 10;
+    i32 rx = sw - SH_PAD - stw;
+    L->status = rect_make(rx, cy - SH_STATUS_H / 2, stw, SH_STATUS_H);
+
+    u32 later = notify_later_count();
+    if (later) {
+        ksprintf(L->later_s, "%u later", later);
+        i32 w = 10 + 13 + 6 + text_w(L->later_s, 1, FONT_W_BOLD) + 10;
+        rx -= SH_GAP + w;
+        L->later = rect_make(rx, cy - TK_CHIP_H / 2, w, TK_CHIP_H);
+        L->has_later = true;
+    }
+    if (wm_flow_focus(g_current_desktop)) {
+        i32 w = 10 + 13 + 6 + text_w("Focus", 1, FONT_W_BOLD) + 10;
+        rx -= SH_GAP + w;
+        L->focus = rect_make(rx, cy - TK_CHIP_H / 2, w, TK_CHIP_H);
+        L->has_focus = true;
     }
 }
 
-/* Icon size for a slot centred at cx: 52 px, plus magnification near the pointer. */
-static i32 dock_icon_size(i32 cx, bool mag_active) {
-    i32 size = DOCK_ICON;
-    if (mag_active) {
-        i32 dist = g_dock_mouse_x - cx;
-        if (dist < 0) dist = -dist;
-        if (dist < DOCK_MAG_RANGE) size += (DOCK_MAG_EXTRA * (DOCK_MAG_RANGE - dist)) / DOCK_MAG_RANGE;
-    }
-    return size;
+static bool over(rect_t r) { return rect_contains(r, s_mx, s_my); }
+
+/* ---- Drawing: the bar ------------------------------------------------------------------ */
+static void draw_chip(rect_t r, ui_glyph_t g, const char *label, bool accent) {
+    u32 under = g_theme->shelf;
+    u32 bg = accent ? tk_soft(under) : (over(r) ? g_theme->hover2 : g_theme->card);
+    u32 fg = accent ? g_theme->ac_tx : g_theme->dim;
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, r.h / 2, bg);
+    if (!accent) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, r.h / 2, tk_hair(bg));
+    ui_glyph(g, r.x + 10, r.y + (r.h - 13) / 2, 13, fg);
+    gfx_str_role(r.x + 10 + 13 + 6, r.y + (r.h - line_h(1)) / 2, label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
-static void dock_tooltip(rect_t slot, const char *name) {
-    i32 tw = gfx_str_role_width(name, FONT_ROLE_UI, 1, FONT_W_BOLD) + 24;
-    i32 th = 30;
-    i32 tx = slot.x + slot.w / 2 - tw / 2;
-    i32 ty = slot.y - DOCK_MAG_EXTRA - th - 10;
-    ui_glass(5, rect_make(tx, ty, tw, th), th / 2, g_theme->panel_tint,
-             (u8)(g_theme->panel_alpha + 40 > 255 ? 255 : g_theme->panel_alpha + 40), 24,
-             UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_S);
-    gfx_str_role(tx + 12, ty + (th - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, name,
-                 g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-}
-
-/* ---- Draw ---------------------------------------------------------------- */
 void taskbar_draw(void) {
-    if (dock_hidden()) return;
-    dock_layout_t L;
-    dock_build_layout(&L);
-    rect_t dr = L.dock_rect;
+    if (shelf_hidden()) return;
+    shelf_t L;
+    shelf_layout(&L);
+    u32 shelf = g_theme->shelf;
 
-    /* The pill: glass with the artboard's 0 18 50 rgba(5,8,22,.35) shadow. */
-    gfx_shadow_soft_ex(dr.x, dr.y, dr.w, dr.h, DOCK_RADIUS, 40, g_theme->is_dark ? 70 : 40, 14);
-    ui_glass(4, dr, DOCK_RADIUS, g_theme->dock_tint, g_theme->dock_alpha, 28, UI_GLASS_HAIRLINE);
+    gfx_rect(L.bar.x, L.bar.y, L.bar.w, L.bar.h, shelf);
+    gfx_hline(L.bar.x, L.bar.y, L.bar.w, tk_hair(shelf));
 
-    bool mag_active = g_dock_mouse_y >= dr.y - 24 && g_dock_mouse_y <= dr.y + dr.h + 24 &&
-                      g_dock_mouse_x >= dr.x - 24 && g_dock_mouse_x <= dr.x + dr.w + 24;
+    /* Home: the CareOS mark in the Flow accent. */
+    if (launcher_open)       gfx_rect_rounded(L.home.x, L.home.y, L.home.w, L.home.h, TK_R_SHELF, tk_soft(shelf));
+    else if (over(L.home))   gfx_rect_rounded(L.home.x, L.home.y, L.home.w, L.home.h, TK_R_SHELF, tk_hover(shelf));
+    ui_care_logo(L.home.x + (L.home.w - 24) / 2, L.home.y + (L.home.h - 24) / 2, 24);
 
-    /* Launcher */
+    /* Flow pill: names the context and switches it. */
     {
-        rect_t r = L.launcher_rect;
-        i32 cx = r.x + r.w / 2, size = dock_icon_size(cx, mag_active);
-        i32 bottom = r.y + (r.h + DOCK_ICON) / 2;
-        ui_app_icon(UI_ICON_LAUNCHER, cx - size / 2, bottom - size, size);
-        if (launcher_open)
-            gfx_rect_rounded(cx - 9, r.y + r.h + 4, 18, 5, 2, g_theme->care);
+        rect_t r = L.pill;
+        u32 bg = (over(r) || s_pop == POP_FLOW) ? g_theme->hover2 : g_theme->card;
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, bg);
+        gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_TILE, tk_hair(bg));
+        ui_dot(r.x + 12 + 4, r.y + r.h / 2, 4, g_theme->ac);
+        gfx_str_role_fit(r.x + 12 + 9 + 9, r.y + (r.h - line_h(1)) / 2, r.w - 30 - 10 - 14 - 6,
+                         wm_desktop_name(g_current_desktop), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        ui_glyph(UI_GLYPH_CHEVRON_U, r.x + r.w - 10 - 14, r.y + (r.h - 14) / 2, 14, g_theme->dim);
     }
+    gfx_rect(L.vr_x, L.bar.y + (SH_H - 24) / 2, 1, 24, tk_hair(shelf));
 
-    gfx_rect(L.sep_x, dr.y + (dr.h - DOCK_SEP_H) / 2, 1, DOCK_SEP_H,
-             ui_mix(g_theme->dock_tint, g_theme->hairline, g_theme->is_dark ? 26 : 26));
-
-    u32 now = timer_ms();
-    for (int i = 0; i < L.slot_count; i++) {
-        dock_slot_t *s = &L.slots[i];
+    /* This Flow's apps. */
+    for (int i = 0; i < L.n; i++) {
+        shelf_slot_t *s = &L.slots[i];
         rect_t r = s->rect;
         window_t *w = s->win;
-        bool active = w && w->focused && !w->minimized;
-
-        /* Icons grow upward from a fixed baseline so the pill never moves. */
-        i32 cx = r.x + r.w / 2, size = dock_icon_size(cx, mag_active);
-        i32 bottom = r.y + (r.h + DOCK_ICON) / 2;
-        i32 ix = cx - size / 2, iy = bottom - size;
-        ui_app_icon(ui_icon_for_app(s->app), ix, iy, size);
-
-        /* Click feedback: a short brightening flash. */
-        u32 ct = slot_click_tick[s->app];
-        if (ct > 0 && now - ct < 240)
-            gfx_rect_rounded_blend(ix, iy, size, size, (size * 28 + 50) / 100, 0xFFFFFF,
-                                   (u8)(70 - (now - ct) * 70 / 240));
-
-        /* Indicators, 9 px below the slot: active bar, running dot. */
-        if (active)
-            gfx_rect_rounded(cx - 9, r.y + r.h + 4, 18, 5, 2, g_theme->care);
-        else if (w)
-            gfx_circle_fill(cx, r.y + r.h + 6, 2, g_theme->is_dark ? g_theme->muted : g_theme->muted);
+        bool act = w && w->focused && !w->minimized;
+        bool hov = over(r);
+        i32 lift = (hov && !s_pressed) ? 2 : 0;                    /* hover lifts the target 2 px */
+        if (act || hov) gfx_rect_rounded(r.x, r.y - lift, r.w, r.h, TK_R_SHELF, tk_hover(shelf));
+        i32 ix = r.x + (r.w - SH_ICON) / 2, iy = r.y + (r.h - SH_ICON) / 2 - lift;
+        ui_app_icon(ui_icon_for_app(s->app), ix, iy, SH_ICON);
+        if (w && w->minimized)                                     /* a faded icon means minimized */
+            gfx_rect_rounded_blend(ix, iy, SH_ICON, SH_ICON, (SH_ICON * 27 + 50) / 100, act || hov ? tk_hover(shelf) : shelf, 115);
+        i32 cx = r.x + r.w / 2, my = r.y + r.h - 3 - 3;
+        if (act)    gfx_rect_rounded(cx - 8, my, 16, 3, 1, g_theme->ac);
+        else if (w) gfx_rect_rounded(cx - 3, my, 5, 3, 1, g_theme->tx3);
     }
 
-    /* Hover label above the slot. */
-    if (rect_contains(L.launcher_rect, g_dock_mouse_x, g_dock_mouse_y))
-        dock_tooltip(L.launcher_rect, "Launcher");
-    for (int i = 0; i < L.slot_count; i++)
-        if (rect_contains(L.slots[i].rect, g_dock_mouse_x, g_dock_mouse_y))
-            dock_tooltip(L.slots[i].rect, taskbar_app_name(L.slots[i].app));
-}
-
-/* ---- Mouse --------------------------------------------------------------- */
-void taskbar_handle_mouse(mouse_t *m) {
-    /* Cache the pointer every frame for magnification and hover labels. */
-    g_dock_mouse_x = m->x;
-    g_dock_mouse_y = m->y;
-    if (!m->left_clicked || dock_hidden()) return;
-
-    /* Show-desktop nub, bottom-right corner. */
-    if (m->x >= (i32)SCREEN_W - DOCK_SHOW_DESK_W && m->y >= (i32)SCREEN_H - TASKBAR_H) {
-        wm_minimize_all();
-        return;
+    /* Right zone. */
+    if (L.has_focus) draw_chip(L.focus, UI_GLYPH_FOCUS, "Focus", true);
+    if (L.has_later) draw_chip(L.later, UI_GLYPH_BELL, L.later_s, false);
+    {
+        rect_t r = L.status;
+        if (over(r) || s_pop == POP_PANEL) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, tk_hover(shelf));
+        i32 x = r.x + 10, gy = r.y + (r.h - 16) / 2;
+        if (L.net)   { ui_glyph(UI_GLYPH_WIRED, x, gy, 16, g_theme->dim); x += 16 + 12; }
+        if (L.sound) { ui_glyph(mixer_master_muted() ? UI_GLYPH_MUTE : UI_GLYPH_SOUND, x, gy, 16, g_theme->dim); x += 16 + 12; }
+        i32 h1 = line_h(1), h0 = line_h(0), right = r.x + r.w - 10;
+        i32 ty = r.y + (r.h - h1 - h0 + 2) / 2;
+        gfx_str_role(right - text_w(L.time_s, 1, FONT_W_BOLD), ty, L.time_s, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(right - text_w(L.date_s, 0, FONT_W_REGULAR), ty + h1 - 2, L.date_s, g_theme->dim, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
 
-    dock_layout_t L;
-    dock_build_layout(&L);
-    if (!rect_contains(L.dock_rect, m->x, m->y)) return;
-
-    if (rect_contains(L.launcher_rect, m->x, m->y)) {
-        launcher_open = !launcher_open;
-        return;
-    }
-
-    for (int i = 0; i < L.slot_count; i++) {
-        if (!rect_contains(L.slots[i].rect, m->x, m->y)) continue;
-        window_t *w = L.slots[i].win;
-        app_id_t app = L.slots[i].app;
-        if (w) {
-            /* wm_minimize() toggles: it minimises an open window or plays the
-             * restore animation for a minimised one. */
-            if (w->focused && !w->minimized) wm_minimize(w);
-            else if (w->minimized)           wm_minimize(w);
-            else                             wm_focus(w);
-        } else {
-            i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
-            app_default_size(app, sw, sh, &ww, &wh);
-            wm_open(app, taskbar_app_name(app), (sw - ww) / 2, (sh - wh) / 2 - 10, ww, wh);
+    /* Tooltip: the app's name, 8 px above its target. */
+    if (s_pop == POP_NONE && !launcher_open)
+        for (int i = 0; i < L.n; i++) {
+            if (!over(L.slots[i].rect)) continue;
+            const char *name = shell_app_name(L.slots[i].app);
+            i32 tw = text_w(name, 0, FONT_W_BOLD) + 16, th = 24;
+            rect_t t = rect_make(L.slots[i].rect.x + SH_APP / 2 - tw / 2, L.bar.y - 8 - th, tw, th);
+            if (t.x < 4) t.x = 4;
+            gfx_rect_rounded(t.x, t.y, t.w, t.h, TK_R_CONTROL, g_theme->pop);
+            gfx_rect_rounded_outline(t.x, t.y, t.w, t.h, TK_R_CONTROL, tk_hair2(g_theme->pop));
+            gfx_str_role(t.x + 8, t.y + (th - line_h(0)) / 2, name, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
         }
-        if ((u32)app < 32) slot_click_tick[app] = timer_ms();
-        launcher_open = false;
-        return;
+}
+
+/* ---- Popovers: shared ----------------------------------------------------------------- */
+static void pop_open(int which) {
+    if (!s_pop_ready) { motion_init(&s_pop_sp, SPRING_ONE, MOTION_STANDARD); s_pop_ready = true; }
+    if (s_pop == which) { s_pop = POP_NONE; return; }
+    s_pop = which;
+    s_drag = 0;
+    motion_init(&s_pop_sp, 0, MOTION_STANDARD);           /* rise 8 px in 160 ms */
+    spring_set_target(&s_pop_sp, SPRING_ONE);
+    s_pop_ms = timer_ms();
+    launcher_open = false;
+}
+
+void shelf_close_popovers(void) { s_pop = POP_NONE; s_drag = 0; }
+bool shelf_popover_open(void)   { return s_pop != POP_NONE; }
+void shelf_toggle_panel(void)   { pop_open(POP_PANEL); }
+void shelf_toggle_flow_menu(void) { pop_open(POP_FLOW); }
+
+static i32 pop_rise(void) {
+    if (!s_pop_ready) return 0;
+    i32 p = s_pop_sp.pos < 0 ? 0 : s_pop_sp.pos > SPRING_ONE ? SPRING_ONE : s_pop_sp.pos;
+    return (i32)(((i64)(SPRING_ONE - p) * 8) / SPRING_ONE);
+}
+
+/* ---- Flow menu ---------------------------------------------------------------------------- */
+#define FM_W      264
+#define FM_PAD    6
+#define FM_ROW    42
+#define FM_HEAD   30
+
+typedef struct { rect_t panel, flows[TK_FLOW_MAX], focus, add; u32 n; bool can_add; } flowmenu_t;
+
+static void flowmenu_layout(flowmenu_t *F) {
+    kmemset(F, 0, sizeof *F);
+    F->n = wm_desktop_count();
+    if (F->n > TK_FLOW_MAX) F->n = TK_FLOW_MAX;
+    F->can_add = wm_flow_can_add();
+    i32 h = FM_PAD + FM_HEAD + (i32)F->n * FM_ROW + 11 + TK_ROW_H + (F->can_add ? TK_ROW_H : 0) + FM_PAD;
+    i32 x = SH_PAD + SH_HOME + SH_GAP, y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();
+    F->panel = rect_make(x, y, FM_W, h);
+    i32 ry = y + FM_PAD + FM_HEAD;
+    for (u32 i = 0; i < F->n; i++) { F->flows[i] = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, FM_ROW); ry += FM_ROW; }
+    ry += 11;
+    F->focus = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H); ry += TK_ROW_H;
+    if (F->can_add) F->add = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H);
+}
+
+static void flowmenu_draw(void) {
+    flowmenu_t F;
+    flowmenu_layout(&F);
+    u32 pop = g_theme->pop;
+    ui_pop(F.panel);
+    ui_label(F.panel.x + FM_PAD + 10, F.panel.y + FM_PAD + 9, "Flows");
+    for (u32 i = 0; i < F.n; i++) {
+        rect_t r = F.flows[i];
+        bool on = i == g_current_desktop;
+        if (on)           gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, tk_soft(pop));
+        else if (over(r)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, tk_hover(pop));
+        ui_dot(r.x + 10 + 4, r.y + r.h / 2, 4, theme_accent_color(wm_flow_accent(i), g_theme->is_dark));
+        char meta[32];
+        u32 wc = wm_flow_window_count(i);
+        if (wc == 0) kstrcpy(meta, "Empty");
+        else ksprintf(meta, "%u %s", wc, wc == 1 ? "window" : "windows");
+        if (wm_flow_focus(i)) kstrcpy(meta + kstrlen(meta), ", Focus");
+        i32 tx = r.x + 10 + 9 + 10, h1 = line_h(1), h0 = line_h(0);
+        i32 ty = r.y + (r.h - h1 - h0 + 2) / 2;
+        char key[12];
+        ksprintf(key, "Ctrl %u", i + 1);
+        i32 kw = text_w(key, 0, FONT_W_REGULAR) + 12 + 6;
+        gfx_str_role_fit(tx, ty, r.w - (tx - r.x) - kw - 16, wm_desktop_name(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(tx, ty + h1 - 2, meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        ui_kbd(r.x + r.w - 10 - (kw - 6), r.y + (r.h - 20) / 2, key);
+    }
+    gfx_hline(F.panel.x + 12, F.focus.y - 6, F.panel.w - 24, tk_hair(pop));
+    {
+        char lab[DESK_NAME_MAX + 12];
+        ksprintf(lab, "Focus in %s", wm_desktop_name(g_current_desktop));
+        rect_t r = F.focus;
+        if (over(r)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, tk_hover(pop));
+        ui_glyph(UI_GLYPH_FOCUS, r.x + 10, r.y + (r.h - 16) / 2, 16, g_theme->dim);
+        gfx_str_role_fit(r.x + 36, r.y + (r.h - line_h(1)) / 2, r.w - 36 - UI_TOGGLE_W - 20, lab,
+                         over(r) ? g_theme->ink : g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        ui_toggle(r.x + r.w - 10 - UI_TOGGLE_W, r.y + (r.h - UI_TOGGLE_H) / 2, wm_flow_focus(g_current_desktop), UI_NORMAL);
+    }
+    if (F.can_add) ui_row(F.add, UI_GLYPH_PLUS, "New Flow", over(F.add), false, pop);
+}
+
+static void flowmenu_click(void) {
+    flowmenu_t F;
+    flowmenu_layout(&F);
+    for (u32 i = 0; i < F.n; i++)
+        if (over(F.flows[i])) { wm_switch_desktop(i); s_pop = POP_NONE; return; }
+    if (over(F.focus)) { wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop)); return; }
+    if (F.can_add && over(F.add)) { wm_desktop_new(); s_pop = POP_NONE; return; }
+}
+
+/* ---- Panel: quick settings + notifications ---------------------------------------------------
+ * Real state only: theme, Focus, the wired link, screenshot, master volume when
+ * an audio device exists, software brightness, the notification store. */
+#define PN_W     TK_PANEL_W
+#define PN_PAD   12
+#define PN_GAP   12
+#define PN_TILE  58
+#define PN_NOTE_MAX 4
+
+extern u32  gui_brightness(void);
+extern void gui_brightness_set(u32 pct);
+
+typedef struct {
+    rect_t panel, tile[4], vol, bright, clear, note[PN_NOTE_MAX], note_x[PN_NOTE_MAX];
+    rect_t settings, lock, power;
+    i32    rule1, rule2, notes_y, user_y;
+    bool   has_vol;
+    u32    n;
+    notify_item_t items[PN_NOTE_MAX];
+    i32    note_h;
+} panel_t;
+
+static void panel_layout(panel_t *P) {
+    kmemset(P, 0, sizeof *P);
+    P->has_vol = mixer_has_backend();
+    P->n = notify_items(P->items, PN_NOTE_MAX);
+    P->note_h = 10 + line_h(1) + line_h(1) + line_h(0) + 2 + 10;
+    i32 inner = PN_W - 2 * PN_PAD;
+    i32 h = PN_PAD + 2 * PN_TILE + 8 + PN_GAP;
+    if (P->has_vol) h += 24 + PN_GAP;
+    h += 24 + PN_GAP;                                   /* brightness */
+    h += 1 + PN_GAP + 28 + 8;                           /* rule, header */
+    h += P->n ? (i32)P->n * (P->note_h + 8) - 8 : line_h(1) + 12;
+    h += PN_GAP + 1 + PN_GAP + 30 + PN_PAD;             /* rule, user row */
+    i32 x = (i32)SCREEN_W - 8 - PN_W, y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();
+    P->panel = rect_make(x, y, PN_W, h);
+    i32 ix = x + PN_PAD, cy = y + PN_PAD, tw = (inner - 8) / 2;
+    for (int i = 0; i < 4; i++)
+        P->tile[i] = rect_make(ix + (i % 2) * (tw + 8), cy + (i / 2) * (PN_TILE + 8), tw, PN_TILE);
+    cy += 2 * PN_TILE + 8 + PN_GAP;
+    if (P->has_vol) { P->vol = rect_make(ix + 4 + 16 + 10, cy, inner - 8 - 26 - 40, 24); cy += 24 + PN_GAP; }
+    P->bright = rect_make(ix + 4 + 16 + 10, cy, inner - 8 - 26 - 40, 24); cy += 24 + PN_GAP;
+    P->rule1 = cy; cy += 1 + PN_GAP;
+    i32 cw = text_w("Clear all", 1, FONT_W_BOLD) + 20;
+    P->clear = rect_make(ix + inner - cw, cy, cw, 28);
+    cy += 28 + 8;
+    P->notes_y = cy;
+    for (u32 i = 0; i < P->n; i++) {
+        P->note[i] = rect_make(ix, cy, inner, P->note_h);
+        P->note_x[i] = rect_make(ix + inner - 10 - 24, cy + 10, 24, 24);
+        cy += P->note_h + 8;
+    }
+    if (P->n) cy -= 8; else cy += line_h(1) + 12;
+    cy += PN_GAP;
+    P->rule2 = cy; cy += 1 + PN_GAP;
+    P->user_y = cy;
+    P->power    = rect_make(ix + inner - 30, cy, 30, 30);
+    P->lock     = rect_make(ix + inner - 30 - 4 - 30, cy, 30, 30);
+    P->settings = rect_make(ix + inner - 30 - 4 - 30 - 4 - 30, cy, 30, 30);
+}
+
+static void panel_tile(rect_t r, ui_glyph_t g, const char *label, const char *sub, bool on) {
+    u32 pop = g_theme->pop;
+    u32 bg = on ? tk_soft(pop) : (over(r) ? g_theme->hover2 : g_theme->card);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_WINDOW, bg);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_WINDOW, on ? tk_line(pop) : tk_hair(bg));
+    ui_glyph(g, r.x + 12, r.y + (r.h - 18) / 2, 18, on ? g_theme->ac_tx : g_theme->ink);
+    i32 tx = r.x + 12 + 18 + 10, h1 = line_h(1), h0 = line_h(0);
+    i32 ty = r.y + (r.h - h1 - h0 + 2) / 2;
+    gfx_str_role_fit(tx, ty, r.x + r.w - 8 - tx, label, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role_fit(tx, ty + h1 - 2, r.x + r.w - 8 - tx, sub, g_theme->dim, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+}
+
+static void panel_slider(rect_t r, ui_glyph_t g, u32 pct) {
+    ui_glyph(g, r.x - 26, r.y + (r.h - 16) / 2, 16, g_theme->dim);
+    ui_slider(r, pct, UI_NORMAL);
+    char v[8]; ksprintf(v, "%u", pct);
+    gfx_str_role(r.x + r.w + 40 - text_w(v, 0, FONT_W_REGULAR), r.y + (r.h - line_h(0)) / 2, v, g_theme->dim,
+                 FONT_ROLE_UI, 0, FONT_W_REGULAR);
+}
+
+static void panel_draw(void) {
+    panel_t P;
+    panel_layout(&P);
+    u32 pop = g_theme->pop;
+    i32 ix = P.panel.x + PN_PAD, inner = PN_W - 2 * PN_PAD;
+    ui_pop(P.panel);
+
+    bool focus = wm_flow_focus(g_current_desktop);
+    panel_tile(P.tile[0], g_theme->is_dark ? UI_GLYPH_MOON : UI_GLYPH_SUN, g_theme->is_dark ? "Dusk" : "Daylight",
+               "Theme", g_theme->is_dark);
+    panel_tile(P.tile[1], UI_GLYPH_FOCUS, "Focus", focus ? "Holding notifications" : "Off", focus);
+    {
+        char sub[32];
+        bool up = net_is_up();
+        if (up) { u32 ip = net_get_ip(); ksprintf(sub, "%d.%d.%d.%d", (int)((ip >> 24) & 0xFF), (int)((ip >> 16) & 0xFF), (int)((ip >> 8) & 0xFF), (int)(ip & 0xFF)); }
+        else kstrcpy(sub, "Not connected");
+        panel_tile(P.tile[2], UI_GLYPH_WIRED, "Ethernet", sub, up);
+    }
+    panel_tile(P.tile[3], UI_GLYPH_CAMERA, "Screenshot", "Saves to Pictures", false);
+
+    if (P.has_vol) panel_slider(P.vol, mixer_master_muted() ? UI_GLYPH_MUTE : UI_GLYPH_SOUND,
+                                mixer_master_muted() ? 0u : (u32)mixer_master_volume());
+    panel_slider(P.bright, UI_GLYPH_SUN, gui_brightness());
+
+    gfx_hline(ix, P.rule1, inner, tk_hair(pop));
+    ui_label(ix, P.clear.y + (28 - line_h(0)) / 2, "Notifications");
+    if (P.n) ui_button(P.clear, "Clear all", UI_BTN_GHOST, over(P.clear) ? UI_HOVER : UI_NORMAL);
+    if (!P.n)
+        gfx_str_role(ix + 4, P.notes_y + 2, "You're all caught up.", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    for (u32 i = 0; i < P.n; i++) {
+        rect_t r = P.note[i];
+        const notify_item_t *n = &P.items[i];
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_WINDOW, g_theme->card);
+        ui_app_icon(ui_icon_for_app(n->app), r.x + 12, r.y + 10, 26);
+        i32 tx = r.x + 12 + 26 + 10, tw = r.w - (tx - r.x) - 10 - 24 - 6, y = r.y + 10;
+        gfx_str_role_fit(tx, y, tw, n->title[0] ? n->title : n->app_name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        y += line_h(1);
+        gfx_str_role_fit(tx, y, tw, n->body, g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        y += line_h(1) + 2;
+        char from[64];
+        if (n->held && n->flow < wm_desktop_count()) ksprintf(from, "%s  -  waiting in %s", n->when, wm_desktop_name(n->flow));
+        else ksprintf(from, "%s  -  %s", n->app_name, n->when);
+        gfx_str_role_fit(tx, y, tw, from, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        ui_icon_button(P.note_x[i], UI_GLYPH_CLOSE, over(P.note_x[i]) ? UI_HOVER : UI_NORMAL, false);
+    }
+
+    gfx_hline(ix, P.rule2, inner, tk_hair(pop));
+    {
+        const char *name = user_current_name();
+        if (!name || !name[0]) name = "Guest";
+        char ini[2] = { (char)((name[0] >= 'a' && name[0] <= 'z') ? name[0] - 32 : name[0]), 0 };
+        gfx_circle_fill(ix + 15, P.user_y + 15, 15, g_theme->ac);
+        gfx_str_role(ix + 15 - text_w(ini, 1, FONT_W_BOLD) / 2, P.user_y + (30 - line_h(1)) / 2, ini, g_theme->ac_ink,
+                     FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(ix + 30 + 8, P.user_y + (30 - line_h(1)) / 2, P.settings.x - 8 - (ix + 38), name, g_theme->ink,
+                         FONT_ROLE_UI, 1, FONT_W_BOLD);
+        ui_icon_button(P.settings, UI_GLYPH_SLIDERS, over(P.settings) ? UI_HOVER : UI_NORMAL, false);
+        ui_icon_button(P.lock, UI_GLYPH_LOCK, over(P.lock) ? UI_HOVER : UI_NORMAL, false);
+        ui_icon_button(P.power, UI_GLYPH_POWER, over(P.power) ? UI_HOVER : UI_NORMAL, false);
     }
 }
 
-/* The dock is drawn above windows, so the pointer belongs to it inside its pill. */
-bool taskbar_contains(i32 x, i32 y) {
-    if (dock_hidden()) return false;
-    dock_layout_t L;
-    dock_build_layout(&L);
-    return rect_contains(L.dock_rect, x, y);
+static u32 slider_pct(rect_t r, i32 mx, u32 lo) {
+    i32 v = ((mx - r.x) * 100) / (r.w > 0 ? r.w : 1);
+    if (v < (i32)lo) v = (i32)lo;
+    if (v > 100) v = 100;
+    return (u32)v;
 }
 
-/* ---- Auto-hide ----------------------------------------------------------- */
-bool taskbar_animate(const mouse_t *m) {
-    u32 now = timer_ms();
-    if (!s_hide_ready) {
-        spring_init(&s_hide, 0, SPRING_POP_K, SPRING_POP_C);
-        s_hide_ms = now;
-        s_hide_ready = true;
+/* Pointer inside the Panel: slider drags, tiles, notifications, the user row. */
+static void panel_mouse(mouse_t *m) {
+    panel_t P;
+    panel_layout(&P);
+    rect_t vr = rect_make(P.vol.x - 8, P.vol.y, P.vol.w + 16, P.vol.h);
+    rect_t br = rect_make(P.bright.x - 8, P.bright.y, P.bright.w + 16, P.bright.h);
+    if (m->left_clicked) {
+        if (P.has_vol && over(vr)) s_drag = 1;
+        else if (over(br)) s_drag = 2;
     }
+    if (!m->left) {
+        if (s_drag == 2) settings_set_brightness(gui_brightness());   /* save once, on release */
+        s_drag = 0;
+    }
+    if (s_drag == 1) { mixer_set_master_muted(false); mixer_set_master_volume((int)slider_pct(P.vol, m->x, 0)); return; }
+    if (s_drag == 2) { gui_brightness_set(slider_pct(P.bright, m->x, 10)); return; }
+    if (!m->left_clicked) return;
 
-    bool want_hidden = false;
-    if (wm_fullscreen_active() && !launcher_open) {
-        i32 sh = (i32)SCREEN_H;
-        if (m->y >= sh - DOCK_REVEAL_EDGE) s_revealed = true;
-        if (s_revealed) {
-            /* Keep it up while the pointer is on or near the pill (measured at
-             * its resting position, so a rising dock can't outrun the pointer). */
-            i32 saved = g_hide_px;
-            g_hide_px = 0;
-            dock_layout_t L;
-            dock_build_layout(&L);
-            g_hide_px = saved;
-            rect_t r = L.dock_rect;
-            bool near = m->x >= r.x - DOCK_KEEP_MARGIN && m->x < r.x + r.w + DOCK_KEEP_MARGIN &&
-                        m->y >= r.y - DOCK_KEEP_MARGIN;
-            if (near || m->y >= sh - DOCK_REVEAL_EDGE) s_leave_ms = now;
-            else if (now - s_leave_ms >= DOCK_HIDE_DELAY) s_revealed = false;
-        }
-        want_hidden = !s_revealed;
+    if (over(P.tile[0])) {
+        app_settings_apply_theme(g_theme->is_dark ? 1u : 0u);
+    } else if (over(P.tile[1])) {
+        wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop));
+    } else if (over(P.tile[2])) {
+        s_pop = POP_NONE;
+        shell_launch(APP_SETTINGS, "Settings");
+    } else if (over(P.tile[3])) {
+        s_pop = POP_NONE;
+        screenshot_request(SHOT_FULL);
+    } else if (P.n && over(P.clear)) {
+        notify_clear_all();
+    } else if (over(P.settings)) {
+        s_pop = POP_NONE;
+        shell_launch(APP_SETTINGS, "Settings");
+    } else if (over(P.lock)) {
+        s_pop = POP_NONE;
+        g_lock_request = true;
+    } else if (over(P.power)) {
+        s_pop = POP_NONE;
+        if (session_power_menu(m, false) == POWER_LOGOUT) g_session_action = SESSION_ACT_LOGOUT;
     } else {
-        s_revealed = false;
+        for (u32 i = 0; i < P.n; i++)
+            if (over(P.note_x[i])) { notify_dismiss(P.items[i].id); return; }
     }
-
-    /* Rise with a soft overshoot; drop critically damped (no bounce). */
-    i32 target = want_hidden ? SPRING_ONE : 0;
-    if (s_hide.target != target) {
-        if (want_hidden) { s_hide.k = SPRING_EXIT_K; s_hide.c = SPRING_EXIT_C; }
-        else             { s_hide.k = SPRING_POP_K;  s_hide.c = SPRING_POP_C;  }
-        spring_set_target(&s_hide, target);
-        if (!want_hidden) s_leave_ms = now;
-    }
-    spring_step(&s_hide, now - s_hide_ms);
-    s_hide_ms = now;
-
-    i32 px = (i32)(((i64)s_hide.pos * DOCK_HIDE_TRAVEL) / SPRING_ONE);
-    if (px > DOCK_HIDE_TRAVEL) px = DOCK_HIDE_TRAVEL;
-    bool moved = px != g_hide_px;
-    g_hide_px = px;
-    return moved || !spring_settled(&s_hide);
 }
 
-/* Where an app's dock icon is right now: the point windows grow out of and shrink into. */
+/* ---- Entry points --------------------------------------------------------------------------- */
+void shelf_popovers_draw(void) {
+    if (s_pop == POP_FLOW) flowmenu_draw();
+    else if (s_pop == POP_PANEL) panel_draw();
+}
+
+/* Tracks the pointer and handles the Shelf and its popovers. Returns true when
+ * the event belongs to the shell (the pointer is on the Shelf or a popover is
+ * open), so nothing underneath should see it. */
+bool shelf_handle_mouse(mouse_t *m) {
+    s_mx = m->x; s_my = m->y;
+    s_pressed = m->left;
+    if (shelf_hidden()) { s_pop = POP_NONE; return false; }
+    shelf_t L;
+    shelf_layout(&L);
+    bool on_bar = rect_contains(L.bar, m->x, m->y);
+
+    if (s_pop != POP_NONE) {
+        rect_t pr;
+        if (s_pop == POP_FLOW) { flowmenu_t F; flowmenu_layout(&F); pr = F.panel; }
+        else                   { panel_t P; panel_layout(&P); pr = P.panel; }
+        if (s_drag || rect_contains(pr, m->x, m->y)) {
+            if (s_pop == POP_FLOW) { if (m->left_clicked) flowmenu_click(); }
+            else panel_mouse(m);
+            return true;
+        }
+        if (!m->left) s_drag = 0;
+        if (m->left_clicked || m->right_clicked) {
+            if (!on_bar) { s_pop = POP_NONE; return true; }      /* a click outside only closes the menu */
+        } else return true;
+    }
+    if (!on_bar) return false;
+    if (!m->left_clicked) return true;
+
+    if (over(L.home))   { s_pop = POP_NONE; launcher_open = !launcher_open; return true; }
+    if (over(L.pill))   { pop_open(POP_FLOW); return true; }
+    if (over(L.status)) { pop_open(POP_PANEL); return true; }
+    if (L.has_later && over(L.later)) { pop_open(POP_PANEL); return true; }
+    if (L.has_focus && over(L.focus)) { wm_flow_set_focus(g_current_desktop, false); return true; }
+    for (int i = 0; i < L.n; i++) {
+        if (!over(L.slots[i].rect)) continue;
+        window_t *w = L.slots[i].win;
+        s_pop = POP_NONE;
+        launcher_open = false;
+        /* Click to open, focus or tuck away. */
+        if (w && w->focused && !w->minimized) wm_minimize(w);
+        else shell_launch(L.slots[i].app, shell_app_name(L.slots[i].app));
+        return true;
+    }
+    s_pop = POP_NONE;
+    return true;
+}
+
+/* Kept for callers that only want pointer tracking. */
+void taskbar_handle_mouse(mouse_t *m) { s_mx = m->x; s_my = m->y; }
+
+bool taskbar_contains(i32 x, i32 y) {
+    return !shelf_hidden() && y >= (i32)SCREEN_H - SH_H && x >= 0 && x < (i32)SCREEN_W;
+}
+
+/* Steps the popover's arrival; true while it is still moving. The Shelf itself
+ * never hides (only a true-fullscreen game takes the whole screen). */
+bool taskbar_animate(const mouse_t *m) {
+    (void)m;
+    if (!s_pop_ready || s_pop == POP_NONE) return false;
+    u32 now = timer_ms();
+    spring_step(&s_pop_sp, motion_scale(now - s_pop_ms));
+    s_pop_ms = now;
+    return !spring_settled(&s_pop_sp);
+}
+
+/* Where an app's Shelf icon is right now: the point its window travels to when
+ * it is minimized and comes back from. */
 bool taskbar_slot_rect(app_id_t app, rect_t *out) {
-    if (dock_hidden()) return false;
-    dock_layout_t L;
-    dock_build_layout(&L);
-    for (int i = 0; i < L.slot_count; i++)
+    if (shelf_hidden()) return false;
+    shelf_t L;
+    shelf_layout(&L);
+    for (int i = 0; i < L.n; i++)
         if (L.slots[i].app == app) { *out = L.slots[i].rect; return true; }
+    return false;
+}
+
+bool shelf_key(char c) {
+    if (s_pop != POP_NONE && c == 27) { s_pop = POP_NONE; return true; }
     return false;
 }

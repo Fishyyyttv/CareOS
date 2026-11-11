@@ -133,11 +133,12 @@ static u32 lerp_rgb(u32 a, u32 b, u32 t /* 0..256 */) {
 bool ui_icon_raster(u32 icon, u32 size, u32 *argb) {
     static u8 glyph[UI_GLYPH_MAX_SIZE * UI_GLYPH_MAX_SIZE];
     if (icon >= UI_ICON_DATA_COUNT || size < 12 || size > UI_ICON_MAX_SIZE || !argb) return false;
-    i32 s = (i32)size, r = (s * 28 + 50) / 100;
+    i32 s = (i32)size, r = (s * 27 + 50) / 100;      /* NxIcon: 27 % corner */
     u32 c0 = UI_ICON_COLORS[icon][0], c1 = UI_ICON_COLORS[icon][1], fg = UI_ICON_COLORS[icon][2];
 
-    /* glyph: 54 % of the tile (50 % for the launcher grid), centred */
-    i32 g = (icon == UI_ICON_DATA_COUNT - 2) ? (s * 50 + 50) / 100 : (s * 54 + 50) / 100;
+    /* glyph: 58 % of the tile, centred */
+    i32 g = (s * 58 + 50) / 100;
+    bool flat = c0 == c1;                             /* Next icons: no gradient, no bevel */
     if (g > UI_GLYPH_MAX_SIZE) g = UI_GLYPH_MAX_SIZE;
     if (g < 4) g = 4;
     raster_def(UI_ICON_DEFS[icon], false, (u32)g, glyph);
@@ -155,10 +156,10 @@ bool ui_icon_raster(u32 icon, u32 size, u32 *argb) {
             if (t > 256) t = 256;
             u32 col = lerp_rgb(c0, c1, (u32)t);
             /* inset 0 1px 0 white 30 %: the top 1 px band inside the shape */
-            u32 up = tile_cov(x, y - 1, s, r);
+            u32 up = flat ? cov : tile_cov(x, y - 1, s, r);
             if (up < cov) col = lerp_rgb(col, 0xFFFFFF, (cov - up) * 77 / 256);
             /* inset 0 -2px 0 black 12 %: the bottom 2 px band */
-            u32 dn = tile_cov(x, y + 2, s, r);
+            u32 dn = flat ? cov : tile_cov(x, y + 2, s, r);
             if (dn < cov) col = lerp_rgb(col, 0x000000, (cov - dn) * 31 / 256);
             /* glyph */
             i32 gx = x - go, gy = y - go;

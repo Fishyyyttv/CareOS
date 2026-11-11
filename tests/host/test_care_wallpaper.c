@@ -31,36 +31,53 @@ static void dump(const char *path, u32 w, u32 h) {
 
 int main(void) {
     u32 w = 1440, h = 900;
+    const u32 coral = 0xFF8562, indigo = 0x8B9BFF;
     buf = malloc((size_t)w * h * 4);
 
-    care_wallpaper_render(buf, w, h, w, true);
-    /* Blob 1 centre: ground 0B1020 under #2C3FA8 at 55 %. */
-    near_rgb(buf[670 * w + 250], 0x1D, 0x2A, 0x6B, 2);
-    /* Top-left corner is beyond every blob's 3-sigma reach: pure ground. */
-    near_rgb(buf[0], 0x0B, 0x10, 0x20, 1);
-    /* Inside the ring band (centre 1110,810; radius ~645) far from blobs:
-     * ground + 6 % of #8C9BFF. */
-    {
-        /* At x=1110 the ring band spans y 120..210. Its 6 % #8C9BFF lifts blue
-         * above the smooth blob gradient on either side of it. */
-        int in = ch(buf[165 * w + 1110], 0);
-        int above = ch(buf[100 * w + 1110], 0), below = ch(buf[230 * w + 1110], 0);
-        assert(in >= (above + below) / 2 + 3);
-    }
-    dump("care-night.ppm", w, h);
+    /* Dusk, Arc. Top-left is beyond the disc, the ring and the glow: pure ground. */
+    care_wallpaper_render(buf, w, h, w, true, coral, CARE_WALL_ARC);
+    near_rgb(buf[0], 0x0F, 0x13, 0x1D, 1);
+    /* Inside the disc (centre 160,900, radius 520), far from the ring: --wb. */
+    near_rgb(buf[700 * w + 100], 0x14, 0x1A, 0x28, 1);
+    /* Inside the ring band only (centre 1170,800; 520..650), clear of the disc
+     * and the glow: ground + white 3.5 %. */
+    near_rgb(buf[390 * w + 760], 0x17, 0x1B, 0x25, 2);
+    /* Glow core (centre 1300,20): ground + 10 % of the accent. */
+    near_rgb(buf[20 * w + 1300], 0x27, 0x1E, 0x24, 3);
+    dump("next-dusk-arc.ppm", w, h);
 
-    care_wallpaper_render(buf, w, h, w, false);
-    near_rgb(buf[710 * w + 210], 0xC9, 0xD2, 0xFF, 2);
-    near_rgb(buf[w - 1 + (h - 1) * w], 0xE9, 0xEC, 0xF7, 6);
-    dump("care-day.ppm", w, h);
+    /* The glow takes the Flow accent and nothing else moves. */
+    u32 ground_before = buf[0], disc_before = buf[700 * w + 100];
+    care_wallpaper_render(buf, w, h, w, true, indigo, CARE_WALL_ARC);
+    assert(buf[0] == ground_before && buf[700 * w + 100] == disc_before);
+    near_rgb(buf[20 * w + 1300], 0x1B, 0x21, 0x34, 3);
+
+    /* Daylight, Arc: ground DDE2EC, disc D2D9E7. */
+    care_wallpaper_render(buf, w, h, w, false, 0xC8461F, CARE_WALL_ARC);
+    near_rgb(buf[0], 0xDD, 0xE2, 0xEC, 1);
+    near_rgb(buf[700 * w + 100], 0xD2, 0xD9, 0xE7, 1);
+    dump("next-daylight-arc.ppm", w, h);
+
+    /* Dunes: shapes rise from the bottom edge; the top stays ground. Plain: ground + glow only. */
+    care_wallpaper_render(buf, w, h, w, true, coral, CARE_WALL_DUNES);
+    near_rgb(buf[100 * w + 100], 0x0F, 0x13, 0x1D, 1);
+    near_rgb(buf[800 * w + 300], 0x14, 0x1A, 0x28, 1);
+    dump("next-dusk-dunes.ppm", w, h);
+    care_wallpaper_render(buf, w, h, w, true, coral, CARE_WALL_PLAIN);
+    near_rgb(buf[700 * w + 100], 0x0F, 0x13, 0x1D, 1);
+    near_rgb(buf[390 * w + 760], 0x0F, 0x13, 0x1D, 1);
 
     /* Odd sizes and a stride wider than the width must not write past rows. */
     u32 sw = 1366, sh = 768, stride = 1400;
     u32 *big = malloc((size_t)stride * sh * 4);
-    for (u32 i = 0; i < stride * sh; i++) big[i] = 0xDEADBEEF;
-    care_wallpaper_render(big, sw, sh, stride, true);
-    for (u32 y = 0; y < sh; y++)
-        for (u32 x = sw; x < stride; x++) assert(big[y * stride + x] == 0xDEADBEEF);
+    for (u32 s = 0; s < CARE_WALL_COUNT; s++) {
+        for (u32 i = 0; i < stride * sh; i++) big[i] = 0xDEADBEEF;
+        care_wallpaper_render(big, sw, sh, stride, true, coral, s);
+        for (u32 y = 0; y < sh; y++)
+            for (u32 x = sw; x < stride; x++) assert(big[y * stride + x] == 0xDEADBEEF);
+    }
+    /* A thumbnail-sized render (the Settings swatch) is fine too. */
+    care_wallpaper_render(big, 132, 64, stride, false, coral, CARE_WALL_ARC);
     free(big);
     free(buf);
     puts("care_wallpaper OK");

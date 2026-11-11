@@ -85,7 +85,7 @@ static void build_art(signup_t *S, const slayout_t *o) {
     (void)o;
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     S->wall = (u32 *)kmalloc((size_t)sw * (size_t)sh * 4u);
-    if (S->wall) care_wallpaper_render(S->wall, (u32)sw, (u32)sh, (u32)sw, false);
+    if (S->wall) care_wallpaper_render(S->wall, (u32)sw, (u32)sh, (u32)sw, g_theme->is_dark, g_theme->ac, CARE_WALL_ARC);
 
     /* Left panel: #151B2E with a coral and an indigo glow (50 %, blur 70). */
     i32 pw = LEFT_W + 32, ph = CARD_H;

@@ -9,6 +9,7 @@
 #include "kernel.h"
 #include "window_chrome.h"
 #include "motion.h"
+#include "tokens.h"
 
 typedef struct web_page web_page_t;
 
@@ -97,6 +98,13 @@ typedef struct {
     u32 panel_tint;       u8 panel_alpha;
     u32 window_body;      u8 window_alpha;
     u32 term_green;
+    /* CareOS Next roles (gui/tokens.h). Lines and accent tints are stored already
+     * composited over the window surface; tk_soft()/tk_line() recompose them. */
+    u32 pane, card, field, pop, shelf, hover2;
+    u32 line, line2, tx3;
+    u32 ac, ac_ink, ac_tx, ac_soft, ac_line;
+    u32 wb, wring;        u8 wring_alpha;
+    u32 term, scrim;      u8 scrim_alpha;
     bool is_dark;
 } theme_t;
 
@@ -146,10 +154,10 @@ extern u32 g_last_activity_tick;
  * the desktop loop honours it by running the login/lock flow. */
 extern volatile bool g_lock_request;
 
-#define TASKBAR_H       88     /* dock: 80 px pill + 8 px edge gap */
-#define TOPBAR_H        40
+#define TASKBAR_H       52     /* the Shelf: one bar attached to the bottom edge */
+#define TOPBAR_H        0      /* CareOS Next has no menu bar; the Shelf carries status */
 #define SIDEBAR_W       0      /* v10: no app sidebar; apps live in the launcher */
-#define TITLEBAR_H      48
+#define TITLEBAR_H      40
 
 #define kabs(x) ((x) < 0 ? -(x) : (x))
 #define max(a,b) ((a) > (b) ? (a) : (b))
@@ -165,12 +173,12 @@ extern volatile bool g_lock_request;
  * individual widgets. Radii are the values from the CDL spec:
  *   buttons/inputs 10, menus 12, windows 22, cards 14, dock 24.               */
 #define CDL_SP            8       /* base spacing grid unit */
-#define CDL_R_BUTTON      10
-#define CDL_R_INPUT       10
-#define CDL_R_MENU        12
+#define CDL_R_BUTTON      9
+#define CDL_R_INPUT       9
+#define CDL_R_MENU        14
 #define CDL_R_WINDOW      WM_CHROME_RADIUS
-#define CDL_R_CARD        14
-#define CDL_R_DOCK        24
+#define CDL_R_CARD        12
+#define CDL_R_DOCK        11
 
 /* Soft drop shadow: large, very soft, low opacity → surfaces feel like they
  * float. Approximated by stacked, growing rounded blends (no real Gaussian). */
@@ -624,6 +632,13 @@ u32         theme_get_accent(void);
 u32         theme_accent_count(void);
 const char *theme_accent_name(u32 idx);
 u32         theme_accent_swatch(u32 idx);
+u32         theme_accent_color(u32 idx, bool dark);   /* fill colour of an accent in a theme */
+/* Token helpers over a surface other than the window (gui/theme.c). */
+u32         tk_soft(u32 under);     /* accent tint: 15 % Dusk, 10 % Daylight */
+u32         tk_line(u32 under);     /* accent edge, 50 % */
+u32         tk_hover(u32 under);    /* neutral hover */
+u32         tk_hair(u32 under);     /* hairline */
+u32         tk_hair2(u32 under);    /* stronger hairline (fields, popovers) */
 /* Sample a vivid dominant colour from the active wallpaper (0xRRGGBB). Returns
  * false if no wallpaper is loaded. Backs the "Auto" (Material-You) accent. */
 bool        wallpaper_dominant_color(u32 *out_rgb);
@@ -810,6 +825,13 @@ void notify_center_set_visible(bool on);
 void notify_center_draw(i32 x, const mouse_t *m);   /* 360 px column at x */
 bool notify_center_click(i32 x, mouse_t *m);
 typedef struct { app_id_t app; char app_name[16]; char title[48]; char when[16]; } notify_preview_t;
+/* The Panel's list, and Later (notifications held for another Flow or by Focus). */
+typedef struct { u32 id; app_id_t app; u8 flow; bool held; char app_name[20]; char title[48]; char body[96]; char when[16]; } notify_item_t;
+u32  notify_items(notify_item_t *out, u32 max);         /* newest first */
+void notify_dismiss(u32 id);
+u32  notify_later_count(void);
+void notify_release(void);                              /* the Flow in front or its Focus changed */
+bool notify_toast_animating(void);
 u32  notify_previews(notify_preview_t *out, u32 max);   /* newest first, no bodies */
 
 /* -- Additional GFX helpers ----------------------------------------------- */
@@ -940,7 +962,18 @@ int  wm_desktop_new(void);               /* add a desktop and switch to it; -1 w
 bool wm_desktop_delete(u32 d);           /* its windows move to the neighbour */
 void wm_desktop_rename(u32 d, const char *name);
 void wm_desktop_move_window(window_t *w, u32 d);
-void wm_desktops_load(void);             /* this user's ~/.desktops */
+void wm_desktops_load(void);             /* this user's ~/.flows */
+/* Flows: a desktop with a name, an accent and a Focus switch (gui/flows.h). */
+u32  wm_flow_accent(u32 d);              /* TK_AC_* */
+void wm_flow_set_accent(u32 d, u32 accent);
+bool wm_flow_focus(u32 d);               /* hold every notification while this Flow is in front */
+void wm_flow_set_focus(u32 d, bool on);
+bool wm_flow_follow(void);               /* "Accent follows the Flow" */
+void wm_flow_set_follow(bool on);
+bool wm_flow_can_add(void);              /* fewer than six */
+u32  wm_flow_window_count(u32 d);
+void wm_center(window_t *w);
+void wm_tile_all(void);                  /* tile every window of this Flow */
 void app_pkgmgr_click(window_t *w, i32 x, i32 y);
 void app_paint_click(window_t *w, i32 x, i32 y, mouse_t *m);
 void app_paint_release(window_t *w, i32 x, i32 y);   /* button up: commit the stroke or shape */

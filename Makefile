@@ -279,6 +279,7 @@ C_SRC     := kernel/kernel.c       \
              gui/spring.c          \
              gui/motion.c          \
              gui/desktops.c        \
+             gui/flows.c           \
              gui/hue.c             \
              gui/overview_layout.c \
              gui/overview.c        \

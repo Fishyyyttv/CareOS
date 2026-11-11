@@ -1,15 +1,24 @@
 /* gui/motion.c -- motion presets, interpolation and the frame-pressure governor. */
 #include "motion.h"
 
+/* Reduce motion: every transition becomes a change that lands within a frame or two. */
+static bool s_reduced = false;
+void motion_set_reduced(bool on) { s_reduced = on; }
+bool motion_reduced(void) { return s_reduced; }
+
 void motion_params(motion_preset_t p, i32 *k, i32 *c) {
+    if (s_reduced) { *k = 10000; *c = 200; return; }
     switch (p) {
-    case MOTION_QUICK:    *k = 1100; *c = 66; break;   /* critical: c = 2 sqrt(k) */
-    case MOTION_STANDARD: *k =  620; *c = 50; break;
-    case MOTION_WINDOW:   *k =  260; *c = 26; break;   /* zeta ~0.8 */
-    case MOTION_SPATIAL:  *k =  180; *c = 20; break;   /* zeta ~0.75 */
-    case MOTION_SLIDE:    *k =  300; *c = 35; break;
+    /* CareOS Next motion: four durations, nothing overshoots. Every preset is
+     * critically damped (c = 2 sqrt(k)); k is chosen so the spring is within
+     * 2 % of its target after the named duration (t = 5.8 / sqrt(k)). */
+    case MOTION_QUICK:    *k = 4150; *c = 129; break;  /*  90 ms: hover, press, selection   */
+    case MOTION_STANDARD: *k = 1310; *c =  73; break;  /* 160 ms: menus, popovers, switches */
+    case MOTION_WINDOW:   *k =  584; *c =  49; break;  /* 240 ms: windows open, snap        */
+    case MOTION_SPATIAL:                               /* 320 ms: Flow switch, Home         */
+    case MOTION_SLIDE:    *k =  328; *c =  37; break;
     case MOTION_EXIT:
-    default:              *k =  800; *c = 57; break;
+    default:              *k = 1716; *c =  83; break;  /* 140 ms: leaving is always faster  */
     }
 }
 

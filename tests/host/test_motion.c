@@ -17,13 +17,18 @@ static u32 settle(motion_preset_t p, i32 *peak) {
 
 int main(void) {
     i32 pk;
-    u32 t = settle(MOTION_QUICK, &pk);    assert(t >= 80 && t <= 220 && pk <= SPRING_ONE + 66);
-    t = settle(MOTION_STANDARD, &pk);     assert(t >= 150 && t <= 330 && pk <= SPRING_ONE + 66);
-    t = settle(MOTION_EXIT, &pk);         assert(t >= 100 && t <= 260 && pk <= SPRING_ONE + 66);
-    t = settle(MOTION_WINDOW, &pk);       assert(t >= 220 && t <= 450);
-    assert(pk > SPRING_ONE && pk < SPRING_ONE + SPRING_ONE * 4 / 100);          /* 0..4 % overshoot */
-    t = settle(MOTION_SPATIAL, &pk);      assert(t >= 300 && t <= 650);
-    assert(pk > SPRING_ONE && pk < SPRING_ONE + SPRING_ONE * 5 / 100);
+    /* CareOS Next: 90 / 160 / 240 / 320 ms, exits 140 ms, and nothing overshoots
+     * (66 = 0.1 % rounding allowance). */
+    u32 t = settle(MOTION_QUICK, &pk);    assert(t >= 60 && t <= 120 && pk <= SPRING_ONE + 66);
+    t = settle(MOTION_STANDARD, &pk);     assert(t >= 120 && t <= 200 && pk <= SPRING_ONE + 66);
+    t = settle(MOTION_EXIT, &pk);         assert(t >= 100 && t <= 180 && pk <= SPRING_ONE + 66);
+    t = settle(MOTION_WINDOW, &pk);       assert(t >= 190 && t <= 290 && pk <= SPRING_ONE + 66);
+    t = settle(MOTION_SPATIAL, &pk);      assert(t >= 260 && t <= 380 && pk <= SPRING_ONE + 66);
+    t = settle(MOTION_SLIDE, &pk);        assert(t >= 260 && t <= 380 && pk <= SPRING_ONE + 66);
+    /* Reduce motion lands within a couple of frames, whatever the preset. */
+    motion_set_reduced(true);
+    t = settle(MOTION_SPATIAL, &pk);      assert(t <= 70 && pk <= SPRING_ONE + 66);
+    motion_set_reduced(false);
 
     /* Reversal keeps velocity: no jump in position when the target flips. */
     spring_t s; motion_init(&s, 0, MOTION_WINDOW); spring_set_target(&s, SPRING_ONE);
