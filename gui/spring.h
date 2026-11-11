@@ -14,6 +14,7 @@ typedef struct {
     i32 pos, target;
     i32 vel;
     i32 k, c;
+    i32 pos_rem, vel_rem;   /* sub-unit remainders carried between steps (see spring.c) */
 } spring_t;
 
 void spring_init(spring_t *s, i32 pos, i32 k, i32 c);

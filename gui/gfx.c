@@ -582,13 +582,17 @@ void gfx_blur_region(i32 x, i32 y, i32 w, i32 h, i32 rad) {
 static void shadow_single_pass(i32 x, i32 y, i32 w, i32 h, i32 r, i32 blur, u8 alpha,
                                i32 dy, bool hollow) {
     if (w <= 0 || h <= 0 || blur <= 0 || alpha == 0) return;
-    const i32 L = 6;                    /* ring count of the CDL shadow look */
-    u32 A[7];
+    /* One ring per ~3 px of reach, so a wide shadow (the focused window's
+     * --sh3) fades smoothly instead of showing 7 px bands. */
+    i32 L = blur / 3;
+    if (L < 6) L = 6;
+    if (L > 16) L = 16;
+    u32 A[17];
     for (i32 i = 1; i <= L; i++) A[i] = shadow_combined_alpha(alpha, (u32)L, (u32)i);
-    shadow_seg_t seg[24];
+    shadow_seg_t seg[40];
     i32 y0 = y - blur + dy, y1 = y + h + blur + dy;
     for (i32 yy = y0; yy < y1; yy++) {
-        u32 n = shadow_row(x, y, w, h, r, blur, dy, L, hollow, yy, seg, 24);
+        u32 n = shadow_row(x, y, w, h, r, blur, dy, L, hollow, yy, seg, 40);
         for (u32 k = 0; k < n; k++)
             blend_span(seg[k].x0, yy, seg[k].x1 - seg[k].x0, COL_SHADOW, A[seg[k].level]);
     }

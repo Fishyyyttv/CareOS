@@ -12,6 +12,7 @@ run() {   # name, sources...
 }
 run window_chrome
 run motion gui/motion.c gui/spring.c
+run spring gui/spring.c
 run care_wallpaper gui/care_wallpaper.c
 run ui_glyph gui/ui_glyph_raster.c
 run ui_icons gui/ui_icons.c

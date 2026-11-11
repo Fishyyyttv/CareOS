@@ -30,6 +30,17 @@ int main(void) {
     t = settle(MOTION_SPATIAL, &pk);      assert(t <= 70 && pk <= SPRING_ONE + 66);
     motion_set_reduced(false);
 
+    /* Every preset comes to rest exactly on its target: a spring that stalls
+     * short of it would leave its animation running forever. */
+    for (int p = MOTION_QUICK; p <= MOTION_SLIDE; p++) {
+        spring_t q; motion_init(&q, 0, (motion_preset_t)p); spring_set_target(&q, SPRING_ONE);
+        for (int i = 0; i < 100 && !spring_settled(&q); i++) spring_step(&q, 16);
+        assert(spring_settled(&q) && q.pos == SPRING_ONE && q.vel == 0);
+        spring_set_target(&q, 0);
+        for (int i = 0; i < 100 && !spring_settled(&q); i++) spring_step(&q, 33);
+        assert(spring_settled(&q) && q.pos == 0);
+    }
+
     /* Reversal keeps velocity: no jump in position when the target flips. */
     spring_t s; motion_init(&s, 0, MOTION_WINDOW); spring_set_target(&s, SPRING_ONE);
     for (int i = 0; i < 120; i++) spring_step(&s, 1);
