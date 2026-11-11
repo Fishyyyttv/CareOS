@@ -44,9 +44,18 @@ Roadmap phase 3, Flow within a session (first two stages):
 - Interface sounds for Home, Flow switch and snap, only when a real audio device is up.
 - ext2 already writes through indirect blocks in this tree (the 12 KB limit in the roadmap was fixed by the storage work in the 16-feature merge), so nothing was needed there.
 
+## Third pass: apps (2026-11-11)
+
+- Files: remade on the Next layout. Places sidebar with counts and the storage meter, vector plates (NxGlyph) for folders and files instead of the coloured bitmap-style folders, breadcrumb and filter in the bar, grid and list, preview pane, status bar, hover states. Dot-files are hidden unless the filter starts with a dot.
+- Monitor: rewritten. Overview (Processor history bars, Memory meter, open windows with their Flow and an End button), Tasks (the scheduler's table), Hardware (uptime, network, PCI). All real data; per-window memory is not tracked by the kernel, so it is not shown.
+- Notes: sidebar, list, search and buttons on the Next kit; the Flow accent replaces its own honey colour.
+- Terminal: the Care Dark / Care Light themes now follow Dusk / Daylight and the Flow accent (terminal surface, accent prompt and caret). The classic themes are unchanged.
+- Editor, CareHub, Browser, Settings: palettes mapped to the Next roles (window surface, pane, card, hairlines, the design's five code colours). Their layouts are still the v10 ones.
+- `wm_pointer()` lets app content draw hover states; a focused window is redrawn when the pointer moves over it.
+
 ## Not done yet
 
-- App restyles (roadmap phase 4): Files, Terminal, Editor, Notes, Browser, CareHub, Monitor and the rest keep their v10 layouts in the new colours and type. Settings keeps its v10 card layout around the new pages.
+- App layouts still on v10 geometry (larger radii and row heights than the design): Terminal's title-bar tabs, Editor, CareHub, Browser, Settings' cards. Not touched at all: Calculator, Clock, About, Help, Users, Paint, Photos, Activity, Theme Studio, CareFlow, Pip's Home, NetMon, the games.
 - Sign-up and first-run onboarding still have the v10 layouts.
 - Second windows for every other app. Terminal, Browser, Editor and the rest keep state in file-scope variables and are still one window per app.
 - The session file restores windows, not what was in them: no open documents, scroll positions or terminal scrollback. It has no checksum or previous generation; a damaged file is skipped line by line.
@@ -64,4 +73,5 @@ Roadmap phase 3, Flow within a session (first two stages):
 - Seen working in QEMU at 1920x1080, QA auto-login build: Home, search, launch, capsule and arrange menu, tiling, Flow menu, Flow switch with slide, Daylight, Panel, toast, power dialog.
 - Second pass, seen working in QEMU: the login screen on the real path (a wrong password is rejected), the Flows settings page, Onest, Pip's popover running "open files", log out and back in restoring a window in each of two Flows, two Files windows tiled.
 - QA auto-login builds sign in as the built-in `user` account and skip onboarding, so they have a home folder.
-- Not checked: a successful sign-in with a password, the forced password change, the lock screen, a real restart with a disk mounted (QEMU ran from memory), interface sounds, Reduce motion, the Keyboard and Accessibility pages, Rename and Remove Flow, VirtualBox frame rate, Focus and Later with a real held notification, edge-drag snapping with the mouse, the legacy apps beyond a glance at Terminal, Files, Notes and Settings.
+- Third pass, seen working in QEMU: Files (grid, preview), Monitor overview, Notes, Terminal with `help`, CareHub.
+- Not checked: a successful sign-in with a password, Editor and Browser after the palette change, Daylight in the remade apps, Files list view, the forced password change, the lock screen, a real restart with a disk mounted (QEMU ran from memory), interface sounds, Reduce motion, the Keyboard and Accessibility pages, Rename and Remove Flow, VirtualBox frame rate, Focus and Later with a real held notification, edge-drag snapping with the mouse, the legacy apps beyond a glance at Terminal, Files, Notes and Settings.

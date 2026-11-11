@@ -863,11 +863,12 @@ typedef struct { u32 page, strip, field, line, ink, ink2, muted; bool dark; } bp
 static bpal_t bpal(void) {
     bpal_t p;
     p.dark = g_theme->is_dark;
-    p.page  = p.dark ? rgb(0x12, 0x17, 0x29) : rgb(0xff, 0xff, 0xff);
-    p.strip = p.dark ? rgb(0x0c, 0x10, 0x20) : rgb(0xee, 0xf0, 0xf6);
-    p.field = p.dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xf1, 0xf3, 0xf8);
-    p.line  = p.dark ? rgb(0x1f, 0x25, 0x3d) : rgb(0xe1, 0xe4, 0xee);
-    p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->muted;
+    /* CareOS Next roles. */
+    p.page  = g_theme->window_body;
+    p.strip = g_theme->pane;
+    p.field = g_theme->field;
+    p.line  = g_theme->line;
+    p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->tx3;
     return p;
 }
 
@@ -1378,7 +1379,7 @@ menu:
         i32 mh = 8 + 3 * row + 12 + ulh(0) + 8 + (nb ? (i32)nb * row : row) + 8;
         i32 mx = cr.x + cr.w - 12 - mw, my = cr.y + BROW_BAR_H - 4;
         gfx_shadow_soft(mx, my, mw, mh, 16);
-        gfx_rect_rounded(mx, my, mw, mh, 16, p.dark ? rgb(0x1c, 0x24, 0x40) : rgb(0xff, 0xff, 0xff));
+        gfx_rect_rounded(mx, my, mw, mh, 16, g_theme->pop);
         gfx_rect_rounded_outline(mx, my, mw, mh, 16, p.line);
         static const char *const items[3] = { "Find in page", "View source", "New Tab page" };
         static const char *const keys[3]  = { "Ctrl+F", "Ctrl+U", "" };

@@ -127,6 +127,18 @@ static term_pal_t term_pal(void) {
     term_pal_t p;
     p.light = g_term_theme_idx == TERM_THEME_LIGHT;
     p.bg = t->bg; p.text = t->text; p.dim = t->dim; p.accent = t->prompt; p.cursor = t->prompt;
+    /* The two Care themes follow Dusk / Daylight and the Flow accent: the
+     * terminal surface, neutral text, and the accent on the prompt and caret. */
+    if (g_term_theme_idx == 0 || p.light) {
+        p.light = !g_theme->is_dark;
+        p.bg = g_theme->term; p.text = g_theme->ink; p.dim = g_theme->ink2; p.muted = g_theme->tx3;
+        p.accent = g_theme->ac_tx; p.cursor = g_theme->ac; p.card = g_theme->card;
+        p.pill_u = g_theme->ac; p.pill_u_ink = g_theme->ac_ink;
+        p.pill_c = g_theme->card; p.pill_c_ink = g_theme->ink2;
+        p.status = g_theme->pane; p.line = g_theme->line;
+        p.pop = g_theme->pop; p.pop_sel = g_theme->hover2;
+        return p;
+    }
     if (g_term_theme_idx == 0) {
         p.muted = rgb(0x9a, 0xa3, 0xbd); p.card = rgb(0x16, 0x1c, 0x33);
         p.pill_u = rgb(0xff, 0x7a, 0x59); p.pill_u_ink = rgb(0x2a, 0x12, 0x0a);

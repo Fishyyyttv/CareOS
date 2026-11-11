@@ -87,22 +87,18 @@ static epal_t epal(void) {
     epal_t p;
     p.dark = g_theme->is_dark;
     p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->muted;
+    /* CareOS Next: the window surface, neutral gutter, the accent on the
+     * current line and selection, and the design's five code colours. */
+    p.code = g_theme->window_body; p.side = g_theme->pane; p.strip = g_theme->pane;
+    p.line = g_theme->line; p.gutter = g_theme->tx3; p.curline = g_theme->ac_soft;
+    p.sel = g_theme->ac_soft; p.card = g_theme->card;
+    p.syn[CS_TEXT] = g_theme->ink; p.syn[CS_PUNCT] = g_theme->ink;
     if (p.dark) {
-        p.code = rgb(0x10, 0x15, 0x2a); p.side = rgb(0x0e, 0x13, 0x26); p.strip = rgb(0x0c, 0x10, 0x20);
-        p.line = rgb(0x1f, 0x25, 0x3d); p.gutter = rgb(0x5a, 0x63, 0x85); p.curline = rgb(0x19, 0x20, 0x3d);
-        p.sel = rgb(0x26, 0x30, 0x5a); p.card = rgb(0x16, 0x1c, 0x33);
-        p.syn[CS_TEXT] = rgb(0xd5, 0xda, 0xea); p.syn[CS_KEYWORD] = rgb(0xc0, 0x8b, 0xff);
-        p.syn[CS_STRING] = rgb(0x7c, 0xf0, 0xb5); p.syn[CS_NUMBER] = rgb(0xff, 0xc2, 0x4b);
-        p.syn[CS_COMMENT] = rgb(0x6a, 0x73, 0x93); p.syn[CS_PUNCT] = rgb(0xd5, 0xda, 0xea);
-        p.builtin = rgb(0x6c, 0xb8, 0xff);
+        p.syn[CS_KEYWORD] = 0xB9A6FF; p.syn[CS_STRING] = 0x86DDB0; p.syn[CS_NUMBER] = 0xF0C674;
+        p.syn[CS_COMMENT] = 0x6F768C; p.builtin = 0x7FB4FF;
     } else {
-        p.code = rgb(0xff, 0xff, 0xff); p.side = rgb(0xf5, 0xf6, 0xfa); p.strip = rgb(0xee, 0xf0, 0xf6);
-        p.line = rgb(0xe1, 0xe4, 0xee); p.gutter = rgb(0x9a, 0xa3, 0xbd); p.curline = rgb(0xf1, 0xf3, 0xfd);
-        p.sel = rgb(0xdd, 0xe3, 0xff); p.card = rgb(0xff, 0xff, 0xff);
-        p.syn[CS_TEXT] = rgb(0x2a, 0x2f, 0x45); p.syn[CS_KEYWORD] = rgb(0x7b, 0x4f, 0xd6);
-        p.syn[CS_STRING] = rgb(0x1f, 0x8f, 0x55); p.syn[CS_NUMBER] = rgb(0xb0, 0x74, 0x12);
-        p.syn[CS_COMMENT] = rgb(0x8a, 0x93, 0xb0); p.syn[CS_PUNCT] = rgb(0x2a, 0x2f, 0x45);
-        p.builtin = rgb(0x1a, 0x6f, 0xd8);
+        p.syn[CS_KEYWORD] = 0x6B46D6; p.syn[CS_STRING] = 0x17794B; p.syn[CS_NUMBER] = 0x9A5B00;
+        p.syn[CS_COMMENT] = 0x7B8194; p.builtin = 0x2563C9;
     }
     return p;
 }

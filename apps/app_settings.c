@@ -123,7 +123,7 @@ static void heading(const spal_t *p, i32 x, i32 y, const char *s) {
 /* A small button; returns its width. */
 static i32 sbutton(const spal_t *p, i32 x, i32 y, const char *label, bool primary, u8 act, i16 arg, bool content) {
     i32 w = txt_w(label, 2, true) + 28, h = 40;
-    u32 bg = primary ? g_theme->care : (p->dark ? rgb(0x1c, 0x24, 0x40) : rgb(0xee, 0xf0, 0xf6));
+    u32 bg = primary ? g_theme->care : (g_theme->card);
     u32 fg = primary ? g_theme->on_care : p->ink;
     gfx_rect_rounded(x, y, w, h, 12, bg);
     txt(x + 14, y + (h - lh(2)) / 2, label, fg, 2, true);
@@ -492,13 +492,13 @@ static i32 sec_datetime(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     char tz[16]; fmt_tz(cfg->tz_offset_min, tz);
     row_label(p, x + 18, y + 120, cw - 240, "Time zone", "A fixed offset from UTC (no daylight saving)");
     i32 bx = x + cw - 18 - 40;
-    gfx_rect_rounded(bx, y + 130, 40, 40, 12, p->dark ? rgb(0x1c, 0x24, 0x40) : rgb(0xee, 0xf0, 0xf6));
+    gfx_rect_rounded(bx, y + 130, 40, 40, 12, g_theme->card);
     ui_glyph(UI_GLYPH_CHEVRON_R, bx + 11, y + 141, 18, p->ink);
     hit(rect_make(bx, y + 130, 40, 40), A_TZ, 1, true);
     i32 tw = txt_w(tz, 2, true);
     txt(bx - 12 - tw, y + 120 + (60 - lh(2)) / 2, tz, p->ink, 2, true);
     i32 lx = bx - 24 - tw - 40;
-    gfx_rect_rounded(lx, y + 130, 40, 40, 12, p->dark ? rgb(0x1c, 0x24, 0x40) : rgb(0xee, 0xf0, 0xf6));
+    gfx_rect_rounded(lx, y + 130, 40, 40, 12, g_theme->card);
     ui_glyph(UI_GLYPH_CHEVRON_L, lx + 11, y + 141, 18, p->ink);
     hit(rect_make(lx, y + 130, 40, 40), A_TZ, -1, true);
     return 180;
@@ -834,7 +834,7 @@ void app_settings_draw(window_t *w){
         bool have = user_profile_get(user_current_name(), &prof);
         const char *nm = have && prof.display_name[0] ? prof.display_name : user_current_name();
         rect_t r = rect_make(sx, y, sw, 56);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, p.dark ? rgb(0x1c, 0x24, 0x40) : rgb(0xff, 0xff, 0xff));
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, g_theme->pop);
         session_avatar(r.x + 10 + 19, r.y + 28, 19, prof.avatar_color, nm, false);
         gfx_str_role_fit(r.x + 58, r.y + 10, r.w - 66, nm, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         gfx_str_role_fit(r.x + 58, r.y + 10 + lh(2), r.w - 66, user_is_root() ? "Administrator" : "Standard account",

@@ -235,16 +235,18 @@ static void apply_theme_pkg(const char *name) {
 }
 
 /* -- Drawing ----------------------------------------------------------------------- */
+#include "tokens.h"
 typedef struct { u32 body, side, line, ink, ink2, muted, sel, field, card; bool dark; } ppal_t;
 static ppal_t ppal(void) {
     ppal_t p;
     p.dark = g_theme->is_dark;
-    p.body = g_theme->window_body; p.side = g_theme->surface_alt;
-    p.line = p.dark ? rgb(0x26, 0x2d, 0x48) : rgb(0xe1, 0xe4, 0xee);
-    p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->muted;
-    p.sel = p.dark ? ui_mix(p.side, g_theme->care, 70) : rgb(0xff, 0xe3, 0xd9);
-    p.field = p.dark ? rgb(0x10, 0x15, 0x29) : rgb(0xff, 0xff, 0xff);
-    p.card = p.dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff);
+    /* CareOS Next roles. */
+    p.body = g_theme->window_body; p.side = g_theme->pane;
+    p.line = g_theme->line;
+    p.ink = g_theme->ink; p.ink2 = g_theme->ink2; p.muted = g_theme->tx3;
+    p.sel = tk_soft(p.side);
+    p.field = g_theme->field;
+    p.card = g_theme->card;
     return p;
 }
 
@@ -291,8 +293,8 @@ static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const ch
     if (!p->dark) gfx_rect_rounded_outline(x, y, w, h, 18, p->line);
     ui_app_icon(pkg_icon(name, cat), x + 14, y + 14, 48);
     const char *lab = kind == 0 ? "Get" : kind == 1 ? "Update" : kind == 2 ? (s->remove_armed == arg && timer_ms() - s->remove_ms < 3000 ? "Sure?" : "Remove") : "Installed";
-    u32 bg = kind == 0 ? g_theme->care : kind == 1 ? (p->dark ? p->ink : rgb(0x16, 0x1a, 0x2b)) : kind == 2 ? (lab[0] == 'S' ? g_theme->error : (p->dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6))) : 0;
-    u32 fg = kind == 0 ? g_theme->on_care : kind == 1 ? (p->dark ? g_theme->ground : rgb(0xff, 0xff, 0xff)) : kind == 2 ? (lab[0] == 'S' ? rgb(0xff, 0xff, 0xff) : p->ink) : 0;
+    u32 bg = kind == 0 ? g_theme->care : kind == 1 ? g_theme->card : kind == 2 ? (lab[0] == 'S' ? g_theme->error : (g_theme->card)) : 0;
+    u32 fg = kind == 0 ? g_theme->on_care : kind == 1 ? g_theme->ink : kind == 2 ? (lab[0] == 'S' ? rgb(0xff, 0xff, 0xff) : p->ink) : 0;
     i32 bw;
     if (kind == 3) {
         bw = gfx_str_role_width(lab, FONT_ROLE_UI, 1, FONT_W_BOLD) + 24;
@@ -315,7 +317,7 @@ static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const ch
     {   /* kind tag under the description */
         const char *kl = catalog_kind_id(ckind);
         i32 kw = gfx_str_role_width(kl, FONT_ROLE_UI, 0, FONT_W_BOLD) + 12;
-        gfx_rect_rounded(tx, y + h - 6 - lh(0) - 2, kw, lh(0) + 2, 8, p->dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6));
+        gfx_rect_rounded(tx, y + h - 6 - lh(0) - 2, kw, lh(0) + 2, 8, g_theme->card);
         gfx_str_role(tx + 6, y + h - 6 - lh(0) - 1, kl, p->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
 }
@@ -404,15 +406,16 @@ void app_pkgmgr_draw(window_t *w){
     if (s->view == V_DISCOVER && !s->search_len) {
         /* Hero: how packages work here (there is no online store) */
         i32 hh = 216;   /* the wrapped blurb is two lines; the button sits below it */
-        gfx_rect_rounded(mx, my, mw, hh, 24, rgb(0x15, 0x1b, 0x2e));
+        gfx_rect_rounded(mx, my, mw, hh, TK_R_POP, g_theme->card);
+        gfx_rect_rounded_outline(mx, my, mw, hh, TK_R_POP, tk_hair(g_theme->card));
         if (mw >= 640) ui_care_logo(mx + mw - 34 - 96, my + 22, 96);
-        gfx_str_role(mx + 34, my + 30, "CAREHUB", rgb(0xff, 0x9a, 0x76), FONT_ROLE_UI, 0, FONT_W_BOLD);
-        gfx_str_role_fit(mx + 34, my + 30 + lh(0) + 8, mw - 220, "Apps, themes and more.", rgb(0xee, 0xf1, 0xfa), FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+        gfx_str_role(mx + 34, my + 30, "CAREHUB", g_theme->ac_tx, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_str_role_fit(mx + 34, my + 30 + lh(0) + 8, mw - 220, "Apps, themes and more.", g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
         gfx_str_role_wrap(mx + 34, my + 30 + lh(0) + 8 + gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 6, mw - 260,
                           "Apps, Pip extensions, widgets, themes and developer tools from the built-in catalog or a repository (Check repository). Any .care file in Downloads, your home folder or /tmp shows up too.",
-                          rgb(0xd5, 0xda, 0xea), FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
+                          g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
         i32 bw = gfx_str_role_width("See installed", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
-        pill(mx + 34 + bw, my + hh - 26 - 34, "See installed", rgb(0xff, 0xff, 0xff), rgb(0x16, 0x1a, 0x2b));
+        pill(mx + 34 + bw, my + hh - 26 - 34, "See installed", g_theme->hover2, g_theme->ink);
         hit(s, rect_make(mx + 34, my + hh - 26 - 34, bw, 34), PA_SHOW_INSTALLED, 0);
         {   /* Check repository: fetches the index (blocks until the network answers) */
             i32 cw2 = gfx_str_role_width("Check repository", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
@@ -423,15 +426,15 @@ void app_pkgmgr_draw(window_t *w){
         /* Updates banner, only with real updates */
         if (store_state(c) == STORE_UPDATES) {
             i32 bh = 68;
-            gfx_rect_rounded(mx, my, mw, bh, 18, p.dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xf5, 0xf6, 0xfa));
+            gfx_rect_rounded(mx, my, mw, bh, 18, g_theme->card);
             gfx_rect_rounded(mx + 14, my + 14, 40, 40, 12, g_theme->care);
             ui_glyph(UI_GLYPH_RESTART, mx + 24, my + 24, 20, g_theme->on_care);
             char t[48]; kutoa(c.updates, t, 10); kstrcat(t, c.updates == 1 ? " update ready" : " updates ready");
             gfx_str_role(mx + 68, my + 14, t, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
             gfx_str_role(mx + 68, my + 14 + lh(2) + 2, "Newer versions in the repository or in .care files", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             i32 uw = gfx_str_role_width("Update all", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
-            gfx_rect_rounded(mx + mw - 14 - uw, my + 14, uw, 40, 12, p.dark ? p.ink : rgb(0x16, 0x1a, 0x2b));
-            gfx_str_role(mx + mw - 14 - uw + 18, my + 14 + (40 - lh(2)) / 2, "Update all", p.dark ? g_theme->ground : rgb(0xff, 0xff, 0xff), FONT_ROLE_UI, 2, FONT_W_BOLD);
+            gfx_rect_rounded(mx + mw - 14 - uw, my + 14, uw, 40, 12, g_theme->card);
+            gfx_str_role(mx + mw - 14 - uw + 18, my + 14 + (40 - lh(2)) / 2, "Update all", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
             hit(s, rect_make(mx + mw - 14 - uw, my + 14, uw, 40), PA_UPDATE_ALL, 0);
             my += bh + 22;
         }
@@ -509,7 +512,7 @@ void app_pkgmgr_draw(window_t *w){
         i32 okw = gfx_str_role_width("Create", FONT_ROLE_UI, 2, FONT_W_BOLD) + 32, cnw = gfx_str_role_width("Cancel", FONT_ROLE_UI, 2, FONT_W_BOLD) + 32;
         gfx_rect_rounded(shx + shw - 22 - okw, by, okw, 40, 12, g_theme->care);
         gfx_str_role(shx + shw - 22 - okw + 16, by + (40 - lh(2)) / 2, "Create", g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_rect_rounded(shx + shw - 30 - okw - cnw, by, cnw, 40, 12, p.dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6));
+        gfx_rect_rounded(shx + shw - 30 - okw - cnw, by, cnw, 40, 12, g_theme->card);
         gfx_str_role(shx + shw - 30 - okw - cnw + 16, by + (40 - lh(2)) / 2, "Cancel", p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         hit(s, rect_make(shx + shw - 22 - okw, by, okw, 40), PA_SHEET_OK, 0);
         hit(s, rect_make(shx + shw - 30 - okw - cnw, by, cnw, 40), PA_SHEET_CANCEL, 0);

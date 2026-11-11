@@ -678,7 +678,7 @@ static void fm_sheet(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, i3
     i32 cx = x + (mw - cw) / 2, cy = y + (mh - ch) / 3;
     gfx_rect_rounded_blend(x, y, mw, mh, 0, p->dark ? 0x000000 : 0x161a2b, p->dark ? 90 : 40);
     gfx_shadow_soft(cx, cy, cw, ch, 20);
-    gfx_rect_rounded(cx, cy, cw, ch, 20, p->dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
+    gfx_rect_rounded(cx, cy, cw, ch, 20, g_theme->card);
     const char *title = w->tab == FM_MODE_RENAME ? "Rename" : w->tab == FM_MODE_NEWFILE ? "New file" : "New folder";
     gfx_str_role(cx + 22, cy + 20, title, p->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     rect_t f = rect_make(cx + 22, cy + 20 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 10, cw - 44, 44);
@@ -697,7 +697,7 @@ static void fm_sheet(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, i3
     i32 okx = cx + cw - 22 - okw, cnx = okx - 8 - cnw;
     gfx_rect_rounded(okx, by, okw, 40, 12, g_theme->care);
     gfx_str_role(okx + 16, by + (40 - lh(2)) / 2, ok, g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    gfx_rect_rounded(cnx, by, cnw, 40, 12, p->dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6));
+    gfx_rect_rounded(cnx, by, cnw, 40, 12, g_theme->card);
     gfx_str_role(cnx + 16, by + (40 - lh(2)) / 2, "Cancel", p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
     gfx_str_role_fit(cx + 22, by + (40 - lh(0)) / 2, cnx - cx - 30, "Enter to confirm", p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     CHIT(s, rect_make(okx, by, okw, 40), FA_SHEET_OK, 0);
