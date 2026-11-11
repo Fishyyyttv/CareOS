@@ -115,6 +115,7 @@ static u8  g_term_opacity   = 235; /* Default 92% (spec §1) */
 
 /* Colours the renderer derives from the active theme. Care Dark / Care Light
  * use the canvas values; the classic palettes get blends of their own. */
+#include "tokens.h"
 typedef struct {
     u32 bg, text, dim, muted, accent, cursor, card;
     u32 pill_u, pill_u_ink, pill_c, pill_c_ink;
@@ -1363,9 +1364,12 @@ static void term_draw_impl(window_t *w){
 static bool term_toolbar_impl(window_t *w, rect_t bar) {
     term_state_t *st = term_st(w);
     if (!st) return false;
-    i32 h = 32, y = bar.y + (bar.h - h) / 2;
+    i32 h = TK_BTN_SM_H, y = bar.y + (bar.h - h) / 2;
     i32 lh = gfx_role_line_h(FONT_ROLE_UI, 1);
-    const char *tn = g_term_themes[g_term_theme_idx].name;
+    i32 pmx, pmy; wm_pointer(&pmx, &pmy);
+    /* The two Care themes follow the system, so they are named after it. */
+    const char *tn = (g_term_theme_idx == 0 || g_term_theme_idx == TERM_THEME_LIGHT)
+                   ? (g_theme->is_dark ? "Dusk" : "Daylight") : g_term_themes[g_term_theme_idx].name;
     i32 bw = 12 + 36 + 8 + gfx_str_role_width(tn, FONT_ROLE_UI, 1, FONT_W_BOLD) + 12;
     i32 bx = bar.x + bar.w - bw;
     if (bx < bar.x + 140) {
@@ -1373,7 +1377,7 @@ static bool term_toolbar_impl(window_t *w, rect_t bar) {
         bx = bar.x + bar.w + 8;
     } else {
         st->menu_btn = rect_make(bx, y, bw, h);
-        if (st->menu_open) gfx_rect_rounded(bx, y, bw, h, 10, g_theme->raised);
+        if (st->menu_open || rect_contains(st->menu_btn, pmx, pmy)) gfx_rect_rounded(bx, y, bw, h, TK_R_CONTROL, g_theme->hover);
         term_swatches(bx + 12, y + (h - 10) / 2, &g_term_themes[g_term_theme_idx]);
         gfx_str_role(bx + 12 + 36 + 8, y + (h - lh) / 2, tn, g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
@@ -1386,12 +1390,14 @@ static bool term_toolbar_impl(window_t *w, rect_t bar) {
     if (!kstrcmp(cwd, "~")) { kstrcpy(lbl, "~ "); kstrncpy(lbl + 2, user_current_name(), 40); lbl[42] = '\0'; }
     else if (cwd[0] == '~') { kstrcpy(lbl, "~ "); kstrcat(lbl, base); }
     else kstrcpy(lbl, base);
-    i32 pw = 28 + gfx_str_role_width(lbl, FONT_ROLE_UI, 1, FONT_W_BOLD) + 12;
-    if (pw > bx - 8 - bar.x) pw = bx - 8 - bar.x;
-    if (pw >= 40) {
-        gfx_rect_rounded(bar.x, y, pw, h, 10, g_theme->raised);
-        gfx_circle_fill(bar.x + 16, y + h / 2, 4, g_theme->term_green);
-        gfx_str_role_fit(bar.x + 28, y + (h - lh) / 2, pw - 36, lbl, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    /* Title, then where the shell is: the bar's ".ttl" and ".sub". */
+    i32 tw = gfx_str_role_width("Terminal", FONT_ROLE_UI, 1, FONT_W_BOLD);
+    i32 room = bx - 8 - bar.x;
+    if (room >= tw) {
+        gfx_str_role(bar.x, y + (h - lh) / 2, "Terminal", w->focused ? g_theme->ink : g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        if (room > tw + 40)
+            gfx_str_role_fit(bar.x + tw + 9, y + (h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, room - tw - 9, lbl, g_theme->tx3,
+                             FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
     return true;
 }

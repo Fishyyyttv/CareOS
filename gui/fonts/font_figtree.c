@@ -2152,7 +2152,7 @@ static const u8 figtree_adv_20[95] = {
 };
 
 const font_family_t font_figtree = {
-    .name = "Onest",
+    .name = "Figtree",
     .faces = {
         { .px=11, .advance=3, .line_h=13, .baseline=11, .glyphs=figtree_glyphs_11, .coverage=figtree_cov_11, .advances=figtree_adv_11 },
         { .px=13, .advance=3, .line_h=16, .baseline=13, .glyphs=figtree_glyphs_13, .coverage=figtree_cov_13, .advances=figtree_adv_13 },

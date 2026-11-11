@@ -859,6 +859,7 @@ static void bhit(bstate_t *s, rect_t r, u8 act, i32 arg) {
 static i32 ulh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
 
 /* Chrome colours (the page itself keeps the renderer's colours). */
+#include "tokens.h"
 typedef struct { u32 page, strip, field, line, ink, ink2, muted; bool dark; } bpal_t;
 static bpal_t bpal(void) {
     bpal_t p;
@@ -957,7 +958,7 @@ bool app_browser_toolbar(window_t *w, rect_t bar) {
         const char *url = on ? w->browser_url : w->browser_tab_url[i];
         const char *title = on ? w->browser_title : w->browser_tab_title[i];
         if (on && w->browser_url_active) url = s_url_before_edit[0] ? s_url_before_edit : "about:home";
-        if (on) gfx_rect_rounded(x, ty, tw, th + 14, 12, p.page);
+        if (on) gfx_rect_rounded(x, ty, tw, th + 14, TK_R_CONTROL, p.page);
         favicon(x + 12, ty + (th - 16) / 2, 16, url, title);
         bool can_close = w->browser_tab_count > 1;
         i32 lw = tw - 12 - 16 - 8 - (can_close ? 30 : 10);
@@ -1007,8 +1008,8 @@ static void draw_home(window_t *w, rect_t cr) {
     i32 sw = cr.w - 80 < 640 ? cr.w - 80 : 640, sh = 58;
     i32 sx = cr.x + (cr.w - sw) / 2;
     gfx_shadow_soft(sx, cy, sw, sh, 20);
-    gfx_rect_rounded(sx, cy, sw, sh, 20, p.field);
-    gfx_rect_rounded_outline(sx, cy, sw, sh, 20, w->browser_url_active ? g_theme->care : p.line);
+    gfx_rect_rounded(sx, cy, sw, sh, TK_R_FIND, p.field);
+    gfx_rect_rounded_outline(sx, cy, sw, sh, TK_R_FIND, w->browser_url_active ? g_theme->ac : tk_hair2(p.field));
     ui_glyph(UI_GLYPH_SEARCH, sx + 20, cy + 19, 20, p.ink2);
     const char *q = (w->browser_url_active && kstrncmp(w->browser_url, "about:", 6)) ? w->browser_url : "";
     i32 qy = cy + (sh - ulh(3)) / 2;
@@ -1019,7 +1020,7 @@ static void draw_home(window_t *w, rect_t cr) {
         i32 cx = sx + 52 + (q[0] ? gfx_str_role_width(q, FONT_ROLE_UI, 3, FONT_W_REGULAR) : 0);
         if (cx < sx + sw - bw - 16) gfx_rect(cx, qy, 2, ulh(3), g_theme->care);
     }
-    gfx_rect_rounded(sx + sw - 8 - bw, cy + 8, bw, sh - 16, 14, g_theme->care);
+    gfx_rect_rounded(sx + sw - 8 - bw, cy + 8, bw, sh - 16, TK_R_BUTTON, g_theme->ac);
     gfx_str_role(sx + sw - 8 - bw + 18, cy + (sh - ulh(2)) / 2, "Search", g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
     bhit(s, rect_make(sx, cy, sw - bw - 16, sh), BA_HOME_SEARCH, 0);
     bhit(s, rect_make(sx + sw - 8 - bw, cy + 8, bw, sh - 16), BA_HOME_SEARCH, 1);
@@ -1033,8 +1034,8 @@ static void draw_home(window_t *w, rect_t cr) {
     i32 gx = cr.x + (cr.w - (cols * tile + (cols - 1) * gap)) / 2;
     for (u32 i = 0; i < nt; i++) {
         i32 tx = gx + (i32)(i % (u32)cols) * (tile + gap), ty = cy + (i32)(i / (u32)cols) * (tile + gap);
-        gfx_rect_rounded(tx, ty, tile, tile, 20, p.field);
-        if (!p.dark) gfx_rect_rounded_outline(tx, ty, tile, tile, 20, p.line);
+        gfx_rect_rounded(tx, ty, tile, tile, TK_R_WINDOW, g_theme->card);
+        gfx_rect_rounded_outline(tx, ty, tile, tile, TK_R_WINDOW, tk_hair(g_theme->card));
         if (i < w->browser_bm_count) {
             favicon(tx + (tile - 44) / 2, ty + 18, 44, w->browser_bm_url[i], w->browser_bm_title[i]);
             gfx_str_role_fit(tx + 10, ty + 18 + 44 + 10, tile - 20, w->browser_bm_title[i], p.ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -1061,7 +1062,7 @@ static void draw_home(window_t *w, rect_t cr) {
     bool recent = w->browser_history_count > 0;
     i32 colw = recent ? (cw - 14) / 2 : cw, ch = 120;
     if (recent) {
-        gfx_rect_rounded(cx0, cy, colw, ch, 20, p.field);
+        gfx_rect_rounded_outline(cx0, cy, colw, ch, TK_R_WINDOW, p.line);
         gfx_str_role(cx0 + 18, cy + 18, "PICK UP WHERE YOU LEFT OFF", p.muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
         i32 ry = cy + 18 + ulh(0) + 12;
         for (u32 k = 0; k < 2 && k < w->browser_history_count; k++) {
@@ -1078,7 +1079,7 @@ static void draw_home(window_t *w, rect_t cr) {
         }
     }
     i32 px = recent ? cx0 + colw + 14 : cx0;
-    gfx_rect_rounded(px, cy, colw, ch, 20, p.field);
+    gfx_rect_rounded_outline(px, cy, colw, ch, TK_R_WINDOW, p.line);
     gfx_str_role(px + 18, cy + 18, "PRIVACY", p.muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
     gfx_str_role_wrap(px + 18, cy + 18 + ulh(0) + 10, colw - 36,
                       "Trackers and ads are blocked automatically. History stays in this window and is cleared when you close it. Bookmarks are saved on this computer.",
@@ -1144,8 +1145,7 @@ static void browser_draw_impl(window_t *w) {
     bhit(s, rect_make(menu_x, by, 38, 38), BA_MENU, 0);
 
     i32 ux = bx, uw = menu_x - 8 - bx, uh = 40, uy = cr.y + (bar_h - uh) / 2;
-    gfx_rect_rounded(ux, uy, uw, uh, 14, p.field);
-    if (w->browser_url_active) gfx_rect_rounded_outline(ux, uy, uw, uh, 14, g_theme->care);
+    ui_field_frame(rect_make(ux, uy, uw, uh), TK_R_BUTTON, w->browser_url_active);
     bool https = !kstrncmp(w->browser_url, "https://", 8);
     bool http  = !kstrncmp(w->browser_url, "http://", 7);
     bool about = !kstrncmp(w->browser_url, "about:", 6);
@@ -1187,7 +1187,7 @@ static void browser_draw_impl(window_t *w) {
                    ((((sc >> 8) & 255) * 22 + ((p.field >> 8) & 255) * 78) / 100) << 8 |
                    (((sc & 255) * 22 + (p.field & 255) * 78) / 100) | 0xFF000000u;
         i32 px = ux + uw - 36 - 8 - blk_w, ph = 28, py = uy + (uh - ph) / 2;
-        gfx_rect_rounded(px, py, blk_w, ph, 14, soft);
+        gfx_rect_rounded(px, py, blk_w, ph, TK_R_CONTROL, soft);
         ui_glyph(UI_GLYPH_CHECK, px + 10, py + 6, 16, sc);
         gfx_str_role(px + 30, py + (ph - ulh(0)) / 2, blk_txt, sc, FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
@@ -1221,8 +1221,7 @@ static void browser_draw_impl(window_t *w) {
         gfx_hline(cr.x, fb_y, cr.w, p.line);
         gfx_str_role(cr.x + 16, fb_y + (find_bar_h - ulh(1)) / 2, "Find", p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
         i32 fi_x = cr.x + 64, fi_w = cr.w - 64 - 150;
-        gfx_rect_rounded(fi_x, fb_y + 6, fi_w, find_bar_h - 12, 10, p.field);
-        gfx_rect_rounded_outline(fi_x, fb_y + 6, fi_w, find_bar_h - 12, 10, g_theme->care);
+        ui_field_frame(rect_make(fi_x, fb_y + 6, fi_w, find_bar_h - 12), TK_R_BUTTON, true);
         gfx_str_role_fit(fi_x + 10, fb_y + (find_bar_h - ulh(1)) / 2, fi_w - 20, w->browser_find_buf, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         char cnt[40];
         if (!w->browser_find_count && w->browser_find_len) kstrcpy(cnt, "No matches");
@@ -1379,8 +1378,7 @@ menu:
         i32 mh = 8 + 3 * row + 12 + ulh(0) + 8 + (nb ? (i32)nb * row : row) + 8;
         i32 mx = cr.x + cr.w - 12 - mw, my = cr.y + BROW_BAR_H - 4;
         gfx_shadow_soft(mx, my, mw, mh, 16);
-        gfx_rect_rounded(mx, my, mw, mh, 16, g_theme->pop);
-        gfx_rect_rounded_outline(mx, my, mw, mh, 16, p.line);
+        ui_pop(rect_make(mx, my, mw, mh));
         static const char *const items[3] = { "Find in page", "View source", "New Tab page" };
         static const char *const keys[3]  = { "Ctrl+F", "Ctrl+U", "" };
         static const u8 acts[3] = { BA_M_FIND, BA_M_SOURCE, BA_M_HOME };

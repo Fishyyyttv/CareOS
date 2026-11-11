@@ -403,7 +403,9 @@ static void wm_start_restore(window_t *w) {
 /* Apps whose state lives entirely in their window (window_t.app_state and the
  * window's own fields), so a second window is safe. The rest still hold state
  * in file-scope variables and stay one-window-per-app until they are moved. */
-bool wm_app_multi(app_id_t app) { return app == APP_FILES || app == APP_NOTES; }
+/* Terminal swaps its working directory in per window (term_enter), and its
+ * scrollback lives in the window; only the command history is shared. */
+bool wm_app_multi(app_id_t app) { return app == APP_FILES || app == APP_NOTES || app == APP_TERMINAL; }
 
 static bool s_force_new = false;
 window_t *wm_open_new(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h) {

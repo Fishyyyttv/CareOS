@@ -77,6 +77,7 @@ static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
 static bool s_save_mode, s_replace_field;
 
 
+#include "tokens.h"
 /* -- Palette -------------------------------------------------------------------- */
 typedef struct {
     u32 code, side, strip, line, ink, ink2, muted, gutter, curline, sel, card;
@@ -450,39 +451,43 @@ bool app_editor_toolbar(window_t *w, rect_t bar) {
     if (!s) return false;
     epal_t p = epal();
     s->ntb = 0;
-    char title[96];
+    /* Bar: the app's name, the folder it is working in, then Terminal and Run
+     * as small buttons at the right. */
     const char *d = s->dir[0] ? base_name(s->dir) : "";
     if (!d[0]) d = "/";
-    kstrncpy(title, d, 60); title[60] = '\0';
-    kstrcat(title, " - CareStudio");
+    i32 pmx, pmy; wm_pointer(&pmx, &pmy);
+    i32 h = TK_BTN_SM_H, y = bar.y + (bar.h - h) / 2;
     bool can_run = tab_lang(&s->tabs[s->cur]) == CS_LANG_CARE;
-    i32 rw = can_run ? gfx_str_role_width("Run", FONT_ROLE_UI, 2, FONT_W_BOLD) + 44 : 0;
-    /* Terminal button, left of Run: shows/hides the terminal panel (Ctrl+K) */
-    i32 tbw = gfx_str_role_width("Terminal", FONT_ROLE_UI, 2, FONT_W_BOLD) + 40;
-    rect_t tr = rect_make(bar.x + bar.w - rw - (rw ? 10 : 0) - tbw, bar.y + (bar.h - 34) / 2, tbw, 34);
-    bool tb_ok = tr.x > bar.x + 120;
-    if (tb_ok) rw += tbw + (can_run ? 10 : 0);
-    i32 tw = gfx_str_role_width(title, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    i32 cx = bar.x + (bar.w - tw) / 2;
-    if (cx + tw > bar.x + bar.w - rw - 12) cx = bar.x + bar.w - rw - 12 - tw;
-    if (cx < bar.x) cx = bar.x;
-    gfx_str_role_fit(cx, bar.y + (bar.h - lh(1)) / 2, bar.x + bar.w - rw - 12 - cx, title, p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    if (tb_ok) {
-        bool on = s->out_open && pane_term_active(s);
-        gfx_rect_rounded(tr.x, tr.y, tr.w, tr.h, 10, on ? p.sel : p.card);
-        /* prompt glyph: ">_" */
-        gfx_str_role(tr.x + 14, tr.y + (34 - lh(2)) / 2, ">_", p.ink2, FONT_ROLE_MONO, 2, FONT_W_BOLD);
-        gfx_str_role(tr.x + 40, tr.y + (34 - lh(2)) / 2, "Terminal", p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        s->tb[s->ntb].r = tr; s->tb[s->ntb].act = EA_TERM; s->ntb++;
-    }
+    i32 rx = bar.x + bar.w;
     if (can_run) {
-        i32 rrw = gfx_str_role_width("Run", FONT_ROLE_UI, 2, FONT_W_BOLD) + 44;
-        rect_t r = rect_make(bar.x + bar.w - rrw, bar.y + (bar.h - 34) / 2, rrw, 34);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 10, g_theme->care);
-        /* play triangle */
-        for (i32 i = 0; i < 12; i++) gfx_vline(r.x + 14 + i, r.y + 11 + i / 2, 12 - i, g_theme->on_care);
-        gfx_str_role(r.x + 32, r.y + (34 - lh(2)) / 2, "Run", g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        i32 rw = 10 + 12 + 6 + gfx_str_role_width("Run", FONT_ROLE_UI, 1, FONT_W_BOLD) + 10;
+        rect_t r = rect_make(rx - rw, y, rw, h);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->ac);
+        if (rect_contains(r, pmx, pmy)) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_CONTROL, 0xFFFFFF, 20);
+        ui_glyph(UI_GLYPH_PLAY, r.x + 10, r.y + (h - 12) / 2, 12, g_theme->ac_ink);
+        gfx_str_role(r.x + 28, r.y + (h - lh(1)) / 2, "Run", g_theme->ac_ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         s->tb[s->ntb].r = r; s->tb[s->ntb].act = EA_RUN; s->ntb++;
+        rx -= rw + 6;
+    }
+    {
+        i32 tbw = 10 + 14 + 6 + gfx_str_role_width("Terminal", FONT_ROLE_UI, 1, FONT_W_BOLD) + 10;
+        rect_t tr = rect_make(rx - tbw, y, tbw, h);
+        if (tr.x > bar.x + 120) {
+            bool on = s->out_open && pane_term_active(s);
+            u32 bg = on ? g_theme->ac_soft : rect_contains(tr, pmx, pmy) ? g_theme->hover2 : g_theme->card;
+            gfx_rect_rounded(tr.x, tr.y, tr.w, tr.h, TK_R_CONTROL, bg);
+            if (!on) gfx_rect_rounded_outline(tr.x, tr.y, tr.w, tr.h, TK_R_CONTROL, tk_hair(bg));
+            ui_glyph(UI_GLYPH_TERM, tr.x + 10, tr.y + (h - 14) / 2, 14, on ? g_theme->ac_tx : p.ink2);
+            gfx_str_role(tr.x + 30, tr.y + (h - lh(1)) / 2, "Terminal", p.ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            s->tb[s->ntb].r = tr; s->tb[s->ntb].act = EA_TERM; s->ntb++;
+            rx -= tbw + 6;
+        }
+    }
+    i32 tw = gfx_str_role_width("CareStudio", FONT_ROLE_UI, 1, FONT_W_BOLD), room = rx - 6 - bar.x;
+    if (room >= tw) {
+        gfx_str_role(bar.x, bar.y + (bar.h - lh(1)) / 2, "CareStudio", w->focused ? p.ink : p.muted, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        if (room > tw + 40)
+            gfx_str_role_fit(bar.x + tw + 9, bar.y + (bar.h - lh(0)) / 2, room - tw - 9, d, p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
     return true;
 }
@@ -789,8 +794,8 @@ void app_editor_draw(window_t *w){
     }
     s->tabs[s->cur].modified = w->editor_modified;
 
-    i32 sb_h = 30;
-    i32 exw = cr.w >= 900 ? 240 : 0;
+    i32 sb_h = TK_SBAR_H;
+    i32 exw = cr.w >= 900 ? 200 : 0;
     i32 dw = (s->docs && cr.w >= 1180) ? 300 : 0;
     if (exw) draw_explorer(w, s, &p, cr.x, cr.y, exw, cr.h - sb_h);
     i32 mx = cr.x + exw + (exw ? 1 : 0), mw = cr.w - (mx - cr.x) - dw;
@@ -806,9 +811,9 @@ void app_editor_draw(window_t *w){
         const char *nm = tab_name(t);
         i32 tw = gfx_str_role_width(nm, FONT_ROLE_UI, 1, on ? FONT_W_BOLD : FONT_W_REGULAR) + 28 + (on ? 26 : 0);
         if (tx + tw > mx + mw - 8) break;
-        if (on) gfx_rect_rounded(tx, cr.y + 6, tw, th - 6 + 10, 10, p.code);
+        if (on) gfx_rect_rounded(tx, cr.y + 10, tw, th - 10 + 10, TK_R_CONTROL, p.code);
         bool mod = on ? w->editor_modified : t->modified;
-        if (mod) gfx_circle_fill(tx + 14, cr.y + 6 + (th - 6) / 2, 4, g_theme->care);
+        if (mod) gfx_circle_fill(tx + 14, cr.y + 6 + (th - 6) / 2, 3, g_theme->ac);
         gfx_str_role(tx + (mod ? 24 : 14), cr.y + 6 + (th - 6 - lh(1)) / 2, nm, on ? p.ink : p.muted, FONT_ROLE_UI, 1, on ? FONT_W_BOLD : FONT_W_REGULAR);
         if (on) {
             ui_glyph(UI_GLYPH_CLOSE, tx + tw - 24, cr.y + 6 + (th - 6 - 14) / 2, 14, p.muted);
@@ -828,14 +833,12 @@ void app_editor_draw(window_t *w){
         gfx_str_role(mx + 16, by + (bar_h - lh(1)) / 2, lab, p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
         i32 fx = mx + 90, fw = w->tab == 2 ? (mw - 90 - 200) / 2 : mw - 90 - 140;
         if (fw < 80) fw = 80;
-        gfx_rect_rounded(fx, by + 6, fw, bar_h - 12, 10, p.code);
-        gfx_rect_rounded_outline(fx, by + 6, fw, bar_h - 12, 10, (w->tab != 2 || !s_replace_field) ? g_theme->care : p.line);
+        ui_field_frame(rect_make(fx, by + 6, fw, bar_h - 12), TK_R_BUTTON, w->tab != 2 || !s_replace_field);
         gfx_str_role_fit(fx + 10, by + (bar_h - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2, fw - 20, w->input_buf, p.ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
         if (w->tab == 2) {
             i32 rx = fx + fw + 80;
             gfx_str_role(fx + fw + 14, by + (bar_h - lh(1)) / 2, "Replace", p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
-            gfx_rect_rounded(rx, by + 6, fw, bar_h - 12, 10, p.code);
-            gfx_rect_rounded_outline(rx, by + 6, fw, bar_h - 12, 10, s_replace_field ? g_theme->care : p.line);
+            ui_field_frame(rect_make(rx, by + 6, fw, bar_h - 12), TK_R_BUTTON, s_replace_field);
             gfx_str_role_fit(rx + 10, by + (bar_h - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2, fw - 20, w->input_buf + 128, p.ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
         }
         const char *hint = w->tab == 2 ? "Tab switches - Esc" : "Enter - Esc";
@@ -855,20 +858,23 @@ void app_editor_draw(window_t *w){
     if (out_h) draw_panel(w, s, &p, mx, code_y + code_h, mw, out_h);
     else s->pane_body = rect_make(0, 0, 0, 0);
 
-    /* Status bar */
+    /* Status bar: quiet, like every other window's. Language on the left;
+     * position, indent and whether the file is saved on the right. */
     i32 sy = cr.y + cr.h - sb_h;
-    gfx_rect(cr.x, sy, cr.w, sb_h, g_theme->care);
+    gfx_rect(cr.x, sy, cr.w, sb_h, p.code);
+    gfx_hline(cr.x, sy, cr.w, p.line);
     i32 ty = sy + (sb_h - lh(0)) / 2;
     cs_lang_t lg = tab_lang(&s->tabs[s->cur]);
-    gfx_str_role(cr.x + 14, ty, lg == CS_LANG_CARE ? "Care 9.0" : lg == CS_LANG_C ? "C" : "Plain text", g_theme->on_care, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    if (w->editor_modified) gfx_str_role(cr.x + 100, ty, "Edited", g_theme->on_care, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role(cr.x + 12, ty, lg == CS_LANG_CARE ? "Care Language" : lg == CS_LANG_C ? "C" : "Plain text", p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     u32 caret = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
-    char pos[48], n[12];
+    char pos[64], n[12];
     kstrcpy(pos, "Ln "); kutoa(line_of(w, caret) + 1, n, 10); kstrcat(pos, n);
     kstrcat(pos, ", Col "); kutoa(caret - line_start(w, caret) + 1, n, 10); kstrcat(pos, n);
-    kstrcat(pos, "     Spaces: 4");
-    i32 pw = gfx_str_role_width(pos, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role(cr.x + cr.w - 14 - pw, ty, pos, g_theme->on_care, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    kstrcat(pos, "  -  Spaces 4  -  ");
+    kstrcat(pos, w->editor_modified ? "Unsaved" : "Saved");
+    i32 pw = gfx_str_role_width(pos, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_str_role(cr.x + cr.w - 12 - pw, ty, pos, p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    ui_dot(cr.x + cr.w - 12 - pw - 10, sy + sb_h / 2, 3, w->editor_modified ? g_theme->warning : g_theme->success);
 }
 
 /* -- Input -------------------------------------------------------------------------------- */

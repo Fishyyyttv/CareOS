@@ -118,9 +118,10 @@ static void run_search(void) {
     /* "Another Files / Notes window" is matched on the typed text itself: the
      * search grammar reads "... files" as a file filter and would drop it. */
     if (s_qlen >= 3) {
-        static const struct { const char *title; app_id_t app; } MORE[2] = {
-            { "Another Files window", APP_FILES }, { "Another Notes window", APP_NOTES } };
-        for (u32 k = 0; k < 2; k++) {
+        static const struct { const char *title; app_id_t app; } MORE[3] = {
+            { "Another Files window", APP_FILES }, { "Another Notes window", APP_NOTES },
+            { "Another Terminal window", APP_TERMINAL } };
+        for (u32 k = 0; k < 3; k++) {
             if (us_match(s_q, MORE[k].title) <= 0) continue;
             if (s_nres == US_MAX_RESULTS) s_nres--;
             for (u32 i = s_nres; i > 0; i--) s_res[i] = s_res[i - 1];
