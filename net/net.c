@@ -852,3 +852,15 @@ void http_decode_chunked(char *buf, u32 len, u32 *out_len) {
     }
     *dst = '\0';
 }
+
+#ifdef CAREOS_BLK_SELFTEST
+/* Boot-time NIC self-test: ping the QEMU user-net gateway (forces ARP + ICMP
+ * through whichever NIC driver is active) and report RX growth + ARP result. */
+void net_selftest(void){
+    u32 rx0 = s_rx_bytes;
+    icmp_ping(0x0a000202u, 1);
+    for (int i = 0; i < 20; i++) { net_poll(); timer_wait(5); }
+    serial_write(arp_lookup(0x0a000202u) ? "[net-test] ARP resolved gateway\n" : "[net-test] ARP FAILED\n");
+    serial_write(s_rx_bytes > rx0 ? "[net-test] RX frames received OK\n" : "[net-test] NO RX\n");
+}
+#endif

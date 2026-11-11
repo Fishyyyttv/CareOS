@@ -71,7 +71,7 @@ static bool nat_sys_launch(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
         { "help",     APP_HELP,     "Help" },
         { "browser",  APP_BROWSER,  "Browser" },
         { "settings", APP_SETTINGS, "Settings" },
-        { "pkgmgr",   APP_PKGMGR,   "Packages" },
+        { "pkgmgr",   APP_PKGMGR,   "CareHub" },
         { "editor",   APP_EDITOR,   "Editor" },
         { "paint",    APP_PAINT,    "Paint" },
         { "photos",   APP_PHOTOS,   "Photos" },

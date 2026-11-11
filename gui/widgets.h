@@ -16,6 +16,9 @@ typedef enum {
     WIDGET_KIND_COUNT
 } dwidget_kind_t;
 
+void widgets_set_mask(u32 mask);   /* which cards show: bit 0 clock, 1 calendar, 2 system */
+u32  widgets_get_mask(void);
+
 /* One movable desktop card. rect is absolute screen space; the drag state is
  * only meaningful while this card is the one being dragged. */
 typedef struct {

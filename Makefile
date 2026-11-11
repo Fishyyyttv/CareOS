@@ -17,6 +17,15 @@ SMOKE        ?= 0
 QA_AUTOLOGIN ?= 0
 PERF_BENCH   ?= 0
 QA_LAYOUT    ?= 0
+# opt-in switches from merged patches (all default OFF)
+# BLK_SELFTEST=1: write/readback self-test of every block device at boot
+# SMP=1: start application processors (experimental, see docs/SMP.md)
+# USB_TEST=1: USB boot self-test + HID tracing, 2 = shutdown after USB init, 3 = reboot after USB init
+# FS_SELFTEST=1: run tests/fs_selftest.c at boot
+BLK_SELFTEST ?= 0
+SMP          ?= 0
+USB_TEST     ?= 0
+FS_SELFTEST  ?= 0
 QA_SCRIPTAPP ?= 0
 QA_STORE     ?= 0
 QA_LESSON    ?= 0
@@ -53,8 +62,26 @@ QA_PIP_SHEET ?= 0
 ifeq ($(QA_PIP_SHEET),1)
 BUILD_DEFS += -DCAREOS_QA_PIP_SHEET
 endif
+ifeq ($(BLK_SELFTEST),1)
+BUILD_DEFS += -DCAREOS_BLK_SELFTEST
+endif
+ifeq ($(SMP),1)
+BUILD_DEFS += -DCAREOS_SMP
+endif
 ifeq ($(QA_LAYOUT),1)
 BUILD_DEFS += -DCAREOS_QA_LAYOUT
+endif
+# CRASH_TEST=1 adds a test-only syscall that faults in ring 0 (crash-isolation tests)
+CRASH_TEST ?= 0
+ifeq ($(CRASH_TEST),1)
+BUILD_DEFS += -DCAREOS_CRASH_TEST
+endif
+ifneq ($(USB_TEST),0)
+BUILD_DEFS += -DCAREOS_USB_TEST=$(USB_TEST)
+endif
+# make FS_SELFTEST=1: run tests/fs_selftest.c at boot (trash/backup/config/fsck), PASS/FAIL on serial.
+ifeq ($(FS_SELFTEST),1)
+BUILD_DEFS += -DCAREOS_FS_SELFTEST
 endif
 
 KERN_CFLAGS := -MMD -MP -m64 -ffreestanding -fno-stack-protector -fno-pie -fno-pic \
@@ -68,6 +95,9 @@ APP_CFLAGS  := -MMD -MP -m64 -ffreestanding -fno-stack-protector -fno-pie -fno-p
                -mno-red-zone
 
 CFLAGS      := $(KERN_CFLAGS)
+# optional: make AUDIO_CFLAGS=-DAUDIO_SELFTEST  -> boot-time audio self-test (see CHANGES.md)
+AUDIO_CFLAGS ?=
+kernel/audio.o: CFLAGS += $(AUDIO_CFLAGS)
 
 # Floating point for applications (apps/). SSE is enabled at boot (CR4.OSFXSR)
 # and the scheduler fxsave/fxrstor's every task on every switch, so FP state
@@ -138,6 +168,7 @@ QEMUBASE  := -m 4096M -smp 4 -cpu max -cdrom careos.iso -no-reboot -serial stdio
 ASM_SRC   := boot/boot.asm
 
 C_SRC     := kernel/kernel.c       \
+             kernel/klog.c         \
              kernel/gdt_idt.c      \
              kernel/memory.c       \
              kernel/heap.c         \
@@ -145,23 +176,42 @@ C_SRC     := kernel/kernel.c       \
              kernel/mb2mmap.c      \
              kernel/vfs.c          \
              kernel/scheduler.c    \
+             kernel/smp.c          \
              kernel/syscall.c      \
+             kernel/syscall_ui.c   \
+             kernel/ipc.c          \
+             kernel/audio.c        \
+             drivers/audio_hw.c    \
+             apps/audio_cmds.c     \
+             kernel/cred.c         \
              kernel/users.c        \
              kernel/settings.c     \
              kernel/account_rules.c \
              kernel/kfmt.c         \
              kernel/power.c        \
+             kernel/acpi.c         \
+             drivers/usb/xhci.c    \
              kernel/appdb.c        \
              kernel/carepkg.c      \
+             kernel/pkgrepo_net.c  \
+             apps/pkgrepo.c        \
              kernel/elf.c          \
              kernel/elf_image.c    \
              kernel/native.c       \
+             kernel/crash.c        \
              tests/native_smoke.c  \
+             tests/ipc_smoke.c     \
+             tests/fs_selftest.c   \
              kernel/ext2.c         \
+             kernel/fsck.c         \
+             kernel/recovery.c     \
              kernel/pipe.c         \
              kernel/carevm.c       \
              kernel/store_list.c   \
              kernel/store.c        \
+             kernel/timeline_core.c\
+             kernel/kbd_layout.c   \
+             kernel/carehub_cfg.c  \
              kernel/care_lang.c    \
              kernel/rc_care.c      \
              drivers/vga.c         \
@@ -175,6 +225,12 @@ C_SRC     := kernel/kernel.c       \
              drivers/vmsvga.c      \
              drivers/speaker.c     \
              drivers/storage/ata.c \
+             drivers/storage/blk.c \
+             drivers/storage/ahci.c \
+             drivers/storage/virtio_blk.c \
+             drivers/storage/nvme.c \
+             drivers/virtio_pci.c  \
+             drivers/net/virtio_net.c \
              drivers/net/e1000.c   \
              net/net.c             \
              net/sha256.c          \
@@ -215,6 +271,10 @@ C_SRC     := kernel/kernel.c       \
              gui/ui_glyph_raster.c \
              gui/ui_icons.c        \
              gui/notify.c          \
+             gui/mixer.c      \
+             gui/dialog.c     \
+             gui/screenshot.c \
+             gui/shellext.c   \
              gui/glass.c           \
              gui/spring.c          \
              gui/motion.c          \
@@ -230,6 +290,11 @@ C_SRC     := kernel/kernel.c       \
              gui/pip/pip_desktop.c \
              gui/pip/pip_assist.c  \
              gui/pip/pip_chat.c    \
+             gui/pip/pip_actions.c \
+             gui/pip/pip_diag.c    \
+             gui/pip/pip_actions_builtin.c \
+             gui/careflow/careflow.c \
+             gui/careflow/careflow_runner.c \
              gui/session/common.c \
              gui/session/boot.c \
              gui/session/login.c \
@@ -237,10 +302,18 @@ C_SRC     := kernel/kernel.c       \
              gui/session/power.c \
              gui/session/onboarding.c \
              gui/theme.c           \
+             gui/theme_pkg.c       \
+             gui/timeline.c        \
             gui/care_wallpaper.c  \
              gui/launcher.c        \
              gui/mouse.c           \
              gui/wm.c              \
+             gui/clipboard.c \
+             gui/clip_wire.c \
+             gui/dnd.c \
+             gui/dnd_wire.c \
+             gui/fassoc.c \
+             gui/fassoc_ui.c \
              gui/taskbar.c         \
              gui/widget.c          \
              gui/widgets.c         \
@@ -250,9 +323,14 @@ C_SRC     := kernel/kernel.c       \
              apps/term_layout.c    \
              apps/term_cmds.c      \
              apps/settings_index.c \
+             apps/usearch.c        \
+             gui/usearch_ui.c      \
              apps/care_syntax.c    \
              apps/notes_md.c       \
              apps/store_model.c    \
+             apps/catalog.c        \
+             apps/app_timeline.c   \
+             apps/app_themestudio.c\
              apps/app_notes.c      \
              apps/app_files.c      \
              apps/app_sysmon.c     \
@@ -277,6 +355,10 @@ C_SRC     := kernel/kernel.c       \
              apps/app_3d.c         \
              apps/app_doom.c       \
              apps/app_pip.c        \
+             apps/app_careflow.c   \
+             apps/appmanifest.c    \
+             apps/applife.c        \
+             careui/careui.c       \
              kernel/libc_shim.c
 
 WEB_SRC   := $(wildcard web/engine/*.c) $(shell find web/third_party/lexbor -name '*.c')
@@ -370,6 +452,7 @@ web/font_fallback.o: fonts/Unifont.otf
 .build-defs: FORCE
 	@echo '$(BUILD_DEFS)' | cmp -s - $@ || echo '$(BUILD_DEFS)' > $@
 kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o apps/app_editor.o gui/session/login.o gui/pip/pip.o gui/pip/pip_desktop.o: .build-defs
+drivers/usb/xhci.o drivers/storage/blk.o kernel/smp.o tests/fs_selftest.o: .build-defs
 .PHONY: FORCE
 FORCE:
 
@@ -549,7 +632,7 @@ test-elfs: tests/ring3_exit tests/ring3_fault tests/ring3_isolate_a tests/ring3_
 # adding HT_SRC_<name> := <sources under test> and appending <name> to
 # HOST_TESTS; the test file is tests/host/test_<name>.c.
 HOST_TEST_DIR := build/host
-HOST_CFLAGS   := -O1 -g -Wall -Wextra -Iinclude -Idrivers -Igui -Igui/pip -Iapps -Ikernel -DHOST_TEST \
+HOST_CFLAGS   := -O1 -g -Wall -Wextra -Iinclude -Idrivers -Igui -Igui/pip -Igui/careflow -Iapps -Ikernel -DHOST_TEST \
                  -fsanitize=address,undefined -fno-sanitize-recover=undefined \
                  -fno-omit-frame-pointer
 HT_SRC_qoi    := gui/image_qoi.c
@@ -572,6 +655,11 @@ HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h
 HOST_TESTS    += pip_raster pip_art pip_brain pip_assist
+HOST_TESTS    += pip_actions careflow
+HT_SRC_pip_actions := gui/pip/pip_actions.c gui/pip/pip_diag.c
+$(HOST_TEST_DIR)/test_pip_actions: gui/pip/pip_actions.h gui/pip/pip_diag.h
+HT_SRC_careflow := gui/careflow/careflow.c
+$(HOST_TEST_DIR)/test_careflow: gui/careflow/careflow.h
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
@@ -596,7 +684,17 @@ $(HOST_TEST_DIR)/test_pip_art: gui/pip/pip_art.h gui/pip/pip_raster.h
 HT_SRC_pip_raster := gui/pip/pip_raster.c
 $(HOST_TEST_DIR)/test_pip_raster: gui/pip/pip_raster.h
 HT_SRC_store_model := apps/store_model.c
+HOST_TESTS    += pkgrepo
+HT_SRC_pkgrepo := apps/pkgrepo.c apps/store_model.c
+$(HOST_TEST_DIR)/test_pkgrepo: include/pkgrepo.h
 HOST_TESTS    += elf_image
+HOST_TESTS    += appmanifest applife careui
+HT_SRC_appmanifest := apps/appmanifest.c
+HT_SRC_applife := apps/applife.c
+HT_SRC_careui := careui/careui.c
+$(HOST_TEST_DIR)/test_appmanifest: apps/appmanifest.h
+$(HOST_TEST_DIR)/test_applife: apps/applife.h
+$(HOST_TEST_DIR)/test_careui: careui/careui.h
 HT_SRC_elf_image := kernel/elf_image.c
 $(HOST_TEST_DIR)/test_elf_image: include/elf_image.h
 $(HOST_TEST_DIR)/test_store_model: apps/store_model.h
@@ -604,6 +702,9 @@ HT_SRC_notes_md := apps/notes_md.c
 $(HOST_TEST_DIR)/test_notes_md: apps/notes_md.h
 HT_SRC_care_syntax := apps/care_syntax.c
 $(HOST_TEST_DIR)/test_care_syntax: apps/care_syntax.h
+HOST_TESTS    += usearch
+HT_SRC_usearch := apps/usearch.c
+$(HOST_TEST_DIR)/test_usearch: apps/usearch.h
 HT_SRC_settings_index := apps/settings_index.c
 $(HOST_TEST_DIR)/test_settings_index: apps/settings_index.h
 HT_SRC_term_cmds := apps/term_cmds.c
@@ -642,6 +743,17 @@ $(HOST_TEST_DIR)/test_%: tests/host/test_%.c $$(HT_SRC_$$*) include/pure.h
 	@mkdir -p $(HOST_TEST_DIR)
 	gcc $(HOST_CFLAGS) -o $@ $< $(HT_SRC_$*)
 
+
+# -- CareHub / Timeline / Theme Studio (carehub-timeline-studio) --
+HOST_TESTS    += timeline_core catalog theme_pkg kbd_layout
+HT_SRC_timeline_core := kernel/timeline_core.c
+HT_SRC_catalog := apps/catalog.c apps/store_model.c
+HT_SRC_theme_pkg := gui/theme_pkg.c apps/store_model.c
+HT_SRC_kbd_layout := kernel/kbd_layout.c
+$(HOST_TEST_DIR)/test_timeline_core: kernel/timeline_core.h
+$(HOST_TEST_DIR)/test_catalog: apps/catalog.h apps/store_model.h
+$(HOST_TEST_DIR)/test_theme_pkg: gui/theme_pkg.h apps/store_model.h
+$(HOST_TEST_DIR)/test_kbd_layout: kernel/kbd_layout.h
 .PHONY: host-test
 host-test: $(addprefix $(HOST_TEST_DIR)/test_,$(HOST_TESTS))
 	@set -e; for t in $^; do echo "  HOST  $$t"; ./$$t; done
@@ -671,3 +783,8 @@ help:
 	@echo "  Mouse: click QEMU window to capture, Ctrl+Alt+G to release"
 	@echo "  Fullscreen: Ctrl+Alt+F toggles it any time (or use make run-1080p)"
 	@echo "  Display: override backend with make run QEMU_DISPLAY=gtk"
+
+# Care SDK: build all examples against the SDK alone (see sdk/docs/).
+.PHONY: sdk-test
+sdk-test:
+	$(MAKE) -C sdk sdk-test

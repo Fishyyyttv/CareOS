@@ -5,6 +5,8 @@
 #include "pip_chat.h"
 #include "pip_assist.h"
 #include "../../apps/apps_common.h"
+#include "pip_actions_builtin.h"
+#include "../careflow/careflow_runner.h"
 
 static pip_brain_t g_b;
 static bool g_ready, g_saved, g_dirty;
@@ -54,6 +56,8 @@ void pip_session_start(void) {
     fs_node_t *f = g_saved ? vfs_resolve_path(path) : NULL;
     if (!f || !pip_brain_load(&g_b, vfs_file_str(f), f->size)) pip_brain_new(&g_b, today, nm);
     u32 away = pip_brain_signin(&g_b, today, nm);
+    pip_actions_builtin_init();
+    careflow_session_start();
     g_ready = true;
     g_last_tick_min = nm;
     g_mood = PM_IDLE; g_mood_start_ms = timer_ms();
@@ -77,7 +81,7 @@ void pip_session_start(void) {
     save_now();
 }
 
-void pip_session_end(void) { if (g_ready) save_now(); g_ready = false; pip_chat_reset(); pip_sprite_flush(); }
+void pip_session_end(void) { careflow_session_end(); if (g_ready) save_now(); g_ready = false; pip_chat_reset(); pip_sprite_flush(); }
 
 void pip_save_now(void) { if (g_ready) save_now(); }
 pip_brain_t *pip_brain(void) { return &g_b; }

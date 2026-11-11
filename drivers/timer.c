@@ -3,16 +3,20 @@
  * PIT (Programmable Interval Timer) driver
  * ============================================================================= */
 #include "kernel.h"
+#include "usb.h"
+void audio_pump(void);   /* kernel/audio.c */
 
 static volatile u32 ticks = 0;
 
 void timer_tick_advance(void) {
     ticks++;
+    usb_poll_irq();     /* the scheduler replaces timer_irq, so poll from the tick itself */
 }
 
 static void timer_irq(registers_t *r) {
     (void)r;
     timer_tick_advance();
+    audio_pump();
 }
 
 void timer_init(u32 hz) {

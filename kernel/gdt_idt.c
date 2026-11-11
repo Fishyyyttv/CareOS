@@ -3,6 +3,8 @@
  * Global Descriptor Table and Interrupt Descriptor Table setup for x86_64
  * ============================================================================= */
 #include "kernel.h"
+#include "crash.h"
+#include "klog.h"
 
 /* ── GDT ──────────────────────────────────────────────────────────────────── */
 /* In x86_64, code/data segments are mostly 8 bytes, but TSS is 16 bytes.
@@ -159,10 +161,12 @@ static const char *exception_msgs[] = {
 };
 
 void isr_handler(registers_t *r) {
-    if (r->int_no < 20 && (r->cs & 3) == 3) {
-        extern void task_exit_with_status(int status) __attribute__((noreturn));
-        serial_write("[native] user exception; terminating process\n");
-        task_exit_with_status(128 + (int)r->int_no);
+    if (r->int_no < 20) {
+        klog_fault_regs(r);   /* register dump into the persistent log ring */
+        /* Ring-3 fault: kill only the offending process (never returns). */
+        if ((r->cs & 3) == 3) { klog_user_crash(r); crash_user_fault(r); }
+        /* Ring-0 fault inside a user task's syscall: kill that task too. */
+        crash_kernel_fault_try_recover(r);
     }
     if (isr_handlers[r->int_no]) {
         isr_handlers[r->int_no](r);
@@ -170,7 +174,7 @@ void isr_handler(registers_t *r) {
         serial_write("[EXCEPTION] ");
         serial_write(exception_msgs[r->int_no]);
         serial_write("\n");
-        kernel_panic(0x100u + r->int_no, exception_msgs[r->int_no]);
+        crash_panic(0x100u + (u32)r->int_no, exception_msgs[r->int_no], r, r->rip);
     }
 }
 
@@ -242,4 +246,22 @@ void idt_init(void) {
 /* Backward compatibility for idt_set_gate if used elsewhere with u32 */
 void idt_set_gate(u8 num, u32 base, u16 sel, u8 flags) {
     idt_set_gate64(num, (u64)base, sel, flags);
+}
+
+/* SMP: load the BSP's GDT/IDT on an application processor. */
+void cpu_load_tables(void) {
+    __asm__ volatile (
+        "lgdt %0\n"
+        "pushq $0x08\n"
+        "pushq $1f\n"
+        "lretq\n"
+        "1:\n"
+        "mov $0x10, %%ax\n"
+        "mov %%ax, %%ds\n"
+        "mov %%ax, %%es\n"
+        "mov %%ax, %%fs\n"
+        "mov %%ax, %%gs\n"
+        "mov %%ax, %%ss\n"
+        : : "m"(gdt_ptr) : "rax", "memory");
+    __asm__ volatile ("lidt %0" : : "m"(idt_ptr));
 }

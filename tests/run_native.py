@@ -14,11 +14,11 @@ iso = build / 'iso'
 def run(*cmd):
     subprocess.run(cmd, cwd=root, check=True)
 
-run('make', '-j4', 'kernel/kernel.elf', 'native-apps', 'build/host/test_elf_image', 'build/host/test_term_cmds')
+run('make', '-j4', 'CRASH_TEST=1', 'kernel/kernel.elf', 'native-apps', 'build/host/test_elf_image', 'build/host/test_term_cmds')
 run(str(root / 'build/host/test_elf_image'))
 run(str(root / 'build/host/test_term_cmds'))
 apps = [root / 'sdk/build/hello.elf', root / 'sdk/build/wc.elf']
-for name in ['check', 'crash', 'invalid', 'spin']:
+for name in ['check', 'crash', 'invalid', 'spin', 'divzero', 'gpf', 'stackovf', 'kwrite', 'fdleak', 'kfault0', 'kfault1']:
     run('make', '-C', 'sdk', f'APP={name}', f'SOURCE=../tests/native/{name}.c', f'OUT={build}/apps')
     apps.append(build / 'apps' / (name + '.elf'))
 run(sys.executable, 'tools/stage-native.py', '--iso', str(iso), *map(str, apps))
@@ -47,7 +47,7 @@ with tempfile.NamedTemporaryFile(prefix='careos-sdk-', suffix='.img') as disk:
         log_path = build / (name + '.log')
         with log_path.open('w') as log:
             try:
-                result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=90)
+                result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=420)
             except subprocess.TimeoutExpired:
                 print(log_path.read_text()[-8000:])
                 raise SystemExit('Native app tests timed out')

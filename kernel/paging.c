@@ -3,6 +3,7 @@
  * x86_64 four-level paging: PML4, PDPT, PD, PT
  * ============================================================================= */
 #include "kernel.h"
+#include "crash.h"
 #include "mb2mmap.h"
 
 /* ── Physical frame allocator ──────────────────────────────────────────────── */
@@ -148,7 +149,7 @@ static void page_fault_handler(registers_t *r) {
     kutoa(r->err_code, buf, 16); serial_write(buf);
     serial_write("\n");
 
-    kernel_panic(0x0E, "Unhandled page fault");
+    crash_panic(0x0E, "Unhandled kernel page fault", r, r->rip);
 }
 
 /* Internal map helper for 4K pages */
@@ -364,6 +365,20 @@ pde_t *paging_create_dir(void) {
 
 int paging_map(pde_t *dir_as_pml4, u64 virt, u64 phys, u32 flags) {
     return paging_map_internal((pml4e_t*)dir_as_pml4, virt, phys, flags);
+}
+
+/* Clear one user PTE WITHOUT freeing the frame (shared memory is owned by the
+ * IPC layer; paging_free_dir would otherwise free it under the other users). */
+void paging_unmap_user(pde_t *dir, u64 virt) {
+    pml4e_t *pml4 = (pml4e_t *)dir;
+    if (!dir || !(pml4[PML4_INDEX(virt)] & PDE_PRESENT)) return;
+    pdpte_t *pdpt = (pdpte_t *)(pml4[PML4_INDEX(virt)] & ~0xFFFULL);
+    if (!(pdpt[PDPT_INDEX(virt)] & PDE_PRESENT)) return;
+    pde_t *pd = (pde_t *)(pdpt[PDPT_INDEX(virt)] & ~0xFFFULL);
+    if (!(pd[PD_INDEX(virt)] & PDE_PRESENT) || (pd[PD_INDEX(virt)] & PDE_4MB)) return;
+    pte_t *pt = (pte_t *)(pd[PD_INDEX(virt)] & ~0xFFFULL);
+    pt[PT_INDEX(virt)] = 0;
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
 }
 
 void paging_switch_dir(pde_t *dir) {

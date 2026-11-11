@@ -67,16 +67,19 @@ static const char *taskbar_app_name(app_id_t app) {
         case APP_CALC:     return "Calculator";
         case APP_PAINT:    return "Paint";
         case APP_PHOTOS:   return "Photos";
+        case APP_TIMELINE: return "Activity";
+        case APP_THEMESTUDIO: return "Theme Studio";
         case APP_CLOCK:    return "Clock";
         case APP_NETMON:   return "NetMon";
         case APP_USERS:    return "Users";
-        case APP_PKGMGR:   return "Packages";
+        case APP_PKGMGR:   return "CareHub";
         case APP_ABOUT:    return "About";
         case APP_HELP:     return "Help";
         case APP_MAZE:     return "Maze";
         case APP_3D:       return "3D";
         case APP_DOOM:     return "Doom";
         case APP_PIP:      return "Pip";
+        case APP_CAREFLOW: return "CareFlow";
         default:           return "App";
     }
 }

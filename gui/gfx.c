@@ -1076,6 +1076,19 @@ void gfx_draw_icon(app_id_t app, i32 x, i32 y, i32 size, u32 color) {
         gfx_circle_fill(x + size*3/4, y + size/4, size/9 + 1, COL_YELLOW);
         gfx_triangle_fill(x + size/8, y + size*3/4, x + size*3/8, y + size/3, x + size*5/8, y + size*3/4, COL_GREEN);
         break;
+    case APP_TIMELINE:
+        gfx_circle_fill(cx, cy, size/2, COL_SURFACE2);
+        gfx_circle(cx, cy, size/2, color);
+        gfx_line(cx, cy, cx, cy - size/3, color);
+        gfx_line(cx, cy, cx + size/4, cy + size/8, COL_PRIMARY);
+        break;
+    case APP_THEMESTUDIO:
+        gfx_rect_rounded(x, y, size, size, 4, COL_SURFACE2);
+        gfx_circle_fill(x + size/3, y + size/3, size/6, COL_RED);
+        gfx_circle_fill(x + size*2/3, y + size/3, size/6, COL_YELLOW);
+        gfx_circle_fill(x + size/3, y + size*2/3, size/6, COL_GREEN);
+        gfx_circle_fill(x + size*2/3, y + size*2/3, size/6, COL_PRIMARY);
+        break;
     case APP_CALC:
         gfx_rect_rounded(x, y, size, size, 4, COL_SURFACE2);
         gfx_rect_rounded_outline(x, y, size, size, 4, color);

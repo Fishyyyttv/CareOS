@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "ext2.h"
+#include "recovery.h"
 
 static fs_node_t node_pool[FS_MAX_FILES + FS_MAX_DIRS];
 static u32       node_count = 0;
@@ -147,10 +148,14 @@ static fs_node_t *vfs_ext2_cache_child(fs_node_t *parent, u32 inode_num,
     if (file_type == EXT2_FT_DIR || (ino.i_mode & 0xF000u) == EXT2_S_IFDIR) {
         child->type = FS_DIR;
         child->permissions = 0755;
+        child->uid = ino.i_uid; child->gid = ino.i_gid;
+        if (ino.i_mode & 0777) child->permissions = ino.i_mode & 0777;
         child->children_loaded = false;
     } else {
         child->type = FS_FILE;
         child->permissions = 0644;
+        child->uid = ino.i_uid; child->gid = ino.i_gid;
+        if (ino.i_mode & 0777) child->permissions = ino.i_mode & 0777;
         vfs_ext2_cache_file(child);
     }
 
@@ -500,6 +505,7 @@ void vfs_storage_online(void) {
 
 fs_node_t *vfs_mkdir(fs_node_t *parent, const char *name) {
     if (!parent || !name) return NULL;
+    if (!vfs_enforce(parent, ACC_W)) return NULL;
     fs_node_t *existing = vfs_find(parent, name);
     if (existing) return existing->type == FS_DIR ? existing : NULL;
 
@@ -517,12 +523,14 @@ fs_node_t *vfs_mkdir(fs_node_t *parent, const char *name) {
     n->inode_num = new_inode;
     n->children_loaded = (new_inode == 0);
     add_child(parent, n);
+    vfs_set_owner_current(n);
     homefs_maybe_save(parent);
     return n;
 }
 
 fs_node_t *vfs_mkfile(fs_node_t *parent, const char *name) {
     if (!parent || !name) return NULL;
+    if (!vfs_enforce(parent, ACC_W)) return NULL;
     fs_node_t *existing = vfs_find(parent, name);
     if (existing) return existing->type == FS_FILE ? existing : NULL;
 
@@ -540,6 +548,7 @@ fs_node_t *vfs_mkfile(fs_node_t *parent, const char *name) {
     n->permissions = 0644;
     n->inode_num = new_inode;
     add_child(parent, n);
+    vfs_set_owner_current(n);
     homefs_maybe_save(parent);
     return n;
 }
@@ -556,9 +565,12 @@ static i32 vfs_ext2_write(fs_node_t *node, u32 off, u32 len, const u8 *buf) {
 
 int vfs_write(fs_node_t *f, const char *data, u32 len) {
     if (!f || f->type != FS_FILE || !data) return -1;
+    if (!vfs_enforce(f, ACC_W)) return -13;
     if (len > FS_FILE_MAX_BYTES) len = FS_FILE_MAX_BYTES;
     if (f->inode_num != 0) {
+        ext2_truncate(f->inode_num, len);   /* a shorter rewrite must not keep the old tail */
         int written = (int)vfs_ext2_write(f, 0, len, (const u8*)data);
+        if (written == 0 && len == 0) { f->size = 0; if (f->data) f->data[0] = 0; }
         if (written > 0) {
             u32 cached = (u32)written;
             if (cached > FS_FILE_MAX_BYTES) cached = FS_FILE_MAX_BYTES;
@@ -579,6 +591,7 @@ int vfs_write(fs_node_t *f, const char *data, u32 len) {
 
 int vfs_read(fs_node_t *f, char *buf, u32 len) {
     if (!f || f->type != FS_FILE) return -1;
+    if (!vfs_enforce(f, ACC_R)) return -13;
     if (f->inode_num != 0) {
         int n = (int)vfs_ext2_read(f, 0, len, (u8*)buf);
         if (n >= 0) vfs_ext2_cache_file(f);
@@ -605,10 +618,12 @@ static void vfs_wipe_subtree(fs_node_t *node) {
 
 int vfs_delete(fs_node_t *node) {
     if (!node || !node->parent) return -1;
+    if (!vfs_enforce(node->parent, ACC_W)) return -13;
     bool in_home = node_is_home_related(node);
     if (node->inode_num != 0 && node->parent->inode_num != 0) {
-        if (ext2_unlink(node->parent->inode_num, node->name) != 0)
-            return -1;
+        int ur = (node->type == FS_DIR) ? rec_rm_tree(node->parent->inode_num, node->name)
+                                        : ext2_unlink(node->parent->inode_num, node->name);
+        if (ur != 0) return -1;
     }
 
     fs_node_t *p = node->parent;
@@ -623,6 +638,36 @@ int vfs_delete(fs_node_t *node) {
         }
     }
     return -1;
+}
+
+/* Move/rename a node into new_parent under new_name without losing its data.
+ * On-disk nodes are re-linked atomically by ext2_rename (journaled); in-memory
+ * nodes just change parent. Returns 0 on success. */
+int vfs_move(fs_node_t *node, fs_node_t *new_parent, const char *new_name) {
+    if (!node || !node->parent || !new_parent || !new_name || !new_name[0]) return -1;
+    if (new_parent->type != FS_DIR || new_parent->child_count >= 32) return -1;
+    if (vfs_find(new_parent, new_name)) return -1;
+    fs_node_t *p = node->parent;
+    if (!vfs_enforce(p, ACC_W) || !vfs_enforce(new_parent, ACC_W)) return -13;
+    bool on_disk = node->inode_num != 0 && p->inode_num != 0;
+    if (on_disk != (new_parent->inode_num != 0)) return -1;  /* no cross-store moves */
+    for (fs_node_t *a = new_parent; a; a = a->parent) if (a == node) return -1;
+    bool was_home = node_is_home_related(node);
+    if (on_disk &&
+        ext2_rename(p->inode_num, node->name, new_parent->inode_num, new_name) != 0)
+        return -1;
+    for (u32 i = 0; i < p->child_count; i++) {
+        if (p->children[i] == node) {
+            for (u32 j = i; j < p->child_count - 1; j++) p->children[j] = p->children[j + 1];
+            p->child_count--;
+            break;
+        }
+    }
+    kstrncpy(node->name, new_name, FS_NAME_MAX - 1);
+    node->name[FS_NAME_MAX - 1] = ' ';
+    add_child(new_parent, node);
+    if (was_home || node_is_home_related(node)) homefs_maybe_save(node);
+    return 0;
 }
 
 /* Resolve absolute path like /home/user/Documents */
@@ -757,7 +802,13 @@ int vfs_copy(fs_node_t *src, fs_node_t *dst_dir, const char *new_name) {
 }
 
 int vfs_rename(fs_node_t *node, const char *new_name) {
-    if (!node || !new_name) return -1;
+    if (!node || !new_name || !new_name[0]) return -1;
+    if (node->parent && node->inode_num != 0 && node->parent->inode_num != 0) {
+        /* Keep the on-disk directory entry in step with the in-memory name. */
+        if (kstrcmp(node->name, new_name) == 0) return 0;
+        if (ext2_rename(node->parent->inode_num, node->name,
+                        node->parent->inode_num, new_name) != 0) return -1;
+    }
     kstrncpy(node->name, new_name, FS_NAME_MAX - 1);
     node->name[FS_NAME_MAX - 1] = '\0';
     homefs_maybe_save(node);

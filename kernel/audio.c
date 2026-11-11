@@ -1,0 +1,444 @@
+/* =============================================================================
+ * CareOS - kernel/audio.c
+ * Software mixer, PCM streams, system sounds.  Hardware lives in
+ * drivers/audio_hw.c.  The mixer is pumped from the 1 kHz timer tick and keeps
+ * the hardware DMA ring ~AUDIO_TARGET_FRAMES ahead of the play cursor.
+ * Integer math only (kernel is built without SSE).
+ * ============================================================================= */
+#include "kernel.h"
+#include "audio_mixer.h"
+
+void speaker_beep(u32 freq, u32 ms);
+void speaker_startup(void);
+void speaker_error(void);
+
+#define STREAM_FRAMES   8192u           /* per-stream ring, 48k stereo frames */
+#define STREAM_MASK     (STREAM_FRAMES - 1)
+#define HW_MASK         (AUDIO_RING_FRAMES - 1)
+#define TARGET_FRAMES   4096u            /* ~85 ms of lead */
+#define MAX_PUMP_FRAMES 2048u
+
+typedef struct {
+    bool  used, closing, muted;
+    u8    kind, volume, level, ch, bits;
+    int   owner;
+    u32   rate;
+    char  name[AUDIO_NAME_MAX];
+    volatile u32 rd, wr;                 /* monotonic frame counters */
+    /* resampler state (16.16 phase, previous source frame) */
+    u32   step, frac; bool have_prev; i32 pl, pr;
+    /* async source buffer (play_buffer / wav) */
+    const u8 *feed; u32 feed_len, feed_pos; void *feed_owned;
+    i16   ring[STREAM_FRAMES * 2];
+} stream_t;
+
+static stream_t g_st[AUDIO_MAX_STREAMS];
+static i16  g_hw_ring[AUDIO_RING_FRAMES * 2] __attribute__((aligned(4096)));
+static i32  g_mix[MAX_PUMP_FRAMES * 2];
+static bool g_ok;
+static u8   g_master = 70;
+static bool g_master_muted;
+static u8   g_master_level;
+static u32  g_play_abs, g_last_pos, g_wr_abs;
+static bool g_primed;
+
+static inline u64 irq_save(void) {
+    u64 f; __asm__ volatile ("pushfq; cli; pop %0" : "=r"(f) :: "memory"); return f;
+}
+static inline void irq_restore(u64 f) {
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+}
+
+static u32 vol_gain(u8 pct) { if (pct > 100) pct = 100; return ((u32)pct * pct * 256u) / 10000u; }
+
+/* ── format conversion: source bytes -> stream ring (48k stereo s16) ───────── */
+static inline u32 ring_room(const stream_t *s) { return STREAM_FRAMES - (s->wr - s->rd); }
+
+static u32 conv_push(stream_t *s, const u8 *d, u32 len) {
+    u32 fb = (u32)s->ch * (s->bits / 8), used = 0;
+    while (used + fb <= len && ring_room(s) >= 16) {
+        i32 l, r;
+        if (s->bits == 8) {
+            l = ((i32)d[used] - 128) << 8;
+            r = s->ch == 2 ? ((i32)d[used + 1] - 128) << 8 : l;
+        } else {
+            l = (i16)(d[used] | (d[used + 1] << 8));
+            r = s->ch == 2 ? (i16)(d[used + 2] | (d[used + 3] << 8)) : l;
+        }
+        used += fb;
+        if (s->rate == AUDIO_RATE) {
+            u32 w = s->wr & STREAM_MASK;
+            s->ring[w * 2] = (i16)l; s->ring[w * 2 + 1] = (i16)r; s->wr++;
+            continue;
+        }
+        if (!s->have_prev) { s->have_prev = true; s->pl = l; s->pr = r; s->frac = 0; continue; }
+        while (s->frac < 65536 && ring_room(s) > 0) {
+            u32 w = s->wr & STREAM_MASK;
+            s->ring[w * 2]     = (i16)(s->pl + (((l - s->pl) * (i32)s->frac) >> 16));
+            s->ring[w * 2 + 1] = (i16)(s->pr + (((r - s->pr) * (i32)s->frac) >> 16));
+            s->wr++;
+            s->frac += s->step;
+        }
+        s->frac -= 65536; s->pl = l; s->pr = r;
+    }
+    return used;
+}
+
+/* ── stream management ─────────────────────────────────────────────────────── */
+static stream_t *get(u32 id) { return (id < AUDIO_MAX_STREAMS && g_st[id].used) ? &g_st[id] : NULL; }
+
+int audio_stream_open(const char *name, u32 rate, u8 channels, u8 bits, u8 kind, int owner_tid) {
+    if (!g_ok) return -19;                                  /* ENODEV */
+    if (rate < 4000 || rate > 192000 || (channels != 1 && channels != 2) || (bits != 8 && bits != 16))
+        return -22;
+    u64 f = irq_save();
+    for (u32 i = 0; i < AUDIO_MAX_STREAMS; i++) {
+        stream_t *s = &g_st[i];
+        if (s->used) continue;
+        s->used = true; s->closing = false; s->muted = false;     /* claim slot first */
+        s->rd = s->wr = 0; s->kind = kind; s->volume = 100; s->level = 0;
+        s->ch = channels; s->bits = bits; s->rate = rate; s->owner = owner_tid;
+        s->step = (u32)(((u64)rate << 16) / AUDIO_RATE);
+        if (!s->step) s->step = 1;
+        s->frac = 0; s->have_prev = false; s->pl = s->pr = 0;
+        s->feed = NULL; s->feed_len = s->feed_pos = 0; s->feed_owned = NULL;
+        u32 n = 0; if (name) while (name[n] && n < AUDIO_NAME_MAX - 1) { s->name[n] = name[n]; n++; }
+        s->name[n] = 0;
+        irq_restore(f);
+        return (int)i;
+    }
+    irq_restore(f);
+    return -24;                                             /* EMFILE */
+}
+
+int audio_stream_write(u32 id, const void *pcm, u32 len) {
+    stream_t *s = get(id);
+    if (!s || s->closing || s->feed) return -9;
+    return (int)conv_push(s, (const u8 *)pcm, len);
+}
+
+int audio_stream_write_all(u32 id, const void *pcm, u32 len, u32 timeout_ms) {
+    const u8 *p = (const u8 *)pcm; u32 done = 0, idle_since = timer_ms();
+    while (done < len) {
+        int n = audio_stream_write(id, p + done, len - done);
+        if (n < 0) return done ? (int)done : n;
+        if (n > 0) { done += (u32)n; idle_since = timer_ms(); continue; }
+        if ((u32)(timer_ms() - idle_since) > timeout_ms) break;
+        task_yield();
+    }
+    return (int)done;
+}
+
+u32 audio_stream_free_bytes(u32 id) {
+    stream_t *s = get(id); if (!s) return 0;
+    u32 frames = ring_room(s);
+    u64 src_frames = (u64)frames * s->rate / AUDIO_RATE;
+    return (u32)src_frames * s->ch * (s->bits / 8);
+}
+
+bool audio_stream_drained(u32 id) {
+    stream_t *s = get(id);
+    return !s || (s->rd == s->wr && (!s->feed || s->feed_pos >= s->feed_len));
+}
+
+static void stream_free(stream_t *s) {
+    void *own = s->feed_owned;
+    s->feed = NULL; s->feed_owned = NULL; s->used = false;
+    if (own) kfree(own);
+}
+
+int audio_stream_close(u32 id, bool drain) {
+    stream_t *s = get(id); if (!s) return -9;
+    u64 f = irq_save();
+    if (drain && !audio_stream_drained(id)) s->closing = true;
+    else stream_free(s);
+    irq_restore(f);
+    return 0;
+}
+
+void audio_stream_stop(u32 id) {
+    stream_t *s = get(id); if (!s) return;
+    u64 f = irq_save();
+    s->rd = s->wr; s->feed_pos = s->feed_len;
+    irq_restore(f);
+}
+
+void audio_release_task(int tid) {
+    for (u32 i = 0; i < AUDIO_MAX_STREAMS; i++)
+        if (g_st[i].used && g_st[i].owner == tid && tid > 0) audio_stream_close(i, false);
+}
+
+int audio_play_buffer(const char *name, const void *pcm, u32 len, u32 rate, u8 channels, u8 bits, u8 kind) {
+    int id = audio_stream_open(name, rate, channels, bits, kind, 0);
+    if (id < 0) return id;
+    stream_t *s = &g_st[id];
+    u64 f = irq_save();
+    s->feed = (const u8 *)pcm; s->feed_len = len; s->feed_pos = 0;
+    s->closing = true;                                      /* auto-free when drained */
+    irq_restore(f);
+    return id;
+}
+
+/* ── mixer controls ────────────────────────────────────────────────────────── */
+u8   audio_master_get(void) { return g_master; }
+void audio_master_set(u8 p) { g_master = p > 100 ? 100 : p; }
+bool audio_master_muted(void) { return g_master_muted; }
+void audio_master_set_muted(bool m) { g_master_muted = m; }
+u8   audio_master_level(void) { return g_master_level; }
+u32  audio_stream_count(void) { return AUDIO_MAX_STREAMS; }
+
+bool audio_stream_info(u32 slot, audio_stream_info_t *o) {
+    if (slot >= AUDIO_MAX_STREAMS || !o) return false;
+    stream_t *s = &g_st[slot];
+    kmemset(o, 0, sizeof *o);
+    o->id = slot; o->active = s->used;
+    if (!s->used) return true;
+    o->kind = s->kind; o->volume = s->volume; o->muted = s->muted; o->level = s->level;
+    o->rate = s->rate; o->channels = s->ch; o->bits = s->bits;
+    for (u32 i = 0; i < AUDIO_NAME_MAX; i++) o->name[i] = s->name[i];
+    return true;
+}
+int audio_stream_set_volume(u32 id, u8 p) {
+    stream_t *s = get(id); if (!s) return -9;
+    s->volume = p > 100 ? 100 : p; return 0;
+}
+int audio_stream_set_muted(u32 id, bool m) {
+    stream_t *s = get(id); if (!s) return -9;
+    s->muted = m; return 0;
+}
+
+bool audio_available(void) { return g_ok; }
+audio_backend_t audio_backend(void) { return g_ok ? audio_hw_kind() : AUDIO_BACKEND_NONE; }
+const char *audio_backend_name(void) {
+    switch (audio_backend()) {
+        case AUDIO_BACKEND_HDA:  return "Intel HDA";
+        case AUDIO_BACKEND_AC97: return "ICH AC97";
+        default: return "none";
+    }
+}
+
+/* ── the pump ──────────────────────────────────────────────────────────────── */
+void audio_pump(void) {
+    static volatile bool busy;
+    if (!g_ok || busy) return;
+    busy = true;
+
+    u32 pos = audio_hw_position() & HW_MASK;
+    g_play_abs += (pos - g_last_pos) & HW_MASK;
+    g_last_pos = pos;
+    if (!g_primed) { g_wr_abs = g_play_abs + 256; g_primed = true; }
+    i32 queued = (i32)(g_wr_abs - g_play_abs);
+    if (queued < 0) { g_wr_abs = g_play_abs + 256; queued = 256; }   /* underrun: resync */
+    i32 want = (i32)TARGET_FRAMES - queued;
+    if (want <= 0) { busy = false; return; }
+    u32 n = (u32)want > MAX_PUMP_FRAMES ? MAX_PUMP_FRAMES : (u32)want;
+    if (n > AUDIO_RING_FRAMES - (u32)queued - 64) n = AUDIO_RING_FRAMES - (u32)queued - 64;
+
+    kmemset(g_mix, 0, n * 2 * sizeof(i32));
+    for (u32 k = 0; k < AUDIO_MAX_STREAMS; k++) {
+        stream_t *s = &g_st[k];
+        if (!s->used) continue;
+        if (s->feed && s->feed_pos < s->feed_len)
+            s->feed_pos += conv_push(s, s->feed + s->feed_pos, s->feed_len - s->feed_pos);
+        u32 avail = s->wr - s->rd; if (avail > n) avail = n;
+        u32 gain = s->muted ? 0 : vol_gain(s->volume);
+        i32 peak = 0;
+        for (u32 i = 0; i < avail; i++) {
+            u32 r = (s->rd + i) & STREAM_MASK;
+            i32 l = s->ring[r * 2], rr = s->ring[r * 2 + 1];
+            i32 al = l < 0 ? -l : l, ar = rr < 0 ? -rr : rr;
+            if (al > peak) peak = al;
+            if (ar > peak) peak = ar;
+            g_mix[i * 2]     += (l  * (i32)gain) >> 8;
+            g_mix[i * 2 + 1] += (rr * (i32)gain) >> 8;
+        }
+        s->rd += avail;
+        u32 lv = (u32)peak * 100 / 32768 * (s->muted ? 0 : 1);
+        s->level = lv >= s->level ? (u8)lv : (u8)(s->level - (s->level > 2 ? 2 : s->level));
+        if (s->closing && s->rd == s->wr && (!s->feed || s->feed_pos >= s->feed_len))
+            stream_free(s);
+    }
+
+    u32 mg = g_master_muted ? 0 : vol_gain(g_master);
+    i32 peak = 0;
+    for (u32 i = 0; i < n; i++) {
+        i32 l = (g_mix[i * 2] * (i32)mg) >> 8, r = (g_mix[i * 2 + 1] * (i32)mg) >> 8;
+        if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
+        if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+        i32 al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+        if (al > peak) peak = al;
+        if (ar > peak) peak = ar;
+        u32 w = (g_wr_abs + i) & HW_MASK;
+        g_hw_ring[w * 2] = (i16)l; g_hw_ring[w * 2 + 1] = (i16)r;
+    }
+    g_wr_abs += n;
+    u32 lv = (u32)peak * 100 / 32768;
+    g_master_level = lv >= g_master_level ? (u8)lv : (u8)(g_master_level - (g_master_level > 2 ? 2 : g_master_level));
+    busy = false;
+}
+
+void audio_init(void) {
+    kmemset(g_hw_ring, 0, sizeof g_hw_ring);
+    if (audio_hw_init(g_hw_ring)) {
+        g_ok = true;
+        serial_write("[audio] ready: "); serial_write(audio_backend_name()); serial_write("\n");
+#ifdef AUDIO_SELFTEST
+        { extern void audio_selftest(void); audio_selftest(); }
+#endif
+    } else {
+        serial_write("[audio] no supported device (PC speaker fallback)\n");
+    }
+}
+
+/* ── WAV ───────────────────────────────────────────────────────────────────── */
+static u32 rd32(const u8 *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
+static u32 rd16(const u8 *p) { return p[0] | (p[1] << 8); }
+
+int wav_parse(const u8 *f, u32 size, wav_info_t *o) {
+    if (size < 44 || kmemcmp(f, "RIFF", 4) || kmemcmp(f + 8, "WAVE", 4)) return -1;
+    u32 p = 12; bool have_fmt = false;
+    while (p + 8 <= size) {
+        u32 clen = rd32(f + p + 4);
+        if (!kmemcmp(f + p, "fmt ", 4) && clen >= 16 && p + 8 + clen <= size) {
+            u32 fmt = rd16(f + p + 8);
+            if (fmt != 1 && fmt != 0xFFFE) return -2;           /* PCM only */
+            o->channels = (u8)rd16(f + p + 10);
+            o->rate = rd32(f + p + 12);
+            o->bits = (u8)rd16(f + p + 22);
+            have_fmt = true;
+        } else if (!kmemcmp(f + p, "data", 4)) {
+            if (!have_fmt) return -3;
+            o->data = f + p + 8;
+            o->len = clen > size - p - 8 ? size - p - 8 : clen;
+            if ((o->channels != 1 && o->channels != 2) || (o->bits != 8 && o->bits != 16)) return -4;
+            u32 fb = (u32)o->channels * (o->bits / 8);
+            o->len -= o->len % fb;
+            return 0;
+        }
+        p += 8 + clen + (clen & 1);
+    }
+    return -5;
+}
+
+int audio_play_wav_file(const char *path) {
+    if (!g_ok) return -19;
+    fs_node_t *n = vfs_resolve_path(path);
+    if (!n || n->type != FS_FILE) return -2;
+    const u8 *d = (const u8 *)vfs_file_str(n);
+    wav_info_t w;
+    if (wav_parse(d, n->size, &w) != 0) return -22;
+    u8 *copy = (u8 *)kmalloc(w.len);                       /* own the PCM; file may change */
+    if (!copy) return -12;
+    kmemcpy(copy, w.data, w.len);
+    const char *base = path; for (const char *c = path; *c; c++) if (*c == '/') base = c + 1;
+    int id = audio_stream_open(base, w.rate, w.channels, w.bits, AUDIO_KIND_MEDIA, 0);
+    if (id < 0) { kfree(copy); return id; }
+    stream_t *s = &g_st[id];
+    u64 f = irq_save();
+    s->feed = copy; s->feed_owned = copy; s->feed_len = w.len; s->feed_pos = 0; s->closing = true;
+    irq_restore(f);
+    return id;
+}
+
+/* ── system sounds: synthesised once, 48 kHz mono s16 ─────────────────────── */
+static i32 isin(u32 phase16) {                              /* Q15 sine, phase 0..65535 */
+    u32 t = phase16 & 0x7FFF;
+    u64 w = (u64)t * (32768 - t);
+    i32 v = (i32)(((16 * w) << 15) / ((5ull << 30) - 4 * w));
+    return (phase16 & 0x8000) ? -v : v;
+}
+static void note(i16 *buf, u32 total, u32 start, u32 len, u32 hz, i32 amp) {
+    u32 ph = 0, inc = (u32)(((u64)hz << 16) / AUDIO_RATE);
+    for (u32 i = 0; i < len && start + i < total; i++, ph += inc) {
+        i32 rem = (i32)(len - i);
+        i32 env = (i32)(((i64)rem * rem * 32767) / ((i64)len * len));
+        u32 att = AUDIO_RATE / 200; if (i < att) env = env * (i32)i / (i32)att;
+        i32 v = (isin(ph) + isin(ph * 2) / 4) * 4 / 5;      /* a little 2nd harmonic */
+        i32 o = buf[start + i] + (i32)(((i64)v * env >> 15) * amp >> 15);
+        buf[start + i] = (i16)(o > 32767 ? 32767 : (o < -32768 ? -32768 : o));
+    }
+}
+#define N_START  (AUDIO_RATE * 9 / 10)
+#define N_NOTIFY (AUDIO_RATE * 3 / 10)
+#define N_ERROR  (AUDIO_RATE * 4 / 10)
+static i16 snd_start[N_START], snd_notify[N_NOTIFY], snd_error[N_ERROR];
+static bool snd_ready;
+static void synth_sounds(void) {
+    if (snd_ready) return;
+    u32 d = AUDIO_RATE / 1000;
+    note(snd_start, N_START, 0 * d, 330 * d, 523, 14000);
+    note(snd_start, N_START, 110 * d, 330 * d, 659, 14000);
+    note(snd_start, N_START, 220 * d, 330 * d, 784, 14000);
+    note(snd_start, N_START, 330 * d, 560 * d, 1047, 14000);
+    note(snd_notify, N_NOTIFY, 0, 130 * d, 880, 16000);
+    note(snd_notify, N_NOTIFY, 90 * d, 210 * d, 1319, 16000);
+    note(snd_error, N_ERROR, 0, 170 * d, 311, 18000);
+    note(snd_error, N_ERROR, 190 * d, 210 * d, 233, 18000);
+    snd_ready = true;
+}
+
+static int g_start_stream = -1;
+void audio_sound(int which) {
+    if (!g_ok) {
+        if (which == SND_STARTUP) speaker_startup();
+        else if (which == SND_ERROR) speaker_error();
+        else speaker_beep(880, 60);
+        return;
+    }
+    synth_sounds();
+    if (which == SND_NOTIFY && g_start_stream >= 0) {      /* don't talk over the chime */
+        audio_stream_info_t si;
+        if (audio_stream_info((u32)g_start_stream, &si) && si.active && si.kind == AUDIO_KIND_SYSTEM &&
+            !kstrcmp(si.name, "startup")) return;
+    }
+    const i16 *b = which == SND_STARTUP ? snd_start : which == SND_NOTIFY ? snd_notify : snd_error;
+    u32 n = which == SND_STARTUP ? N_START : which == SND_NOTIFY ? N_NOTIFY : N_ERROR;
+    const char *nm = which == SND_STARTUP ? "startup" : which == SND_NOTIFY ? "notify" : "error";
+    int id = audio_play_buffer(nm, b, n * 2, AUDIO_RATE, 1, 16, AUDIO_KIND_SYSTEM);
+    if (which == SND_STARTUP) g_start_stream = id;
+}
+void audio_startup_chime(void) { audio_sound(SND_STARTUP); }
+void audio_notify_beep(void)   { audio_sound(SND_NOTIFY); }
+
+/* ── boot self-test (build with -DAUDIO_SELFTEST; used by qa/) ─────────────── */
+#ifdef AUDIO_SELFTEST
+static u8  st_a[8000 + 44];
+static i16 st_b[44100 * 2], st_c[44100 * 2];
+static void st_wavhdr(u8 *h, u32 rate, u8 ch, u8 bits, u32 dlen) {
+    kmemcpy(h, "RIFF", 4); kmemcpy(h + 8, "WAVEfmt ", 8); kmemcpy(h + 36, "data", 4);
+    u32 v[] = { 36 + dlen, 16 };
+    kmemcpy(h + 4, &v[0], 4); kmemcpy(h + 16, &v[1], 4);
+    u16 fmt = 1, c = ch, ba = (u16)(ch * bits / 8), bp = bits; u32 br = rate * ba;
+    kmemcpy(h + 20, &fmt, 2); kmemcpy(h + 22, &c, 2); kmemcpy(h + 24, &rate, 4);
+    kmemcpy(h + 28, &br, 4); kmemcpy(h + 32, &ba, 2); kmemcpy(h + 34, &bp, 2); kmemcpy(h + 40, &dlen, 4);
+}
+void audio_selftest(void) {
+    wav_info_t wi;
+    /* A: 8-bit 8 kHz mono WAV, 1000 Hz square, 1 s -> exercises wav_parse + resample */
+    st_wavhdr(st_a, 8000, 1, 8, 8000);
+    for (u32 i = 0; i < 8000; i++) st_a[44 + i] = ((i / 4) & 1) ? 128 + 90 : 128 - 90;
+    int r = wav_parse(st_a, sizeof st_a, &wi);
+    serial_write(r == 0 && wi.rate == 8000 && wi.bits == 8 && wi.len == 8000 ? "[audio-test] wav_parse OK\n" : "[audio-test] wav_parse FAIL\n");
+    audio_play_buffer("testA", wi.data, wi.len, wi.rate, wi.channels, wi.bits, AUDIO_KIND_MEDIA);
+    serial_write("[audio-test] A: 1000Hz 8bit/8k mono at t=0\n");
+    timer_wait(1500);
+    /* B (500 Hz, L+R) and C (1500 Hz, 16-bit 44.1k stereo, stream vol 50) mixed */
+    for (u32 i = 0; i < 44100; i++) {
+        st_b[i * 2] = st_b[i * 2 + 1] = ((i / 44) % 2) ? 6000 : -6000;       /* ~500 Hz */
+        st_c[i * 2] = st_c[i * 2 + 1] = ((i / 15) % 2) ? 12000 : -12000;     /* ~1470 Hz */
+    }
+    int b = audio_play_buffer("testB", st_b, sizeof st_b / 2, 44100, 2, 16, AUDIO_KIND_APP);
+    int c = audio_play_buffer("testC", st_c, sizeof st_c / 2, 44100, 2, 16, AUDIO_KIND_APP);
+    if (c >= 0) audio_stream_set_volume((u32)c, 50);
+    serial_write("[audio-test] B+C mixed (500Hz@6000 + 1470Hz@12000*50%) at t=1.5s\n");
+    timer_wait(1500);
+    audio_master_set(50);
+    audio_play_buffer("testA2", wi.data, wi.len, wi.rate, wi.channels, wi.bits, AUDIO_KIND_MEDIA);
+    serial_write("[audio-test] A again with master=50% at t=3s\n");
+    timer_wait(1500);
+    audio_master_set(100);
+    audio_sound(SND_STARTUP);
+    serial_write("[audio-test] startup chime at t=4.5s\n");
+    (void)b;
+}
+#endif

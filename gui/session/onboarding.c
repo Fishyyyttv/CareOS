@@ -11,6 +11,8 @@
 #include "session/session.h"
 #include "font.h"
 #include "../../kernel/account_rules.h"
+#include "../../kernel/kbd_layout.h"
+#include "../timeline.h"
 
 #define OB_W 1000
 #define OB_H 660
@@ -30,12 +32,14 @@ typedef struct {
     char user[32];
     user_profile_t prof;
     bool confirm_exit;
+    bool tl_opt;           /* Activity Timeline opt-in; off unless the user flips it on the last step */
 } ob_t;
 
 typedef struct {
     rect_t card, back, skip, next, region, keyboard, lang;
     rect_t vibe[3], accent[8], font[8];
     rect_t confirm_box, confirm_keep, confirm_later;
+    rect_t tl_toggle;
     i32    body_y, x, w;
 } olayout_t;
 
@@ -87,6 +91,10 @@ static void olay(const ob_t *O, olayout_t *o) {
         }
     }
 
+    {   /* Activity Timeline switch on the last step, under the three summary rows */
+        i32 ty = o->body_y + 72 + 18 + gfx_role_line_h(FONT_ROLE_DISPLAY, 3) + 8 + gfx_role_line_h(FONT_ROLE_UI, 3) + 22 + 3 * 30 + 12;
+        o->tl_toggle = rect_make(o->x, ty, (o->w - 48) / 2, 64);
+    }
     o->confirm_box = rect_make(sw / 2 - 210, sh / 2 - 90, 420, 180);
     o->confirm_keep = rect_make(o->confirm_box.x + 24, o->confirm_box.y + 180 - 24 - 46, 176, 46);
     o->confirm_later = rect_make(o->confirm_box.x + 420 - 24 - 176, o->confirm_keep.y, 176, 46);
@@ -186,7 +194,7 @@ static void draw_step0(const ob_t *O, const olayout_t *o, const mouse_t *m) {
     gfx_str_role(o->region.x, ly, "Region", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
     gfx_str_role(o->keyboard.x, ly, "Keyboard", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
     select_box(o->region, REGIONS[region_index()].name, true, m && rect_contains(o->region, m->x, m->y));
-    select_box(o->keyboard, "US QWERTY", false, false);
+    select_box(o->keyboard, kbl_name(keyboard_get_layout()), true, m && rect_contains(o->keyboard, m->x, m->y));
 }
 
 static void draw_step1(const olayout_t *o) {
@@ -304,6 +312,16 @@ static void draw_step3(const ob_t *O, const olayout_t *o) {
         ui_glyph(rows[i].g, x, y, 18, g_theme->ink2);
         gfx_str_role(x + 28, y, rows[i].text, g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     }
+    {   /* Privacy: the Activity Timeline is a choice, and the default is no */
+        rect_t t = o->tl_toggle;
+        gfx_rect_rounded(t.x, t.y, t.w, t.h, 18, raised());
+        gfx_str_role(t.x + 16, t.y + 8, "Remember my activity?", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_str_role_fit(t.x + 16, t.y + 8 + gfx_role_line_h(FONT_ROLE_UI, 2) + 2, t.w - 96,
+                         "Apps and file names, on this computer only. Off by default.", g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        rect_t sw2 = rect_make(t.x + t.w - 62, t.y + (t.h - 28) / 2, 46, 28);
+        gfx_rect_rounded(sw2.x, sw2.y, sw2.w, sw2.h, 14, O->tl_opt ? g_theme->care : g_theme->track);
+        gfx_circle_fill(O->tl_opt ? sw2.x + sw2.w - 14 : sw2.x + 14, sw2.y + 14, 10, 0xFFFFFF);
+    }
 
     i32 rx = x + cw + 48, rw = cw, ry = o->body_y;
     static const char *const TT[3] = { "All your apps live here", "Quick controls", "Make it yours" };
@@ -417,6 +435,11 @@ void session_onboarding(mouse_t *m, bool from_signup) {
                 save_step(&O, false);
             } else if (O.step == 0 && rect_contains(o.region, m->x, m->y)) {
                 settings_set_tz_offset(REGIONS[(region_index() + 1) % REGION_COUNT].offset_min);
+            } else if (O.step == 0 && rect_contains(o.keyboard, m->x, m->y)) {
+                keyboard_set_layout((keyboard_get_layout() + 1) % KBL_COUNT);   /* takes effect immediately */
+                carehub_cfg_save();
+            } else if (O.step == 3 && rect_contains(o.tl_toggle, m->x, m->y)) {
+                O.tl_opt = !O.tl_opt;
             } else if (O.step == 2) {
                 static const u32 MODE[3] = { 1, 0, 2 };
                 for (u32 i = 0; i < 3; i++) if (rect_contains(o.vibe[i], m->x, m->y)) apply_theme_mode(MODE[i]);
@@ -436,6 +459,12 @@ void session_onboarding(mouse_t *m, bool from_signup) {
         session_frame_end(m);
     }
     mini_free();
+    if (O.tl_opt) {   /* the one privacy choice: only an explicit yes starts recording */
+        timeline_load();
+        timeline_get()->cfg.recording = true;
+        timeline_mark_dirty(); timeline_save();
+    }
+    carehub_setup_set(carehub_setup_flags() | 1u);
     O.step = ONBOARD_DONE;
     save_step(&O, true);
     serial_write("[onboarding] done\n");

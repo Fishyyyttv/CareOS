@@ -17,6 +17,7 @@
  *   - Titlebar text: COL_TRANSPARENT bg (no black box).
  *   - Window cascade: new windows slightly offset so they don't perfectly stack.
  * ============================================================================= */
+#include "clipboard.h"
 #include "kernel.h"
 #include "gui.h"
 #include "appdb.h"
@@ -286,8 +287,11 @@ void app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h) {
     }
     case APP_PAINT:    *w = sw*75/100; *h = sh*75/100; return;
     case APP_PHOTOS:   *w = sw*70/100; *h = sh*75/100; return;
+    case APP_TIMELINE: *w = 860; *h = 600; return;
+    case APP_THEMESTUDIO: *w = 980; *h = 640; return;
     case APP_DOOM:     *w = 640; *h = 400 + TITLEBAR_H; return; /* 640x400 client + titlebar */
     case APP_PIP:      *w = 1180; *h = 760; return;
+    case APP_CAREFLOW: *w = 760; *h = 520; return;
     default:           *w = sw*65/100; *h = sh*70/100; return;
     }
 }
@@ -305,11 +309,14 @@ void app_min_size(app_id_t app, i32 *w, i32 *h) {
     case APP_EDITOR:   mw = 480 * sc;                         mh = 320 * sc; break;
     case APP_PAINT:    mw = 560 * sc;                         mh = 420 * sc; break;
     case APP_PHOTOS:   mw = 520 * sc;                         mh = 340 * sc; break;
+    case APP_TIMELINE: mw = 560 * sc;                         mh = 380 * sc; break;
+    case APP_THEMESTUDIO: mw = 760 * sc;                      mh = 500 * sc; break;
     case APP_USERS:    mw = 460 * sc;                         mh = 380 * sc; break;
     case APP_PKGMGR:   mw = 440 * sc;                         mh = 320 * sc; break;
     case APP_CALC:     mw = 260 * sc;                         mh = 380 * sc; break;
     case APP_DOOM:     mw = 640;                              mh = 400 + TITLEBAR_H; break;
     case APP_PIP:      mw = 900;                              mh = 600; break;
+    case APP_CAREFLOW: mw = 560;                              mh = 380; break;
     case APP_ABOUT:    mw = 460 * sc;                         mh = 420 * sc; break;
     case APP_NETMON:   mw = 360 * sc;                         mh = 280 * sc; break;
     case APP_SYSMON:   mw = 360 * sc;                         mh = 300 * sc; break;
@@ -426,7 +433,7 @@ window_t *wm_open(app_id_t app, const char *title,
     /* The code editor ships as the CareStudio package, not as part of the base system. */
     if (app == APP_EDITOR && !appdb_find("carestudio")) {
         notify_push("CareStudio", "It isn't installed yet. Get it from Packages.", COL_ACCENT);
-        app = APP_PKGMGR; title = "Packages";
+        app = APP_PKGMGR; title = "CareHub";
     }
     {   /* Never open an app smaller than it can lay out. */
         i32 mnw, mnh; app_min_size(app, &mnw, &mnh);
@@ -533,16 +540,20 @@ window_t *wm_open(app_id_t app, const char *title,
         case APP_SCRIPT:   app_script_init(win);   break;
         case APP_PAINT:    app_paint_init(win);    break;
         case APP_PHOTOS:   app_photos_init(win);   break;
+        case APP_TIMELINE: app_timeline_init(win); break;
+        case APP_THEMESTUDIO: app_themestudio_init(win); break;
         case APP_USERS:    app_users_init(win);    break;
         case APP_MAZE:     app_maze_init(win);     break;
         case APP_3D:       app_3d_init(win);       break;
         case APP_DOOM:     app_doom_init(win);     break;
         case APP_PIP:      app_pip_init(win);      break;
+        case APP_CAREFLOW: app_careflow_init(win); break;
         case APP_ABOUT:    app_about_init(win);    break;
         case APP_HELP:     app_help_init(win);     break;
         default: break;
         }
 
+        if (app != APP_TIMELINE && app != APP_NONE) timeline_note(TL_APP, title, "Opened");
         if (app != APP_PIP) pip_event(PE_LOADING);   /* Pip thinks while it opens */
         return win;
     }
@@ -1057,6 +1068,8 @@ static void draw_window(window_t *w) {
     case APP_SCRIPT:   app_script_draw(w);   break;
     case APP_PAINT:    app_paint_draw(w);    break;
     case APP_PHOTOS:   app_photos_draw(w);   break;
+    case APP_TIMELINE: app_timeline_draw(w); break;
+    case APP_THEMESTUDIO: app_themestudio_draw(w); break;
     case APP_CLOCK:    app_clock_draw(w);    break;
     case APP_NETMON:   app_netmon_draw(w);   break;
     case APP_USERS:    app_users_draw(w);    break;
@@ -1064,6 +1077,7 @@ static void draw_window(window_t *w) {
     case APP_3D:       app_3d_draw(w);       break;
     case APP_DOOM:     app_doom_draw(w);     break;
     case APP_PIP:      app_pip_draw(w);      break;
+    case APP_CAREFLOW: app_careflow_draw(w); break;
     case APP_HELP:     app_help_draw(w);     break;
     default: break;
     }
@@ -1395,9 +1409,12 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_SCRIPT:   app_script_click(hit, m->x, m->y, m);   break;
         case APP_PAINT:    app_paint_click(hit, m->x, m->y, m);    break;
         case APP_PHOTOS:   app_photos_click(hit, m->x, m->y, m);   break;
+        case APP_TIMELINE: app_timeline_click(hit, m->x, m->y);    break;
+        case APP_THEMESTUDIO: app_themestudio_click(hit, m->x, m->y); break;
         case APP_USERS:    app_users_click(hit, m->x, m->y);       break;
         case APP_NOTES:    app_notes_click(hit, m->x, m->y);       break;
         case APP_PIP:      app_pip_click(hit, m->x, m->y);         break;
+        case APP_CAREFLOW: app_careflow_click(hit, m->x, m->y);    break;
         default: break;
         }
     }
@@ -1406,6 +1423,7 @@ void wm_handle_mouse(mouse_t *m) {
 /* -- Keyboard routing: ONLY to focused window ----------------------------- */
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
+    if (clip_app_key(w, c)) return;   /* central Ctrl+C/X/V for registered apps */
     switch (w->app) {
     case APP_TERMINAL: app_terminal_key(w, c); break;
     case APP_NOTES:    app_notes_key(w, c);    break;
@@ -1418,12 +1436,15 @@ void wm_handle_key(char c, window_t *w) {
     case APP_ABOUT:    app_help_key(w, c);     break;
     case APP_PAINT:    app_paint_key(w, c);    break;
     case APP_PHOTOS:   app_photos_key(w, c);   break;
+    case APP_TIMELINE: app_timeline_key(w, c); break;
+    case APP_THEMESTUDIO: app_themestudio_key(w, c); break;
     case APP_CALC:     app_calc_key(w, c);     break;
     case APP_FILES:    app_files_key(w, c);    break;
     case APP_MAZE:     app_maze_key(w, c);     break;
     case APP_3D:       app_3d_key(w, c);       break;
     case APP_DOOM:     app_doom_key(w, c);     break;
     case APP_PIP:      app_pip_key(w, c);      break;
+    case APP_CAREFLOW: app_careflow_key(w, c); break;
     default: break;
     }
 }

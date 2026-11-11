@@ -12,6 +12,8 @@ typedef struct {
     char description[96];
     char category[32];
     char author[32];
+    char kind[16];      /* app, pip, widget, theme, devtool (empty = infer from category) */
+    char tags[48];      /* comma separated search tags */
 } care_manifest_t;
 
 /* Parse the header of a .care file ("CARE 1.0" then key=value lines up to

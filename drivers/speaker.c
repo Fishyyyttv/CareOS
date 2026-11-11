@@ -14,8 +14,10 @@
  * the PIT keeps its timing, so beeps still take their usual time. */
 static bool s_muted = false;
 void speaker_stop(void);
-void speaker_set_muted(bool muted) { s_muted = muted; if (muted) speaker_stop(); }
-bool speaker_muted(void) { return s_muted; }
+void audio_master_set_muted(bool m);   /* mixer follows the menu-bar mute */
+bool audio_master_muted(void);
+void speaker_set_muted(bool muted) { s_muted = muted; audio_master_set_muted(muted); if (muted) speaker_stop(); }
+bool speaker_muted(void) { return s_muted || audio_master_muted(); }
 
 /* Play a frequency on the PC speaker */
 void speaker_play(u32 freq) {

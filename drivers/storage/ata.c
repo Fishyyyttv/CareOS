@@ -11,6 +11,7 @@
  * ============================================================================= */
 
 #include "kernel.h"
+#include "blk.h"
 
 /* ── ATA port addresses ─────────────────────────────────────────────────────── */
 #define ATA_PRIMARY_BASE    0x1F0
@@ -132,7 +133,12 @@ static int ata_identify(void) {
 
 /* ── Read sectors (LBA28, PIO) ──────────────────────────────────────────────── */
 int ata_read_sectors(u32 lba, u8 count, void *buf) {
-    if (!ata_present || count == 0 || !buf) return -1;
+    if (!ata_present) {   /* no IDE disk: forward to AHCI / virtio-blk / NVMe */
+        blk_dev_t *bd = blk_primary();
+        if (!bd || count == 0 || !buf) return -1;
+        return blk_read(bd, lba, count, buf) ? -3 : 0;
+    }
+    if (count == 0 || !buf) return -1;
     if (lba + count > ata_sectors)          return -2;
 
     outb(ATA_PRIMARY_BASE + ATA_REG_DRIVE_SEL,
@@ -156,7 +162,12 @@ int ata_read_sectors(u32 lba, u8 count, void *buf) {
 
 /* ── Write sectors (LBA28, PIO) ─────────────────────────────────────────────── */
 int ata_write_sectors(u32 lba, u8 count, const void *buf) {
-    if (!ata_present || count == 0 || !buf) return -1;
+    if (!ata_present) {
+        blk_dev_t *bd = blk_primary();
+        if (!bd || count == 0 || !buf) return -1;
+        return blk_write(bd, lba, count, buf) ? -3 : 0;
+    }
+    if (count == 0 || !buf) return -1;
     if (lba + count > ata_sectors)          return -2;
 
     outb(ATA_PRIMARY_BASE + ATA_REG_DRIVE_SEL,
@@ -255,9 +266,18 @@ void ata_cache_flush(void) {
 }
 
 /* ── Public getters ─────────────────────────────────────────────────────────── */
-bool ata_is_present(void) { return ata_present; }
-u32  ata_get_sectors(void){ return ata_sectors; }
-const char *ata_get_model(void) { return ata_model; }
+bool ata_is_present(void) { return ata_present || blk_primary() != NULL; }
+u32  ata_get_sectors(void){
+    if (ata_present) return ata_sectors;
+    blk_dev_t *bd = blk_primary();
+    if (!bd) return 0;
+    return bd->sectors > 0xFFFFFFFFULL ? 0xFFFFFFFFu : (u32)bd->sectors;
+}
+const char *ata_get_model(void) {
+    if (ata_present) return ata_model;
+    blk_dev_t *bd = blk_primary();
+    return bd ? bd->model : ata_model;
+}
 
 /* ── Initialise ─────────────────────────────────────────────────────────────── */
 void ata_init(void) {
@@ -275,5 +295,13 @@ void ata_init(void) {
         serial_write("[ata] no drive found (");
         char tmp[4]; kitoa(r, tmp, 10); serial_write(tmp);
         serial_write(")\n");
+    }
+    /* Probe the other storage controllers (AHCI, virtio-blk, NVMe); the first
+     * one found becomes the fallback system disk when there is no IDE drive. */
+    blk_init_all();
+    if (!ata_present && blk_primary()) {
+        serial_write("[ata] using block backend ");
+        serial_write(blk_primary()->name);
+        serial_write(" as system disk\n");
     }
 }

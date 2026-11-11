@@ -102,3 +102,26 @@ void app_calc_key(window_t *w, char c){
     if (c == '\b')                      { calc_key(st, 'b'); return; }
     if (c == 'n' || c == 'N')           { calc_key(st, 'n'); return; }
 }
+
+/* -- Clipboard (central Ctrl+C / X / V dispatch, see gui/clipboard.h) ------------ */
+bool app_calc_clip_copy(window_t *w, bool cut) {
+    calc_t *c = calc_of(w);
+    if (c->error || !c->disp[0]) return false;
+    bool ok = clip_set_text(c->disp, (u32)kstrlen(c->disp), false);
+    if (cut) calc_key(c, 'c');
+    return ok;
+}
+
+bool app_calc_clip_paste(window_t *w) {
+    u32 pl = 0; const char *pt = clip_text(&pl);
+    if (!pt || !pl) return false;
+    calc_t *c = calc_of(w);
+    for (u32 i = 0; i < pl && i < 64; i++) {
+        char ch = pt[i];
+        if ((ch >= '0' && ch <= '9') || ch == '.' || ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == '%')
+            calc_key(c, ch);
+        else if (ch == 'x' || ch == 'X') calc_key(c, '*');
+        /* separators, units and anything else are skipped */
+    }
+    return true;
+}

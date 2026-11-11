@@ -8,8 +8,12 @@
  * plain text, and output can never forge a marker (term_out sanitises). */
 #include "apps_common.h"
 #include "native.h"
+#include "klog.h"
 #include "term_layout.h"
 #include "term_cmds.h"
+#include "usearch.h"
+#include "../kernel/recovery.h"
+#include "usb.h"
 #include "font.h"
 #include "perf.h"
 #include "ui.h"
@@ -233,6 +237,10 @@ static void term_out(window_t *w, const char *s) {
     if (n) { tmp[n] = '\0'; term_raw(w, tmp); }
 }
 
+/* recovery_command() reports through a plain callback; route it to this window. */
+static window_t *g_rec_w;
+static void rec_term_out(const char *s) { if (g_rec_w) term_out(g_rec_w, s); }
+
 /* The ONE place Terminal geometry is computed (draw, Enter, wheel and
  * PgUp/PgDn used to disagree, which hid the newest lines after Enter). */
 static term_metrics_t term_metrics(window_t *w) {
@@ -367,6 +375,7 @@ static void term_hist_push(const char *line){
     if(!line[0]) return;
     /* Skip immediate duplicates, like bash's ignoredups. */
     if(s_hist_count && !kstrcmp(s_term_hist[(s_hist_count-1)%TERM_HIST],line)) return;
+    us_note_command(line);   /* Universal Search keeps its own searchable ring */
     kstrncpy(s_term_hist[s_hist_count%TERM_HIST],line,255);
     s_term_hist[s_hist_count%TERM_HIST][255]='\0';
     s_hist_count++;
@@ -627,6 +636,52 @@ static void term_exec(window_t *w,char *line){
         if(nd&&nd->type==FS_DIR) term_cwd=nd;
         else if(!term_suggest_path(w,"cd",dest,true)) term_out(w,"cd: not found\n");
     }
+    else if(!kstrcmp(cmd,"clip")){
+        const char *sub = argc>=2 ? argv[1] : "list";
+        if(!kstrcmp(sub,"list")){
+            if(!clip_count()){ term_out(w,"clipboard is empty\n"); return; }
+            for(u32 i=0;i<clip_count();i++){
+                char n[8], d[96]; kutoa(i+1,n,10); clip_describe(i,d,sizeof d);
+                term_out(w,n); term_out(w,". "); term_out(w,d); term_out(w,"\n");
+            }
+        } else if(!kstrcmp(sub,"copy")){
+            if(argc<3){ term_out(w,"usage: clip copy <text>\n"); return; }
+            char buf[200]; buf[0]=0;
+            for(int i=2;i<argc;i++){ if(i>2) kstrcat(buf," "); kstrcat(buf,argv[i]); }
+            clip_set_source(APP_TERMINAL); clip_set_text(buf,(u32)kstrlen(buf),false); clip_set_source(APP_NONE);
+            term_out(w,"copied\n");
+        } else if(!kstrcmp(sub,"paste")){
+            u32 pl=0; const char *pt=clip_text(&pl);
+            if(!pt){ term_out(w, clip_kind()==CLIP_IMAGE ? "(image on clipboard)\n" : "clipboard is empty\n"); return; }
+            term_out(w,pt); term_out(w,"\n");
+        } else if(!kstrcmp(sub,"pin") && argc>=3){
+            u32 i=(u32)katoi(argv[2]); if(i>=1 && i<=clip_count()){ clip_pin_toggle(i-1); term_out(w,"toggled pin\n"); } else term_out(w,"clip: no such entry\n");
+        } else if(!kstrcmp(sub,"use") && argc>=3){
+            u32 i=(u32)katoi(argv[2]); if(i>=1 && clip_promote(i-1)) term_out(w,"entry is now current\n"); else term_out(w,"clip: no such entry\n");
+        } else if(!kstrcmp(sub,"clear")){ clip_clear_unpinned(); term_out(w,"cleared (pinned kept)\n"); }
+        else term_out(w,"usage: clip [list|copy <text>|paste|pin <n>|use <n>|clear]   (Win+V opens history)\n");
+    }
+    else if(!kstrcmp(cmd,"assoc")){
+        if(argc>=4 && !kstrcmp(argv[1],"set")){
+            app_id_t a2=fassoc_app_from_name(argv[3]);
+            if(a2!=APP_NONE && fassoc_set_default(argv[2],a2)) term_out(w,"default app updated\n");
+            else term_out(w,"assoc: unknown extension or app\n");
+            return;
+        }
+        for(u32 i=0;i<fassoc_type_count();i++){
+            const char *e,*m,*l; app_id_t d;
+            if(!fassoc_type_at(i,&e,&m,&l,&d)) continue;
+            term_out(w,e); term_out(w,"  "); term_out(w,m); term_out(w,"  ->  "); term_out(w,fassoc_app_name(d)); term_out(w,"\n");
+        }
+        term_out(w,"usage: assoc [set <ext> <app>]\n");
+    }
+    else if(!kstrcmp(cmd,"open")){
+        if(argc<2){ term_out(w,"usage: open <file>\n"); return; }
+        struct fs_node *f=argv[1][0]=='/'?vfs_resolve_path(argv[1]):vfs_find(term_cwd,argv[1]);
+        if(!f||f->type!=FS_FILE){ term_out(w,"open: file not found\n"); return; }
+        char fp[FS_PATH_MAX]; vfs_get_path(f,fp,sizeof fp);
+        if(!fassoc_open(fp)) fassoc_chooser_open(fp);
+    }
     else if(!kstrcmp(cmd,"pwd")){char pp[64];term_path(term_cwd,pp);term_out(w,pp);term_out(w,"\n");}
     else if(!kstrcmp(cmd,"cat")){
         if(argc<2){term_out(w,"usage: cat <file>\n");return;}
@@ -639,10 +694,22 @@ static void term_exec(window_t *w,char *line){
     }
     else if(!kstrcmp(cmd,"mkdir")){if(argc<2)return;struct fs_node *d=vfs_mkdir(term_cwd,argv[1]);if(!d)term_out(w,"mkdir: failed\n");}
     else if(!kstrcmp(cmd,"rm")){
-        if(argc<2)return;
-        struct fs_node *f=argv[1][0]=='/'?vfs_resolve_path(argv[1]):vfs_find(term_cwd,argv[1]);
+        if(argc<2){term_out(w,"usage: rm [-f] <path>  (-f deletes permanently; otherwise to Trash)\n");return;}
+        bool force=false; int pi=1;
+        if(argv[1][0]=='-'){ force=(!kstrcmp(argv[1],"-f")||!kstrcmp(argv[1],"-rf")); pi=2; }
+        if(pi>=argc){term_out(w,"rm: missing path\n");return;}
+        struct fs_node *f=argv[pi][0]=='/'?vfs_resolve_path(argv[pi]):vfs_find(term_cwd,argv[pi]);
         if(!f){term_out(w,"rm: not found\n");return;}
+        if(!force){
+            int tr=trash_put(f);
+            if(tr==0){term_out(w,"rm: moved to Trash (trash restore <name>)\n");return;}
+            if(tr==-6){term_out(w,"rm: Trash is full - run 'trash empty' or use rm -f\n");return;}
+        }
         if(vfs_delete(f)!=0) term_out(w,"rm: failed\n");
+    }
+    else if(!kstrcmp(cmd,"fsck")||!kstrcmp(cmd,"trash")||!kstrcmp(cmd,"backup")||!kstrcmp(cmd,"restore")||
+            !kstrcmp(cmd,"config")||!kstrcmp(cmd,"recovery")){
+        g_rec_w=w; recovery_command(argc,argv,rec_term_out);
     }
     else if(!kstrcmp(cmd,"touch")){
         if(argc<2)return; struct fs_node *f=vfs_mkfile(term_cwd,argv[1]); if(!f) term_out(w,"touch: failed\n");
@@ -663,7 +730,7 @@ static void term_exec(window_t *w,char *line){
             term_out(w,line);
         }
     }
-    else if(!kstrcmp(cmd,"carepkg")){ 
+    else if(!kstrcmp(cmd,"carepkg")||!kstrcmp(cmd,"pkg")){ 
         if(argc<2){term_out(w,"usage: carepkg <cmd> [pkg]\n");return;}
         carepkg_run(argv[1],argc>=3?argv[2]:"");
     }
@@ -730,16 +797,9 @@ static void term_exec(window_t *w,char *line){
             term_out(w,"usage: network [--status|--ip]\n");
         }
     }
-    else if(!kstrcmp(cmd,"dmesg")){
-        if(argc>1 && !kstrcmp(argv[1],"clear")){
-            serial_log_clear();
-            term_out(w,"dmesg: cleared\n");
-            return;
-        }
-        char logbuf[1024];
-        serial_log_tail(logbuf,sizeof(logbuf));
-        if(logbuf[0]){ term_out(w,logbuf); if(logbuf[kstrlen(logbuf)-1] != '\n') term_out(w,"\n"); }
-        else term_out(w,"(no logs)\n");
+    else if(!kstrcmp(cmd,"dmesg") || !kstrcmp(cmd,"logview")){
+        /* centralized log (kernel/klog.c): levels, tags, filters, crash reports */
+        term_out(w, klog_command(argc, argv));
     }
     else if(!kstrcmp(cmd,"settings")){
         const careos_settings_t *cfg=settings_get();
@@ -804,6 +864,19 @@ static void term_exec(window_t *w,char *line){
             return;
         }
         term_out(w,"wifi: unknown action\n");
+    }
+    else if(!kstrcmp(cmd,"usb")){
+        char nb[16];
+        if(!usb_available()){ term_out(w,"no xHCI controller\n"); return; }
+        term_out(w,"xHCI up, devices: "); kutoa(usb_device_count(),nb,10); term_out(w,nb); term_out(w,"\n");
+        if(usbstor_present()){
+            term_out(w,"storage: "); term_out(w,usbstor_model()); term_out(w,", sectors: ");
+            kutoa(usbstor_sectors(),nb,10); term_out(w,nb); term_out(w,"\n");
+        }
+    }
+    else if(!kstrcmp(cmd,"play")||!kstrcmp(cmd,"volume")||!kstrcmp(cmd,"audio")){
+        char aout[768]; extern bool audio_term_cmd(int,char**,struct fs_node*,char*,u32);
+        if(audio_term_cmd(argc,argv,term_cwd,aout,sizeof aout)&&aout[0]) term_out(w,aout);
     }
     else if(!kstrcmp(cmd,"care")){
         if(argc<2){term_out(w,"usage: care <file.cl>\n");return;}
@@ -1416,21 +1489,21 @@ static void term_key_impl(window_t *w,char c){
         notify_push("Terminal Theme", g_term_themes[g_term_theme_idx].name,
                     g_term_themes[g_term_theme_idx].prompt);
     } else if(c==0x03){ /* Ctrl+C: Copy */
+        clip_set_source(APP_TERMINAL);
         if (w->input_len > 0) {
-            kstrncpy(g_clipboard, w->input_buf, CLIPBOARD_SIZE-1);
-            g_clipboard_len = w->input_len;
+            clip_set_text(w->input_buf, w->input_len, false);
         } else {
             /* The scrollback can be far larger than the clipboard: copy its
              * newest part, and never report more than was copied. */
-            u32 n = w->text_len < CLIPBOARD_SIZE - 1 ? w->text_len : CLIPBOARD_SIZE - 1;
-            kmemcpy(g_clipboard, w->text_buf + (w->text_len - n), n);
-            g_clipboard[n] = '\0';
-            g_clipboard_len = n;
+            u32 n = w->text_len < CLIP_TEXT_MAX ? w->text_len : CLIP_TEXT_MAX;
+            clip_set_text(w->text_buf + (w->text_len - n), n, false);
         }
+        clip_set_source(APP_NONE);
         notify_push("Clipboard", "Copied terminal text", COL_ACCENT);
     } else if(c==0x16){ /* Ctrl+V: Paste */
-        for (u32 i=0; i<g_clipboard_len; i++) {
-            char cc = g_clipboard[i];
+        u32 pl = 0; const char *pt = clip_text(&pl);
+        for (u32 i=0; pt && i<pl; i++) {
+            char cc = pt[i];
             if (cc >= 32 && cc < 127) term_insert(w, cc);
         }
     } else if(c>=32&&c<127){

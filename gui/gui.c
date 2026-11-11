@@ -3,14 +3,23 @@
  * ============================================================================= */
 #include "pip/pip.h"
 #include "pip/pip.h"
+#include "careflow/careflow_runner.h"
+#include "clipboard.h"
+#include "dnd.h"
+#include "fassoc.h"
+#include "shellext.h"
+#include "mixer.h"
 #include "kernel.h"
+#include "../kernel/recovery.h"
 #include "gui.h"
+#include "audio_mixer.h"
 #include "ui.h"
 #include "session/session.h"
 #include "image.h"
 #include "resource_cache.h"
 #include "icon.h"
 #include "perf.h"
+#include "klog.h"
 #include "keychord.h"
 #include "desktops.h"
 
@@ -451,7 +460,7 @@ static bool handle_top_bar_mouse(mouse_t *m) {
     }
     s_net_popover_open = false;
     if (rect_contains(L.sound, m->x, m->y)) {
-        speaker_set_muted(!speaker_muted());
+        mixer_ui_toggle(L.sound.x + L.sound.w / 2);
         return true;
     }
     if (rect_contains(L.cc, m->x, m->y)) {
@@ -628,55 +637,9 @@ static bool handle_control_center_mouse(mouse_t *m) {
     return true;
 }
 
-/* Write the composed frame (no cursor, no panels) as a 24-bit BMP into
- * /home/Pictures. Runs once, on the frame after the Screenshot tile. */
 static void take_screenshot(void) {
-    i32 w = (i32)SCREEN_W, h = (i32)SCREEN_H;
-    u32 row = ((u32)w * 3u + 3u) & ~3u;
-    u32 size = 54u + row * (u32)h;
-    u8 *bmp = (u8 *)kmalloc(size);
-    u32 *px = (u32 *)kmalloc((size_t)w * (size_t)h * 4u);
-    if (!bmp || !px) {
-        if (bmp) kfree(bmp);
-        if (px) kfree(px);
-        control_center_add_notif("Screenshot", "Not enough memory to save the screen.", COL_RED);
-        return;
-    }
-    gfx_snapshot_rect(0, 0, w, h, px);
-    kmemset(bmp, 0, 54);
-    bmp[0] = 'B'; bmp[1] = 'M';
-    *(u32 *)(bmp + 2) = size;   *(u32 *)(bmp + 10) = 54u;  *(u32 *)(bmp + 14) = 40u;
-    *(i32 *)(bmp + 18) = w;     *(i32 *)(bmp + 22) = h;
-    *(u16 *)(bmp + 26) = 1;     *(u16 *)(bmp + 28) = 24;   *(u32 *)(bmp + 34) = row * (u32)h;
-    for (i32 y = 0; y < h; y++) {
-        u8 *dst = bmp + 54 + (u32)(h - 1 - y) * row;
-        const u32 *src = px + (u32)y * (u32)w;
-        for (i32 x = 0; x < w; x++) {
-            dst[x * 3 + 0] = (u8)(src[x]);
-            dst[x * 3 + 1] = (u8)(src[x] >> 8);
-            dst[x * 3 + 2] = (u8)(src[x] >> 16);
-        }
-    }
-    kfree(px);
-
-    fs_node_t *home = vfs_resolve_path("/home");
-    fs_node_t *pics = home ? vfs_find(home, "Pictures") : NULL;
-    if (home && !pics) pics = vfs_mkdir(home, "Pictures");
-    char name[32], path[64];
-    fs_node_t *f = NULL;
-    for (u32 n = 1; pics && n < 1000; n++) {
-        ksprintf(name, "Screenshot-%u.bmp", n);
-        if (vfs_find(pics, name)) continue;
-        f = vfs_mkfile(pics, name);
-        break;
-    }
-    if (f && vfs_write(f, (const char *)bmp, size) == (int)size) {
-        ksprintf(path, "Saved to /home/Pictures/%s", name);
-        control_center_add_notif("Screenshot", path, COL_GREEN);
-    } else {
-        control_center_add_notif("Screenshot", "Could not save to /home/Pictures.", COL_RED);
-    }
-    kfree(bmp);
+    char path[160];
+    screenshot_save_rect(NULL, path, sizeof path);   /* gui/screenshot.c posts the notification */
 }
 
 /* The notification column (spec §12): beside the Control Center when that is
@@ -868,6 +831,9 @@ static void scene_slide_draw(void) {
 static void enter_desktop(mouse_t *mouse) {
     rc_care_run_startup();
     store_restore();                  /* this user's installed packages come back */
+    carehub_cfg_load();               /* keyboard layout */
+    timeline_load();                  /* Activity Timeline (off unless the user turned it on) */
+    theme_custom_restore();           /* an applied custom theme package */
     wm_desktops_load();               /* and their desktops, names included */
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
@@ -934,13 +900,14 @@ static void enter_desktop(mouse_t *mouse) {
           if (f) app_script_open_src("Snake", "snake", vfs_file_str(f), f->size, app_script_parse_perms("gui,fs.read,fs.write")); }
 #endif
 #else
-        wm_open(APP_PKGMGR, "Packages", 20, 50, sw - 40, sh - 140);
+        wm_open(APP_PKGMGR, "CareHub", 20, 50, sw - 40, sh - 140);
 #endif
         (void)qw; (void)qh;
     }
 #endif
     notify_push("CareOS", "Desktop ready.", COL_PRIMARY);
-    speaker_startup(); /* Audible startup melody */
+    recovery_post_boot_notice();
+    audio_startup_chime(); /* HDA/AC97 chime; PC-speaker melody if no audio device */
     desktop_fade_in(mouse);
 }
 
@@ -980,6 +947,7 @@ void gui_run(void) {
 
 
     while (1) {
+            klog_poll();
             if (g_session_action != SESSION_ACT_NONE) {
                 session_action_t act = g_session_action;
                 g_session_action = SESSION_ACT_NONE;
@@ -1021,6 +989,16 @@ void gui_run(void) {
                 
                 /* Global Activity Trigger */
                 g_last_activity_tick = timer_ms();
+
+                /* Universal Search: Ctrl+Space or Super+Space toggles; while it
+                 * is open it owns the keyboard. */
+                if ((keyboard_ctrl_held() || keyboard_super_held()) && c == ' ') {
+                    usearch_toggle();
+                    if (usearch_open) { s_notif_center_open = false; s_control_center_open = false; }
+                    activity = true;
+                    continue;
+                }
+                if (usearch_open) { usearch_handle_key(c); activity = true; continue; }
 
                 /* Global Hotkeys */
                 if (keyboard_alt_held() && c == '\t') { wm_cycle_focus(1); continue; }
@@ -1089,13 +1067,25 @@ void gui_run(void) {
                     if (ck == 'j' || ck == 's') { wm_snap_focused(SNAP_BOTTOM); continue; }
                     if (ck == 'm' || ck == 'f') { wm_snap_focused(SNAP_FULL); continue; }
                 }
+                /* Clipboard history (Win+V / Ctrl+Shift+V), drag cancel, overlays. */
+                if ((keyboard_super_held() && (c == 'v' || c == 'V' || c == 0x16)) ||
+                    (keyboard_ctrl_held() && keyboard_shift_held() && ck == 'v')) {
+                    clip_popup_toggle(); activity = true; continue;
+                }
+                if (shell_ext_handle_key(c)) { activity = true; continue; }
+                if (dnd_handle_key(c)) continue;
+                if (clip_popup_visible()) { clip_popup_handle_key(c); activity = true; continue; }
+                if (fassoc_ui_visible()) { fassoc_ui_handle_key(c); activity = true; continue; }
                 if (launcher_open) launcher_handle_key(c);
                 else { window_t *fw = wm_focused(); if (fw) wm_handle_key(c, fw); }
             }
 
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
              * or Windows. Polled every frame (it is a modifier, not a char). */
-            if (keyboard_super_tapped()) {
+            if (usearch_open && keyboard_super_tapped()) {
+                usearch_open = false;               /* Super dismisses search first */
+                activity = true;
+            } else if (keyboard_super_tapped()) {
                 launcher_open = !launcher_open;
                 if (launcher_open) { s_notif_center_open = false; s_control_center_open = false; }
                 g_last_activity_tick = timer_ms();
@@ -1146,6 +1136,8 @@ void gui_run(void) {
              * gate produced. */
             if (wm_animate_all()) activity = true;
             if (launcher_animating()) activity = true;
+            usearch_tick();                         /* background file index, a few nodes a frame */
+            if (usearch_open) activity = true;      /* caret blink */
             if (scene_slide_active()) activity = true;
             if (overview_animating()) activity = true;
             if (taskbar_animate(&mouse)) activity = true;
@@ -1166,7 +1158,8 @@ void gui_run(void) {
             }
 
             /* Keep relative times and toast expiry moving while either shows. */
-            if (notify_active()) activity = true;
+            timeline_tick();
+            if (notify_active() || shell_ext_active()) activity = true;
 
             if (now - last_sysmon >= 200) {
                 window_t *sm = wm_find_app(APP_SYSMON);
@@ -1243,7 +1236,18 @@ void gui_run(void) {
 
             /* Route mouse input before drawing its result in this iteration. */
             g_cursor_shape = CURSOR_ARROW;
-            if (overview_visible() && overview_handle_mouse(&mouse)) {
+            if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
+                needs_redraw = true;
+            } else if (usearch_open) {
+                usearch_handle_mouse(&mouse);
+                needs_redraw = true;
+            } else if (dnd_handle_mouse(&mouse)) {
+                needs_redraw = true;
+            } else if (clip_popup_handle_mouse(&mouse)) {
+                needs_redraw = true;
+            } else if (fassoc_ui_handle_mouse(&mouse)) {
+                needs_redraw = true;
+            } else if (overview_visible() && overview_handle_mouse(&mouse)) {
                 needs_redraw = true;
             } else if (!notify_handle_mouse(&mouse)) {
                 if (handle_control_center_mouse(&mouse)) {
@@ -1280,7 +1284,9 @@ void gui_run(void) {
                     }
                 }
             }
+            if (dnd_active() || clip_popup_visible() || fassoc_ui_visible()) activity = true;
             if (activity) needs_redraw = true;
+            careflow_tick();
             pip_tick(mouse.x, mouse.y, (u32)(timer_ms() - g_last_activity_tick));
             {   /* Pip animates at 12 fps */
                 static u32 s_pip_frame;
@@ -1308,6 +1314,11 @@ void gui_run(void) {
 
                 draw_notification_center(&mouse);
                 draw_control_center(&mouse);
+                clip_popup_draw(&mouse);
+                fassoc_ui_draw(&mouse);
+                usearch_draw(&mouse);               /* above everything but screenshots/dimming */
+                dnd_draw(&mouse);                   /* the drag ghost rides above the overlays */
+                shell_ext_draw(&mouse);             /* screenshot overlay, Sound popover, recording badge */
                 if (s_screenshot_pending) {
                     s_screenshot_pending = false;
                     take_screenshot();
@@ -1319,6 +1330,7 @@ void gui_run(void) {
                     gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, COL_BLACK, dim);
                 }
 
+                shell_ext_post_frame();
                 gfx_ripples_draw();
                 perf_hud_draw();
                 if (!mouse_is_relative()) mouse_draw_cursor(mouse.x, mouse.y);

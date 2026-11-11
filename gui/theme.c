@@ -248,3 +248,81 @@ u32         theme_accent_swatch(u32 idx)   {
     if (idx >= ACCENT_STATIC) return g_dyn_valid ? g_dyn_color : rgb(0x8a, 0x99, 0xba);
     return ACCENTS[idx].d_primary;
 }
+
+/* ── Custom themes (Theme Studio / CareHub theme packages) ────────────────
+ * A theme package recolours the active light or dark theme (primary, ground,
+ * surface, text) and sets glass and dock. The designed palettes are
+ * snapshotted first so "Reset" can bring them back. The applied package is
+ * kept in ~/.theme.ctheme and re-applied at sign-in. */
+#include "theme_pkg.h"
+#include "widgets.h"
+
+static theme_t s_snap_dark, s_snap_light;
+static bool    s_snapped, s_custom_on;
+
+static void theme_snapshot(void) {
+    if (s_snapped) return;
+    s_snap_dark = theme_dark; s_snap_light = theme_light; s_snapped = true;
+}
+
+static void recolour(theme_t *th, const theme_pkg_t *t) {
+    u32 p = t->primary, bg = t->bg, sf = t->surface, tx = t->text;
+    th->primary = p;
+    th->accent = theme_color_mix(p, t->dark ? 0xFFFFFF : 0x000000, t->dark ? 60 : 40);
+    th->selection = theme_color_mix(p, bg, t->dark ? 140 : 90);
+    th->care = p; th->care_soft = th->accent;
+    th->on_care = theme_color_luma(p) > 150 ? 0x2A120Au : 0xFFFFFFu;
+    th->bg = th->ground = bg;
+    th->surface = th->window_body = th->taskbar = th->winbar = sf;
+    th->panel_tint = th->dock_tint = th->menubar_tint = th->glass_tint = sf;
+    th->surface2 = th->surface_alt = th->input_bg = theme_color_mix(sf, tx, 12);
+    th->surface3 = th->raised = th->raised2 = th->hover = theme_color_mix(sf, tx, 28);
+    th->border = theme_color_mix(sf, tx, 40);
+    th->track = theme_color_mix(sf, tx, 34);
+    th->text = th->ink = tx;
+    th->dim = th->ink2 = theme_color_mix(tx, bg, 70);
+    th->muted = theme_color_mix(tx, bg, 100);
+    th->hairline = tx;
+}
+
+void theme_apply_custom(const theme_pkg_t *t) {
+    theme_snapshot();
+    theme_t *th = t->dark ? &theme_dark : &theme_light;
+    *th = t->dark ? s_snap_dark : s_snap_light;       /* start from the designed palette each time */
+    recolour(th, t);
+    s_custom_on = true;
+    widgets_set_mask(t->widgets);
+    settings_set_theme_mode(t->dark ? 0u : 1u);
+    settings_set_dock(t->dock_pos, t->dock_autohide);
+    settings_set_glass(t->glass_pct, settings_get()->reduce_transparency != 0);
+    theme_set_glass(t->glass_pct, settings_get()->reduce_transparency != 0);
+    theme_switch(t->dark);
+    gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+}
+
+void theme_custom_reset(void) {
+    if (!s_snapped) return;
+    theme_dark = s_snap_dark; theme_light = s_snap_light; s_custom_on = false;
+    widgets_set_mask(7u);
+    theme_set_accent(settings_get()->accent);
+    theme_set_glass(settings_get()->glass_alpha_pct, settings_get()->reduce_transparency != 0);
+    theme_switch(g_theme->is_dark);
+    fs_node_t *f = carehub_home_file(".theme.ctheme", false);
+    if (f) vfs_delete(f);
+}
+
+bool theme_custom_active(void) { return s_custom_on; }
+
+void theme_custom_remember(const theme_pkg_t *t) {
+    fs_node_t *f = carehub_home_file(".theme.ctheme", true);
+    if (!f) return;
+    char b[512]; u32 n = theme_pkg_serialize(t, b, sizeof b);
+    vfs_write(f, b, n);
+}
+
+void theme_custom_restore(void) {
+    fs_node_t *f = carehub_home_file(".theme.ctheme", false);
+    if (!f || !f->size || f->size > 1024) return;
+    theme_pkg_t t;
+    if (theme_pkg_parse(vfs_file_str(f), f->size, &t)) theme_apply_custom(&t);
+}

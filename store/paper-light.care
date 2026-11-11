@@ -1,0 +1,25 @@
+CARE 1.0
+name=paper-light
+version=1.0.0
+description=Theme: warm paper tones with a calm teal accent, widgets trimmed to the clock.
+author=CareOS Team
+icon=generic
+category=Themes
+kind=theme
+tags=theme,light,minimal
+permissions=gui
+---FILES---
+FILE theme.ctheme
+CARETHEME 1
+name=Paper Light
+mode=light
+primary=1f8a82
+bg=f3eee4
+surface=fffaf0
+text=1e2430
+dock=left
+autohide=0
+glass=100
+widgets=1
+---ENDFILE---
+---END---

@@ -6,6 +6,8 @@ author=CareOS Team
 exec=builtin:studio
 icon=editor
 category=Developer
+kind=devtool
+tags=editor,lessons,code
 permissions=gui,fs.read,fs.write
 ---FILES---
 FILE lessons/00-start-here.txt

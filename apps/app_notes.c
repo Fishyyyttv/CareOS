@@ -693,12 +693,17 @@ void app_notes_key(window_t *w,char c){
     if (c == '\b') { if (cp) { ed_erase(w, s, cp - 1, 1); w->cursor_pos = cp - 1; } return; }
     if (c == 0x02) { ed_insert(w, s, "****", 4); w->cursor_pos -= 2; return; }   /* Ctrl+B */
     if (c == 0x03) {                                                   /* Ctrl+C: whole note */
-        u32 n = w->text_len < CLIPBOARD_SIZE - 1 ? w->text_len : CLIPBOARD_SIZE - 1;
-        kmemcpy(g_clipboard, w->text_buf, n); g_clipboard[n] = '\0'; g_clipboard_len = n;
+        clip_set_source(APP_NOTES);
+        clip_set_text(w->text_buf, w->text_len, false);
+        clip_set_source(APP_NONE);
         notify_push("Clipboard", "Copied the note", COL_ACCENT);
         return;
     }
-    if (c == 0x16) { ed_insert(w, s, g_clipboard, g_clipboard_len); return; }   /* Ctrl+V */
+    if (c == 0x16) {                                                   /* Ctrl+V */
+        u32 pl = 0; const char *pt = clip_text(&pl);
+        if (pt && pl) ed_insert(w, s, pt, pl);
+        return;
+    }
     if (c == '\n') {
         /* Enter continues a list: "- [ ] ", "- " or "> " carry on; on an
          * empty item it ends the list instead. */

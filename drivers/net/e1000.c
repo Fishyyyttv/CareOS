@@ -13,6 +13,14 @@
 
 #include "kernel.h"
 
+/* virtio-net fallback (drivers/net/virtio_net.c): used only when no Intel NIC. */
+extern void virtio_net_init(void);
+extern bool virtio_net_is_up(void);
+extern const u8 *virtio_net_get_mac(void);
+extern u32  virtio_net_link_mbps(void);
+extern void virtio_net_poll(void);
+extern void virtio_net_send(const u8 *frame, u32 len);
+
 /* ── e1000 register offsets (relative to MMIO base) ────────────────────────── */
 #define E1000_CTRL     0x0000  /* Device Control */
 #define E1000_STATUS   0x0008  /* Device Status */
@@ -172,6 +180,7 @@ static void e1000_init_tx(void) {
 
 /* ── Public: send a raw Ethernet frame ──────────────────────────────────────── */
 void net_send_frame(const u8 *frame, u32 len) {
+    if (!e1000_up && virtio_net_is_up()) { virtio_net_send(frame, len); return; }
     if (!e1000_up || !frame || len > 2048) return;
     extern void net_count_tx(u32 len);
     net_count_tx(len);
@@ -198,7 +207,7 @@ void net_send_frame(const u8 *frame, u32 len) {
 extern void net_handle_frame(const u8 *frame, u32 len);
 
 void e1000_poll(void) {
-    if (!e1000_up) return;
+    if (!e1000_up) { virtio_net_poll(); return; }
 
     /* Walk the ring one descriptor at a time from rx_tail+1. The old loop
      * recomputed the index from a rx_tail it was mutating AND added the loop
@@ -217,12 +226,12 @@ void e1000_poll(void) {
 }
 
 /* ── Public: get MAC ────────────────────────────────────────────────────────── */
-const u8 *e1000_get_mac(void) { return e1000_mac; }
-bool      e1000_is_up(void)   { return e1000_up; }
+const u8 *e1000_get_mac(void) { return (!e1000_up && virtio_net_is_up()) ? virtio_net_get_mac() : e1000_mac; }
+bool      e1000_is_up(void)   { return e1000_up || virtio_net_is_up(); }
 /* Negotiated link speed from the STATUS register (LU bit 1, SPEED bits
  * 7:6 = 10 / 100 / 1000 Mb/s); 0 when the NIC is absent or the link is down. */
 u32 e1000_link_mbps(void) {
-    if (!e1000_up) return 0;
+    if (!e1000_up) return virtio_net_is_up() ? virtio_net_link_mbps() : 0;
     u32 st = e1000_rd(E1000_STATUS);
     if (!(st & 2u)) return 0;
     u32 sp = (st >> 6) & 3u;
@@ -252,6 +261,7 @@ void e1000_init(void) {
     }
     if (!dev) {
         serial_write("[e1000] no Intel NIC found on PCI bus\n");
+        virtio_net_init();
         return;
     }
     { char b[8]; serial_write("[e1000] using did=0x");

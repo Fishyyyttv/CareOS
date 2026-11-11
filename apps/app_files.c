@@ -14,6 +14,7 @@
 #include "ui.h"
 #include "care_syntax.h"
 #include "../kernel/ext2.h"
+#include "../kernel/recovery.h"
 
 /* fm_mode stored in w->tab: 0=browse, 1=rename_input, 2=new_file_input, 3=new_folder_input */
 #define FM_MODE_BROWSE   0
@@ -153,6 +154,7 @@ static const fav_t FAVS[] = {
     { "Downloads", "Downloads", rgb(0x1f,0xa5,0x62), UI_GLYPH_CHEVRON_D },
     { "Pictures",  "Pictures",  rgb(0xe2,0x50,0x8f), UI_GLYPH_CAMERA },
     { "Projects",  "Projects",  rgb(0xff,0x7a,0x59), UI_GLYPH_FOLDER },
+    { "Trash",     ".Trash",    rgb(0x8a,0x8f,0x9c), UI_GLYPH_TRASH },
 };
 static u32 fm_folder_col(const fs_node_t *n) {
     for (u32 i = 1; i < sizeof FAVS / sizeof FAVS[0]; i++)
@@ -261,7 +263,7 @@ static void fm_up(window_t *w) { if (w->fm_dir && w->fm_dir->parent) fm_go(w, w-
 static void fm_open_file(fs_node_t *ch) {
     if (!appdb_find("carestudio")) {                        /* the editor is a store package now */
         notify_push("CareStudio", "Install it from Packages to edit code files.", COL_ACCENT);
-        wm_open(APP_PKGMGR, "Packages", 60, 40, (i32)SCREEN_W * 60 / 100, (i32)SCREEN_H * 70 / 100);
+        wm_open(APP_PKGMGR, "CareHub", 60, 40, (i32)SCREEN_W * 60 / 100, (i32)SCREEN_H * 70 / 100);
         return;
     }
     window_t *ew = wm_open(APP_EDITOR, "CareStudio", 60, 40, (i32)SCREEN_W * 65 / 100, (i32)SCREEN_H * 70 / 100);
@@ -276,6 +278,17 @@ static void fm_open(window_t *w, u32 idx) {
     if (!w->fm_dir || idx >= w->fm_dir->child_count) return;
     fs_node_t *ch = w->fm_dir->children[idx];
     if (ch->type == FS_DIR) { fm_go(w, ch, true); return; }
+    {   char tp[FS_PATH_MAX]; vfs_get_path(ch, tp, FS_PATH_MAX); timeline_note(TL_FILE, "Files", tp); }
+    {   const char *dot = kstrrchr(ch->name, '.');
+        if (dot && !kstrcmp(dot, ".ctheme")) {                       /* a theme file opens in Theme Studio */
+            char tp[FS_PATH_MAX]; vfs_get_path(ch, tp, FS_PATH_MAX); app_themestudio_open_pkg(tp); return;
+        }
+    }
+    {   /* file associations first (user's default app per type) */
+        char ap[FS_PATH_MAX];
+        vfs_get_path(ch, ap, FS_PATH_MAX);
+        if (fassoc_open(ap)) return;
+    }
     const fkind_t *k = fm_kind(ch->name);
     if (fm_is_image(k)) {
         char p[FS_PATH_MAX];
@@ -316,7 +329,13 @@ static void fm_commit_input(window_t *w) {
 
 static void fm_delete_sel(window_t *w) {
     if (!w->fm_dir || w->fm_sel >= w->fm_dir->child_count) return;
-    if (vfs_delete(w->fm_dir->children[w->fm_sel]) != 0) notify_push("Files", "Couldn't delete that", g_theme->error);
+    fs_node_t *n = w->fm_dir->children[w->fm_sel];
+    /* Delete = move to Trash. Inside the Trash (or for items that cannot be
+     * trashed) it is permanent. */
+    int tr = trash_is_inside(n) ? -2 : trash_put(n);
+    if (tr == 0) notify_push("Files", "Moved to Trash", g_theme->success);
+    else if (tr == -6) notify_push("Files", "Trash is full - empty it first", g_theme->error);
+    else if (vfs_delete(n) != 0) notify_push("Files", "Couldn't delete that", g_theme->error);
     if (w->fm_sel >= w->fm_dir->child_count && w->fm_sel > 0) w->fm_sel--;
 }
 
@@ -822,7 +841,6 @@ void app_files_draw(window_t *w){
 }
 
 void app_files_click(window_t *w, i32 x, i32 y, mouse_t *m){
-    (void)m;
     fstate_t *s = fst(w);
     if (!s) return;
     bool was_menu = s->menu_open;
@@ -837,6 +855,12 @@ void app_files_click(window_t *w, i32 x, i32 y, mouse_t *m){
         case FA_ITEM:
             if ((u32)h->arg == w->fm_sel) fm_open(w, (u32)h->arg);      /* second click opens */
             else w->fm_sel = (u32)h->arg;
+            /* Arm a drag of this item (starts once the pointer moves). */
+            if (m && m->left_clicked && w->fm_dir && (u32)h->arg < w->fm_dir->child_count) {
+                char dp[FS_PATH_MAX];
+                vfs_get_path(w->fm_dir->children[h->arg], dp, sizeof dp);
+                dnd_arm_file(w, dp, x, y);
+            }
             break;
         case FA_OPEN: fm_open(w, w->fm_sel); break;
         case FA_RUN:  fm_run(w, w->fm_sel); break;
@@ -907,34 +931,36 @@ void app_files_key(window_t *w, char c){
     case 0x03: /* Ctrl+C: Copy file */
         if (cnt > 0 && w->fm_sel < cnt) {
             fs_node_t *ch = w->fm_dir->children[w->fm_sel];
-            vfs_get_path(ch, g_clipboard, CLIPBOARD_SIZE-1);
-            g_clipboard[CLIPBOARD_SIZE-1] = '\0';
-            g_clipboard_len = kstrlen(g_clipboard);
-            g_clipboard_is_cut = false;
+            char cp[FS_PATH_MAX];
+            vfs_get_path(ch, cp, sizeof cp);
+            clip_set_source(APP_FILES);
+            clip_set_file(cp, false);
+            clip_set_source(APP_NONE);
             notify_push("Files", "Copied", COL_ACCENT);
         }
         break;
     case 0x18: /* Ctrl+X: Cut file */
         if (cnt > 0 && w->fm_sel < cnt) {
             fs_node_t *ch = w->fm_dir->children[w->fm_sel];
-            vfs_get_path(ch, g_clipboard, CLIPBOARD_SIZE-1);
-            g_clipboard[CLIPBOARD_SIZE-1] = '\0';
-            g_clipboard_len = kstrlen(g_clipboard);
-            g_clipboard_is_cut = true;
+            char cp[FS_PATH_MAX];
+            vfs_get_path(ch, cp, sizeof cp);
+            clip_set_source(APP_FILES);
+            clip_set_file(cp, true);
+            clip_set_source(APP_NONE);
             notify_push("Files", "Cut (^V to move)", COL_YELLOW);
         }
         break;
     case 0x16: /* Ctrl+V: Paste */
-        if (g_clipboard_len > 0) {
-            fs_node_t *src = vfs_resolve_path(g_clipboard);
+        if (clip_kind() == CLIP_FILE) {
+            u32 pl = 0; const char *cpath = clip_text(&pl);
+            fs_node_t *src = cpath ? vfs_resolve_path(cpath) : NULL;
             if (src) {
-                const char *fname = kstrrchr(g_clipboard, '/');
-                if (fname) fname++; else fname = g_clipboard;
+                const char *fname = kstrrchr(cpath, '/');
+                if (fname) fname++; else fname = cpath;
                 if (vfs_copy(src, w->fm_dir, fname) == 0) {
-                    if (g_clipboard_is_cut) {
+                    if (clip_is_cut()) {
                         vfs_delete(src);
-                        g_clipboard_len = 0;
-                        g_clipboard_is_cut = false;
+                        clip_clear_cut();
                     }
                     notify_push("Files", "Pasted", g_theme->success);
                 } else {
@@ -943,8 +969,63 @@ void app_files_key(window_t *w, char c){
             } else {
                 notify_push("Files", "Source not found", g_theme->error);
             }
+        } else if (clip_kind() == CLIP_TEXT) {
+            /* Text becomes a new file in this folder. */
+            u32 pl = 0; const char *pt = clip_text(&pl);
+            char nm[40]; kstrcpy(nm, "Clipping.txt");
+            for (u32 n = 2; vfs_find(w->fm_dir, nm) && n < 99; n++) {
+                kstrcpy(nm, "Clipping ("); char d[8]; kutoa(n, d, 10); kstrcat(nm, d); kstrcat(nm, ").txt");
+            }
+            fs_node_t *nf = vfs_mkfile(w->fm_dir, nm);
+            if (nf && vfs_write(nf, pt, pl) >= 0) notify_push("Files", "Pasted text as a new file", g_theme->success);
+            else notify_push("Files", "Paste failed", g_theme->error);
         }
         break;
+    case 'o': /* Open with... */
+        if (cnt > 0 && w->fm_sel < cnt && w->fm_dir->children[w->fm_sel]->type == FS_FILE) {
+            char op[FS_PATH_MAX];
+            vfs_get_path(w->fm_dir->children[w->fm_sel], op, sizeof op);
+            fassoc_chooser_open(op);
+        }
+        break;
+    case 'D': fassoc_defaults_toggle(); break;   /* Default apps */
     default: break;
     }
+}
+
+/* -- Drag and drop target ------------------------------------------------------
+ * Files dropped here are moved into the folder under the pointer (or the
+ * current folder); hold Ctrl to copy instead. Text becomes a new .txt file. */
+bool app_files_drop(window_t *w, const dnd_payload_t *p, i32 x, i32 y) {
+    fstate_t *s = fst(w);
+    if (!s || !w->fm_dir) return false;
+    fs_node_t *dest = w->fm_dir;
+    for (u32 i = s->nhits; i-- > 0;) {
+        const fhit_t *h = &s->hits[i];
+        if (h->act != FA_ITEM || !rect_contains(h->r, x, y)) continue;
+        if ((u32)h->arg < w->fm_dir->child_count && w->fm_dir->children[h->arg]->type == FS_DIR)
+            dest = w->fm_dir->children[h->arg];
+        break;
+    }
+    if (p->type == DND_FILE) {
+        fs_node_t *src = vfs_resolve_path(p->data);
+        if (!src) return false;
+        if (src->type != FS_FILE) { notify_push("Files", "Folders can't be moved by drag yet", g_theme->warning); return false; }
+        if (src->parent == dest) { notify_push("Files", "Already in that folder", g_theme->muted); return true; }
+        if (vfs_find(dest, src->name)) { notify_push("Files", "A file with that name is already there", g_theme->warning); return false; }
+        if (vfs_copy(src, dest, src->name) != 0) { notify_push("Files", "Couldn't copy there", g_theme->error); return false; }
+        if (!keyboard_ctrl_held()) { vfs_delete(src); notify_push("Files", "Moved", g_theme->success); }
+        else notify_push("Files", "Copied", g_theme->success);
+        return true;
+    }
+    if (p->type == DND_TEXT && p->data) {
+        char nm[40]; kstrcpy(nm, "Dropped text.txt");
+        for (u32 n = 2; vfs_find(dest, nm) && n < 99; n++) {
+            kstrcpy(nm, "Dropped text ("); char d[8]; kutoa(n, d, 10); kstrcat(nm, d); kstrcat(nm, ").txt");
+        }
+        fs_node_t *nf = vfs_mkfile(dest, nm);
+        if (nf && vfs_write(nf, p->data, p->len) >= 0) { notify_push("Files", "Saved dropped text", g_theme->success); return true; }
+        return false;
+    }
+    return false;
 }

@@ -26,6 +26,11 @@
 static dwidget_t s_widget[WIDGET_KIND_COUNT];
 static i32       s_dragging = -1;   /* index of card being dragged, or -1    */
 static bool      s_ready    = false;
+static u32       s_visible  = 7u;   /* bit per dwidget_kind_t: Theme Studio can hide cards */
+
+void widgets_set_mask(u32 m) { s_visible = m & 7u; s_dragging = -1; }
+u32  widgets_get_mask(void)  { return s_visible; }
+static bool wvis(i32 i) { return (s_visible >> i) & 1u; }
 
 /* ============================================================================
  * Date / time helpers (integer only)
@@ -283,7 +288,7 @@ void widgets_draw(mouse_t *m) {
     /* Draw non-dragged cards first, then the dragged one on top so it wins any
      * overlap while being moved across a neighbour. */
     for (i32 i = 0; i < WIDGET_KIND_COUNT; i++)
-        if (i != s_dragging) draw_one((dwidget_kind_t)i, &t);
+        if (i != s_dragging && wvis(i)) draw_one((dwidget_kind_t)i, &t);
     if (s_dragging >= 0)
         draw_one((dwidget_kind_t)s_dragging, &t);
 }
@@ -328,7 +333,7 @@ bool widgets_handle_mouse(mouse_t *m) {
      * topmost-first (reverse of draw order) so the visually-front card wins. */
     if (m->left_clicked) {
         for (i32 i = WIDGET_KIND_COUNT - 1; i >= 0; i--) {
-            if (rect_contains(s_widget[i].rect, m->x, m->y)) {
+            if (wvis(i) && rect_contains(s_widget[i].rect, m->x, m->y)) {
                 s_dragging = i;
                 s_widget[i].grab_dx = m->x - s_widget[i].rect.x;
                 s_widget[i].grab_dy = m->y - s_widget[i].rect.y;
@@ -342,7 +347,7 @@ bool widgets_handle_mouse(mouse_t *m) {
      * with the button held, so a stray drag never leaks to the desktop. */
     if (m->left) {
         for (i32 i = 0; i < WIDGET_KIND_COUNT; i++)
-            if (rect_contains(s_widget[i].rect, m->x, m->y)) return true;
+            if (wvis(i) && rect_contains(s_widget[i].rect, m->x, m->y)) return true;
     }
     return false;
 }
@@ -356,8 +361,8 @@ u32 widgets_layer_key(void) {
     u32 cpu = perf_cpu_busy_pct() / 5u, mem = (u32)((u64)kmem_used() * 100u / (u64)kheap_size()), disk = 0;
     disk_pct(&disk);
     u32 k = 2166136261u;
-    u32 parts[6] = { t.minute, t.hour, t.day, cpu, mem, disk };
-    for (u32 i = 0; i < 6; i++) k = (k ^ parts[i]) * 16777619u;
+    u32 parts[7] = { t.minute, t.hour, t.day, cpu, mem, disk, s_visible };
+    for (u32 i = 0; i < 7; i++) k = (k ^ parts[i]) * 16777619u;
     return k;
 }
 

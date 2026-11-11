@@ -3,6 +3,12 @@
  * PS/2 keyboard driver — full scancode set 1 translation
  * ============================================================================= */
 #include "kernel.h"
+#include "usb.h"
+#include "../kernel/kbd_layout.h"
+
+static u32 kb_layout = 0;   /* kbl_id_t; US unless the user picked another */
+void keyboard_set_layout(u32 l) { kb_layout = l < KBL_COUNT ? l : 0; }
+u32  keyboard_get_layout(void) { return kb_layout; }
 
 /* Circular key buffer */
 static char kb_buf[KB_BUF_SIZE];
@@ -59,9 +65,10 @@ void kb_push_char(char c) {
     }
 }
 
-static void keyboard_irq(registers_t *r) {
-    (void)r;
-    u8 sc = inb(KB_DATA_PORT);
+/* Feed one set-1 scancode byte. Used by the PS/2 IRQ and by the USB HID
+ * keyboard (drivers/usb) so both share one decoder, modifier state, layout
+ * translation and queue. */
+void keyboard_feed_scancode(u8 sc) {
 
     /* Extended-key marker: the real key code is in the next byte. */
     if (sc == 0xE0) { e0_prefix = true; return; }
@@ -120,6 +127,7 @@ static void keyboard_irq(registers_t *r) {
     if (key < 128) {
         bool use_upper = shift_down ^ caps_lock;
         char c = use_upper ? sc_shifted[key] : sc_normal[key];
+        if (kb_layout) c = kbl_translate(kb_layout, (u8)key, use_upper, c);
         if (ctrl_down && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
             char lc = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
             kb_push_char(lc & 0x1F);
@@ -127,6 +135,11 @@ static void keyboard_irq(registers_t *r) {
         }
         if (c) kb_push_char(c);
     }
+}
+
+static void keyboard_irq(registers_t *r) {
+    (void)r;
+    keyboard_feed_scancode(inb(KB_DATA_PORT));
 }
 
 void keyboard_init(void) {

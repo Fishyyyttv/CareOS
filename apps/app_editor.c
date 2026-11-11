@@ -156,6 +156,7 @@ static void editor_save_to_path(window_t *w, const char *path) {
     w->editor_modified = false;
     w->tab = 0;
     if (s) { kstrcpy(s->tabs[s->cur].path, w->editor_path); s->tabs[s->cur].modified = false; set_explorer_dir(s, w->editor_path); }
+    timeline_note(TL_FILE, "CareStudio", w->editor_path);
     notify_push("CareStudio","Saved",g_theme->success);
 }
 
@@ -1042,13 +1043,17 @@ void app_editor_key(window_t *w, char c){
         return;
     }
     if (c == 0x03) {                                                 /* Ctrl+C: copy all */
-        u32 n = w->text_len < CLIPBOARD_SIZE - 1 ? w->text_len : CLIPBOARD_SIZE - 1;
-        kmemcpy(g_clipboard, w->text_buf, n); g_clipboard[n] = '\0'; g_clipboard_len = n;
-        g_clipboard_is_cut = false;
+        clip_set_source(APP_EDITOR);
+        clip_set_text(w->text_buf, w->text_len, false);
+        clip_set_source(APP_NONE);
         notify_push("Clipboard", "Copied the whole file", COL_ACCENT);
         return;
     }
-    if (c == 0x16) { ed_insert(w, g_clipboard, g_clipboard_len); follow_caret(w, s); return; }
+    if (c == 0x16) {
+        u32 pl = 0; const char *pt = clip_text(&pl);
+        if (pt && pl) { ed_insert(w, pt, pl); follow_caret(w, s); }
+        return;
+    }
     if (c == '\n') {
         u32 ls = line_start(w, cp), indent = 0;
         while (ls + indent < cp && w->text_buf[ls + indent] == ' ') indent++;
@@ -1098,5 +1103,15 @@ bool app_editor_scroll(window_t *w, i32 x, i32 y, i32 delta) {
     estate_t *s = (estate_t *)w->app_state;
     if (!s || !pane_term_active(s) || !rect_contains(s->pane_body, x, y)) return false;
     app_terminal_scroll(s->term[s->pane_tab], delta * 3);
+    return true;
+}
+
+/* Open `path` in a tab of this Editor window (used by file associations and
+ * drag-and-drop). */
+bool app_editor_open_path(window_t *w, const char *path) {
+    estate_t *s = est(w);
+    fs_node_t *f = path ? vfs_resolve_path(path) : NULL;
+    if (!s || !f || f->type != FS_FILE) return false;
+    tab_open_file(w, s, f);
     return true;
 }

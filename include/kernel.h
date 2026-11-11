@@ -197,6 +197,8 @@ bool keyboard_alt_held(void);
 bool keyboard_shift_held(void);
 bool keyboard_super_held(void);
 bool keyboard_super_tapped(void);
+void keyboard_set_layout(u32 layout);   /* kbd_layout.h ids: 0 US, 1 UK, 2 DE, 3 Dvorak */
+u32  keyboard_get_layout(void);
 bool keyboard_key_held(u8 code);   /* set-1 make code, +0x80 for E0 keys */
 
 /* Machine power control (kernel/power.c). Neither returns. */
@@ -266,6 +268,7 @@ typedef struct fs_node {
     u32             permissions;   /* rwxrwxrwx bitmask */
     u32             inode_num;     /* ext2 inode number; 0 = in-memory only */
     bool            children_loaded;
+    u32             uid, gid;      /* owner; 0/0 = root */
 } fs_node_t;
 
 void       vfs_init(void);
@@ -701,6 +704,7 @@ u32  kmem_used(void);
 u32  kmem_free_bytes(void);
 int  vfs_copy(fs_node_t *src, fs_node_t *dst_dir, const char *new_name);
 int  vfs_rename(fs_node_t *node, const char *new_name);
+int  vfs_move(fs_node_t *node, fs_node_t *new_parent, const char *new_name);
 u32  vfs_node_count(void);
 task_t *task_get(u32 id);
 u32     task_count_active(void);
@@ -788,8 +792,22 @@ void    pipe_reset(pipe_t *p);
 /* -- Signals -------------------------------------------------------------- */
 #define SIGINT  2
 #define SIGKILL 9
+#define SIGUSR1 10
+#define SIGTERM 15
+#define SIGUSR2 12
 
 void signal_send(u32 task_id, u32 sig);
+
+/* -- Wait queues / IPC hooks (kernel/ipc.c, scheduler.c) ------------------- */
+int  task_self_index(void);
+void task_block_timed(u32 deadline_ms);
+u32  task_sig_pending(int idx);
+void task_sig_clear(int idx, u32 mask);
+u32  task_slots_used(void);
+bool task_is_user_idx(int idx);
+void ipc_task_exit(int idx);               /* idempotent per-task IPC cleanup */
+void ipc_signal_notify(int idx, u32 sig);  /* wake a task blocked in an IPC wait */
+void paging_unmap_user(pde_t *dir, u64 virt);   /* clear a PTE without freeing its frame */
 void kb_push_char(char c);
 
 /* -- BGA / VESA mode switching -------------------------------------------- */
@@ -835,4 +853,13 @@ bool gpu_gmr_bind(void *buf, size_t bytes, u32 pitch);   /* register the CPU bac
 void gpu_gmr_unbind(void);
 bool gpu_gmr_active(void);
 bool gpu_blit_rect(i32 x, i32 y, i32 w, i32 h);        /* host pulls the rect from the GMR */
+/* -- CareHub prefs: keyboard layout and first-run privacy choices (kernel/carehub_cfg.c) -- */
+fs_node_t *carehub_home_file(const char *name, bool create);   /* ~/<name> of the signed-in user, or NULL */
+void carehub_cfg_load(void);                                   /* applies the saved keyboard layout */
+void carehub_cfg_save(void);
+u32  carehub_setup_flags(void);                                /* bit0: timeline question answered */
+void carehub_setup_set(u32 flags);
+
+#include "cred.h"
+
 #endif /* KERNEL_H */

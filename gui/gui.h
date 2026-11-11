@@ -211,7 +211,8 @@ typedef enum {
     APP_BROWSER, APP_SETTINGS, APP_PKGMGR,
     APP_EDITOR, APP_PAINT, APP_CLOCK, APP_NETMON, APP_USERS, APP_MAZE, APP_3D, APP_DOOM,
     APP_PIP, APP_SCRIPT,
-    APP_PHOTOS
+    APP_PHOTOS, APP_TIMELINE, APP_THEMESTUDIO,
+    APP_CAREFLOW
 } app_id_t;
 
 
@@ -746,6 +747,10 @@ void app_doom_draw(window_t *w);
 void app_doom_key(window_t *w, char c);
 bool app_doom_wants_mouse(void);   /* DOOM is fullscreen and focused: capture the mouse */
 bool app_doom_new_frame(void);   /* DOOM published a frame since last asked */
+void app_careflow_init(window_t *w);
+void app_careflow_draw(window_t *w);
+void app_careflow_click(window_t *w, i32 x, i32 y);
+void app_careflow_key(window_t *w, char c);
 void app_pip_init(window_t *w);
 void app_settings_apply_theme(u32 mode);   /* 0 dark, 1 light, 2 auto: the Settings switch, for Pip too */
 void app_pip_draw(window_t *w);
@@ -892,6 +897,15 @@ bool launcher_animating(void);
 void launcher_handle_key(char c);
 void launcher_handle_mouse(mouse_t *m);
 
+/* -- Universal Search overlay (gui/usearch_ui.c; Ctrl+Space / Super+Space) -- */
+extern bool usearch_open;
+void usearch_toggle(void);
+bool usearch_visible(void);
+void usearch_tick(void);         /* background file index, call once per frame */
+void usearch_draw(mouse_t *m);
+void usearch_handle_key(char c);
+void usearch_handle_mouse(mouse_t *m);
+
 /* -- Session actions (Lock / Log Out / Switch User) ------------------------ */
 typedef enum { SESSION_ACT_NONE, SESSION_ACT_LOCK, SESSION_ACT_LOGOUT } session_action_t;
 extern volatile session_action_t g_session_action;
@@ -953,5 +967,31 @@ bool speaker_muted(void);
 
 extern gfx_buffer_t g_screen_buf;
 extern gfx_buffer_t *g_target;
+
+/* -- CareHub / Activity Timeline / Theme Studio -------------------------- */
+#include "theme_pkg.h"
+#include "../kernel/timeline_core.h"
+void theme_apply_custom(const theme_pkg_t *t);    /* recolour the active theme from a theme package */
+void theme_custom_reset(void);                    /* back to the designed palette */
+bool theme_custom_active(void);
+void theme_custom_remember(const theme_pkg_t *t); /* kept in ~/.theme.ctheme, re-applied at sign-in */
+void theme_custom_restore(void);
+
+/* Activity Timeline (gui/timeline.c, apps/app_timeline.c) */
+void timeline_load(void);                         /* at sign-in */
+void timeline_save(void);
+void timeline_note(u32 kind, const char *app, const char *text);   /* TL_* kinds; no-op unless recording */
+void timeline_tick(void);                         /* prune + deferred save */
+void app_timeline_init(window_t *w);
+void app_timeline_draw(window_t *w);
+void app_timeline_key(window_t *w, char c);
+void app_timeline_click(window_t *w, i32 x, i32 y);
+
+/* Theme Studio (apps/app_themestudio.c) */
+void app_themestudio_init(window_t *w);
+void app_themestudio_draw(window_t *w);
+void app_themestudio_key(window_t *w, char c);
+void app_themestudio_click(window_t *w, i32 x, i32 y);
+void app_themestudio_open_pkg(const char *care_path);   /* load a theme package into the editor */
 
 #endif /* GUI_H */

@@ -222,6 +222,7 @@ const char *icon_name_for_app(app_id_t app) {
     case APP_3D:       return "3d";
     case APP_DOOM:     return "doom";
     case APP_PIP:      return "pip";
+    case APP_CAREFLOW: return "settings";
     case APP_NONE:
     default:           return NULL;
     }

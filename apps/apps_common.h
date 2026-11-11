@@ -4,6 +4,9 @@
 
 #include "kernel.h"
 #include "gui.h"
+#include "clipboard.h"   /* system clipboard API */
+#include "dnd.h"         /* drag and drop API */
+#include "fassoc.h"      /* file associations / Open with */
 
 extern rect_t wm_client_rect(window_t *w);
 

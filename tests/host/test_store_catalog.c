@@ -121,17 +121,19 @@ static void test_every_catalog_package(void) {
         packages++;
         assert(!strncmp(t, "CARE 1.0\n", 9));
         assert(strstr(t, "\n---END---\n"));
-        char exec[128] = "", perms[128] = "", name[64] = "";
+        char exec[128] = "", perms[128] = "", name[64] = "", kind[32] = "";
         for (char *p = t; p && *p && strncmp(p, "---FILES---", 11); p = strchr(p, '\n') ? strchr(p, '\n') + 1 : 0) {
             if (!strncmp(p, "exec=", 5)) sscanf(p + 5, "%127[^\n]", exec);
             if (!strncmp(p, "permissions=", 12)) sscanf(p + 12, "%127[^\n]", perms);
             if (!strncmp(p, "name=", 5)) sscanf(p + 5, "%63[^\n]", name);
+            if (!strncmp(p, "kind=", 5)) sscanf(p + 5, "%31[^\n]", kind);
         }
         char want[80]; snprintf(want, sizeof want, "%.*s", (int)(dot - e->d_name), e->d_name);
         if (strcmp(name, want)) { printf("%s: name=%s should match the file name\n", path, name); assert(0); }
         bool is_builtin = !strncmp(exec, "builtin:", 8);
         bool is_script = strlen(exec) > 3 && !strcmp(exec + strlen(exec) - 3, ".cl");
-        assert(is_builtin || is_script);
+        bool is_theme = !strcmp(kind, "theme") && strstr(t, "FILE theme.ctheme");   /* data-only package: CareHub applies it */
+        assert(is_builtin || is_script || is_theme);
         if (is_script) assert(strstr(perms, "gui"));                         /* script apps must be allowed a window */
         /* Run every file section ending in .cl */
         for (char *p = t; (p = strstr(p, "\nFILE ")) != 0;) {

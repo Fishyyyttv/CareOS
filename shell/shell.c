@@ -4,6 +4,10 @@
  * ============================================================================= */
  #include "kernel.h"
  #include "native.h"
+ #include "klog.h"
+ #include "../kernel/recovery.h"
+ #include "usb.h"
+ #include "blk.h"
 
  #define MAX_LINE   512
  #define HIST_SIZE  64
@@ -216,12 +220,19 @@ static void exec_cmd(char *line){
          return;
      }
      if(!kstrcmp(cmd,"rm")){
-         if(argc<2){terminal_write("usage: rm [-r] <path>\n");return;}
+         if(argc<2){terminal_write("usage: rm [-r] [-f] <path>   (-f deletes permanently; otherwise items go to Trash)\n");return;}
+         bool force=false;
+         for(int i=1;i<argc;i++) if(kstrcmp(argv[i],"-f")==0||kstrcmp(argv[i],"-rf")==0) force=true;
          for(int i=1;i<argc;i++){
-             if(kstrcmp(argv[i],"-r")==0) continue;
+             if(argv[i][0]=='-') continue;
              fs_node_t *f=(argv[i][0]=='/')?vfs_resolve_path(argv[i]):vfs_find(cwd,argv[i]);
-             if(!f){terminal_write("rm: ");terminal_write(argv[i]);terminal_write(": not found\n");}
-             else if(vfs_delete(f)!=0){terminal_write("rm: cannot remove ");terminal_write(argv[i]);terminal_write("\n");}
+             if(!f){terminal_write("rm: ");terminal_write(argv[i]);terminal_write(": not found\n");continue;}
+             if(!force){
+                 int tr=trash_put(f);
+                 if(tr==0){terminal_write("rm: moved to Trash (trash restore <name>)\n");continue;}
+                 if(tr==-6){terminal_write("rm: Trash is full - run 'trash empty' or use rm -f\n");continue;}
+             }
+             if(vfs_delete(f)!=0){terminal_write("rm: cannot remove ");terminal_write(argv[i]);terminal_write("\n");}
          }
          return;
      }
@@ -391,23 +402,26 @@ static void exec_cmd(char *line){
      if(!kstrcmp(cmd,"sysinfo")){ sysinfo_print(); return; }
      if(!kstrcmp(cmd,"res")){ char b[512]; res_status_text(b,sizeof(b)); terminal_write(b); return; }
      if(!kstrcmp(cmd,"lspci")){ pci_list_devices(); return; }
-     if(!kstrcmp(cmd,"lsblk")){ terminal_write("sda    512M   disk\nâ””â”€sda1 512M   part  /\n"); return; }
-     if(!kstrcmp(cmd,"dmesg")){
-         if(argc>1 && !kstrcmp(argv[1],"clear")){
-             serial_log_clear();
-             terminal_write("dmesg: cleared\n");
-             return;
+     if(!kstrcmp(cmd,"lsblk")){
+         char nb[24];
+         terminal_write("NAME     SIZE(MiB)  MODEL\n");
+         for(u32 bi=0; bi<blk_count(); bi++){
+             blk_dev_t *bd=blk_get(bi); if(!bd) continue;
+             terminal_write(bd->name); terminal_write("  ");
+             kutoa((u32)(bd->sectors>>11),nb,10); terminal_write(nb); terminal_write("  ");
+             terminal_write(bd->model); terminal_write("\n");
          }
-         char logbuf[2048];
-         serial_log_tail(logbuf,sizeof(logbuf));
-         if(logbuf[0]){
-             terminal_write(logbuf);
-             if(logbuf[kstrlen(logbuf)-1] != '\n') terminal_write("\n");
-         } else {
-             terminal_write("(no logs)\n");
+         if(blk_count()==0){
+             terminal_write(ata_is_present()?"hda      (legacy IDE disk)\n":"(no block devices)\n");
          }
          return;
      }
+     if(!kstrcmp(cmd,"fsck")||!kstrcmp(cmd,"trash")||!kstrcmp(cmd,"backup")||!kstrcmp(cmd,"restore")||
+        !kstrcmp(cmd,"config")||!kstrcmp(cmd,"recovery")){
+         recovery_command(argc,argv,shout);
+         return;
+     }
+     if(!kstrcmp(cmd,"dmesg") || !kstrcmp(cmd,"logview")){ terminal_write(klog_command(argc, argv)); return; }
      if(!kstrcmp(cmd,"settings")){
          const careos_settings_t *cfg=settings_get();
          if(argc<2 || !kstrcmp(argv[1],"show")){
@@ -627,9 +641,23 @@ static void exec_cmd(char *line){
      if(!kstrcmp(cmd,"exit")||!kstrcmp(cmd,"logout")){
          terminal_write("Goodbye.\n"); user_logout(); return;
      }
-     if(!kstrcmp(cmd,"reboot")){ terminal_write("Rebooting...\n"); timer_wait(500); outb(0x64,0xFE); return; }
-     if(!kstrcmp(cmd,"halt")||!kstrcmp(cmd,"poweroff")){
-         terminal_write("Halting...\n"); timer_wait(500); __asm__ volatile("cli;hlt"); return;
+     if(!kstrcmp(cmd,"reboot")){ terminal_write("Rebooting...\n"); timer_wait(200); power_reboot(); return; }
+     if(!kstrcmp(cmd,"halt")||!kstrcmp(cmd,"poweroff")||!kstrcmp(cmd,"shutdown")){
+         terminal_write("Powering off...\n"); timer_wait(200); power_shutdown(); return;
+     }
+     if(!kstrcmp(cmd,"usb")){
+         char nb[16];
+         if(!usb_available()){ terminal_write("no xHCI controller\n"); return; }
+         terminal_write("xHCI up, devices: "); kutoa(usb_device_count(),nb,10); terminal_write(nb); terminal_write("\n");
+         if(usbstor_present()){
+             terminal_write("storage: "); terminal_write(usbstor_model()); terminal_write(", sectors: ");
+             kutoa(usbstor_sectors(),nb,10); terminal_write(nb); terminal_write("\n");
+             static u8 sec[512];
+             if(usbstor_read(0,1,sec)==0){ terminal_write("sector0 bytes 510,511: ");
+                 kutoa(sec[510],nb,16); terminal_write(nb); terminal_write(" "); kutoa(sec[511],nb,16); terminal_write(nb); terminal_write("\n"); }
+             else terminal_write("sector 0 read failed\n");
+         }
+         return;
      }
      if(!kstrcmp(cmd,"df")){return;} /* handled above */
      if(!kstrcmp(cmd,"free")){return;}
@@ -637,6 +665,7 @@ static void exec_cmd(char *line){
          terminal_write_colored("CareOS v6 Shell â€” Commands:\n",VGA_ENTRY_COLOR(VGA_LIGHT_CYAN,VGA_BLACK));
          terminal_write("  Files:   ls [-l]  cd  pwd  cat  mkdir  rm  cp  mv  touch  find  grep  wc\n");
          terminal_write("  System:  ps  kill  sleep  whoami  id  uname  uptime  date  free  df  sysinfo  dmesg\n");
+         terminal_write("  Safety:  trash  backup  restore  config  fsck  recovery\n");
          terminal_write("  Gfx:     res  -- icon theme, wallpaper and image cache status\n");
          terminal_write("  Users:   passwd  su  useradd <name> <pass>  userdel\n");
          terminal_write("  Net:     ifconfig  wifi  ping  curl  wget  nslookup  netstat\n");

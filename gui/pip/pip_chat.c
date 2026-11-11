@@ -3,6 +3,7 @@
 #include "pip.h"
 #include "pip_chat.h"
 #include "pip_assist.h"
+#include "pip_actions_builtin.h"
 #include "../../apps/apps_common.h"
 #include "../../apps/settings_index.h"
 #include "../session/session.h"
@@ -371,7 +372,7 @@ void pip_chat_tick(void) {
     if (!pip_brain()->enabled) return;
     pip_parsed_t pr; pip_assist_parse(g_pending_text, &pr);
     char reply[PIP_MSG_LEN];
-    run_intent(&pr, reply);
+    if (!pip_actions_chat(g_pending_text, reply, sizeof reply)) run_intent(&pr, reply);
     if (reply[0]) push(true, reply);
 }
 

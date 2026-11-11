@@ -3,6 +3,7 @@
  * Simple bump+free-list heap allocator and string/memory utilities
  * ============================================================================= */
 #include "kernel.h"
+#include "crash.h"
 
 /* -- Heap -------------------------------------------------------------------
  * The allocator lives in kernel/heap.c (host-tested); this file only owns the
@@ -134,6 +135,8 @@ int katoi(const char *s) {
     return r * sign;
 }
 
+extern void klog_serial_hook(char c);
+extern void klog_panic_report(u32 code, const char *msg);
 /* -- Serial (COM1) + in-kernel log buffer ---------------------------------- */
 #define SERIAL_LOG_MAX 16384
 static char serial_log_buf[SERIAL_LOG_MAX];
@@ -184,6 +187,7 @@ void serial_putchar(char c) {
     while (!(inb(COM1_PORT+5) & 0x20));
     outb(COM1_PORT, (u8)c);
     serial_log_append_char(c);
+    klog_serial_hook(c);
 }
 
 void serial_write(const char *s) {
@@ -191,6 +195,11 @@ void serial_write(const char *s) {
 }
 
 __attribute__((noreturn)) void kernel_panic(u32 code, const char *msg) {
+    crash_panic(code, msg, NULL, (u64)__builtin_return_address(0));
+}
+
+/* Old text-mode panic, kept for reference; superseded by crash_panic(). */
+__attribute__((noreturn, unused)) static void kernel_panic_legacy(u32 code, const char *msg) {
     char b[20];
     u64 rbp = 0;
     /* The kernel builds without frame pointers, so rbp may hold any value:
@@ -218,6 +227,7 @@ __attribute__((noreturn)) void kernel_panic(u32 code, const char *msg) {
     terminal_write("\nSystem halted.\n");
 
     __asm__ volatile ("cli");
+    klog_panic_report(code, msg);   /* best-effort crash report to /var/crash */
     while (1) { __asm__ volatile ("hlt"); }
 }
 

@@ -7,8 +7,10 @@
  * suppresses their toasts. Glide-in motion arrives with phase 5. */
 #include "pip/pip.h"
 #include "kernel.h"
+#include "audio_mixer.h"
 #include "gui.h"
 #include "ui.h"
+#include "shellext.h"
 
 #define NOTE_MAX    24
 #define TOAST_MAX      3
@@ -27,26 +29,52 @@ typedef struct {
     void   (*on_action)(u32 which);
     u32      born_ms;
     u32      seq;              /* newest first */
+    u32      id;               /* handle returned by notify_post() */
+    char     app_name[20];     /* third-party sender name; overrides the app_id label */
+    u32      snooze_ms;        /* reminders: action 0 re-posts after this long */
 } note_t;
+
+/* Delivery results (so a publishing app can ask what the user did). */
+#define RESULT_RING 24
+static struct { u32 id; int res; } s_results[RESULT_RING];
+static u32 s_result_next = 0, s_next_id = 1;
+static void record_result(u32 id, int res) {
+    if (!id) return;
+    s_results[s_result_next % RESULT_RING].id = id;
+    s_results[s_result_next % RESULT_RING].res = res;
+    s_result_next++;
+}
+
+/* Scheduled (not yet shown) notifications. */
+#define SCHED_MAX 16
+typedef struct {
+    bool used; u32 id; u32 due_ms;
+    app_id_t app; char app_name[20];
+    char title[48], body[160], act[2][20];
+    u32 snooze_ms;
+} sched_t;
+static sched_t s_sched[SCHED_MAX];
 
 static note_t notes[NOTE_MAX];
 static u32    note_seq = 0;
 static bool   s_dnd = false;
 static bool   s_center_visible = false;   /* toasts hide while the center shows */
 
-static const char *app_label(app_id_t app) {
+static const char *app_label_id(app_id_t app) {
     switch (app) {
     case APP_TERMINAL: return "Terminal";  case APP_NOTES:    return "Notes";
     case APP_FILES:    return "Files";     case APP_SYSMON:   return "Monitor";
     case APP_CALC:     return "Calculator";case APP_ABOUT:    return "About";
     case APP_HELP:     return "Help";      case APP_BROWSER:  return "Browser";
-    case APP_SETTINGS: return "Settings";  case APP_PKGMGR:   return "Packages";
+    case APP_SETTINGS: return "Settings";  case APP_PKGMGR:   return "CareHub";
     case APP_EDITOR:   return "CareStudio";    case APP_PAINT:    return "Paint";
     case APP_CLOCK:    return "Clock";     case APP_NETMON:   return "NetMon";
     case APP_USERS:    return "Users";     case APP_MAZE:     return "Maze";
     case APP_3D:       return "Wolf3D";    case APP_DOOM:     return "Doom";
     case APP_PIP:      return "Pip";
     case APP_PHOTOS:   return "Photos";
+    case APP_TIMELINE: return "Activity";
+    case APP_THEMESTUDIO: return "Theme Studio";
     default:           return "CareOS";
     }
 }
@@ -56,10 +84,12 @@ static void copy(char *dst, const char *src, u32 max) {
     if (src) for (; src[i] && i + 1 < max; i++) dst[i] = src[i];
     dst[i] = '\0';
 }
+static const char *note_label(const note_t *n) { return n->app_name[0] ? n->app_name : app_label_id(n->app); }
 
 /* ---- Store ----------------------------------------------------------------- */
-void notify_push_ex(app_id_t app, const char *title, const char *body,
-                    const char *action0, const char *action1, void (*on_action)(u32 which)) {
+static u32 push_note(app_id_t app, const char *app_name, const char *title, const char *body,
+                     const char *action0, const char *action1, void (*on_action)(u32 which),
+                     u32 id, u32 snooze_ms) {
     note_t *n = NULL;
     for (u32 i = 0; i < NOTE_MAX; i++) if (!notes[i].active) { n = &notes[i]; break; }
     if (!n) {                                  /* full: drop the oldest */
@@ -69,6 +99,7 @@ void notify_push_ex(app_id_t app, const char *title, const char *body,
     kmemset(n, 0, sizeof(*n));
     n->active = true;
     n->toast = !s_dnd;
+    if (n->toast) audio_notify_beep();
     n->app = app;
     copy(n->title, title, sizeof(n->title));
     copy(n->body, body, sizeof(n->body));
@@ -77,6 +108,92 @@ void notify_push_ex(app_id_t app, const char *title, const char *body,
     n->on_action = on_action;
     n->born_ms = timer_ms();
     n->seq = ++note_seq;
+    n->id = id ? id : s_next_id++;
+    n->snooze_ms = snooze_ms;
+    copy(n->app_name, app_name, sizeof(n->app_name));
+    return n->id;
+}
+
+void notify_push_ex(app_id_t app, const char *title, const char *body,
+                    const char *action0, const char *action1, void (*on_action)(u32 which)) {
+    push_note(app, NULL, title, body, action0, action1, on_action, 0, 0);
+}
+
+/* ---- Publishing API (apps, syscalls) ----------------------------------------- */
+static sched_t *sched_alloc(void) {
+    for (u32 i = 0; i < SCHED_MAX; i++) if (!s_sched[i].used) return &s_sched[i];
+    return NULL;
+}
+static bool sched_add(u32 id, u32 delay_ms, app_id_t app, const char *app_name, const char *title,
+                      const char *body, const char *a0, const char *a1, u32 snooze_ms) {
+    sched_t *s = sched_alloc();
+    if (!s) return false;
+    kmemset(s, 0, sizeof *s);
+    s->used = true; s->id = id; s->due_ms = timer_ms() + delay_ms; s->app = app; s->snooze_ms = snooze_ms;
+    copy(s->app_name, app_name, sizeof s->app_name);
+    copy(s->title, title, sizeof s->title); copy(s->body, body, sizeof s->body);
+    copy(s->act[0], a0, sizeof s->act[0]);  copy(s->act[1], a1, sizeof s->act[1]);
+    return true;
+}
+
+/* Returns a handle (> 0), or 0 when the schedule table is full. delay_ms > 0
+ * schedules it; the toast appears then (honouring Do Not Disturb at that time). */
+u32 notify_post(const notify_spec_t *sp) {
+    if (!sp) return 0;
+    u32 id = s_next_id++;
+    const char *a0 = sp->action0, *a1 = sp->action1;
+    if (sp->snooze_ms && (!a0 || !a0[0])) { a0 = "Snooze"; a1 = "Dismiss"; }
+    if (sp->delay_ms) {
+        return sched_add(id, sp->delay_ms, sp->app, sp->app_name, sp->title, sp->body, a0, a1, sp->snooze_ms) ? id : 0;
+    }
+    push_note(sp->app, sp->app_name, sp->title, sp->body, a0, a1, sp->on_action, id, sp->snooze_ms);
+    return id;
+}
+
+/* Reminder at a wall-clock time today (or tomorrow if already past). */
+u32 notify_post_at(const notify_spec_t *sp, u32 hour, u32 minute) {
+    rtc_time_t t;
+    clock_read_local(&t);
+    i32 now_s = (i32)t.hour * 3600 + (i32)t.minute * 60 + (i32)t.second;
+    i32 tgt_s = (i32)(hour % 24) * 3600 + (i32)(minute % 60) * 60;
+    i32 d = tgt_s - now_s;
+    if (d <= 0) d += 86400;
+    notify_spec_t c = *sp;
+    c.delay_ms = (u32)d * 1000u;
+    return notify_post(&c);
+}
+
+bool notify_cancel(u32 id) {
+    bool hit = false;
+    for (u32 i = 0; i < SCHED_MAX; i++) if (s_sched[i].used && s_sched[i].id == id) { s_sched[i].used = false; hit = true; }
+    for (u32 i = 0; i < NOTE_MAX; i++)
+        if (notes[i].active && notes[i].id == id) { notes[i].active = false; notes[i].toast = false; hit = true; }
+    if (hit) record_result(id, NOTIFY_RES_DISMISSED);
+    return hit;
+}
+
+int notify_result(u32 id) {
+    for (u32 k = 0; k < RESULT_RING; k++) {
+        u32 idx = (s_result_next + RESULT_RING - 1 - k) % RESULT_RING;
+        if (s_results[idx].id == id) return s_results[idx].res;
+    }
+    return NOTIFY_RES_PENDING;
+}
+
+u32 notify_scheduled_count(void) {
+    u32 c = 0;
+    for (u32 i = 0; i < SCHED_MAX; i++) if (s_sched[i].used) c++;
+    return c;
+}
+
+static void sched_run(void) {
+    u32 now = timer_ms();
+    for (u32 i = 0; i < SCHED_MAX; i++) {
+        sched_t *s = &s_sched[i];
+        if (!s->used || (i32)(now - s->due_ms) < 0) continue;
+        s->used = false;
+        push_note(s->app, s->app_name, s->title, s->body, s->act[0], s->act[1], NULL, s->id, s->snooze_ms);
+    }
 }
 
 /* Legacy entry point: CareOS-wide notifications without an app or actions. */
@@ -94,10 +211,14 @@ u32 notify_count(void) {
     return c;
 }
 
-void notify_clear_all(void) { kmemset(notes, 0, sizeof(notes)); }
+void notify_clear_all(void) {
+    for (u32 i = 0; i < NOTE_MAX; i++) if (notes[i].active) record_result(notes[i].id, NOTIFY_RES_DISMISSED);
+    kmemset(notes, 0, sizeof(notes));
+}
 
 void notify_tick(void) {
     u32 now = timer_ms();
+    sched_run();
     for (u32 i = 0; i < NOTE_MAX; i++)
         if (notes[i].toast && now - notes[i].born_ms > NOTIFY_LIFE_MS) notes[i].toast = false;
 }
@@ -174,7 +295,7 @@ static void draw_card(const note_t *n, rect_t r, const mouse_t *m) {
 
     char t[16];
     when(n->born_ms, t);
-    gfx_str_role(tx, y, app_label(n->app), g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role(tx, y, note_label(n), g_theme->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
     i32 ww = gfx_str_role_width(t, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_str_role(tx + tw - ww, y, t, g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     y += gfx_role_line_h(FONT_ROLE_UI, 0) + 2;
@@ -204,11 +325,16 @@ static bool click_card(note_t *n, rect_t r, const mouse_t *m) {
         void (*cb)(u32) = n->on_action;
         n->active = false;
         n->toast = false;
+        record_result(n->id, (int)a);
+        if (a == 0 && n->snooze_ms)      /* reminder: "Snooze" re-posts it */
+            sched_add(n->id, n->snooze_ms, n->app, n->app_name, n->title, n->body,
+                      n->act[0], n->act[1], n->snooze_ms);
         if (cb) cb(a);
         return true;
     }
     n->active = false;
     n->toast = false;
+    record_result(n->id, NOTIFY_RES_DISMISSED);
     return true;
 }
 
@@ -310,7 +436,7 @@ u32 notify_previews(notify_preview_t *out, u32 max) {
     u32 n = ordered(list, max < NOTE_MAX ? max : NOTE_MAX, false);
     for (u32 i = 0; i < n; i++) {
         out[i].app = list[i]->app;
-        copy(out[i].app_name, app_label(list[i]->app), sizeof(out[i].app_name));
+        copy(out[i].app_name, note_label(list[i]), sizeof(out[i].app_name));
         copy(out[i].title, list[i]->title, sizeof(out[i].title));
         when(list[i]->born_ms, out[i].when);
     }

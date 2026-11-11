@@ -7,6 +7,9 @@
 #define EXT2_S_IFDIR      0x4000u
 #define EXT2_FT_REG_FILE  1
 #define EXT2_FT_DIR       2
+#define EXT2_VALID_FS     1u   /* s_state: cleanly unmounted */
+#define EXT2_ERROR_FS     2u   /* s_state: errors detected   */
+#define EXT2_DTIME_DELETED 0x5F000000u  /* deletion stamp; must exceed s_inodes_count or e2fsck reads it as an orphan-list link */
 
 typedef struct {
     u32 s_inodes_count, s_blocks_count, s_r_blocks_count;
@@ -62,6 +65,23 @@ u32  ext2_path_to_inode(const char *path);
 int  ext2_write_data(u32 ino_num, u32 off, const void *buf, u32 len);
 u32  ext2_create_file(u32 parent_ino, const char *name);
 u32  ext2_mkdir(u32 parent_ino, const char *name);
+int  ext2_set_attrs(u32 ino, u32 mode_bits, u32 uid, u32 gid);
 int  ext2_unlink(u32 parent_ino, const char *name);
 bool ext2_space(u64 *total, u64 *free_bytes);   /* false when unmounted */
 bool ext2_usage(u32 *used_pct);   /* used %, false when unmounted */
+
+_Static_assert(sizeof(ext2_superblock_t) == 1024, "ext2 superblock must be 1024 bytes");
+_Static_assert(sizeof(ext2_inode_t) == 128, "ext2 inode must be 128 bytes");
+
+/* fs-recovery additions (kernel/ext2.c) */
+int  ext2_link(u32 parent_ino, const char *name, u32 ino, u8 file_type);
+int  ext2_rename(u32 old_parent, const char *old_name, u32 new_parent, const char *new_name);
+int  ext2_truncate(u32 ino, u32 new_size);
+void ext2_journal_init(void);           /* create/arm the metadata journal */
+bool ext2_journal_active(void);
+bool ext2_is_mounted(void);
+bool ext2_was_clean(void);              /* previous session shut down cleanly? */
+u16  ext2_prev_state(void);             /* s_state as found at mount */
+int  ext2_mark_clean(void);             /* orderly shutdown: set VALID_FS */
+void ext2_flag_error(bool on);          /* keep ERROR_FS set at shutdown */
+void ext2_reload(void);                 /* re-read sb after fsck repairs */

@@ -42,9 +42,10 @@ static const launcher_token_t launcher_apps[] = {
     { "clock",      APP_CLOCK    }, { "notes",    APP_NOTES    },
     { "paint",      APP_PAINT    }, { "about",    APP_ABOUT    },
     { "photos",     APP_PHOTOS   },
+    { "timeline",   APP_TIMELINE }, { "themes",   APP_THEMESTUDIO },
     { "help",       APP_HELP     }, { "maze",     APP_MAZE     },
     { "3d",         APP_3D       }, { "doom",     APP_DOOM     },
-    { "pip",        APP_PIP      },
+    { "pip",        APP_PIP      }, { "careflow",  APP_CAREFLOW },
 };
 
 /* icon token -> glyph, for registry entries that are not builtins. */
@@ -57,8 +58,9 @@ static const launcher_token_t launcher_icons[] = {
     { "clock",    APP_CLOCK    }, { "notes",    APP_NOTES    },
     { "paint",    APP_PAINT    }, { "about",    APP_ABOUT    },
     { "photos",   APP_PHOTOS   },
+    { "timeline", APP_TIMELINE }, { "themes",   APP_THEMESTUDIO },
     { "help",     APP_HELP     }, { "generic",  APP_PKGMGR   },
-    { "pip",      APP_PIP      },
+    { "pip",      APP_PIP      }, { "careflow", APP_CAREFLOW },
 };
 
 /* Categories (spec §11): a static table per app. */
@@ -67,7 +69,7 @@ static const char *const CAT_NAMES[CAT_COUNT] = { "All apps", "Make", "System", 
 
 static u32 app_category(app_id_t app) {
     switch (app) {
-    case APP_NOTES: case APP_EDITOR: case APP_PAINT: case APP_PHOTOS: case APP_TERMINAL: return CAT_MAKE;
+    case APP_NOTES: case APP_EDITOR: case APP_PAINT: case APP_PHOTOS: case APP_TERMINAL: case APP_THEMESTUDIO: return CAT_MAKE;
     case APP_BROWSER: case APP_NETMON:                                  return CAT_INTERNET;
     case APP_MAZE: case APP_3D: case APP_DOOM: case APP_PIP:            return CAT_GAMES;
     case APP_NONE:                                                      return CAT_ALL;
@@ -180,6 +182,9 @@ static app_id_t launcher_icon_id(const app_entry_t *e) {
     return launcher_lookup(launcher_icons, sizeof(launcher_icons) / sizeof(launcher_icons[0]),
                            e->icon, APP_PKGMGR);
 }
+
+/* Shared with Universal Search (gui/usearch_ui.c). */
+app_id_t launcher_entry_app(const app_entry_t *e) { return launcher_app_id(e); }
 
 /* Matches in display order: actions (only while searching), then apps. With an
  * empty query the apps keep registry order; while searching they sort by score. */

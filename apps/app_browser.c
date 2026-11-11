@@ -4,6 +4,7 @@
 #include "browser_fetch.h"
 #include "font.h"
 #include "ui.h"
+#include "usearch.h"
 #include "../web/engine/web.h"
 #include "pip/pip.h"
 
@@ -219,6 +220,7 @@ static void extract_title(const char *html, char *title, u32 max) {
 
 /* ── History ─────────────────────────────────────────────────────── */
 static void history_push(window_t *w, const char *url) {
+    us_note_url(url, w->browser_title);   /* Universal Search browser history */
     /* don't push duplicates */
     if (w->browser_history_count > 0 &&
         kstrcmp(w->browser_history[w->browser_history_count-1], url) == 0)
@@ -660,6 +662,7 @@ static void smart_navigate(window_t *w, const char *input) {
     w->browser_push_history = true;          /* recorded once the page arrives */
     app_browser_navigate(w, url);
 }
+
 
 /* ── Tab helpers ─────────────────────────────────────────────────── */
 /* Keep a copy of the current page with tab ts (nothing while it is still
@@ -1747,3 +1750,35 @@ void app_browser_tick(window_t *w) {
 void app_browser_open_url(window_t *w, const char *url) { smart_navigate(w, url); }
 
 void app_browser_close(window_t *w) { browser_engine_drop(w); }
+
+/* -- Clipboard (central Ctrl+C / X / V dispatch, see gui/clipboard.h) ------------ */
+bool app_browser_clip_copy(window_t *w, bool cut) {
+    (void)cut;
+    const char *u = w->browser_url_active ? w->browser_url : w->browser_url;
+    if (!u[0]) return false;
+    return clip_set_text(u, (u32)kstrlen(u), false);
+}
+
+bool app_browser_clip_paste(window_t *w) {
+    u32 pl = 0; const char *pt = clip_text(&pl);
+    if (!pt || !pl) return false;
+    char line[256]; u32 n = 0;
+    while (n < pl && n < 255 && pt[n] != '\n' && pt[n] != '\r') { line[n] = pt[n]; n++; }
+    line[n] = '\0';
+    if (!n) return false;
+    if (w->browser_find_active) {
+        for (u32 i = 0; i < n && w->browser_find_len < 63; i++)
+            if (line[i] >= 32 && line[i] < 127) w->browser_find_buf[w->browser_find_len++] = line[i];
+        w->browser_find_buf[w->browser_find_len] = '\0';
+        return true;
+    }
+    if (w->browser_url_active) {
+        u32 cur = (u32)kstrlen(w->browser_url);
+        for (u32 i = 0; i < n && cur < 255; i++)
+            if (line[i] >= 32 && line[i] < 127) w->browser_url[cur++] = line[i];
+        w->browser_url[cur] = '\0';
+        return true;
+    }
+    smart_navigate(w, line);         /* pasting outside the bar goes to the address */
+    return true;
+}

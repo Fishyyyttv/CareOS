@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "native.h"
+#include "crash.h"
 
 /* ── TSS (x86_64) ─────────────────────────────────────────────────────────── */
 typedef struct {
@@ -67,6 +68,16 @@ typedef struct tcb {
 
     u32  pending_signals;
     bool task_killed;
+    u32  wake_at;           /* timed block: timer_ms() deadline, 0 = none */
+
+    /* crash isolation: why/how the task ended and who launched it */
+    int  exit_signal;      /* 0 = normal exit */
+    u32  fault_vector;     /* 0xFFFF = none */
+    u64  fault_addr, fault_rip, fault_err;
+    u32  parent_id;        /* task id of the launcher, 0 = none */
+    u32  exit_time_ms;
+    bool fault_in_kernel;
+    bool cleaned;          /* cleanup hooks already ran */
 
     u8   sse_state[512] __attribute__((aligned(16)));
 } tcb_t;
@@ -141,6 +152,7 @@ void signal_send(u32 task_id, u32 sig) {
     for (u32 i = 0; i < task_count; i++) {
         if (tasks[i].id == task_id) {
             tasks[i].pending_signals |= (1u << sig);
+            ipc_signal_notify((int)i, sig);
             return;
         }
     }
@@ -153,11 +165,20 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     tcb_t *cur = &tasks[current_task];
     if (hardware_tick) cur->total_ticks++;
 
-    /* Deliver pending signals */
-    if (cur->pending_signals & (1u << SIGKILL)) {
-        cur->task_killed     = true;
-        cur->pending_signals = 0;
-        cur->state           = TASK_DEAD;
+    /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
+     * and wake timed sleepers whose deadline has passed. */
+    for (u32 i = 1; i < task_count; i++) {
+        tcb_t *t = &tasks[i];
+        if (t->state != TASK_DEAD && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
+            t->task_killed     = true;
+            t->pending_signals = 0;
+            ipc_task_exit((int)i);
+            t->state           = TASK_DEAD;
+        }
+        if (t->state == TASK_BLOCKED && t->wake_at && (i32)(timer_ms() - t->wake_at) >= 0) {
+            t->wake_at = 0;
+            t->state   = TASK_READY;
+        }
     }
     if (cur->pending_signals & (1u << SIGINT)) {
         cur->pending_signals &= ~(1u << SIGINT);
@@ -289,6 +310,8 @@ int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) 
     t->is_user         = true;
     t->cr3             = (u64)page_dir;
     t->session_id      = session;
+    t->parent_id       = tasks[current_task].id;
+    t->fault_vector    = 0xFFFF;
 
     t->kstack = (u8*)kmalloc(TASK_STACK_SIZE);
     if (!t->kstack) { t->state = TASK_DEAD; t->cr3 = 0; return -1; }
@@ -348,7 +371,7 @@ void task_wake(int idx) {
     if (idx < 0 || (u32)idx >= task_count) return;
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    if (tasks[idx].state == TASK_BLOCKED) tasks[idx].state = TASK_READY;
+    if (tasks[idx].state == TASK_BLOCKED) { tasks[idx].state = TASK_READY; tasks[idx].wake_at = 0; }
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
 
@@ -369,6 +392,7 @@ void task_set_timeslice(int idx, u32 ticks) {
 
 __attribute__((noreturn)) void task_exit(void) {
     __asm__ volatile ("cli" ::: "memory");
+    ipc_task_exit((int)current_task);   /* close fds, drop shm/bus/queues */
     /* Reclaim the process's private address space now. Note: we do NOT
      * free tasks[current_task].kstack here — task_exit() is running on
      * that very kernel stack, so freeing it out from under ourselves
@@ -380,6 +404,11 @@ __attribute__((noreturn)) void task_exit(void) {
         paging_free_dir((pde_t *)tasks[current_task].cr3);
         tasks[current_task].cr3 = 0;
     }
+    tasks[current_task].exit_time_ms = timer_ms();
+    /* Notify the launcher (SIGCHLD) if it is still alive. */
+    u32 pid = tasks[current_task].parent_id;
+    if (pid && pid <= task_count && tasks[pid - 1].state != TASK_DEAD)
+        tasks[pid - 1].pending_signals |= (1u << CRASH_SIGCHLD);
     tasks[current_task].state = TASK_DEAD;
     task_yield();
     while (1) { __asm__ volatile ("hlt"); }
@@ -401,8 +430,17 @@ void task_reap(int tid) {
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     tcb_t *t = &tasks[tid];
     if (t->state == TASK_DEAD) {
+        ipc_task_exit(tid);
         if (t->cr3) { paging_free_dir((pde_t *)t->cr3); t->cr3 = 0; }
         if (t->kstack) { kfree(t->kstack); t->kstack = NULL; }
+        if (!t->cleaned) {
+            t->cleaned = true;
+            serial_write("[crash] reap: fds_open=");
+            char nb[12]; kitoa(syscall_fd_count(tid), nb, 10); serial_write(nb);
+            serial_write(" free_frames=");
+            kitoa((i32)pmm_free_count(), nb, 10); serial_write(nb); serial_putchar(10);
+            crash_run_cleanup(t->id);
+        }
         syscall_release(tid);
     }
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
@@ -504,5 +542,62 @@ bool task_has_exited(int tid) {
 
 void task_kill(int tid) {
     if (tid < 0 || (u32)tid >= task_count) return;
+    ipc_task_exit(tid);
+    if (tasks[tid].state != TASK_DEAD && !tasks[tid].exit_signal) {
+        tasks[tid].exit_signal  = SIGKILL;
+        tasks[tid].fault_vector = 0xFFFF;
+        tasks[tid].exit_time_ms = timer_ms();
+    }
     tasks[tid].state = TASK_DEAD;
+}
+
+/* ── crash isolation accessors ─────────────────────────────────────────────── */
+void task_set_exit_reason(int sig, u32 vector, u64 addr, u64 rip, u64 err, bool kmode) {
+    tcb_t *t = &tasks[current_task];
+    t->exit_signal = sig; t->fault_vector = vector; t->fault_addr = addr;
+    t->fault_rip = rip; t->fault_err = err; t->fault_in_kernel = kmode;
+}
+
+int task_exit_info(int tid, crash_info_t *o) {
+    if (!o || tid < 0 || (u32)tid >= task_count) return -1;
+    tcb_t *t = &tasks[tid];
+    kmemset(o, 0, sizeof *o);
+    o->tid = t->id; kstrncpy(o->name, t->name, 31);
+    o->exit_code = t->exit_code; o->exit_signal = t->exit_signal;
+    o->vector = t->fault_vector; o->fault_addr = t->fault_addr;
+    o->fault_rip = t->fault_rip; o->err_code = t->fault_err;
+    o->parent_id = t->parent_id; o->time_ms = t->exit_time_ms;
+    o->kernel_mode = t->fault_in_kernel;
+    return 0;
+}
+
+bool task_consume_sigchld(void) {
+    u64 f;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    tcb_t *t = &tasks[current_task];
+    bool had = (t->pending_signals >> CRASH_SIGCHLD) & 1u;
+    t->pending_signals &= ~(1u << CRASH_SIGCHLD);
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    return had;
+}
+
+/* -- Helpers for kernel/ipc.c (wait queues, signals) ------------------------ */
+int task_self_index(void) { return (int)current_task; }
+
+/* Mark the caller BLOCKED (optionally until a timer_ms() deadline). The caller
+ * must have interrupts off and must task_yield() right after. */
+void task_block_timed(u32 deadline_ms) {
+    tasks[current_task].wake_at = deadline_ms;
+    tasks[current_task].state   = TASK_BLOCKED;
+}
+
+u32 task_sig_pending(int idx) {
+    return idx >= 0 && (u32)idx < task_count ? tasks[idx].pending_signals : 0;
+}
+void task_sig_clear(int idx, u32 mask) {
+    if (idx >= 0 && (u32)idx < task_count) tasks[idx].pending_signals &= ~mask;
+}
+u32 task_slots_used(void) { return task_count; }
+bool task_is_user_idx(int idx) {
+    return idx >= 0 && (u32)idx < task_count && tasks[idx].is_user;
 }

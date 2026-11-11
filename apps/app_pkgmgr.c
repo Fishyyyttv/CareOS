@@ -1,4 +1,4 @@
-/* CareOS v9 -- apps/app_pkgmgr.c -- Packages (v10 Store, Phase 3 spec §6)
+/* CareOS v9 -- apps/app_pkgmgr.c -- CareHub (the Packages app; v10 Store, Phase 3 spec §6)
  *
  * CareOS has no package server, so the Store shows what really exists:
  * installed packages (carepkg's registry) and .care files on this computer
@@ -8,14 +8,16 @@
 #include "apps_common.h"
 #include "ui.h"
 #include "store_model.h"
+#include "pkgrepo_net.h"
+#include "catalog.h"
 
-#define AVAIL_MAX 24
-#define PHITS     96
+#define AVAIL_MAX 64
+#define PHITS     160
 
-enum { V_DISCOVER = 0, V_INSTALLED, V_UPDATES, V_CATEGORY };
+enum { V_DISCOVER = 0, V_INSTALLED, V_UPDATES, V_CATEGORY, V_KIND };
 enum {
     PA_NONE = 0, PA_VIEW, PA_CAT, PA_SEARCH, PA_GET, PA_UPDATE, PA_REMOVE, PA_UPDATE_ALL,
-    PA_NEWPKG, PA_SHEET_OK, PA_SHEET_CANCEL, PA_SHOW_INSTALLED
+    PA_NEWPKG, PA_SHEET_OK, PA_SHEET_CANCEL, PA_SHOW_INSTALLED, PA_REPO_SYNC, PA_KIND, PA_APPLY, PA_RESET_THEME
 };
 typedef struct { rect_t r; u8 act; i32 arg; } phit_t;
 
@@ -23,12 +25,14 @@ typedef struct {
     care_manifest_t m;
     char path[FS_PATH_MAX];
     pkg_rel_t rel;
+    bool remote;            /* from the repository index, not a local file */
+    u8 kind;                /* catalog_kind_t */
 } avail_t;
 
 typedef struct {
     avail_t avail[AVAIL_MAX]; u32 navail;
     char    cats[12][32]; u32 ncats;
-    u32     view; i32 cat;
+    u32     view; i32 cat; i32 kind;      /* kind: the CareHub kind row, CK_* */
     char    search[32]; u32 search_len; bool search_focus;
     bool    sheet; char pname[32]; u32 pname_len;
     i32     remove_armed; u32 remove_ms;
@@ -41,7 +45,7 @@ static pstate_t *pst(window_t *w) {
         pstate_t *s = (pstate_t *)kmalloc(sizeof(pstate_t));
         if (!s) return NULL;
         kmemset(s, 0, sizeof *s);
-        s->remove_armed = -1;
+        s->remove_armed = -1; s->kind = CK_ANY;
         w->app_state = s;
     }
     return (pstate_t *)w->app_state;
@@ -67,43 +71,111 @@ static void add_cat(pstate_t *s, const char *c) {
     if (s->ncats < 12) { kstrncpy(s->cats[s->ncats], c, 31); s->cats[s->ncats][31] = '\0'; s->ncats++; }
 }
 
-static void scan_dir(pstate_t *s, const char *dirpath) {
+/* -- Providers ------------------------------------------------------------------ */
+/* The built-in "local" provider: the system catalog in /system/store plus any .care file in
+ * Downloads, the home folder and /tmp. The "repo" provider lists the cached repository index
+ * (pkgrepo_net.c); its entries carry ref "repo:<name>" and are installed through
+ * pkgrepo_install (fetch + SHA-256 verify + dependencies) instead of a local file. */
+#define REPO_REF "repo:"
+static void local_scan_dir(const char *dirpath, catalog_entry_t *out, u32 max, u32 *n) {
     fs_node_t *d = vfs_resolve_path(dirpath);
     if (!d || d->type != FS_DIR) return;
-    for (u32 i = 0; i < d->child_count && s->navail < AVAIL_MAX; i++) {
+    for (u32 i = 0; i < d->child_count && *n < max; i++) {
         fs_node_t *f = d->children[i];
         const char *e = kstrrchr(f->name, '.');
         if (f->type != FS_FILE || !e || (kstrcmp(e, ".care") && kstrcmp(e, ".cpk"))) continue;
-        avail_t *a = &s->avail[s->navail];
-        if (!care_manifest_parse(vfs_file_str(f), f->size, &a->m)) continue;
-        bool dup = false;                                  /* same package seen already: keep the newest */
-        for (u32 k = 0; k < s->navail; k++)
-            if (!kstrcmp(s->avail[k].m.name, a->m.name)) {
-                dup = true;
-                if (care_version_cmp(a->m.version, s->avail[k].m.version) > 0) {
-                    s->avail[k].m = a->m; vfs_get_path(f, s->avail[k].path, FS_PATH_MAX);
-                }
-            }
-        if (dup) continue;
-        vfs_get_path(f, a->path, FS_PATH_MAX);
-        s->navail++;
+        care_manifest_t m;
+        if (!care_manifest_parse(vfs_file_str(f), f->size, &m)) continue;
+        catalog_entry_t *c = &out[*n];
+        kmemset(c, 0, sizeof *c);
+        kstrcpy(c->name, m.name); kstrcpy(c->version, m.version); kstrcpy(c->description, m.description);
+        kstrcpy(c->category, m.category); kstrcpy(c->author, m.author); kstrcpy(c->tags, m.tags);
+        c->kind = (u8)catalog_kind_of(m.kind, m.category);
+        vfs_get_path(f, c->ref, sizeof c->ref);
+        (*n)++;
     }
 }
 
-static void store_scan(pstate_t *s) {
-    s->navail = 0; s->ncats = 0;
+static u32 local_list(catalog_entry_t *out, u32 max) {
+    u32 n = 0;
     char home[64], dl[80];
     app_home_path(home);
     kstrcpy(dl, home); kstrcat(dl, "/Downloads");
-    scan_dir(s, "/system/store"); scan_dir(s, dl); scan_dir(s, home); scan_dir(s, "/tmp");
-    for (u32 i = 0; i < s->navail; i++) {
+    local_scan_dir("/system/store", out, max, &n); local_scan_dir(dl, out, max, &n);
+    local_scan_dir(home, out, max, &n); local_scan_dir("/tmp", out, max, &n);
+    return n;
+}
+
+static int local_fetch(const catalog_entry_t *e, char *path, u32 cap) {
+    if (!e->ref[0] || kstrlen(e->ref) + 1 > cap) return -1;
+    kstrcpy(path, e->ref);
+    return 0;
+}
+
+static const catalog_provider_t LOCAL_PROVIDER = { "local", local_list, local_fetch };
+
+/* Repository provider: the cached, verified index. A repo package only wins over a local file
+ * when it is newer (catalog_collect keeps the highest version). */
+static u32 repo_list(catalog_entry_t *out, u32 max) {
+    const repo_index_t *ix = pkgrepo_cached();
+    u32 n = 0;
+    if (!ix) return 0;
+    for (u32 i = 0; i < ix->count && n < max; i++) {
+        const repo_pkg_t *p = &ix->pkg[i];
+        catalog_entry_t *c = &out[n++];
+        kmemset(c, 0, sizeof *c);
+        kstrncpy(c->name, p->name, 31); kstrncpy(c->version, p->version, 15);
+        kstrncpy(c->description, p->description, 95); kstrncpy(c->category, p->category, 31);
+        kstrcpy(c->author, "repository");
+        c->kind = (u8)catalog_kind_of("", p->category);
+        kstrcpy(c->ref, REPO_REF); kstrncpy(c->ref + 5, p->name, 31);
+    }
+    return n;
+}
+
+/* Nothing is downloaded until the user presses Get/Update; the "path" marks the entry remote. */
+static int repo_fetch(const catalog_entry_t *e, char *path, u32 cap) {
+    if (kstrlen(e->ref) + 1 > cap) return -1;
+    kstrcpy(path, e->ref);
+    return 0;
+}
+
+static const catalog_provider_t REPO_PROVIDER = { "repo", repo_list, repo_fetch };
+
+/* Kind and tags of an installed package, from the manifest the installer kept. */
+static void installed_meta(const char *name, const char *cat, u32 *kind, char *tags, u32 cap) {
+    char p[96]; kstrcpy(p, "/apps/"); kstrcat(p, name); kstrcat(p, "/manifest.care");
+    fs_node_t *f = vfs_resolve_path(p);
+    care_manifest_t m;
+    tags[0] = '\0';
+    if (f && f->type == FS_FILE && care_manifest_parse(vfs_file_str(f), f->size, &m)) {
+        *kind = catalog_kind_of(m.kind, m.category);
+        kstrncpy(tags, m.tags, cap - 1); tags[cap - 1] = '\0';
+    } else *kind = catalog_kind_of("", cat);
+}
+
+static void store_scan(pstate_t *s) {
+    static catalog_entry_t ents[AVAIL_MAX];
+    s->navail = 0; s->ncats = 0;
+    catalog_register_provider(&LOCAL_PROVIDER);
+    catalog_register_provider(&REPO_PROVIDER);
+    u32 n = catalog_collect(ents, AVAIL_MAX);
+    for (u32 i = 0; i < n; i++) {
+        avail_t *a = &s->avail[s->navail++];
+        kmemset(a, 0, sizeof *a);
+        kstrcpy(a->m.name, ents[i].name); kstrcpy(a->m.version, ents[i].version);
+        kstrcpy(a->m.description, ents[i].description); kstrcpy(a->m.category, ents[i].category);
+        kstrcpy(a->m.author, ents[i].author); kstrcpy(a->m.tags, ents[i].tags);
+        a->kind = ents[i].kind;
+        if (catalog_fetch(&ents[i], a->path, sizeof a->path) != 0) { s->navail--; continue; }
+        a->remote = !kstrncmp(a->path, REPO_REF, 5);
         char v[16];
-        s->avail[i].rel = store_relation(installed_version(s->avail[i].m.name, v), s->avail[i].m.version);
-        add_cat(s, s->avail[i].m.category);
+        a->rel = store_relation(installed_version(a->m.name, v), a->m.version);
+        add_cat(s, a->m.category);
     }
     for (u32 i = 0; i < carepkg_count(); i++) {
-        char n[32], v[16], d[128], c[32]; bool inst;
-        if (carepkg_get_info(i, n, v, d, c, &inst) && inst) add_cat(s, c);
+        char nm[32], v[16], d[128], c[32]; bool inst;
+        if (carepkg_get_info(i, nm, v, d, c, &inst) && inst) add_cat(s, c);
     }
     s->scan_ms = timer_ms();
 }
@@ -121,24 +193,10 @@ static store_counts_t counts(pstate_t *s) {
     return c;
 }
 
-static bool matches(pstate_t *s, const char *name, const char *desc, const char *cat) {
+/* One test for every list: category row, kind row and the multi-word search box. */
+static bool matches(pstate_t *s, const char *name, const char *desc, const char *cat, const char *tags, u32 kind) {
     if (s->view == V_CATEGORY && s->cat >= 0 && (u32)s->cat < s->ncats && kstrcmp(cat, s->cats[s->cat])) return false;
-    if (!s->search_len) return true;
-    for (u32 k = 0; k < 2; k++) {
-        const char *hay = k ? desc : name;
-        for (; *hay; hay++) {
-            u32 i = 0;
-            while (s->search[i] && hay[i]) {
-                char a = hay[i], b = s->search[i];
-                if (a >= 'A' && a <= 'Z') a += 32;
-                if (b >= 'A' && b <= 'Z') b += 32;
-                if (a != b) break;
-                i++;
-            }
-            if (!s->search[i]) return true;
-        }
-    }
-    return false;
+    return catalog_matches(name, desc, cat, tags, kind, s->view == V_KIND ? s->kind : CK_ANY, s->search);
 }
 
 /* -- Actions ---------------------------------------------------------------------- */
@@ -146,14 +204,34 @@ static void do_install(window_t *w, pstate_t *s, u32 i, bool update) {
     if (i >= s->navail) return;
     avail_t *a = &s->avail[i];
     w->pkgmgr_installing = true;
-    if (update) carepkg_remove(a->m.name);                 /* reinstall would duplicate */
-    int rc = carepkg_install(a->path);
+    int rc;
+    if (a->remote) rc = pkgrepo_install(a->m.name);        /* fetch + SHA-256 verify + deps; replaces in place */
+    else {
+        if (update) carepkg_remove(a->m.name);             /* reinstall would duplicate */
+        rc = carepkg_install(a->path);
+    }
     w->pkgmgr_installing = false;
     char msg[96];
     kstrcpy(msg, a->m.name); kstrcat(msg, rc == 0 ? (update ? " updated to " : " installed, version ") : " couldn't be installed");
     if (rc == 0) kstrcat(msg, a->m.version);
-    notify_push("Packages", msg, rc == 0 ? g_theme->success : g_theme->error);
+    else if (a->remote && pkgrepo_last_error()[0]) { kstrcpy(msg, "Repository: "); kstrncpy(msg + 12, pkgrepo_last_error(), 80); msg[92] = 0; }
+    notify_push("CareHub", msg, rc == 0 ? g_theme->success : g_theme->error);
+    if (rc == 0 && a->kind == CK_THEME) notify_push("CareHub", "Open Installed, then Apply, to wear this theme", g_theme->info);
     store_scan(s);
+}
+
+/* Apply an installed theme package: its theme.ctheme payload recolours the desktop (and is remembered). */
+static void apply_theme_pkg(const char *name) {
+    char p[96]; kstrcpy(p, "/apps/"); kstrcat(p, name); kstrcat(p, "/theme.ctheme");
+    fs_node_t *f = vfs_resolve_path(p);
+    theme_pkg_t t;
+    if (!f || f->type != FS_FILE || !theme_pkg_parse(vfs_file_str(f), f->size, &t)) {
+        notify_push("CareHub", "That theme package is damaged", g_theme->error);
+        return;
+    }
+    theme_apply_custom(&t);
+    theme_custom_remember(&t);
+    notify_push("CareHub", "Theme applied. Reset it from Theme Studio.", g_theme->success);
 }
 
 /* -- Drawing ----------------------------------------------------------------------- */
@@ -207,7 +285,7 @@ static i32 pill(i32 x, i32 y, const char *label, u32 bg, u32 fg) {
 
 /* One package card; returns nothing, registers the action. kind: 0 get, 1 update, 2 remove, 3 installed (no action) */
 static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const char *name, const char *ver,
-                     const char *desc, const char *cat, u32 kind, i32 arg) {
+                     const char *desc, const char *cat, u32 kind, i32 arg, u32 ckind) {
     i32 h = 76;
     gfx_rect_rounded(x, y, w, h, 18, p->card);
     if (!p->dark) gfx_rect_rounded_outline(x, y, w, h, 18, p->line);
@@ -224,11 +302,22 @@ static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const ch
         bw = pill(x + w - 14, y + (h - 34) / 2, lab, bg, fg);
         hit(s, rect_make(x + w - 14 - bw, y + (h - 34) / 2, bw, 34), kind == 0 ? PA_GET : kind == 1 ? PA_UPDATE : PA_REMOVE, arg);
     }
+    if (ckind == CK_THEME && (kind == 2 || kind == 3)) {          /* an installed theme can be worn */
+        i32 aw = pill(x + w - 14 - bw - 8, y + (h - 34) / 2, "Apply", g_theme->care, g_theme->on_care);
+        hit(s, rect_make(x + w - 14 - bw - 8 - aw, y + (h - 34) / 2, aw, 34), PA_APPLY, arg);
+        bw += aw + 8;
+    }
     i32 tx = x + 76, tmax = w - 76 - bw - 26;
     gfx_str_role_fit(tx, y + 16, tmax, name, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
     i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 2, FONT_W_BOLD);
     if (nw + 60 < tmax) gfx_str_role(tx + nw + 8, y + 16 + (lh(2) - lh(0)) / 2 + 1, ver, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_str_role_fit(tx, y + 16 + lh(2) + 2, tmax, desc[0] ? desc : "No description", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    {   /* kind tag under the description */
+        const char *kl = catalog_kind_id(ckind);
+        i32 kw = gfx_str_role_width(kl, FONT_ROLE_UI, 0, FONT_W_BOLD) + 12;
+        gfx_rect_rounded(tx, y + h - 6 - lh(0) - 2, kw, lh(0) + 2, 8, p->dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xee, 0xf0, 0xf6));
+        gfx_str_role(tx + 6, y + h - 6 - lh(0) - 1, kl, p->muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    }
 }
 
 static void section_title(const ppal_t *p, i32 x, i32 y, const char *t) {
@@ -240,7 +329,7 @@ void app_pkgmgr_init(window_t *w){
     w->input_buf[0] = '\0'; w->input_len = 0;
     kstrcpy(w->pkgmgr_status, "Ready");
     pstate_t *s = pst(w);
-    if (s) { s->cat = -1; store_scan(s); }
+    if (s) { s->cat = -1; s->kind = CK_ANY; store_scan(s); }
 }
 
 void app_pkgmgr_draw(window_t *w){
@@ -265,7 +354,7 @@ void app_pkgmgr_draw(window_t *w){
         ui_glyph(UI_GLYPH_SEARCH, r.x + 12, r.y + 11, 18, p.muted);
         i32 ty = r.y + (40 - lh(2)) / 2;
         if (s->search_len) gfx_str_role_fit(r.x + 38, ty, r.w - 46, s->search, p.ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        else gfx_str_role_fit(r.x + 38, ty, r.w - 46, "Search packages", p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        else gfx_str_role_fit(r.x + 38, ty, r.w - 46, "Search CareHub", p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         if (s->search_focus && ((timer_ms() / 500) & 1) == 0) {
             i32 cx = r.x + 38 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 2, FONT_W_REGULAR) : 0);
             if (cx < r.x + r.w - 8) gfx_rect(cx, ty, 2, lh(2), g_theme->care);
@@ -273,16 +362,19 @@ void app_pkgmgr_draw(window_t *w){
         hit(s, r, PA_SEARCH, 0);
         y += 52;
     }
-    struct { const char *label; u32 view; i32 cat; u32 badge; } rows[16];
+    struct { const char *label; u32 view; i32 cat; u32 badge; } rows[32];
     u32 nr = 0;
     rows[nr].label = "Discover"; rows[nr].view = V_DISCOVER; rows[nr].cat = -1; rows[nr].badge = 0; nr++;
-    for (u32 i = 0; i < s->ncats && nr < 13; i++) { rows[nr].label = s->cats[i]; rows[nr].view = V_CATEGORY; rows[nr].cat = (i32)i; rows[nr].badge = 0; nr++; }
+    for (u32 k = 0; k < CK_COUNT; k++) { rows[nr].label = catalog_kind_label(k); rows[nr].view = V_KIND; rows[nr].cat = (i32)k; rows[nr].badge = 0; nr++; }
     u32 sep = nr;
     rows[nr].label = "Installed"; rows[nr].view = V_INSTALLED; rows[nr].cat = -1; rows[nr].badge = 0; nr++;
     if (c.updates) { rows[nr].label = "Updates"; rows[nr].view = V_UPDATES; rows[nr].cat = -1; rows[nr].badge = c.updates; nr++; }
+    u32 sep2 = nr;
+    for (u32 i = 0; i < s->ncats && nr < 30; i++) { rows[nr].label = s->cats[i]; rows[nr].view = V_CATEGORY; rows[nr].cat = (i32)i; rows[nr].badge = 0; nr++; }
     for (u32 i = 0; i < nr; i++) {
-        if (i == sep) { gfx_hline(sx + 6, y + 6, sw - 12, p.line); y += 14; }
-        bool on = s->view == rows[i].view && (rows[i].view != V_CATEGORY || s->cat == rows[i].cat);
+        if (i == sep || i == sep2) { gfx_hline(sx + 6, y + 6, sw - 12, p.line); y += 14; }
+        if (y + 40 > cr.y + cr.h - 70) break;                   /* small window: the rest scroll out of view, kinds stay first */
+        bool on = s->view == rows[i].view && (rows[i].view == V_CATEGORY ? s->cat == rows[i].cat : rows[i].view == V_KIND ? s->kind == rows[i].cat : true);
         if (on) gfx_rect_rounded(sx, y, sw, 40, 11, p.sel);
         gfx_str_role_fit(sx + 12, y + (40 - lh(2)) / 2, sw - 50, rows[i].label, p.ink, FONT_ROLE_UI, 2, on ? FONT_W_BOLD : FONT_W_REGULAR);
         if (rows[i].badge) {
@@ -291,7 +383,8 @@ void app_pkgmgr_draw(window_t *w){
             gfx_rect_rounded(sx + sw - 10 - bw, y + 9, bw, 22, 11, g_theme->care);
             gfx_str_role(sx + sw - 10 - bw + (bw - gfx_str_role_width(b, FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2, y + 9 + (22 - lh(0)) / 2, b, g_theme->on_care, FONT_ROLE_UI, 0, FONT_W_BOLD);
         }
-        hit(s, rect_make(sx, y, sw, 40), rows[i].view == V_CATEGORY ? PA_CAT : PA_VIEW, rows[i].view == V_CATEGORY ? rows[i].cat : (i32)rows[i].view);
+        hit(s, rect_make(sx, y, sw, 40), rows[i].view == V_CATEGORY ? PA_CAT : rows[i].view == V_KIND ? PA_KIND : PA_VIEW,
+            rows[i].view == V_CATEGORY || rows[i].view == V_KIND ? rows[i].cat : (i32)rows[i].view);
         y += 42;
     }
     {   /* New package (template) */
@@ -313,14 +406,19 @@ void app_pkgmgr_draw(window_t *w){
         i32 hh = 216;   /* the wrapped blurb is two lines; the button sits below it */
         gfx_rect_rounded(mx, my, mw, hh, 24, rgb(0x15, 0x1b, 0x2e));
         if (mw >= 640) ui_care_logo(mx + mw - 34 - 96, my + 22, 96);
-        gfx_str_role(mx + 34, my + 30, "APP STORE", rgb(0xff, 0x9a, 0x76), FONT_ROLE_UI, 0, FONT_W_BOLD);
-        gfx_str_role_fit(mx + 34, my + 30 + lh(0) + 8, mw - 220, "Apps for CareOS.", rgb(0xee, 0xf1, 0xfa), FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+        gfx_str_role(mx + 34, my + 30, "CAREHUB", rgb(0xff, 0x9a, 0x76), FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_str_role_fit(mx + 34, my + 30 + lh(0) + 8, mw - 220, "Apps, themes and more.", rgb(0xee, 0xf1, 0xfa), FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
         gfx_str_role_wrap(mx + 34, my + 30 + lh(0) + 8 + gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 6, mw - 260,
-                          "Everything in CareOS's built-in catalog is here, ready to install. Any .care file in Downloads, your home folder or /tmp shows up too.",
+                          "Apps, Pip extensions, widgets, themes and developer tools from the built-in catalog or a repository (Check repository). Any .care file in Downloads, your home folder or /tmp shows up too.",
                           rgb(0xd5, 0xda, 0xea), FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
         i32 bw = gfx_str_role_width("See installed", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
         pill(mx + 34 + bw, my + hh - 26 - 34, "See installed", rgb(0xff, 0xff, 0xff), rgb(0x16, 0x1a, 0x2b));
         hit(s, rect_make(mx + 34, my + hh - 26 - 34, bw, 34), PA_SHOW_INSTALLED, 0);
+        {   /* Check repository: fetches the index (blocks until the network answers) */
+            i32 cw2 = gfx_str_role_width("Check repository", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
+            pill(mx + 34 + bw + 10 + cw2, my + hh - 26 - 34, "Check repository", g_theme->care, g_theme->on_care);
+            hit(s, rect_make(mx + 34 + bw + 10, my + hh - 26 - 34, cw2, 34), PA_REPO_SYNC, 0);
+        }
         my += hh + 22;
         /* Updates banner, only with real updates */
         if (store_state(c) == STORE_UPDATES) {
@@ -330,7 +428,7 @@ void app_pkgmgr_draw(window_t *w){
             ui_glyph(UI_GLYPH_RESTART, mx + 24, my + 24, 20, g_theme->on_care);
             char t[48]; kutoa(c.updates, t, 10); kstrcat(t, c.updates == 1 ? " update ready" : " updates ready");
             gfx_str_role(mx + 68, my + 14, t, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-            gfx_str_role(mx + 68, my + 14 + lh(2) + 2, "Newer .care files than what's installed", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role(mx + 68, my + 14 + lh(2) + 2, "Newer versions in the repository or in .care files", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             i32 uw = gfx_str_role_width("Update all", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
             gfx_rect_rounded(mx + mw - 14 - uw, my + 14, uw, 40, 12, p.dark ? p.ink : rgb(0x16, 0x1a, 0x2b));
             gfx_str_role(mx + mw - 14 - uw + 18, my + 14 + (40 - lh(2)) / 2, "Update all", p.dark ? g_theme->ground : rgb(0xff, 0xff, 0xff), FONT_ROLE_UI, 2, FONT_W_BOLD);
@@ -343,7 +441,7 @@ void app_pkgmgr_draw(window_t *w){
         for (u32 i = 0; i < s->navail; i++) {
             if (s->avail[i].rel != PKG_NEW) continue;
             pkg_card(s, &p, mx + (i32)(k % (u32)cols) * (cw + 12), my + (i32)(k / (u32)cols) * 88, cw,
-                     s->avail[i].m.name, s->avail[i].m.version, s->avail[i].m.description, s->avail[i].m.category, 0, (i32)i);
+                     s->avail[i].m.name, s->avail[i].m.version, s->avail[i].m.description, s->avail[i].m.category, 0, (i32)i, s->avail[i].kind);
             k++;
         }
         if (!k) {
@@ -354,7 +452,8 @@ void app_pkgmgr_draw(window_t *w){
         }
     } else {
         const char *title = s->search_len ? "Search" : s->view == V_INSTALLED ? "Installed" : s->view == V_UPDATES ? "Updates"
-                          : (s->cat >= 0 && (u32)s->cat < s->ncats ? s->cats[s->cat] : "Packages");
+                          : s->view == V_KIND ? catalog_kind_label((u32)s->kind)
+                          : (s->cat >= 0 && (u32)s->cat < s->ncats ? s->cats[s->cat] : "CareHub");
         gfx_str_role(mx, my, title, p.ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
         my += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 16;
         u32 k = 0;
@@ -363,9 +462,12 @@ void app_pkgmgr_draw(window_t *w){
         if (show_inst) {
             for (u32 i = 0; i < carepkg_count(); i++) {
                 char n[32], v[16], d[128], ct[32]; bool inst;
-                if (!carepkg_get_info(i, n, v, d, ct, &inst) || !inst || !matches(s, n, d, ct)) continue;
+                if (!carepkg_get_info(i, n, v, d, ct, &inst) || !inst) continue;
+                u32 ik; char itags[48];
+                installed_meta(n, ct, &ik, itags, sizeof itags);
+                if (!matches(s, n, d, ct, itags, ik)) continue;
                 pkg_card(s, &p, mx + (i32)(k % (u32)cols) * (cw + 12), my + (i32)(k / (u32)cols) * 88, cw, n, v, d, ct,
-                         s->view == V_INSTALLED ? 2u : 3u, (i32)i);
+                         s->view == V_INSTALLED ? 2u : 3u, (i32)i, ik);
                 k++;
             }
         }
@@ -374,10 +476,10 @@ void app_pkgmgr_draw(window_t *w){
                 avail_t *a = &s->avail[i];
                 if (a->rel == PKG_SAME || a->rel == PKG_OLDER) continue;
                 if (s->view == V_UPDATES && a->rel != PKG_UPDATE) continue;
-                if (s->view == V_CATEGORY && a->rel == PKG_UPDATE) continue;   /* the installed card covers it */
-                if (!matches(s, a->m.name, a->m.description, a->m.category)) continue;
+                if ((s->view == V_CATEGORY || s->view == V_KIND) && a->rel == PKG_UPDATE) continue;   /* the installed card covers it */
+                if (!matches(s, a->m.name, a->m.description, a->m.category, a->m.tags, a->kind)) continue;
                 pkg_card(s, &p, mx + (i32)(k % (u32)cols) * (cw + 12), my + (i32)(k / (u32)cols) * 88, cw,
-                         a->m.name, a->m.version, a->m.description, a->m.category, a->rel == PKG_UPDATE ? 1u : 0u, (i32)i);
+                         a->m.name, a->m.version, a->m.description, a->m.category, a->rel == PKG_UPDATE ? 1u : 0u, (i32)i, a->kind);
                 k++;
             }
         }
@@ -418,7 +520,7 @@ static void make_template(pstate_t *s) {
     if (!s->pname_len) return;
     carepkg_run("create", s->pname);
     char msg[80]; kstrcpy(msg, "Template: /tmp/"); kstrcat(msg, s->pname); kstrcat(msg, ".care");
-    notify_push("Packages", msg, g_theme->success);
+    notify_push("CareHub", msg, g_theme->success);
     s->sheet = false; s->pname_len = 0; s->pname[0] = '\0';
     store_scan(s);
 }
@@ -447,9 +549,22 @@ void app_pkgmgr_click(window_t *w, i32 x, i32 y){
         if (h->act != PA_SEARCH) s->search_focus = false;
         if (h->act != PA_REMOVE) s->remove_armed = -1;
         switch (h->act) {
-        case PA_VIEW:   s->view = (u32)h->arg; s->cat = -1; break;
+        case PA_VIEW:   s->view = (u32)h->arg; s->cat = -1; s->kind = CK_ANY; break;
+        case PA_KIND:   s->view = V_KIND; s->kind = h->arg; s->cat = -1; break;
+        case PA_APPLY: {
+            char n[32], v[16], d[128], ct[32]; bool inst;
+            if (carepkg_get_info((u32)h->arg, n, v, d, ct, &inst)) apply_theme_pkg(n);
+            break;
+        }
         case PA_CAT:    s->view = V_CATEGORY; s->cat = h->arg; break;
         case PA_SHOW_INSTALLED: s->view = V_INSTALLED; break;
+        case PA_REPO_SYNC: {
+            int rc = pkgrepo_sync();
+            notify_push("CareHub", rc == 0 ? "Repository checked" : pkgrepo_last_error(), rc == 0 ? g_theme->success : g_theme->error);
+            store_scan(s);
+            if (rc == 0) { store_counts_t cc = counts(s); if (cc.updates) s->view = V_UPDATES; }
+            break;
+        }
         case PA_SEARCH: s->search_focus = true; break;
         case PA_GET:    do_install(w, s, (u32)h->arg, false); break;
         case PA_UPDATE: do_install(w, s, (u32)h->arg, true); break;
@@ -461,7 +576,7 @@ void app_pkgmgr_click(window_t *w, i32 x, i32 y){
             if (!carepkg_get_info((u32)h->arg, n, v, d, ct, &inst)) break;
             if (s->remove_armed == h->arg && timer_ms() - s->remove_ms < 3000) {
                 int rc = carepkg_remove(n);
-                notify_push("Packages", rc == 0 ? "Removed" : "Couldn't remove that package", rc == 0 ? g_theme->success : g_theme->error);
+                notify_push("CareHub", rc == 0 ? "Removed" : "Couldn't remove that package", rc == 0 ? g_theme->success : g_theme->error);
                 s->remove_armed = -1;
                 store_scan(s);
             } else { s->remove_armed = h->arg; s->remove_ms = timer_ms(); }

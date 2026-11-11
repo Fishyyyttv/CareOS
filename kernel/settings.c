@@ -637,3 +637,16 @@ void settings_set_dnd(bool on) {
     g_settings.dnd = on ? 1u : 0u;
     settings_save();
 }
+
+/* Recovery mode / `config reset`: back to factory settings, persisted. Keeps
+ * the saved Wi-Fi profile so a reset does not lock the machine offline. */
+void settings_reset_defaults(void) {
+    char ssid[32], pass[64]; bool conn = g_settings.wifi_connected;
+    kstrncpy(ssid, g_settings.wifi_ssid, sizeof(ssid) - 1); ssid[sizeof(ssid) - 1] = '\0';
+    kstrncpy(pass, g_settings.wifi_pass, sizeof(pass) - 1); pass[sizeof(pass) - 1] = '\0';
+    settings_defaults();
+    kstrcpy(g_settings.wifi_ssid, ssid); kstrcpy(g_settings.wifi_pass, pass);
+    g_settings.wifi_connected = conn;
+    settings_save();
+    theme_set_accent(g_settings.accent);
+}

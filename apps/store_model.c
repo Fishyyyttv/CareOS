@@ -37,6 +37,8 @@ bool care_manifest_parse(const char *t, u32 len, care_manifest_t *m) {
         else if (key_is(line, eq, "description")) copy_val(m->description, sizeof m->description, v, vn);
         else if (key_is(line, eq, "category"))    copy_val(m->category, sizeof m->category, v, vn);
         else if (key_is(line, eq, "author"))      copy_val(m->author, sizeof m->author, v, vn);
+        else if (key_is(line, eq, "kind"))        copy_val(m->kind, sizeof m->kind, v, vn);
+        else if (key_is(line, eq, "tags"))        copy_val(m->tags, sizeof m->tags, v, vn);
     }
     if (!m->version[0]) { m->version[0] = '0'; m->version[1] = '\0'; }
     return m->name[0] != '\0';

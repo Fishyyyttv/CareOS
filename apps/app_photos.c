@@ -790,3 +790,41 @@ window_t *app_photos_open(const char *path) {
     if (s && path && path[0]) ph_load(w, s, path);
     return w;
 }
+
+/* -- Clipboard (central Ctrl+C / X / V dispatch, see gui/clipboard.h) ------------ */
+bool app_photos_clip_copy(window_t *w, bool cut) {
+    (void)cut;
+    ph_t *s = ph_get(w);
+    if (!s || !s->img) return false;
+    image_t *src = s->img, *tmp = NULL;
+    if ((u64)src->width * src->height > CLIP_IMAGE_MAX_PIXELS) {
+        u32 k = 2;
+        while ((u64)(src->width / k) * (src->height / k) > CLIP_IMAGE_MAX_PIXELS) k++;
+        tmp = image_scaled(src, src->width / k, src->height / k);
+        if (!tmp) return false;
+        src = tmp;
+    }
+    bool ok = clip_set_image(src->pixels, src->width, src->height);
+    if (tmp) image_free(tmp);
+    return ok;
+}
+
+bool app_photos_clip_paste(window_t *w) {
+    u32 iw = 0, ih = 0;
+    const u32 *px = clip_image(&iw, &ih);
+    if (!px) return false;
+    ph_t *s = ph_get(w);
+    if (!s) return false;
+    if (s->img && s->dirty) {                    /* never overwrite unsaved edits */
+        w = app_photos_open(NULL);
+        s = w ? ph_get(w) : NULL;
+        if (!s) return false;
+    }
+    image_t *img = image_create(iw, ih);
+    if (!img) { ph_say(s, "Out of memory", g_theme->error); return true; }
+    for (u32 i = 0; i < iw * ih; i++) img->pixels[i] = 0xFF000000u | (px[i] & 0x00FFFFFFu);
+    img->format = IMG_FMT_XRGB32;
+    ph_set_image(w, s, img, "");
+    ph_say(s, "Pasted from clipboard", g_theme->muted);
+    return true;
+}

@@ -1,5 +1,8 @@
 #include "native.h"
 #include "elf_image.h"
+#include "ipc.h"
+#include "../gui/shellext.h"
+void syscall_ui_cleanup(int tid);
 
 static bool running;
 static bool boot_test;
@@ -98,11 +101,13 @@ int native_run(const char *path_or_name, const char *input, char *out, u32 cap) 
     if (tid < 0) { running = false; return -4; }
 
     u32 start = timer_ms();
+    u32 dlg0 = dialog_wait_ms_total();
     while (!task_has_exited(tid)) {
-        if (timer_ms() - start >= 5000) { task_kill(tid); break; }
+        if (timer_ms() - start - (dialog_wait_ms_total() - dlg0) >= 5000) { task_kill(tid); break; }
         task_yield();
     }
-    rc = timer_ms() - start >= 5000 ? 124 : task_exit_status(tid);
+    rc = timer_ms() - start - (dialog_wait_ms_total() - dlg0) >= 5000 ? 124 : task_exit_status(tid);
+    syscall_ui_cleanup(tid);
     task_reap(tid);
     running = false;
     return rc;
@@ -124,6 +129,7 @@ void native_boot_import(u64 mbi) {
         if (!type || size < 8 || size > total - off) break;
         if (type == 1 && size > 8) {
             const char *cmd = (const char *)(tag + 2);
+            ipc_note_cmdline(cmd);
             if (size >= 24 && !kstrncmp(cmd, "native-selftest", 15)) boot_test = true;
         }
         if (type == 3 && size > 16 && tag[3] >= tag[2] && tag[3] - tag[2] <= ELF_IMAGE_LIMIT) {

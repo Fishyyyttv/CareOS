@@ -1,0 +1,25 @@
+CARE 1.0
+name=midnight-ember
+version=1.0.0
+description=Theme: deep navy with a warm ember accent.
+author=CareOS Team
+icon=generic
+category=Themes
+kind=theme
+tags=theme,dark,warm
+permissions=gui
+---FILES---
+FILE theme.ctheme
+CARETHEME 1
+name=Midnight Ember
+mode=dark
+primary=ff8a4c
+bg=080c1a
+surface=121a30
+text=eef1fa
+dock=bottom
+autohide=0
+glass=85
+widgets=7
+---ENDFILE---
+---END---

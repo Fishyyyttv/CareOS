@@ -12,6 +12,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "usb.h"
 
 #define MOUSE_IRQ            (IRQ0 + 12)
 #define MOUSE_RESOLUTION_CMD 0x02  /* 4 counts/mm */
@@ -158,6 +159,23 @@ void mouse_init(void) {
     serial_write("\n");
 }
 
+/* Entry points for the USB HID mouse / tablet (drivers/usb/xhci.c). */
+static volatile bool abs_pending = false;
+static volatile u32  abs_x = 0, abs_y = 0;
+void mouse_inject(i32 dx, i32 dy, u8 buttons, i32 wheel) {
+    accum_dx_q8 += dx * 256;
+    accum_dy_q8 += dy * 256;
+    btn_left  = (buttons & 1) != 0;
+    btn_right = (buttons & 2) != 0;
+    accum_scroll -= wheel;          /* USB wheel up is +, PS/2 wheel up is - */
+}
+void mouse_inject_abs(u32 x, u32 y, u8 buttons, i32 wheel) {   /* x,y in 0..32767 */
+    abs_x = x; abs_y = y; abs_pending = true;
+    btn_left  = (buttons & 1) != 0;
+    btn_right = (buttons & 2) != 0;
+    accum_scroll -= wheel;
+}
+
 static i32 cur_x = -1, cur_y = -1;
 /* M-01: sub-pixel remainder storage between frames */
 static i32 sub_x_q8 = 0, sub_y_q8 = 0;
@@ -242,6 +260,13 @@ void mouse_update(mouse_t *m) {
     if (cur_x >= (i32)SCREEN_W) cur_x = (i32)SCREEN_W - 1;
     if (cur_y >= (i32)SCREEN_H) cur_y = (i32)SCREEN_H - 1;
 
+    if (abs_pending) {
+        cur_x = (i32)(((u64)abs_x * (u64)SCREEN_W) >> 15);
+        cur_y = (i32)(((u64)abs_y * (u64)SCREEN_H) >> 15);
+        if (cur_x >= (i32)SCREEN_W) cur_x = (i32)SCREEN_W - 1;
+        if (cur_y >= (i32)SCREEN_H) cur_y = (i32)SCREEN_H - 1;
+        abs_pending = false;
+    }
     m->x = cur_x;
     m->y = cur_y;
     m->left = lb;

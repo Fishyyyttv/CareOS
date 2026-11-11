@@ -643,3 +643,49 @@ void app_paint_key(window_t *w, char c) {
         break;
     }
 }
+
+/* -- Clipboard (central Ctrl+C / X / V dispatch, see gui/clipboard.h) ------------
+ * The canvas (PNT_W x PNT_H) is larger than CLIP_IMAGE_MAX_PIXELS allows, so Copy
+ * stores a nearest-neighbour reduction at CLIP_W wide; Paste lays an image at the
+ * canvas origin (1:1 when it fits, otherwise reduced to fit). Both go through
+ * the undo stack. */
+#define CLIP_W 512u
+bool app_paint_clip_copy(window_t *w, bool cut) {
+    pnt_t *s = pnt_get(w);
+    if (!s) return false;
+    u32 cw = CLIP_W, ch = (u32)PNT_H * CLIP_W / PNT_W;
+    u32 *px = (u32 *)kmalloc((size_t)cw * ch * 4u);
+    if (!px) return false;
+    for (u32 y = 0; y < ch; y++)
+        for (u32 x = 0; x < cw; x++)
+            px[y * cw + x] = s->img->pixels[(size_t)(y * PNT_H / ch) * PNT_W + (size_t)(x * PNT_W / cw)];
+    bool ok = clip_set_image(px, cw, ch);
+    kfree(px);
+    if (ok && cut) {
+        pnt_checkpoint(s);
+        for (u32 i = 0; i < PNT_W * PNT_H; i++) s->img->pixels[i] = PNT_WHITE;
+        s->dirty = true; pnt_title(w, s);
+    }
+    return ok;
+}
+
+bool app_paint_clip_paste(window_t *w) {
+    pnt_t *s = pnt_get(w);
+    u32 iw = 0, ih = 0;
+    const u32 *px = clip_image(&iw, &ih);
+    if (!s || !px || !iw || !ih) return false;
+    pnt_checkpoint(s);
+    u32 dw = iw, dh = ih;
+    if (dw > PNT_W || dh > PNT_H) {                       /* reduce to fit, keeping the aspect ratio */
+        if ((u64)iw * PNT_H >= (u64)ih * PNT_W) { dw = PNT_W; dh = ih * PNT_W / iw; }
+        else                                    { dh = PNT_H; dw = iw * PNT_H / ih; }
+        if (!dw) dw = 1;
+        if (!dh) dh = 1;
+    }
+    for (u32 y = 0; y < dh; y++)
+        for (u32 x = 0; x < dw; x++)
+            s->img->pixels[(size_t)y * PNT_W + x] = 0xFF000000u | px[(size_t)(y * ih / dh) * iw + (x * iw / dw)];
+    s->dirty = true; pnt_title(w, s);
+    say(s, "Pasted", g_theme->muted);
+    return true;
+}

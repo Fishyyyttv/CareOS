@@ -4,9 +4,17 @@
  * Copyright (C) 2026 [Your Name]
  * ============================================================================= */
 #include "kernel.h"
+#include "ext2.h"
+#include "recovery.h"
+#include "smp.h"
+#include "acpi.h"
+#include "usb.h"
 #include "appdb.h"
 #include "native.h"
+#include "klog.h"
 #include "gui.h"
+#include "audio_mixer.h"
+#include "mixer.h"
 
 #define MB2_MAGIC 0x36D76289u
 
@@ -60,6 +68,17 @@ static void slog_ok(const char *subsys){
     serial_write(subsys);
     serial_write("\n");
 }
+
+/* Bridge the GUI mixer core (gui/mixer.c, Sound popover) to the audio driver's
+ * master volume/mute. Per-app stream gains stay in the kernel mixer. */
+static void mixer_be_apply_master(int pct, bool muted) {
+    audio_master_set((u8)(pct < 0 ? 0 : pct > 100 ? 100 : pct));
+    audio_master_set_muted(muted);
+}
+static int mixer_be_read_master(void) { return (int)audio_master_get(); }
+static const mixer_backend_t g_audio_mixer_backend = {
+    "HW audio", mixer_be_apply_master, mixer_be_read_master, NULL
+};
 
 static void enable_sse(void) {
     u64 cr0, cr4;
@@ -235,9 +254,36 @@ void kernel_main(u64 magic, u64 mbi_addr){
     slog_stage(3, "Device and persistence init");
     rtc_init();          slog_ok("RTC");
     pci_init();          slog_ok("PCI");
+    audio_init();        slog_ok("Audio");
+    if (audio_available()) mixer_register_backend(&g_audio_mixer_backend);
+    /* Block-device registry (AHCI / virtio-blk / NVMe) is probed from inside
+     * ata_init(), so every disk is registered before ext2 mounts. */
     ata_init();          slog_ok("ATA/IDE");
+    acpi_init();         slog_ok("ACPI");
+    usb_init();          slog_ok("USB (xHCI)");
+#ifdef CAREOS_USB_TEST
+    if (usbstor_present()) {
+        static u8 tb[1024];
+        int r0 = usbstor_read(0, 1, tb);
+        serial_write(r0 == 0 && tb[510] == 0x55 && tb[511] == 0xAA ? "[usbtest] storage read sector0 sig OK\n" : "[usbtest] storage read FAILED\n");
+        for (int i = 0; i < 1024; i++) tb[i] = (u8)(i * 7 + 3);
+        int w = usbstor_write(8, 2, tb);
+        static u8 rb[1024]; kmemset(rb, 0, sizeof rb);
+        int r1 = usbstor_read(8, 2, rb);
+        bool same = (w == 0 && r1 == 0);
+        for (int i = 0; i < 1024 && same; i++) if (rb[i] != tb[i]) same = false;
+        serial_write(same ? "[usbtest] storage write/readback OK\n" : "[usbtest] storage write/readback FAILED\n");
+    }
+#if CAREOS_USB_TEST == 2
+    power_shutdown();
+#elif CAREOS_USB_TEST == 3
+    power_reboot();
+#endif
+#endif
     if (ext2_mount() == 0) {
         slog_ok("ext2");
+        ext2_journal_init();
+        recovery_boot_early(mbi_addr);   /* journal replay / fsck / recovery menu */
     } else {
         serial_write("[kernel] WARNING: ext2 mount failed - run make format-disk\n");
     }
@@ -249,7 +295,9 @@ void kernel_main(u64 magic, u64 mbi_addr){
     }
 
     settings_init();     slog_ok("Settings");
+    recovery_boot_late();                /* before /home is mounted */
     vfs_storage_online();slog_ok("Home persistence");
+    klog_boot_online();  slog_ok("Persistent log (/var/log)");
 
     /* Inject embedded DOOM1.WAD into /home/user after storage is online.
      * Temporarily clear the directory's ext2 inode so vfs_mkfile creates
@@ -305,6 +353,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
         }
     }
 
+    { extern void fs_selftest(void); fs_selftest(); }
     users_init();        slog_ok("Users");
     users_selftest();
 
@@ -392,6 +441,11 @@ void kernel_main(u64 magic, u64 mbi_addr){
 
     e1000_init();
     net_init();          slog_ok("Networking");
+    smp_init();          /* no-op unless built with SMP=1 */
+#ifdef CAREOS_BLK_SELFTEST
+    { extern void net_selftest(void); net_selftest(); }
+    smp_selftest();
+#endif
 
     /* Stage 4: framebuffer detection */
     slog_stage(4, "Framebuffer detection");
@@ -538,6 +592,21 @@ void kernel_main(u64 magic, u64 mbi_addr){
     serial_write("  gui_init complete\n");
     vesa_init();          slog_ok("VESA/BGA");
 
+    klog_boot_done();
+#ifdef CAREOS_QA_CRASH
+    /* QA only: exercise the crash-report paths with a synthetic ring-3 fault
+     * (queued from "interrupt" context, drained by klog_poll) and a direct
+     * synchronous report. Build with BUILD_DEFS=-DCAREOS_QA_CRASH ... */
+    {
+        registers_t fr; kmemset(&fr, 0, sizeof fr);
+        fr.int_no = 14; fr.err_code = 6; fr.rip = 0x8000001234ULL; fr.cs = 0x23;
+        fr.rsp = 0x8040001000ULL; fr.rbp = 0; fr.rax = 0xdeadbeef;
+        klog_user_crash(&fr);
+        char p[110];
+        log_crash_report("qa-direct", "synthetic report", &fr, p, sizeof p);
+        serial_write("[qa] direct report: "); serial_write(p); serial_write("\n");
+    }
+#endif
     serial_write("  Calling gui_run (enters main loop)...\n");
     gui_run();
 

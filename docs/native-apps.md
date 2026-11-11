@@ -94,7 +94,10 @@ compatible, and this feature does not add a network app store.
 - `int 0x80`: number in RAX; arguments in RBX, RCX, RDX, RSI, RDI; signed result
   in RAX. This deliberately differs from the Linux ABI.
 - Calls: exit (1), read (2), write (3), open (4), close (5), sleep milliseconds
-  (6), process ID (7), clock milliseconds (9), yield (10).
+  (6), process ID (7), clock milliseconds (9), yield (10); ABI 1.1 adds
+  abi_version (11), abi_features (12), gethome (13). The numbers are frozen:
+  see `sdk/docs/abi.md` and `sdk/include/careos_abi.h`. `make sdk-test` builds
+  the examples against the SDK alone; `sdk/bin/care-cc` builds outside the tree.
 - `care_open(path, CARE_READ)` reads an existing file. `CARE_WRITE` appends to
   an existing file; `CARE_WRITE | CARE_CREATE` also creates a missing file.
   Paths are absolute. Each process has separate descriptors. Closing/reopening
