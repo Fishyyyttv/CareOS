@@ -39,8 +39,7 @@ static u32 sub_second_ms(u8 sec) {
 void app_clock_draw(window_t *w){
     rect_t cr = wm_client_rect(w);
 
-    /* Gradient bg */
-    gfx_gradient_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE, COL_BG);
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
 
     /* Same local time as the top bar and desktop widgets. */
     rtc_time_t t; clock_read_local(&t);
@@ -49,19 +48,14 @@ void app_clock_draw(window_t *w){
     /* Clock radius — use available space sensibly */
     i32 avail  = (cr.h < cr.w ? cr.h : cr.w);
     i32 r      = avail * 40 / 100;
-    if (r > 100) r = 100;
+    if (r > 140) r = 140;
     if (r < 30)  r = 30;
     i32 cx = cr.x + cr.w / 2;
-    i32 cy = cr.y + cr.h / 2 - 16;
+    i32 cy = cr.y + cr.h / 2 - 28;
 
-    /* Outer glow ring */
-    gfx_circle_fill(cx, cy, r + 8, COL_SURFACE2);
-    gfx_circle(cx, cy, r + 8, COL_BORDER);
-
-    /* Clock face */
-    gfx_circle_fill(cx, cy, r, COL_SURFACE3);
-    gfx_circle(cx, cy, r, COL_BORDER);
-    gfx_circle(cx, cy, r - 1, COL_SURFACE2);
+    /* Clock face: one flat disc a step above the window, with a hairline. */
+    gfx_circle_fill(cx, cy, r + 1, tk_hair2(g_theme->card));
+    gfx_circle_fill(cx, cy, r, g_theme->card);
 
     /* Tick marks: long at the quarters, medium at the hours, dots per minute */
     for (i32 i = 0; i < 60; i++) {
@@ -96,7 +90,7 @@ void app_clock_draw(window_t *w){
     /* Second hand: sweeps smoothly between RTC ticks, with a short tail and a
      * counterweight dot, in a warm accent that stands out from the other hands. */
     {
-        const u32 sec_col = rgb(0xff, 0x5a, 0x4f);
+        const u32 sec_col = g_theme->ac;               /* the accent has one job here: the moving hand */
         i32 sx, sy, tx, ty;
         dial_point((i32)t.second, ms, r * 88 / 100, &sx, &sy);
         dial_point((i32)t.second + 30, ms, r * 18 / 100, &tx, &ty);
@@ -105,8 +99,8 @@ void app_clock_draw(window_t *w){
     }
 
     /* Center cap */
-    gfx_circle_fill(cx, cy, 6, COL_PRIMARY);
-    gfx_circle_fill(cx, cy, 3, COL_SURFACE);
+    gfx_circle_fill(cx, cy, 5, g_theme->ink);
+    gfx_circle_fill(cx, cy, 2, g_theme->card);
 
     /* Digital time, honouring the same 12/24h setting as the top bar. */
     const careos_settings_t *cfg = settings_get();
@@ -121,7 +115,10 @@ void app_clock_draw(window_t *w){
     if (h24 && t.hour < 10) {   /* 24h clocks read best zero-padded: 07:05:09 */
         char tmp[16]; kstrcpy(tmp, "0"); kstrcat(tmp, time_str); kstrcpy(time_str, tmp);
     }
-    gfx_str_centered_ex(cr.x, cy + r + 18, cr.w, time_str, COL_TEXT, COL_TRANSPARENT, FONT_H3);
+    {
+        i32 tw = gfx_str_role_width(time_str, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+        gfx_str_role(cr.x + (cr.w - tw) / 2, cy + r + 16, time_str, g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    }
 
     /* Date below, with the day of the week */
     static const char *day_names[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
@@ -135,6 +132,9 @@ void app_clock_draw(window_t *w){
     ksprintf(date_str, "%s, %s %d, %s", dn, mn, (int)t.day, yr);
     /* The digital time is FONT_H3; the date has to clear that line height, not
      * the 18px the old bitmap H3 happened to occupy. */
-    gfx_str_centered(cr.x, cy + r + 18 + gfx_line_h_ex(FONT_H3) + 2, cr.w,
-                     date_str, COL_DIM, COL_TRANSPARENT);
+    {
+        i32 dw = gfx_str_role_width(date_str, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role(cr.x + (cr.w - dw) / 2, cy + r + 16 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2, date_str, g_theme->ink2,
+                     FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    }
 }

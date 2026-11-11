@@ -1,6 +1,8 @@
 /* CareOS v9 -- apps/app_netmon.c -- Network Monitor */
 #include "apps_common.h"
 #include "netrate.h"
+#include "ui.h"
+#include "tokens.h"
 
 void app_netmon_tick(window_t *w){
     /* Real throughput from the NIC byte counters, sampled per window. It used
@@ -16,120 +18,70 @@ void app_netmon_tick(window_t *w){
     w->scroll++;
 }
 
+static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
+
+/* One throughput card: label, the current and peak rate, and the last minute
+ * as a line over a soft fill. hist is a 60-sample ring of KB/s capped at 255. */
+static void rate_card(rect_t r, const char *label, const char *hist, u32 head) {
+    u32 body = g_theme->window_body;
+    ui_group(r, body);
+    u32 peak = 0, cur = (u8)hist[(head + 59) % 60];
+    for (int i = 0; i < 60; i++) { u32 v = (u8)hist[i]; if (v > peak) peak = v; }
+    ui_label(r.x + 14, r.y + 14, label);
+    char v[24];
+    ksprintf(v, "%u KB/s", cur);
+    gfx_str_role(r.x + 14, r.y + 14 + lh(0) + 6, v, g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    ksprintf(v, "Peak %u KB/s", peak);
+    gfx_str_role(r.x + r.w - 14 - gfx_str_role_width(v, FONT_ROLE_UI, 0, FONT_W_REGULAR), r.y + 14, v, g_theme->tx3,
+                 FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    i32 gx = r.x + 14, gw = r.w - 28;
+    i32 gy = r.y + 14 + lh(0) + 6 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 10, gh = r.y + r.h - 14 - gy;
+    if (gh < 24 || gw < 60) return;
+    /* The scale follows the peak, so a quiet link still draws a readable line. */
+    u32 top = peak < 8 ? 8 : peak + peak / 4;
+    gfx_hline(gx, gy + gh, gw, tk_hair(body));
+    gfx_hline(gx, gy + gh / 2, gw, tk_hair(body));
+    gfx_set_clip(gx, gy, gw, gh + 1);
+    for (int i = 1; i < 60; i++) {
+        u32 v1 = (u8)hist[(head + (u32)i - 1) % 60], v2 = (u8)hist[(head + (u32)i) % 60];
+        i32 x1 = gx + (i - 1) * gw / 59, x2 = gx + i * gw / 59;
+        i32 y1 = gy + gh - (i32)(v1 * (u32)gh / top), y2 = gy + gh - (i32)(v2 * (u32)gh / top);
+        i32 ytop = y1 < y2 ? y1 : y2;
+        if (gy + gh - ytop > 0) gfx_rect_blend(x1, ytop, x2 - x1, gy + gh - ytop, g_theme->ac, 30);
+        gfx_line(x1, y1, x2, y2, g_theme->ac);
+        gfx_line(x1, y1 + 1, x2, y2 + 1, g_theme->ac);
+    }
+    gfx_clear_clip();
+}
+
+/* CareOS Next: the link's state in one group, then Download and Upload. All of
+ * it comes from the network stack: link, address, the NIC's byte counters. */
 void app_netmon_draw(window_t *w){
     rect_t cr = wm_client_rect(w);
-    i32 sc = (i32)GFX_FONT_SCALE;
+    u32 body = g_theme->window_body;
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, body);
+    i32 pad = 14, x = cr.x + pad, cw = cr.w - 2 * pad, y = cr.y + pad;
+    if (cw < 160) return;
 
-    gfx_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE);
-
-    /* Header */
-    i32 hdr_h = 40 + 6 * sc;
-    gfx_gradient_rect(cr.x, cr.y, cr.w, hdr_h, g_theme->surface3, COL_SURFACE);
-    gfx_hline(cr.x, cr.y + hdr_h, cr.w, COL_BORDER);
-    gfx_str_ex(cr.x + 14, cr.y + 10, "Network Monitor", COL_TEXT, COL_TRANSPARENT, FONT_H2);
-
-    /* Connection status badge */
     bool up = net_is_up();
-    u32 badge_col = up ? rgb(0x06, 0x2e, 0x14) : rgb(0x2e, 0x08, 0x08);
-    u32 badge_txt = up ? COL_GREEN : COL_RED;
-    i32 badge_w = 80 + 4 * sc;
-    i32 badge_h = FONT_H * sc + 6;
-    i32 badge_x = cr.x + cr.w - badge_w - 12;
-    i32 badge_y = cr.y + hdr_h / 2 - badge_h / 2;
-    gfx_rect_rounded(badge_x, badge_y, badge_w, badge_h, badge_h / 2, badge_col);
-    gfx_set_clip(badge_x + 2, badge_y, badge_w - 4, badge_h);
-    gfx_str_centered(badge_x, badge_y + 3, badge_w, up ? "Connected" : "Offline",
-                     badge_txt, COL_TRANSPARENT);
-    gfx_clear_clip();
-
-    /* Info row */
-    i32 y = cr.y + hdr_h + 10;
-    gfx_str(cr.x + 14, y, "Interface:", g_theme->dim, COL_TRANSPARENT);
-    gfx_str(cr.x + 92, y, "eth0", COL_TEXT, COL_TRANSPARENT);
-
-    if (up) {
-        u32 ip = net_get_ip();
-        char ip_s[24];
-        ksprintf(ip_s, "%d.%d.%d.%d", (int)(ip>>24)&0xff, (int)(ip>>16)&0xff, (int)(ip>>8)&0xff, (int)ip&0xff);
-        
-        /* Move IP to a much wider position to avoid "eth0" overlap */
-        i32 ip_lbl_x = cr.x + 160 + 30 * sc;
-        gfx_set_clip(ip_lbl_x, y, cr.w - (ip_lbl_x - cr.x) - 10, 20);
-        gfx_str(ip_lbl_x, y, "IP:", g_theme->dim, COL_TRANSPARENT);
-        gfx_str(ip_lbl_x + 32, y, ip_s, COL_ACCENT, COL_TRANSPARENT);
-        gfx_clear_clip();
+    char ip_s[24];
+    if (up) { u32 ip = net_get_ip(); ksprintf(ip_s, "%u.%u.%u.%u", (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff); }
+    else kstrcpy(ip_s, "None");
+    const char *rows[2][2] = { { "Wired network", up ? "Connected" : "Not connected" }, { "Address", ip_s } };
+    ui_group(rect_make(x, y, cw, 2 * 40), body);
+    for (i32 i = 0; i < 2; i++) {
+        i32 ry = y + i * 40;
+        if (i) gfx_hline(x + 1, ry, cw - 2, tk_hair(body));
+        gfx_str_role(x + 14, ry + (40 - lh(1)) / 2, rows[i][0], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        i32 vw = gfx_str_role_width(rows[i][1], FONT_ROLE_UI, 1, FONT_W_BOLD);
+        u32 col = i == 0 ? (up ? g_theme->success : g_theme->error) : g_theme->ink2;
+        gfx_str_role(x + cw - 14 - vw, ry + (40 - lh(1)) / 2, rows[i][1], col, FONT_ROLE_UI, 1, i == 0 ? FONT_W_BOLD : FONT_W_REGULAR);
+        if (i == 0) ui_dot(x + cw - 14 - vw - 10, ry + 20, 3, col);
     }
-    y += 18 + 6 * sc;
-
-    /* Graph area: split remaining height between RX and TX */
-    i32 pad = 14;
-    i32 gw  = cr.w - pad * 2;
-    /* The RX/TX captions are FONT_H2. A flat 16+4*sc reserved 20px for a 26px
-     * line, so the graph below sliced the descenders off both labels. */
-    i32 lbl_h = gfx_line_h_ex(FONT_H2) + 4;
-    i32 remaining = cr.h - (y - cr.y) - 8;
-    i32 gh  = remaining / 2 - lbl_h - 8;
-    if (gh < 30) gh = 30;
-
-    /* ---- RX graph ---- */
-    gfx_set_clip(cr.x + pad, y, gw / 2, lbl_h);
-    gfx_str_ex(cr.x + pad, y, "Download  (RX)", COL_GREEN, COL_TRANSPARENT, FONT_H2);
-    gfx_clear_clip();
-    /* peak label right-aligned */
-    u32 rx_peak = 0;
-    for (int i = 0; i < 60; i++) { u32 v = (u8)w->text_buf[i]; if (v > rx_peak) rx_peak = v; }
-    char pk[16]; kutoa(rx_peak, pk, 10); kstrcat(pk, " KB/s");
-    gfx_set_clip(cr.x + pad + gw / 2, y, gw / 2 - 2, lbl_h);
-    gfx_str_right(cr.x + pad, y, gw - 2, pk, g_theme->muted, COL_TRANSPARENT);
-    gfx_clear_clip();
-    y += lbl_h;
-
-    gfx_rect(cr.x + pad, y, gw, gh, g_theme->surface2);
-    gfx_rect_outline(cr.x + pad, y, gw, gh, COL_BORDER);
-    /* Horizontal grid */
-    for (int g = 1; g < 4; g++)
-        gfx_hline(cr.x + pad + 1, y + gh * g / 4, gw - 2, COL_BORDER);
-
-    for (int i = 1; i < 60; i++) {
-        u32 v1 = (u8)w->text_buf[(w->scroll + i - 1) % 60];
-        u32 v2 = (u8)w->text_buf[(w->scroll + i) % 60];
-        i32 x1 = cr.x + pad + (i-1) * gw / 60;
-        i32 x2 = cr.x + pad + i * gw / 60;
-        i32 y1 = y + gh - (i32)(v1 * (u32)gh / 100);
-        i32 y2 = y + gh - (i32)(v2 * (u32)gh / 100);
-        /* Area fill */
-        i32 fill_h = y + gh - y1;
-        if (fill_h > 0)
-            gfx_rect_blend(x1, y1, x2 - x1 + 1, fill_h, COL_GREEN, 28);
-        gfx_line(x1, y1, x2, y2, COL_GREEN);
-    }
-    y += gh + 14;
-
-    /* ---- TX graph ---- */
-    gfx_str_ex(cr.x + pad, y, "Upload    (TX)", COL_CYAN, COL_TRANSPARENT, FONT_H2);
-    u32 tx_peak = 0;
-    for (int i = 0; i < 60; i++) { u32 v = (u8)w->input_buf[i]; if (v > tx_peak) tx_peak = v; }
-    char tpk[16]; kutoa(tx_peak, tpk, 10); kstrcat(tpk, " KB/s");
-    gfx_str_right(cr.x + pad, y, gw - 2, tpk, g_theme->muted, COL_TRANSPARENT);
-    y += lbl_h;
-
-    gfx_rect(cr.x + pad, y, gw, gh, g_theme->surface2);
-    gfx_rect_outline(cr.x + pad, y, gw, gh, COL_BORDER);
-    for (int g = 1; g < 4; g++)
-        gfx_hline(cr.x + pad + 1, y + gh * g / 4, gw - 2, COL_BORDER);
-
-    for (int i = 1; i < 60; i++) {
-        u32 v1 = (u8)w->input_buf[(w->scroll + i - 1) % 60];
-        u32 v2 = (u8)w->input_buf[(w->scroll + i) % 60];
-        i32 x1 = cr.x + pad + (i-1) * gw / 60;
-        i32 x2 = cr.x + pad + i * gw / 60;
-        i32 y1 = y + gh - (i32)(v1 * (u32)gh / 100);
-        i32 y2 = y + gh - (i32)(v2 * (u32)gh / 100);
-        i32 fill_h = y + gh - y1;
-        gfx_set_clip(cr.x + pad, y, gw, gh);
-        if (fill_h > 0)
-            gfx_rect_blend(x1, y1, x2 - x1 + 1, fill_h, COL_CYAN, 28);
-        gfx_line(x1, y1, x2, y2, COL_CYAN);
-        gfx_clear_clip();
-    }
+    y += 80 + 12;
+    i32 rem = cr.y + cr.h - pad - y;
+    if (rem < 120) return;
+    i32 ch = (rem - 12) / 2;
+    rate_card(rect_make(x, y, cw, ch), "Download", w->text_buf, w->scroll);
+    rate_card(rect_make(x, y + ch + 12, cw, rem - ch - 12), "Upload", w->input_buf, w->scroll);
 }

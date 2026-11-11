@@ -4,6 +4,8 @@
  * FP_CFLAGS like the rest of apps/ (see Makefile). */
 #include "apps_common.h"
 #include "calc_engine.h"
+#include "ui.h"
+#include "tokens.h"
 
 _Static_assert(sizeof(calc_t) <= sizeof(((window_t *)0)->calc_state),
                "window_t.calc_state too small for calc_t");
@@ -17,35 +19,39 @@ void app_calc_init(window_t *w){
 
 static void calc_layout(window_t *w, i32 *d_h, i32 *bw, i32 *bh, i32 *pad, i32 *gap) {
     rect_t cr = wm_client_rect(w);
-    i32 sc = (i32)GFX_FONT_SCALE;
-    *pad = 12 * sc;
-    *gap = 8 * sc;
-    *d_h = 70 * sc;
+    *pad = 12;
+    *gap = 6;
+    *d_h = 84;
     *bw = (cr.w - 2 * (*pad) - 3 * (*gap)) / 4;
     *bh = (cr.h - (*pad) - (*d_h) - (*pad) - (*pad) - 4 * (*gap)) / 5;
 }
 
+/* CareOS Next: a field for the number (the pending operation above it in the
+ * quiet text colour), then a grid of neutral keys. Operators sit a step
+ * lighter; only "=" takes the accent, as the main button. */
 void app_calc_draw(window_t *w){
     rect_t cr = wm_client_rect(w);
-    i32 sc = (i32)GFX_FONT_SCALE;
     i32 d_h, bw, bh, pad, gap;
     calc_layout(w, &d_h, &bw, &bh, &pad, &gap);
+    i32 mx, my; wm_pointer(&mx, &my);
 
-    gfx_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE2);
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
 
-    gfx_rect_rounded(cr.x + pad, cr.y + pad, cr.w - 2 * pad, d_h, 12, COL_INPUT_BG);
-    gfx_rect_rounded_outline(cr.x + pad, cr.y + pad, cr.w - 2 * pad, d_h, 12, COL_BORDER);
+    rect_t d = rect_make(cr.x + pad, cr.y + pad, cr.w - 2 * pad, d_h);
+    gfx_rect_rounded(d.x, d.y, d.w, d.h, TK_R_WINDOW, g_theme->field);
+    gfx_rect_rounded_outline(d.x, d.y, d.w, d.h, TK_R_WINDOW, tk_hair2(g_theme->field));
     calc_t *c = calc_of(w);
-    /* Pending operation ("6 /") in small dim text above the number. */
     if (c->expr[0]) {
-        i32 elen = gfx_str_width(c->expr);
-        gfx_str(cr.x + cr.w - pad - 14 - elen, cr.y + pad + 10,
-                c->expr, COL_DIM, COL_TRANSPARENT);
+        i32 elen = gfx_str_role_width(c->expr, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
+        gfx_str_role(d.x + d.w - 14 - elen, d.y + 10, c->expr, g_theme->tx3, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
     }
-    i32 dlen = gfx_str_width(c->disp);
-    gfx_str(cr.x + cr.w - pad - 14 - dlen,
-            cr.y + pad + d_h - (FONT_H * sc) - 14,
-            c->disp, c->error ? COL_RED : COL_TEXT, COL_TRANSPARENT);
+    {
+        u32 slot = gfx_str_role_width(c->disp, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD) <= d.w - 28 ? 2u : 1u;
+        i32 dlen = gfx_str_role_width(c->disp, FONT_ROLE_DISPLAY, slot, FONT_W_BOLD);
+        if (dlen > d.w - 28) dlen = d.w - 28;
+        gfx_str_role_fit(d.x + d.w - 14 - dlen, d.y + d.h - 12 - gfx_role_line_h(FONT_ROLE_DISPLAY, slot), d.w - 28, c->disp,
+                         c->error ? g_theme->error : g_theme->ink, FONT_ROLE_DISPLAY, slot, FONT_W_BOLD);
+    }
 
     const char *labels[] = {"C","+/-","%","/",
                             "7","8","9","x",
@@ -55,17 +61,20 @@ void app_calc_draw(window_t *w){
     i32 grid_y = cr.y + pad + d_h + pad;
     for (int i = 0; i < 20; i++) {
         i32 col = i % 4, row = i / 4;
+        if (i == 17) continue;                         /* "0" is one wide key */
         i32 bx = cr.x + pad + col * (bw + gap);
         i32 by = grid_y + row * (bh + gap);
-        bool primary = (i == 19);
-        bool op = (col == 3 || i < 3);
-        u32 bg = primary ? COL_PRIMARY : (op ? g_theme->surface3 : COL_SURFACE);
-        u32 fg = primary ? COL_WHITE : (op ? COL_ACCENT : COL_TEXT);
-        gfx_rect_rounded(bx, by, bw, bh, 10, bg);
-        gfx_rect_blend(bx + 1, by + 1, bw - 2, bh / 3, COL_WHITE, 8);
-        gfx_rect_rounded_outline(bx, by, bw, bh, 10, COL_BORDER);
-        gfx_str_centered(bx, by + (bh - (i32)(FONT_H * sc)) / 2, bw,
-                         labels[i], fg, COL_TRANSPARENT);
+        i32 kw = i == 16 ? 2 * bw + gap : bw;
+        rect_t k = rect_make(bx, by, kw, bh);
+        bool primary = (i == 19), op = (col == 3 || i < 3);
+        bool hot = rect_contains(k, mx, my);
+        u32 bg = primary ? g_theme->ac : (hot ? g_theme->hover2 : (op ? g_theme->card : g_theme->pane));
+        u32 fg = primary ? g_theme->ac_ink : (op ? g_theme->ink2 : g_theme->ink);
+        gfx_rect_rounded(k.x, k.y, k.w, k.h, TK_R_TILE, bg);
+        if (!primary) gfx_rect_rounded_outline(k.x, k.y, k.w, k.h, TK_R_TILE, tk_hair(bg));
+        else if (hot) gfx_rect_rounded_blend(k.x, k.y, k.w, k.h, TK_R_TILE, 0xFFFFFF, 20);
+        i32 tw = gfx_str_role_width(labels[i], FONT_ROLE_UI, 3, FONT_W_BOLD);
+        gfx_str_role(k.x + (k.w - tw) / 2, k.y + (k.h - gfx_role_line_h(FONT_ROLE_UI, 3)) / 2, labels[i], fg, FONT_ROLE_UI, 3, FONT_W_BOLD);
     }
 }
 
@@ -85,7 +94,7 @@ void app_calc_click(window_t *w, i32 x, i32 y){
         i32 col = i % 4, row = i / 4;
         i32 bx = cr.x + pad + col * (bw + gap);
         i32 by = grid_y + row * (bh + gap);
-        if (x >= bx && x < bx + bw && y >= by && y < by + bh) {
+        if (x >= bx && x < bx + bw + (i == 16 ? gap : 0) && y >= by && y < by + bh) {
             calc_key(calc_of(w), keys[i]);
             return;
         }

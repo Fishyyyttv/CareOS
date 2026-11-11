@@ -1,58 +1,66 @@
-/* CareOS v9 -- apps/app_about.c -- About screen */
+/* CareOS -- apps/app_about.c -- About this computer (CareOS Next)
+ *
+ * The mark, the name, and one group of facts read from the running system:
+ * who is signed in, the display mode, how the screen is presented, memory,
+ * the network link, the sound device and how long the machine has been up.
+ * Nothing here is a fixed string about hardware the kernel did not detect. */
 #include "apps_common.h"
+#include "ui.h"
+#include "tokens.h"
+#include "mixer.h"
 
 void app_about_init(window_t *w) { (void)w; }
 
+static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
+
 void app_about_draw(window_t *w) {
     rect_t cr = wm_client_rect(w);
-    i32 sc    = (i32)GFX_FONT_SCALE;
+    u32 body = g_theme->window_body;
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, body);
 
-    gfx_gradient_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE, COL_BG);
+    i32 pad = 22, x = cr.x + pad, cw = cr.w - 2 * pad, y = cr.y + 22;
+    if (cw < 160) return;
 
-    /* Large logo ring */
-    i32 logo_r  = 36 * sc;
-    i32 logo_cx = cr.x + cr.w / 2;
-    i32 logo_cy = cr.y + logo_r + 24;
+    /* Mark, name, version. */
+    ui_care_logo(x, y, 52);
+    gfx_str_role(x + 52 + 14, y + 2, "CareOS", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    gfx_str_role_fit(x + 52 + 14, y + 2 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2, cw - 66,
+                     "Version 10 \"Next\", x86_64", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    y += 52 + 18;
 
-    gfx_circle_fill(logo_cx, logo_cy, logo_r + 10, COL_SURFACE2);
-    gfx_circle(logo_cx, logo_cy, logo_r + 10, COL_BORDER);
-    gfx_circle_fill(logo_cx, logo_cy, logo_r, COL_PRIMARY);
-    gfx_circle_fill(logo_cx + logo_r / 4, logo_cy, logo_r - 14, COL_SURFACE);
-    gfx_str_centered_ex(cr.x, logo_cy - 8 * sc, cr.w, "C", COL_ACCENT, COL_TRANSPARENT, FONT_H1);
-
-    /* Title */
-    i32 y = logo_cy + logo_r + 18;
-    gfx_str_centered_ex(cr.x, y, cr.w, "CareOS", COL_TEXT, COL_TRANSPARENT, FONT_H2);
-    y += FONT_H * sc * 2 + 4;
-    gfx_str_centered(cr.x, y, cr.w, "Version 9.0  |  x86_64  |  April 2026", COL_DIM, COL_TRANSPARENT);
-    y += FONT_H * sc + 16;
-
-    /* Separator */
-    gfx_hline(cr.x + 30, y, cr.w - 60, COL_BORDER);
-    y += 14;
-
-    /* Info rows */
-    struct { const char *label; const char *value; u32 vcol; } rows[] = {
-        { "Kernel:",   "CareOS 9.0 monolithic",        COL_ACCENT },
-        { "Arch:",     "x86_64 protected mode",         COL_ACCENT },
-        { "Graphics:", "32bpp linear framebuffer",      COL_ACCENT },
-        { "Network:",  "TCP/IP + e1000 driver",         COL_ACCENT },
-        { "Storage:",  "ATA PIO + ext2",                COL_ACCENT },
-        { "Auth:",     "bcrypt-style local accounts",   COL_ACCENT },
-        { "Typeface:", "JetBrains Mono (OFL 1.1)",      COL_ACCENT },
+    /* Facts, all read live. */
+    char user[40], disp[40], mem[40], net[40], up[32];
+    const char *name = user_current_name();
+    ksprintf(user, "%s%s", (name && name[0]) ? name : "Guest", user_is_root() ? " (administrator)" : "");
+    ksprintf(disp, "%u x %u, 32-bit colour", SCREEN_W, SCREEN_H);
+    ksprintf(mem, "%u MB in use of %u MB", (u32)(kmem_used() >> 20), (u32)(kheap_size() >> 20));
+    if (net_is_up()) {
+        u32 ip = net_get_ip();
+        ksprintf(net, "Wired, %u.%u.%u.%u", (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    } else kstrcpy(net, "Not connected");
+    u32 s = timer_ms() / 1000u;
+    if (s >= 3600) ksprintf(up, "%u hr %u min", s / 3600u, (s / 60u) % 60u); else ksprintf(up, "%u min %u s", s / 60u, s % 60u);
+    const char *present = gfx_gmr_present ? "VMSVGA, GMR blits" : gfx_gpu_present ? "VMSVGA" : "Linear framebuffer (software)";
+    const char *rows[][2] = {
+        { "Signed in as", user }, { "Display", disp }, { "Graphics", present }, { "Memory", mem },
+        { "Network", net }, { "Sound", mixer_has_backend() ? mixer_backend_name() : "PC speaker only" },
+        { "Flows", NULL }, { "Up for", up },
     };
-    int row_count = (int)(sizeof(rows) / sizeof(rows[0]));
-    i32 lw = gfx_str_width("Graphics:");
-    i32 lh = FONT_H * sc + 8;
-    for (int i = 0; i < row_count; i++) {
-        i32 rx = cr.x + 24;
-        gfx_str(rx, y, rows[i].label, COL_MUTED, COL_TRANSPARENT);
-        gfx_str(rx + lw + FONT_W * sc * 2, y, rows[i].value, rows[i].vcol, COL_TRANSPARENT);
-        y += lh;
+    char flows[24]; ksprintf(flows, "%u, %s in front", wm_desktop_count(), wm_desktop_name(g_current_desktop));
+    rows[6][1] = flows;
+    i32 nr = (i32)(sizeof rows / sizeof rows[0]), rh = 40;
+    i32 fit = (cr.y + cr.h - 14 - y) / rh;
+    if (fit < nr) nr = fit;
+    if (nr <= 0) return;
+    ui_group(rect_make(x, y, cw, nr * rh), body);
+    for (i32 i = 0; i < nr; i++) {
+        i32 ry = y + i * rh;
+        if (i) gfx_hline(x + 1, ry, cw - 2, tk_hair(body));
+        gfx_str_role(x + 14, ry + (rh - lh(1)) / 2, rows[i][0], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        i32 lw = gfx_str_role_width(rows[i][0], FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        i32 vw = gfx_str_role_width(rows[i][1], FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        i32 room = cw - 28 - lw - 16;
+        if (vw > room) vw = room;
+        gfx_str_role_fit(x + cw - 14 - vw, ry + (rh - lh(1)) / 2, room, rows[i][1], g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
-
-    y += 8;
-    gfx_hline(cr.x + 30, y, cr.w - 60, COL_BORDER);
-    y += 12;
-    gfx_str_centered(cr.x, y, cr.w, "Built with love for the CareOS project.", COL_MUTED, COL_TRANSPARENT);
 }
