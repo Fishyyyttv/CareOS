@@ -69,7 +69,7 @@ void font_init(void) {
  * a registry index; the Bold registry variants are reached through the weight
  * of the family, so they are not listed separately. */
 static const struct { u8 reg; const char *label; } CHOICES[] = {
-    { 0, "Figtree" }, { 5, "Plex Sans" }, { 3, "Plex Mono" }, { 1, "JetBrains" }, { 2, "Pixel" },
+    { 0, "Onest" }, { 5, "Plex Sans" }, { 3, "Plex Mono" }, { 1, "JetBrains" }, { 2, "Pixel" },
 };
 #define CHOICE_COUNT ((u32)(sizeof(CHOICES) / sizeof(CHOICES[0])))
 

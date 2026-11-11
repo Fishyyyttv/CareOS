@@ -82,12 +82,6 @@ static spal_t spal(void) {
     return p;
 }
 
-static const u32 SECTION_TILE[SET_COUNT] = {
-    rgb(0x12,0x90,0xc2), rgb(0xf2,0x78,0x2e), rgb(0xe5,0x53,0x2e), rgb(0xe2,0x50,0x8f),
-    rgb(0xeb,0x49,0x50), rgb(0x7f,0x6c,0xc2), rgb(0x2f,0x86,0xeb), rgb(0x1f,0xa5,0x62),
-    rgb(0x5f,0x70,0xe0), rgb(0x5f,0x6b,0x8a), rgb(0x2f,0xa3,0x94),
-    rgb(0x8f,0x7f,0xf5), rgb(0x85,0x76,0xc9)
-};
 static const ui_glyph_t SECTION_GLYPH[SET_COUNT] = {
     UI_GLYPH_WIRED, UI_GLYPH_SUN, UI_GLYPH_EYE, UI_GLYPH_SOUND, UI_GLYPH_BELL,
     UI_GLYPH_CLOCK, UI_GLYPH_USER, UI_GLYPH_DISK, UI_GLYPH_LAYERS, UI_GLYPH_KBD, UI_GLYPH_MOTION,
@@ -102,62 +96,64 @@ static void txt(i32 x, i32 y, const char *s, u32 c, u32 slot, bool bold) {
 static i32 txt_w(const char *s, u32 slot, bool bold) {
     return gfx_str_role_width(s, FONT_ROLE_UI, slot, bold ? FONT_W_BOLD : FONT_W_REGULAR);
 }
+/* A group: outlined, 12 radius, rows separated by hairlines (Next ".group"). */
 static void card(const spal_t *p, i32 x, i32 y, i32 w, i32 h) {
-    gfx_rect_rounded(x, y, w, h, 18, p->card);
-    if (!p->dark) gfx_rect_rounded_outline(x, y, w, h, 18, p->line);
+    gfx_rect_rounded_outline(x, y, w, h, TK_R_WINDOW, p->line);
 }
-/* Row title + subtitle at the left of a 60 px row. */
+/* Row title + detail at the left of a 60 px row: 13 semibold over 12.5 regular. */
 static void row_label(const spal_t *p, i32 x, i32 y, i32 maxw, const char *title, const char *sub) {
-    i32 h = lh(2) + (sub ? lh(1) : 0);
+    i32 h = lh(1) + (sub ? lh(1) : 0);
     i32 ty = y + (60 - h) / 2;
-    gfx_str_role_fit(x, ty, maxw, title, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    if (sub) gfx_str_role_fit(x, ty + lh(2), maxw, sub, p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    gfx_str_role_fit(x, ty, maxw, title, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    if (sub) gfx_str_role_fit(x, ty + lh(1), maxw, sub, p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
 }
 static void row_sep(const spal_t *p, i32 x, i32 y, i32 w) { gfx_hline(x, y, w, p->line); }
 static void heading(const spal_t *p, i32 x, i32 y, const char *s) {
-    char up[48]; u32 i = 0;
-    for (; s[i] && i < sizeof up - 1; i++) up[i] = (s[i] >= 'a' && s[i] <= 'z') ? (char)(s[i] - 32) : s[i];
-    up[i] = '\0';
-    txt(x, y, up, p->muted, 1, true);
+    (void)p;
+    ui_label(x, y, s);
 }
-/* A small button; returns its width. */
+/* A button (34 px, 9 radius); returns its width. Callers lay it out in the
+ * 40 px slot the v10 button had, so it is centred in that slot. */
 static i32 sbutton(const spal_t *p, i32 x, i32 y, const char *label, bool primary, u8 act, i16 arg, bool content) {
-    i32 w = txt_w(label, 2, true) + 28, h = 40;
-    u32 bg = primary ? g_theme->care : (g_theme->card);
-    u32 fg = primary ? g_theme->on_care : p->ink;
-    gfx_rect_rounded(x, y, w, h, 12, bg);
-    txt(x + 14, y + (h - lh(2)) / 2, label, fg, 2, true);
-    hit(rect_make(x, y, w, h), act, arg, content);
+    (void)p;
+    i32 w = txt_w(label, 1, true) + 28;
+    rect_t r = rect_make(x, y + (40 - TK_BTN_H) / 2, w, TK_BTN_H);
+    i32 mx, my; wm_pointer(&mx, &my);
+    ui_button(r, label, primary ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, rect_contains(r, mx, my) ? UI_HOVER : UI_NORMAL);
+    hit(rect_make(x, y, w, 40), act, arg, content);
     return w;
 }
 static void field(const spal_t *p, rect_t r, const char *text, const char *ph, bool focused, bool secret) {
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, p->field);
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, focused ? g_theme->care : p->line);
+    ui_field_frame(r, TK_R_BUTTON, focused);
     char shown[64]; u32 n = 0;
     for (; text[n] && n < sizeof shown - 1; n++) shown[n] = secret ? '*' : text[n];
     shown[n] = '\0';
-    i32 ty = r.y + (r.h - lh(2)) / 2;
-    if (n) gfx_str_role_fit(r.x + 12, ty, r.w - 24, shown, p->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-    else   gfx_str_role_fit(r.x + 12, ty, r.w - 24, ph, p->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+    i32 ty = r.y + (r.h - lh(1)) / 2;
+    if (n) gfx_str_role_fit(r.x + 12, ty, r.w - 24, shown, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else   gfx_str_role_fit(r.x + 12, ty, r.w - 24, ph, p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (focused && ((timer_ms() / 500) & 1) == 0) {
-        i32 cx = r.x + 12 + (n ? gfx_str_role_width(shown, FONT_ROLE_UI, 2, FONT_W_REGULAR) : 0) + 1;
-        if (cx < r.x + r.w - 10) gfx_rect(cx, ty, 2, lh(2), g_theme->care);
+        i32 cx = r.x + 12 + (n ? gfx_str_role_width(shown, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0) + 1;
+        if (cx < r.x + r.w - 10) gfx_rect(cx, ty + 1, 2, lh(1) - 2, g_theme->ac);
     }
 }
-/* Segmented control; returns its width. */
+/* Segmented control (30 px track, 24 px buttons); returns its width. Callers
+ * give it the 44 px slot the v10 control had, so it is centred in that slot. */
 static i32 segmented(const spal_t *p, i32 x, i32 y, const char *const *labels, u32 n, u32 sel, u8 act, bool content) {
-    i32 pad = 4, h = 44, total = pad;
+    i32 pad = 3, h = TK_SEG_H, total = pad;
     i32 ws[8];
     for (u32 i = 0; i < n && i < 8; i++) { ws[i] = txt_w(labels[i], 2, true) + 28; total += ws[i] + (i ? 4 : 0); }
     total += pad;
-    gfx_rect_rounded(x, y, total, h, 12, p->dark ? rgb(0x10, 0x15, 0x29) : rgb(0xee, 0xf0, 0xf6));
+    i32 ty = y + (44 - h) / 2;
+    gfx_rect_rounded(x, ty, total, h, TK_R_BUTTON, g_theme->card);
     i32 bx = x + pad;
     for (u32 i = 0; i < n && i < 8; i++) {
         if (i == sel) {
-            gfx_rect_rounded(bx, y + pad, ws[i], h - 2 * pad, 9, p->dark ? rgb(0x2a, 0x33, 0x58) : rgb(0xff, 0xff, 0xff));
+            gfx_rect_rounded(bx, ty + pad, ws[i], h - 2 * pad, 7, g_theme->surface);
+            gfx_rect_rounded_outline(bx, ty + pad, ws[i], h - 2 * pad, 7, tk_hair(g_theme->surface));
         }
-        txt(bx + 14, y + (h - lh(2)) / 2, labels[i], i == sel ? p->ink : p->ink2, 2, i == sel);
-        hit(rect_make(bx, y + pad, ws[i], h - 2 * pad), act, (i16)i, content);
+        i32 lw = txt_w(labels[i], 1, true);
+        txt(bx + (ws[i] - lw) / 2, ty + (h - lh(1)) / 2, labels[i], i == sel ? p->ink : p->ink2, 1, true);
+        hit(rect_make(bx, y, ws[i], 44), act, (i16)i, content);
         bx += ws[i] + 4;
     }
     return total;
@@ -169,7 +165,6 @@ static void toggle(i32 x, i32 y, bool on, u8 act, bool content) {
 static void slider(rect_t r, u32 pct, u8 act, bool content) {
     ui_slider(r, pct, UI_NORMAL);
     /* The knob is white: ring it so it shows on a light track too. */
-    gfx_circle(r.x + r.w * (i32)(pct > 100 ? 100 : pct) / 100, r.y + r.h / 2, 9, g_theme->is_dark ? g_theme->track : rgb(0xc4, 0xc9, 0xd8));
     hit(rect_make(r.x - 10, r.y, r.w + 20, r.h), act, 0, content);
 }
 static void fmt_mib(u64 bytes, char *out) {
@@ -215,9 +210,9 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     u32 mbps = e1000_link_mbps();
     /* Connection card */
     i32 ch = 96;
-    gfx_rect_rounded(x, y, cw, ch, 20, p->dark ? ui_mix(p->body, g_theme->care, 40) : rgb(0xff, 0xf0, 0xeb));
-    if (!p->dark) gfx_rect_rounded_outline(x, y, cw, ch, 20, rgb(0xff, 0xd6, 0xc8));
-    gfx_rect_rounded(x + 20, y + 20, 56, 56, 18, g_theme->care);
+    gfx_rect_rounded(x, y, cw, ch, TK_R_WINDOW, g_theme->ac_soft);
+    gfx_rect_rounded_outline(x, y, cw, ch, TK_R_WINDOW, g_theme->ac_line);
+    gfx_rect_rounded(x + 20, y + 20, 56, 56, TK_R_POP, g_theme->ac);
     ui_glyph(UI_GLYPH_WIRED, x + 20 + 14, y + 20 + 14, 28, g_theme->on_care);
     gfx_str_role_fit(x + 94, y + 22, cw - 110, "Ethernet", p->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     i32 sy = y + 22 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2;
@@ -236,8 +231,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     i32 cols = cw >= 640 ? 4 : 2, tw = (cw - (cols - 1) * 12) / cols, th = 72;
     for (i32 i = 0; i < 4; i++) {
         i32 tx = x + (i % cols) * (tw + 12), ty = y + (i / cols) * (th + 12);
-        gfx_rect_rounded(tx, ty, tw, th, 16, p->card);
-        if (!p->dark) gfx_rect_rounded_outline(tx, ty, tw, th, 16, p->line);
+        gfx_rect_rounded_outline(tx, ty, tw, th, TK_R_WINDOW, p->line);
         txt(tx + 16, ty + 14, lab[i], p->muted, 0, true);
         gfx_str_role_fit(tx + 16, ty + 14 + lh(0) + 4, tw - 32, val[i], p->ink, FONT_ROLE_MONO, 3, FONT_W_BOLD);
     }
@@ -246,8 +240,8 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     /* Diagnostics result */
     if (s_diag[0]) {
         i32 dh = 52;
-        gfx_rect_rounded(x, y, cw, dh, 16, ui_mix(p->body, s_diag_col, p->dark ? 36 : 28));
-        gfx_rect_rounded_outline(x, y, cw, dh, 16, ui_mix(p->body, s_diag_col, 90));
+        gfx_rect_rounded(x, y, cw, dh, TK_R_WINDOW, ui_mix(p->body, s_diag_col, p->dark ? 36 : 28));
+        gfx_rect_rounded_outline(x, y, cw, dh, TK_R_WINDOW, ui_mix(p->body, s_diag_col, 90));
         gfx_str_role_fit(x + 16, y + (dh - lh(2)) / 2, cw - 32, s_diag, p->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         y += dh + 16;
     }
@@ -255,8 +249,8 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     /* Terminal hint */
     i32 hh = 52;
     u32 calm = g_theme->calm;
-    gfx_rect_rounded(x, y, cw, hh, 16, ui_mix(p->body, calm, p->dark ? 26 : 20));
-    gfx_rect_rounded_outline(x, y, cw, hh, 16, ui_mix(p->body, calm, 64));
+    gfx_rect_rounded(x, y, cw, hh, TK_R_WINDOW, g_theme->card);
+    gfx_rect_rounded_outline(x, y, cw, hh, TK_R_WINDOW, tk_hair(g_theme->card));
     i32 hx = x + 16, hy = y + (hh - lh(2)) / 2;
     i32 lw = txt_w("Prefer the terminal? ", 2, false);
     i32 cwid = gfx_str_role_width("network --status", FONT_ROLE_MONO, 1, FONT_W_REGULAR) + 12;
@@ -266,7 +260,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     } else {
         txt(hx, hy, "Prefer the terminal? ", p->ink2, 2, false);
         hx += lw;
-        gfx_rect_rounded(hx, y + (hh - 26) / 2, cwid, 26, 6, p->dark ? rgb(0x0f, 0x14, 0x26) : rgb(0xee, 0xf0, 0xf6));
+        gfx_rect_rounded(hx, y + (hh - 26) / 2, cwid, 26, 6, g_theme->field);
         gfx_str_role(hx + 6, y + (hh - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2, "network --status", p->ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
         hx += cwid + 6;
         gfx_str_role_fit(hx, hy, x + cw - 16 - hx, "shows the same info.", p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
@@ -293,8 +287,8 @@ static i32 sec_display(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
             vesa_mode_t vm = vesa_mode_get(i);
             bool cur = vm.w == cur_w && vm.h == cur_h;
             i32 bx = x + (i32)(i % (u32)cols) * (bw + 10), by = y + (i32)(i / (u32)cols) * (bh + 10);
-            gfx_rect_rounded(bx, by, bw, bh, 14, cur ? (p->dark ? ui_mix(p->body, g_theme->care, 50) : rgb(0xff, 0xf4, 0xf0)) : p->card);
-            gfx_rect_rounded_outline(bx, by, bw, bh, 14, cur ? g_theme->care : p->line);
+            if (cur) gfx_rect_rounded(bx, by, bw, bh, TK_R_WINDOW, g_theme->ac_soft);
+            gfx_rect_rounded_outline(bx, by, bw, bh, TK_R_WINDOW, cur ? g_theme->ac : p->line);
             txt(bx + 16, by + (bh - lh(2)) / 2, vm.label, p->ink, 2, cur);
             if (cur) ui_glyph(UI_GLYPH_CHECK, bx + bw - 34, by + (bh - 18) / 2, 18, g_theme->care);
             hit(rect_make(bx, by, bw, bh), A_RES, (i16)i, true);
@@ -323,13 +317,12 @@ static void mini_desktop(i32 x, i32 y, i32 w, i32 h, bool dark) {
     i32 cy1 = y + h < s_view.y + s_view.h ? y + h : s_view.y + s_view.h;
     if (cx1 <= cx0 || cy1 <= cy0) return;
     gfx_set_clip(cx0, cy0, cx1 - cx0, cy1 - cy0);
-    gfx_rect_rounded(x, y, w, h, 12, dark ? rgb(0x0b, 0x10, 0x20) : rgb(0xe9, 0xec, 0xf7));
-    i32 br = h * 2 / 5;
-    if (w < 180) br = w / 4;
-    gfx_circle_fill(dark ? x + w - br - 10 : x + br + 10, y + br + 12, br, dark ? rgb(0x4a, 0x2a, 0x2e) : rgb(0xc9, 0xd2, 0xff));
-    gfx_rect_rounded(x + 6, y + 5, w - 12, 8, 4, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xfb, 0xfb, 0xfd));
-    i32 iw = w >= 180 ? 120 : w * 6 / 10, ix = w >= 180 ? x + 30 : x + (w - iw) / 2;
-    gfx_rect_rounded(ix, y + 24, iw, h - 44, 8, dark ? rgb(0x1a, 0x20, 0x38) : rgb(0xff, 0xff, 0xff));
+    /* Dusk or Daylight in miniature: the ground, one window, the Shelf. */
+    gfx_rect_rounded(x, y, w, h, TK_R_CONTROL, dark ? 0x0F131Du : 0xDDE2ECu);
+    i32 iw = w >= 180 ? 110 : w * 6 / 10, ix = x + 18;
+    gfx_rect_rounded(ix, y + 14, iw, h - 40, 5, dark ? 0x171B26u : 0xFFFFFFu);
+    gfx_rect_rounded_outline(ix, y + 14, iw, h - 40, 5, dark ? 0x30343Eu : 0xC9CDD8u);
+    gfx_rect(x + 1, y + h - 11, w - 2, 10, dark ? 0x12151Eu : 0xF7F8FAu);
     gfx_set_clip(s_view.x, s_view.y, s_view.w, s_view.h);
 }
 
@@ -338,25 +331,24 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     i32 y0 = y;
     const careos_settings_t *cfg = settings_get();
     /* Theme cards */
-    static const char *const names[3] = { "Light", "Dark", "Auto" };
+    static const char *const names[3] = { "Daylight", "Dusk", "Auto" };
     static const u32 modes[3] = { 1, 0, 2 };
     i32 tw = (cw - 28) / 3, th = 104 + 16 + lh(2) + 10;
     for (i32 i = 0; i < 3; i++) {
         bool sel = cfg->theme_mode == modes[i];
         i32 tx = x + i * (tw + 14);
-        gfx_rect_rounded(tx, y, tw, th, 18, sel ? (p->dark ? ui_mix(p->body, g_theme->care, 40) : rgb(0xff, 0xf4, 0xf0)) : p->card);
-        gfx_rect_rounded_outline(tx, y, tw, th, 18, sel ? g_theme->care : p->line);
-        if (sel) gfx_rect_rounded_outline(tx + 1, y + 1, tw - 2, th - 2, 17, g_theme->care);
+        if (sel) gfx_rect_rounded(tx, y, tw, th, TK_R_WINDOW, g_theme->ac_soft);
+        gfx_rect_rounded_outline(tx, y, tw, th, TK_R_WINDOW, sel ? g_theme->ac : p->line);
         i32 px = tx + 8, py = y + 8, pw = tw - 16;
         if (modes[i] == 2) {
             /* Auto: day on the left, night on the right (the canvas split). */
             i32 hw = pw / 2;
-            gfx_rect_rounded(px, py, pw, 104, 12, rgb(0xe9, 0xec, 0xf7));
-            gfx_rect_rounded(px + hw - 12, py, pw - hw + 12, 104, 12, rgb(0x0b, 0x10, 0x20));
-            gfx_rect(px + hw, py, 12, 104, rgb(0x0b, 0x10, 0x20));
-            gfx_rect(px + hw - 12, py, 12, 104, rgb(0xe9, 0xec, 0xf7));
-            ui_glyph(UI_GLYPH_SUN, px + hw / 2 - 14, py + 38, 28, rgb(0xf2, 0x78, 0x2e));
-            ui_glyph(UI_GLYPH_MOON, px + hw + (pw - hw) / 2 - 14, py + 38, 28, rgb(0xb7, 0xc1, 0xff));
+            gfx_rect_rounded(px, py, pw, 104, TK_R_CONTROL, 0xDDE2ECu);
+            gfx_rect_rounded(px + hw - 12, py, pw - hw + 12, 104, TK_R_CONTROL, 0x0F131Du);
+            gfx_rect(px + hw, py, 12, 104, 0x0F131Du);
+            gfx_rect(px + hw - 12, py, 12, 104, 0xDDE2ECu);
+            ui_glyph(UI_GLYPH_SUN, px + hw / 2 - 14, py + 38, 28, 0x555B6Eu);
+            ui_glyph(UI_GLYPH_MOON, px + hw + (pw - hw) / 2 - 14, py + 38, 28, 0xA7ADC0u);
         } else mini_desktop(px, py, pw, 104, modes[i] == 0);
         txt(tx + 12, y + 8 + 104 + 8, names[i], p->ink, 2, sel);
         if (sel) ui_glyph(UI_GLYPH_CHECK, tx + tw - 32, y + 8 + 104 + 8, 18, g_theme->care);
@@ -600,8 +592,8 @@ static i32 sec_storage(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     u64 used = total - freeb;
     u32 pct = total ? (u32)(used * 100u / total) : 0;
     card(p, x, y, cw, 128);
-    gfx_rect_rounded(x + 18, y + 18, 44, 44, 14, SECTION_TILE[SET_STORAGE]);
-    ui_glyph(UI_GLYPH_FOLDER, x + 18 + 11, y + 18 + 11, 22, rgb(0xff, 0xff, 0xff));
+    gfx_rect_rounded(x + 18, y + 18, 44, 44, TK_R_WINDOW, g_theme->ac_soft);
+    ui_glyph(UI_GLYPH_DISK, x + 18 + 11, y + 18 + 11, 22, g_theme->ac_tx);
     txt(x + 78, y + 18, "CareOS disk", p->ink, 2, true);
     char a[24], b[24], line[80];
     fmt_mib(used, a); fmt_mib(total, b);
@@ -804,50 +796,51 @@ void app_settings_draw(window_t *w){
     if (w->settings_tab >= SET_COUNT) w->settings_tab = 0;
 
     bool compact = cr.h > 0 && cr.w < 520;           /* icon rail instead of the full sidebar */
-    i32 sb = compact ? 68 : cr.w >= 900 ? 280 : cr.w >= 640 ? 220 : 180;
+    i32 sb = compact ? 52 : cr.w >= 900 ? 220 : cr.w >= 640 ? 190 : TK_SIDE_W;
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.body);
     gfx_rect(cr.x, cr.y, sb, cr.h, p.side);
     gfx_vline(cr.x + sb, cr.y, cr.h, p.line);
+    i32 pmx, pmy; wm_pointer(&pmx, &pmy);
 
-    /* Sidebar: search + account card stay pinned; the section list below them
+    /* Sidebar: search + account stay pinned; the section list below them
      * scrolls when the window is too short to show every section. */
-    i32 sx = cr.x + 14, sw = sb - 28, y = cr.y + 16;
-    if (compact) { sx = cr.x + 8; sw = sb - 16; y = cr.y + 10; }
+    i32 sx = cr.x + 8, sw = sb - 16, y = cr.y + 10;
     if (!compact) {
-        rect_t r = rect_make(sx, y, sw, 40);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, p.field);
-        gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, w->settings_field == F_SEARCH && w->input_len ? g_theme->care : p.line);
-        ui_glyph(UI_GLYPH_SEARCH, r.x + 12, r.y + 11, 18, p.muted);
-        i32 ty = r.y + (40 - lh(2)) / 2;
-        if (w->input_len) gfx_str_role_fit(r.x + 38, ty, r.w - 48, w->input_buf, p.ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        else gfx_str_role_fit(r.x + 38, ty, r.w - 48, "Search settings", p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        rect_t r = rect_make(sx, y, sw, TK_FIELD_H);
+        bool foc = w->settings_field == F_SEARCH && w->input_len;
+        ui_field_frame(r, TK_R_BUTTON, foc);
+        ui_glyph(UI_GLYPH_SEARCH, r.x + 10, r.y + (r.h - 14) / 2, 14, p.muted);
+        i32 ty = r.y + (r.h - lh(1)) / 2;
+        if (w->input_len) gfx_str_role_fit(r.x + 30, ty, r.w - 38, w->input_buf, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        else gfx_str_role_fit(r.x + 30, ty, r.w - 38, "Search settings", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         if (w->settings_field == F_SEARCH && ((timer_ms() / 500) & 1) == 0) {
-            i32 cx = r.x + 38 + (w->input_len ? gfx_str_role_width(w->input_buf, FONT_ROLE_UI, 2, FONT_W_REGULAR) : 0);
-            if (cx < r.x + r.w - 10) gfx_rect(cx, ty, 2, lh(2), g_theme->care);
+            i32 cx = r.x + 30 + (w->input_len ? gfx_str_role_width(w->input_buf, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
+            if (cx < r.x + r.w - 10) gfx_rect(cx, ty + 1, 2, lh(1) - 2, g_theme->ac);
         }
         hit(r, A_SEARCH, 0, false);
-        y += 40 + 12;
+        y += TK_FIELD_H + 8;
     }
-    /* Account card (needs the height; the Accounts section has the same info) */
+    /* Account row (needs the height; the Accounts section has the same info) */
     if (!compact && cr.h >= 460) {
         user_profile_t prof; kmemset(&prof, 0, sizeof prof);
         bool have = user_profile_get(user_current_name(), &prof);
         const char *nm = have && prof.display_name[0] ? prof.display_name : user_current_name();
-        rect_t r = rect_make(sx, y, sw, 56);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, g_theme->pop);
-        session_avatar(r.x + 10 + 19, r.y + 28, 19, prof.avatar_color, nm, false);
-        gfx_str_role_fit(r.x + 58, r.y + 10, r.w - 66, nm, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_str_role_fit(r.x + 58, r.y + 10 + lh(2), r.w - 66, user_is_root() ? "Administrator" : "Standard account",
+        rect_t r = rect_make(sx, y, sw, 48);
+        if (rect_contains(r, pmx, pmy)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, tk_hover(p.side));
+        session_avatar(r.x + 8 + 15, r.y + 24, 15, prof.avatar_color, nm, false);
+        gfx_str_role_fit(r.x + 46, r.y + 8, r.w - 54, nm, p.ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(r.x + 46, r.y + 8 + lh(1), r.w - 54, user_is_root() ? "Administrator" : "Standard account",
                          p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         hit(r, A_ACCOUNT, 0, false);
-        y += 56 + 12;
+        y += 48 + 8;
     }
-    /* Sections (filtered by the search) */
+    /* Sections (filtered by the search): 34 px rows with one glyph each. */
+    const i32 ROW = TK_ROW_H + 2;
     u32 vis[SET_COUNT];
     u32 nv = settings_filter(!compact && w->input_len ? w->input_buf : "", vis, SET_COUNT);
     i32 list_top = y, list_h = cr.y + cr.h - 8 - list_top;
-    if (list_h < 43) list_h = 43;
-    i32 side_max = (i32)nv * 43 - list_h; if (side_max < 0) side_max = 0;
+    if (list_h < ROW) list_h = ROW;
+    i32 side_max = (i32)nv * ROW - list_h; if (side_max < 0) side_max = 0;
     if (s_side_scroll > side_max) s_side_scroll = side_max;
     if (s_side_scroll < 0) s_side_scroll = 0;
     s_side_view = rect_make(cr.x, list_top, sb, list_h);
@@ -859,19 +852,13 @@ void app_settings_draw(window_t *w){
     }
     for (u32 k = 0; k < nv; k++) {
         u32 i = vis[k];
-        rect_t r = rect_make(sx, y, sw, 40);
+        rect_t r = rect_make(sx, y, sw, TK_ROW_H);
         bool sel = i == w->settings_tab;
-        if (sel) gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, p.sel);
-        i32 tile_x = compact ? r.x + (r.w - 26) / 2 : r.x + 10;
-        gfx_rect_rounded(tile_x, r.y + 7, 26, 26, 8, SECTION_TILE[i]);
-        ui_glyph(SECTION_GLYPH[i], tile_x + 5, r.y + 7 + 5, 16, rgb(0xff, 0xff, 0xff));
-        if (!compact)
-            gfx_str_role_fit(r.x + 48, r.y + (40 - lh(2)) / 2, r.w - 56, SETTINGS_SECTIONS[i].title, p.ink,
-                             FONT_ROLE_UI, 2, sel ? FONT_W_BOLD : FONT_W_REGULAR);
+        ui_row(r, SECTION_GLYPH[i], compact ? NULL : SETTINGS_SECTIONS[i].title, rect_contains(r, pmx, pmy), sel, p.side);
         i32 h0 = r.y < list_top ? list_top : r.y;                   /* hit only the visible part */
         i32 h1 = r.y + r.h > list_top + list_h ? list_top + list_h : r.y + r.h;
         if (h1 > h0) hit(rect_make(r.x, h0, r.w, h1 - h0), A_SECTION, (i16)i, false);
-        y += 43;
+        y += ROW;
     }
     gfx_clear_clip();
     if (side_max > 0) {
@@ -881,13 +868,13 @@ void app_settings_draw(window_t *w){
     }
 
     /* Main: title + section body, scrolled and clipped. */
-    i32 pad = compact ? 14 : (cr.w - sb >= 640 ? 36 : 20);
+    i32 pad = compact ? 14 : (cr.w - sb >= 640 ? 26 : 18);
     i32 mx = cr.x + sb + pad, mw = cr.x + cr.w - pad - mx;
-    i32 top = cr.y + (cr.h < 380 ? 14 : 28);
+    i32 top = cr.y + (cr.h < 380 ? 12 : 22);
     u32 sec = w->settings_tab;
     bool net_narrow = false;
-    gfx_str_role_fit(mx, top, mw, SETTINGS_SECTIONS[sec].title, p.ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
-    i32 title_h = gfx_role_line_h(FONT_ROLE_DISPLAY, 2);
+    gfx_str_role_fit(mx, top, mw, SETTINGS_SECTIONS[sec].title, p.ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    i32 title_h = gfx_role_line_h(FONT_ROLE_DISPLAY, 1);
     /* Network actions sit beside the title, as on the canvas. */
     if (sec == SET_NETWORK) {
         i32 b2 = txt_w("Renew DHCP", 2, true) + 28, b1 = txt_w("Run diagnostics", 2, true) + 28;
