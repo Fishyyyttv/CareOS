@@ -36,6 +36,10 @@ static volatile u32 s_t0;
 static int  s_task = -1;
 static volatile int s_vw = 1024, s_vh = 700;
 
+/* A file that is not a page: handed to the GUI to save in Downloads. */
+static u8 *volatile s_dl_data;
+static volatile u32 s_dl_len;
+
 /* A POST form: its urlencoded body and the page it was on, handed over with the request. */
 static char *s_req_post, *s_run_post;
 static char  s_req_ref[BF_URL_MAX], s_run_ref[BF_URL_MAX];
@@ -62,6 +66,8 @@ static void split_host(const char *h, char *host, u32 host_max, const char **pat
     kmemcpy(host, h, hl); host[hl] = '\0';
     *path = sl ? sl : "/";
 }
+
+static char s_ctype[96];               /* Content-Type of the last document or script request */
 
 static char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
 static bool has_word(const char *s, const char *w) {      /* case-insensitive substring */
@@ -289,8 +295,12 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
                                  size_t *len, char *final_url, size_t final_cap) {
     if (len) *len = 0;
     if (final_url && final_cap) final_url[0] = '\0';
-    char cur[BF_URL_MAX + 512];
+    char cur[BF_URL_MAX + 512], frag[160];
     kstrncpy(cur, url ? url : "", sizeof cur - 1); cur[sizeof cur - 1] = '\0';
+    /* The #fragment stays here and is put back on the final URL, so the page can jump to it. */
+    frag[0] = '\0';
+    { const char *fh = kstrchr(cur, '#'); if (fh && kstrlen(fh) < sizeof frag) kstrcpy(frag, fh); }
+    if (!cacheable) s_ctype[0] = '\0';
     bool get = !kstrcmp(method, "GET");
     for (int hop = 0; hop < 8; hop++) {
         char *hash = kstrchr(cur, '#');                    /* the fragment never goes to the server */
@@ -357,6 +367,11 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
                 continue;
             }
         }
+        if (!cacheable) {                                  /* what a document turned out to be */
+            char cd[96];
+            if (!http_header(raw, (u32)n, "Content-Type", s_ctype, sizeof s_ctype)) s_ctype[0] = '\0';
+            if (http_header(raw, (u32)n, "Content-Disposition", cd, sizeof cd) && has_word(cd, "attachment")) kstrcpy(s_ctype, "application/x-download");
+        }
         char cc[96];
         bool store = get && cacheable && code == 200 &&
                      !(http_header(raw, (u32)n, "Cache-Control", cc, sizeof cc) && (has_word(cc, "no-store") || has_word(cc, "private"))) &&
@@ -369,7 +384,10 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
         raw[blen] = '\0';
         if (store) rc_put(cur, (const u8 *)raw, blen);
         if (len) *len = blen;
-        if (final_url && final_cap) { kstrncpy(final_url, cur, final_cap - 1); final_url[final_cap - 1] = '\0'; }
+        if (final_url && final_cap) {
+            kstrncpy(final_url, cur, final_cap - 1); final_url[final_cap - 1] = '\0';
+            if (frag[0] && kstrlen(final_url) + kstrlen(frag) < final_cap) kstrcat(final_url, frag);
+        }
         return (unsigned char *)raw;
     }
     return NULL;
@@ -503,6 +521,31 @@ static void worker(void) {
         if (s_run_post) { kfree(s_run_post); s_run_post = NULL; }
         web_page_t *pg = NULL;
         int n = -1;
+        /* Not every address is a page. A picture is shown on a plain page; anything
+         * that is not text (archives, PDFs, programs, or a file the server marks as an
+         * attachment) is a download. */
+        if (body && s_ctype[0]) {
+            bool text = has_word(s_ctype, "text/") || has_word(s_ctype, "html") || has_word(s_ctype, "xml") ||
+                        has_word(s_ctype, "json") || has_word(s_ctype, "javascript");
+            if (has_word(s_ctype, "image/") && !has_word(s_ctype, "svg")) {
+                kfree(body);
+                body = (unsigned char *)kmalloc(BF_URL_MAX + 256);
+                if (body) {
+                    ksprintf((char *)body, "<html><head><title>Picture</title></head><body style=\"margin:0;background:#16181d;text-align:center\">"
+                                           "<img src=\"%s\" style=\"max-width:100%%\"></body></html>", final_url[0] ? final_url : s_run_url);
+                    len = kstrlen((char *)body);
+                }
+            } else if (!text) {
+                f = irq_off();
+                u8 *old = s_dl_data;
+                s_dl_data = body; s_dl_len = (u32)len;
+                irq_on(f);
+                if (old) kfree(old);
+                body = NULL;
+                n = -2;                                    /* tells the GUI: take the download */
+                if (final_url[0]) kstrncpy(s_run_url, final_url, BF_URL_MAX - 1);
+            }
+        }
         if (body) {
             n = (int)len;
             /* keep a copy for the source view / legacy renderer */
@@ -643,6 +686,18 @@ void browser_fetch_release_page(web_page_t *pg) {
     }
     irq_on(f);
     if (!defer) browser_js_call(free_page_cb, pg);   /* frees a JS runtime: big stack */
+}
+
+/* The file the last request turned out to be (n == -2 from browser_fetch_take).
+ * The caller kfree()s it. */
+bool browser_fetch_take_download(u8 **data, u32 *len) {
+    u64 f = irq_off();
+    u8 *d = s_dl_data;
+    *len = s_dl_len;
+    s_dl_data = NULL;
+    irq_on(f);
+    *data = d;
+    return d != NULL;
 }
 
 bool  browser_fetch_busy(u32 owner, u32 tab) { return s_cur.owner == owner && s_cur.tab == tab; }

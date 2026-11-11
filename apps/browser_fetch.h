@@ -18,6 +18,9 @@ void  browser_engine_init(void);
 void  browser_fetch_set_viewport(int w, int h);
 /* owner = the window's instance_id (non-zero); tab = the browser tab. */
 void  browser_fetch_submit(u32 owner, u32 tab, const char *url);
+/* browser_fetch_take reports n == -2 when the address was a file, not a page:
+ * take it here (kmalloc'd; the caller kfree()s it) and save it. */
+bool  browser_fetch_take_download(u8 **data, u32 *len);
 void  browser_fetch_cancel(u32 owner);
 /* True once when this owner/tab's latest request has finished. url_out gets
  * the final (post-redirect) URL, n_out the body size (<= 0 on failure) and

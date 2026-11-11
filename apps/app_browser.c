@@ -2,6 +2,7 @@
 #include "apps_common.h"
 #include "http_parse.h"
 #include "browser_fetch.h"
+#include "../gui/careflow/careflow_runner.h"
 #include "font.h"
 #include "ui.h"
 #include "usearch.h"
@@ -1669,6 +1670,48 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
     }
 }
 
+/* Save the file the fetch worker is holding into the user's Downloads folder and
+ * say so on a small page (Back returns to where the link was). */
+static void browser_download(window_t *w, const char *url) {
+    u8 *data = NULL; u32 len = 0;
+    char name[64], shown[200];
+    bool ok = false;
+    /* the name: the last part of the path, kept to safe characters */
+    const char *e = url;
+    while (*e && *e != '?' && *e != '#') e++;
+    const char *s = e;
+    while (s > url && s[-1] != '/') s--;
+    u32 nl = 0;
+    for (const char *c = s; c < e && nl < sizeof name - 8; c++)
+        name[nl++] = ((*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || *c == '.' || *c == '-' || *c == '_') ? *c : '_';
+    name[nl] = '\0';
+    if (!nl || name[0] == '.') kstrcpy(name, "download");
+    char dir[96]; careflow_downloads_path(dir);
+    if (browser_fetch_take_download(&data, &len)) {
+        fs_node_t *d = vfs_resolve_path(dir);
+        if (d && d->type == FS_DIR) {
+            char base[64]; kstrcpy(base, name);
+            for (u32 k = 1; vfs_find(d, name) && k < 100; k++) ksprintf(name, "%u-%s", k, base);
+            fs_node_t *f = vfs_mkfile(d, name);
+            if (f) { vfs_write(f, (const char *)data, len); ok = f->size == len; }
+        }
+        kfree(data);
+    }
+    if (ok) { ksprintf(shown, "Saved %s to Downloads", name); notify_push("Browser", shown, g_theme->success); }
+    else notify_push("Browser", "The download could not be saved", g_theme->error);
+    ksprintf(w->browser_content,
+             "<html><head><title>Download</title></head><body style=\"font-family:sans-serif;margin:48px;color:#333\">"
+             "<h1 style=\"font-weight:600\">%s</h1><p><b>%s</b>, %u KB, is in %s.</p>"
+             "<p style=\"color:#777\">Open it from Files. Back returns to the page you were on.</p></body></html>",
+             ok ? "Downloaded" : "Download failed", name, (len + 1023) / 1024, dir);
+    kstrcpy(w->browser_title, "Download");
+    w->browser_content_ver++;
+    browser_engine_load(w, url, w->browser_content, (u32)kstrlen(w->browser_content));
+    kstrcpy(g_status, ok ? "Download complete" : "Failed: download");
+    if (w->browser_push_history) { history_push(w, url); w->browser_push_history = false; }
+    w->browser_loading = false;
+}
+
 /* Called every GUI loop iteration for a browser window that is loading:
  * applies the finished fetch, or notices the fetch was superseded. */
 void app_browser_tick(window_t *w) {
@@ -1707,6 +1750,10 @@ void app_browser_tick(window_t *w) {
     if (!kstrncmp(url, "https://", 8)) h = url + 8;
     else if (!kstrncmp(url, "http://", 7)) h = url + 7;
     for (u32 i = 0; i < 127 && h[i] && h[i] != '/'; i++) host[i] = h[i];
+    if (n == -2) {                                   /* a file, not a page: into Downloads */
+        browser_download(w, url);
+        return;
+    }
     if (n <= 0) {
         if (pg) browser_fetch_release_page(pg);
         if (w->browser_autohttps && !kstrncmp(url, "https://", 8)) {

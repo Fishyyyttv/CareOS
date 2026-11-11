@@ -101,3 +101,20 @@ Roadmap phase 3, Flow within a session (first two stages):
 - Quitting DOOM from its menu called `exit()`, which the kernel treated as fatal ("Application exited" panic). Quit now closes the window and keeps the game; any other `exit()` from the DOOM task ends only that task. Seen in QEMU: Quit, Y, back at the desktop, reopen resumes.
 - Not checked: the power dialog itself in VirtualBox (no pointer input in the headless VM; it shares the fixed present loop), the DOOM fatal-error path.
 - The Quit hook is one change in `doomgeneric/doomgeneric/i_system.c` (`DG_Quit`), which this repository does not track (the folder is a submodule entry). Without it, Quit still does not panic: the DOOM task ends and DOOM cannot be reopened until restart.
+
+## Seventh pass (browser)
+
+Measured first with the host renderer (`bash qa/next/web.sh <url>...`, PNGs in `D:\careos_work\webhost\shots`): the engine already lays out Wikipedia, GitHub, MDN, Hacker News, BBC and Google. What made it not behave like a browser was mostly the network side.
+
+- Network: `http_request` / `https_request` (method, extra headers, body). The request is built on the heap; a long path used to overflow a 512-byte stack buffer in `https_get`.
+- Cookies: one jar in memory (`apps/browser_fetch.c`). Set-Cookie is read on every hop, Cookie is sent on every request, `document.cookie` reads and writes it. Domain, Path, Secure and HttpOnly are honoured; expiry only deletes.
+- `method="post"` forms are sent as POST with Content-Type, Origin and Referer; a 301/302/303 answer is followed with GET. `fetch()` and `XMLHttpRequest` can send a body.
+- Resource cache: stylesheets, scripts and images by URL for ten minutes, 24 MB. A page is built twice (without scripts, then with) and used to fetch everything twice.
+- The user agent is a current desktop one (the host renderer already used it), so sites send the page the engine is tested against.
+- The page being left stays on screen under a progress bar until the next one is ready.
+- URLs up to 1023 characters (were 255) in the address bar, history and tabs.
+- A link to a file that is not text or a picture is saved to ~/Downloads (4 MB at most); a picture URL is shown on a plain page.
+- Inline SVG with no width or height takes its size from the viewBox, not from the 256 px raster.
+- Seen in QEMU: httpbin echoing the cookie set through a redirect, a POST form arriving with its fields, Hacker News held while GitHub loaded, GitHub and Wikipedia with images, a 2 KB download, a PNG URL.
+- Not done: cookies do not survive a restart; no keep-alive (each request is a new TLS connection); no gzip; no HTTP/2; certificates are still not verified (`net/tls.c` trusts every server); pages that build themselves in script (YouTube, GitHub's commit columns, most sign-in flows behind JavaScript) stay partly empty; no video or audio; downloads over 4 MB are cut off; file uploads.
+- Not checked: `#anchor` jumps after the fetch change, a real sign-in on a site, `fetch()` with a body from a page script, the cache evicting at its budget.
