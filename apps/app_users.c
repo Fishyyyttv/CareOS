@@ -1,5 +1,7 @@
 /* CareOS v9 -- apps/app_users.c -- live user management */
 #include "apps_common.h"
+#include "ui.h"
+#include "tokens.h"
 
 static void users_set_status(window_t *w, const char *msg, u32 color) {
     kstrncpy(w->users_status, msg, sizeof(w->users_status) - 1);
@@ -53,11 +55,11 @@ void app_users_init(window_t *w){
 #define UM_LIST_HDR   (UM_HDR_SUB_Y + UM_BODY_H + 6)
 #define UM_LIST_START (UM_LIST_HDR + 8)
 #define UM_ROW_PAD     7
-#define UM_ROW_H      (2 * UM_BODY_H + 2 + 2 * UM_ROW_PAD)
+#define UM_ROW_H      44
 #define UM_ROW_GAP     4
 #define UM_INFO_Y      12
-#define UM_INFO_H     116
-#define UM_INFO_ROW    26
+#define UM_INFO_H     136
+#define UM_INFO_ROW    34
 #define UM_FORM_Y     (UM_INFO_Y + UM_INFO_H + 20)
 #define UM_FORM_SUB_Y (UM_FORM_Y + UM_H2_H + 2)
 #define UM_INPUT_Y    (UM_FORM_SUB_Y + UM_BODY_H + 8)
@@ -66,9 +68,23 @@ void app_users_init(window_t *w){
 #define UM_INPUT_H     36
 #define UM_SB_H       (UM_BODY_H + 9)
 
+/* CareOS Next: accounts on the pane at the left (34 px rows, the accent tint on
+ * the selected one), the chosen account's facts in a group at the right, then
+ * the create form. The geometry constants are shared with app_users_click. */
+static i32 ulh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
+static void ufield(rect_t r, const char *text, const char *ph, bool focused) {
+    ui_field_frame(r, TK_R_BUTTON, focused);
+    i32 ty = r.y + (r.h - ulh(1)) / 2;
+    if (text[0]) gfx_str_role_fit(r.x + 12, ty, r.w - 24, text, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else gfx_str_role_fit(r.x + 12, ty, r.w - 24, ph, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    if (focused && ((timer_ms() / 500) & 1) == 0) {
+        i32 cx = r.x + 12 + (text[0] ? gfx_str_role_width(text, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0) + 1;
+        if (cx < r.x + r.w - 10) gfx_rect(cx, ty + 1, 2, ulh(1) - 2, g_theme->ac);
+    }
+}
+
 void app_users_draw(window_t *w){
     rect_t cr = wm_client_rect(w);
-    i32 sc = (i32)GFX_FONT_SCALE;
     user_t *list[24];
     const user_t *selected;
     u32 count = users_collect(list, 24);
@@ -79,20 +95,19 @@ void app_users_draw(window_t *w){
     i32 dpw    = det_w - 28;
     char masked[32];
     char last_login[32];
-    (void)sc;
+    u32 body = g_theme->window_body, pane = g_theme->pane;
+    i32 mx, my; wm_pointer(&mx, &my);
 
-    /* Background panels */
-    gfx_rect(cr.x, cr.y, cr.w, cr.h, COL_SURFACE);
-    gfx_rect(cr.x, cr.y, list_w, cr.h, COL_SURFACE2);
-    gfx_vline(cr.x + list_w, cr.y, cr.h, COL_BORDER);
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, body);
+    gfx_rect(cr.x, cr.y, list_w, cr.h, pane);
+    gfx_vline(cr.x + list_w, cr.y, cr.h, g_theme->line);
 
-    /* Left header */
-    gfx_gradient_rect(cr.x, cr.y, list_w, UM_LIST_HDR, g_theme->surface3, COL_SURFACE2);
-    gfx_hline(cr.x, cr.y + UM_LIST_HDR, list_w, COL_BORDER);
-    gfx_str_ex(cr.x + 14, cr.y + UM_HDR_TOP, "User Accounts", COL_TEXT, COL_TRANSPARENT, FONT_H2);
-    gfx_str(cr.x + 14, cr.y + UM_HDR_SUB_Y, "Local account database", g_theme->muted, COL_TRANSPARENT);
-
-    /* User rows (scrollable when the account list is long). */
+    /* Left: heading, then the accounts. */
+    gfx_str_role(cr.x + 14, cr.y + UM_HDR_TOP, "Accounts", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    {
+        char sub[40]; ksprintf(sub, "%u on this computer", count);
+        gfx_str_role_fit(cr.x + 14, cr.y + UM_HDR_SUB_Y, list_w - 28, sub, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    }
     i32 um_pitch   = UM_ROW_H + UM_ROW_GAP;
     i32 um_list_bot = cr.y + cr.h - 8;
     {
@@ -104,136 +119,83 @@ void app_users_draw(window_t *w){
         user_t *u = list[i];
         i32 ry = cr.y + UM_LIST_START + ((i32)i - (i32)w->scroll) * um_pitch;
         if (ry + UM_ROW_H > um_list_bot) break;
+        rect_t r = rect_make(cr.x + 8, ry, list_w - 16, UM_ROW_H);
         bool sel = (u->uid == w->um_sel) || (!w->um_sel && u->uid == user_current_uid());
-        gfx_rect_rounded(cr.x + 8, ry, list_w - 16, UM_ROW_H, 8,
-                         sel ? COL_SELECTION : g_theme->surface3);
-        if (sel) {
-            gfx_rect_rounded_outline(cr.x + 8, ry, list_w - 16, UM_ROW_H, 8, COL_PRIMARY);
-            gfx_rect_rounded(cr.x + 8, ry + 8, 3, UM_ROW_H - 16, 1, COL_PRIMARY);
-        }
-        /* Avatar dot */
-        gfx_circle_fill(cr.x + 24, ry + UM_ROW_H/2, 9,
-                        u->is_root ? g_theme->primary : g_theme->surface2);
-        gfx_circle(cr.x + 24, ry + UM_ROW_H/2, 9, COL_BORDER);
-        char init[2] = { u->name[0], '\0' };
-        gfx_str(cr.x + 20, ry + UM_ROW_H/2 - 5, init, COL_WHITE, COL_TRANSPARENT);
-
-        gfx_str(cr.x + 40, ry + UM_ROW_PAD, u->name, COL_TEXT, COL_TRANSPARENT);
-        gfx_str(cr.x + 40, ry + UM_ROW_PAD + UM_BODY_H + 2, u->is_root ? "Administrator" : "Standard",
-                u->is_root ? COL_ACCENT : g_theme->muted, COL_TRANSPARENT);
+        if (sel) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, tk_soft(pane));
+        else if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, tk_hover(pane));
+        /* Avatar: the initial on the accent for administrators, neutral otherwise. */
+        i32 ay = ry + UM_ROW_H / 2;
+        gfx_circle_fill(r.x + 10 + 13, ay, 13, u->is_root ? g_theme->ac : g_theme->card);
+        char init[2] = { (char)((u->name[0] >= 'a' && u->name[0] <= 'z') ? u->name[0] - 32 : u->name[0]), '\0' };
+        gfx_str_role(r.x + 10 + 13 - gfx_str_role_width(init, FONT_ROLE_UI, 1, FONT_W_BOLD) / 2, ay - ulh(1) / 2, init,
+                     u->is_root ? g_theme->ac_ink : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        i32 tx = r.x + 10 + 26 + 10, th = ulh(1) + ulh(0);
+        gfx_str_role_fit(tx, ry + (UM_ROW_H - th) / 2, r.w - (tx - r.x) - 8, u->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(tx, ry + (UM_ROW_H - th) / 2 + ulh(1), r.w - (tx - r.x) - 8, u->is_root ? "Administrator" : "Standard",
+                         g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
 
-    /* Right header */
+    /* Right: the chosen account. */
     selected = users_selected(w);
     if (!selected && count > 0) selected = list[0];
-
-    gfx_gradient_rect(det_x, cr.y, det_w, UM_LIST_HDR, g_theme->surface3, COL_SURFACE);
-    gfx_hline(det_x, cr.y + UM_LIST_HDR, det_w, COL_BORDER);
-    gfx_str_ex(dpx, cr.y + UM_HDR_TOP, selected ? selected->name : "No user selected",
-               COL_TEXT, COL_TRANSPARENT, FONT_H2);
+    gfx_str_role_fit(dpx, cr.y + UM_HDR_TOP, dpw, selected ? selected->name : "No account selected", g_theme->ink,
+                     FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     if (selected)
-        gfx_str(dpx, cr.y + UM_HDR_SUB_Y, selected->is_root ? "Administrator" : "Standard user",
-                selected->is_root ? COL_ACCENT : g_theme->muted, COL_TRANSPARENT);
+        gfx_str_role(dpx, cr.y + UM_HDR_SUB_Y, selected->is_root ? "Administrator" : "Standard account", g_theme->tx3,
+                     FONT_ROLE_UI, 0, FONT_W_REGULAR);
 
     if (selected) {
-        /* Build last login string */
-        last_login[0] = '\0';
-        if (selected->last_login_year) {
-            char tmp[12];
-            char year[8], hour[8], minute[8];
-            kutoa(selected->last_login_year, year, 10);
-            kutoa(selected->last_login_hour, hour, 10);
-            kutoa(selected->last_login_minute, minute, 10);
-            kstrcpy(last_login, year); kstrcat(last_login, "-");
-            kutoa(selected->last_login_month, tmp, 10);
-            if (selected->last_login_month < 10) kstrcat(last_login, "0");
-            kstrcat(last_login, tmp); kstrcat(last_login, "-");
-            kutoa(selected->last_login_day, tmp, 10);
-            if (selected->last_login_day < 10) kstrcat(last_login, "0");
-            kstrcat(last_login, tmp); kstrcat(last_login, " ");
-            if (selected->last_login_hour < 10) kstrcat(last_login, "0");
-            kstrcat(last_login, hour); kstrcat(last_login, ":");
-            if (selected->last_login_minute < 10) kstrcat(last_login, "0");
-            kstrcat(last_login, minute);
-        } else {
-            kstrcpy(last_login, "Never recorded");
-        }
+        if (selected->last_login_year)
+            ksprintf(last_login, "%u-%s%u-%s%u %s%u:%s%u", (u32)selected->last_login_year,
+                     selected->last_login_month < 10 ? "0" : "", (u32)selected->last_login_month,
+                     selected->last_login_day < 10 ? "0" : "", (u32)selected->last_login_day,
+                     selected->last_login_hour < 10 ? "0" : "", (u32)selected->last_login_hour,
+                     selected->last_login_minute < 10 ? "0" : "", (u32)selected->last_login_minute);
+        else kstrcpy(last_login, "Never recorded");
 
-        /* Info card */
         i32 card_y = cr.y + UM_LIST_HDR + UM_INFO_Y;
-        gfx_rect_rounded(dpx, card_y, dpw, UM_INFO_H, 10, g_theme->surface2);
-        gfx_rect_rounded_outline(dpx, card_y, dpw, UM_INFO_H, 10, COL_BORDER);
-
-        const char *lbls[] = { "UID", "Role", "Home", "Last login" };
+        ui_group(rect_make(dpx, card_y, dpw, UM_INFO_H), body);
+        const char *lbls[] = { "User id", "Role", "Home folder", "Last sign-in" };
         char uid_buf[12]; kutoa(selected->uid, uid_buf, 10);
-        const char *vals[] = { uid_buf,
-            selected->is_root ? "Administrator" : "Standard user",
-            selected->home, last_login };
-        u32 val_cols[] = { COL_TEXT,
-            selected->is_root ? COL_ACCENT : COL_TEXT,
-            COL_TEXT, g_theme->muted };
-
+        const char *vals[] = { uid_buf, selected->is_root ? "Administrator" : "Standard account", selected->home, last_login };
         for (int r = 0; r < 4; r++) {
-            i32 ry2 = card_y + 6 + r * UM_INFO_ROW;
-            gfx_str(dpx + 12, ry2, lbls[r], g_theme->dim, COL_TRANSPARENT);
-            gfx_str(dpx + 96,  ry2, vals[r], val_cols[r], COL_TRANSPARENT);
-            if (r < 3) gfx_hline(dpx + 8, ry2 + UM_INFO_ROW - 2, dpw - 16, COL_BORDER);
+            i32 ry2 = card_y + r * UM_INFO_ROW + 3;
+            if (r) gfx_hline(dpx + 1, ry2 - 2, dpw - 2, tk_hair(body));
+            i32 ty = ry2 + (UM_INFO_ROW - ulh(1)) / 2 - 2;
+            gfx_str_role(dpx + 14, ty, lbls[r], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            i32 lw = gfx_str_role_width(lbls[r], FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            i32 vw = gfx_str_role_width(vals[r], FONT_ROLE_UI, 1, FONT_W_REGULAR), room = dpw - 28 - lw - 14;
+            if (vw > room) vw = room;
+            gfx_str_role_fit(dpx + dpw - 14 - vw, ty, room, vals[r], g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
 
-        /* Create user form */
+        /* Create an account. */
         i32 form_base = cr.y + UM_LIST_HDR;
-        gfx_str_ex(dpx, form_base + UM_FORM_Y, "Create User", COL_TEXT, COL_TRANSPARENT, FONT_H2);
-        gfx_str(dpx, form_base + UM_FORM_SUB_Y, "Password must be strong",
-                g_theme->muted, COL_TRANSPARENT);
-
-        /* Inputs */
+        ui_label(dpx + 2, form_base + UM_FORM_Y + 4, "New account");
+        gfx_str_role_fit(dpx + 2, form_base + UM_FORM_SUB_Y, dpw, "Passwords need a mix of letters, numbers and symbols.",
+                         g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         i32 inp_w = (dpw - 10) / 2;
         i32 inp_y  = form_base + UM_INPUT_Y;
-        textinput_t name_box, pass_box;
-        kmemset(&name_box, 0, sizeof(name_box));
-        kmemset(&pass_box, 0, sizeof(pass_box));
-        name_box.rect = rect_make(dpx, inp_y, inp_w, UM_INPUT_H);
-        name_box.focused = (w->um_field == 0);
-        kstrcpy(name_box.buf, w->um_input_name);
-        name_box.len = (u32)kstrlen(w->um_input_name);
-        name_box.cursor = name_box.len;
-        kstrcpy(name_box.placeholder, "Username");
-        textinput_draw(&name_box);
-
+        ufield(rect_make(dpx, inp_y, inp_w, UM_INPUT_H), w->um_input_name, "Username", w->um_field == 0);
         users_mask(w->um_input_pass, masked, sizeof(masked));
-        pass_box.rect = rect_make(dpx + inp_w + 10, inp_y, inp_w, UM_INPUT_H);
-        pass_box.focused = (w->um_field == 1);
-        kstrcpy(pass_box.buf, masked);
-        pass_box.len = (u32)kstrlen(masked);
-        pass_box.cursor = pass_box.len;
-        kstrcpy(pass_box.placeholder, "Password");
-        textinput_draw(&pass_box);
+        ufield(rect_make(dpx + inp_w + 10, inp_y, inp_w, UM_INPUT_H), masked, "Password", w->um_field == 1);
 
-        /* Buttons — evenly split */
         i32 btn_base = form_base + UM_BTN_Y;
         i32 btn_w    = (dpw - 8) / 3;
-        button_t create = { .rect = rect_make(dpx, btn_base, btn_w, UM_BTN_H),
-                            .active = true, .bg = COL_PRIMARY, .fg = COL_WHITE };
-        button_t admin  = { .rect = rect_make(dpx + btn_w + 4, btn_base, btn_w, UM_BTN_H),
-                            .active = false, .bg = g_theme->surface3, .fg = COL_TEXT };
-        button_t del    = { .rect = rect_make(dpx + (btn_w + 4)*2, btn_base, btn_w, UM_BTN_H),
-                            .active = false, .bg = g_theme->surface3, .fg = COL_TEXT };
-        kstrcpy(create.label, "Create");
-        kstrcpy(admin.label, selected->is_root ? "Demote" : "Promote");
-        kstrcpy(del.label, "Delete");
-        button_draw(&create);
-        button_draw(&admin);
-        button_draw(&del);
+        rect_t b0 = rect_make(dpx, btn_base, btn_w, UM_BTN_H);
+        rect_t b1 = rect_make(dpx + btn_w + 4, btn_base, btn_w, UM_BTN_H);
+        rect_t b2 = rect_make(dpx + (btn_w + 4) * 2, btn_base, btn_w, UM_BTN_H);
+        ui_button(b0, "Create", UI_BTN_PRIMARY, rect_contains(b0, mx, my) ? UI_HOVER : UI_NORMAL);
+        ui_button(b1, selected->is_root ? "Make standard" : "Make administrator", UI_BTN_SECONDARY, rect_contains(b1, mx, my) ? UI_HOVER : UI_NORMAL);
+        ui_button(b2, "Delete", UI_BTN_SECONDARY, rect_contains(b2, mx, my) ? UI_HOVER : UI_NORMAL);
     }
 
     /* Status bar */
     i32 sb_y = cr.y + cr.h - UM_SB_H;
-    gfx_rect(det_x, sb_y, det_w, UM_SB_H, g_theme->surface3);
-    gfx_hline(det_x, sb_y, det_w, COL_BORDER);
-    gfx_str_clipped(dpx, sb_y + (UM_SB_H - UM_BODY_H) / 2,
-                    det_w - 20, w->users_status,
-                    w->users_status_color ? w->users_status_color : g_theme->dim,
-                    COL_TRANSPARENT);
+    gfx_rect(det_x, sb_y, det_w, UM_SB_H, body);
+    gfx_hline(det_x, sb_y, det_w, g_theme->line);
+    gfx_str_role_fit(dpx, sb_y + (UM_SB_H - ulh(0)) / 2, det_w - 28, w->users_status,
+                     w->users_status_color ? w->users_status_color : g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
 }
 
 void app_users_key(window_t *w, char c){
