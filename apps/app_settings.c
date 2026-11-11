@@ -15,6 +15,7 @@
 #include "ui.h"
 #include "settings_index.h"
 #include "tokens.h"
+#include "shellprefs.h"
 #include "mixer.h"
 #include "shellext.h"
 #include "../gui/desktops.h"
@@ -32,7 +33,7 @@ enum {
     A_FONT, A_RES, A_BRIGHT, A_POINTER, A_SOUND, A_DND, A_CLEAR_NOTES, A_24H,
     A_TZ, A_FIELD, A_PW_APPLY, A_NAME_SAVE, A_AVATAR, A_DIAG, A_DHCP, A_FASTBOOT,
     A_ACCOUNT, A_PIP_ON, A_PIP_SHOW, A_PIP_ANIM, A_PIP_TIPS, A_PIP_RESET, A_PIP_HOME,
-    A_FOLLOW, A_MOTION, A_CAREKEY, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
+    A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
@@ -720,6 +721,7 @@ static i32 sec_flows(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 }
 
 /* -- Keyboard ---------------------------------------------------------------- */
+static int s_km_capture = -1;      /* the shortcut waiting for its new letter, or -1 */
 static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     i32 y0 = y;
@@ -734,9 +736,9 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     const char *care = CK[wm_pref_care_key() ? 1 : 0];
     static const char *const ROWS[][2] = {
         { "Open Home and search", "" }, { "Switch to Flow 1 to 6", "+ 1..6" }, { "Next window in this Flow", "Alt + Tab" },
-        { "Snap left or right", "+ Left / Right" }, { "Fill the screen", "+ Up" }, { "Tile every window", "+ T" },
-        { "Minimize", "+ Down" }, { "Close window", "+ W" }, { "Lock", "+ L" },
-    };
+        { "Snap left or right", "+ Left / Right" }, { "Fill the screen", "+ Up" }, { "Tile every window", "@1" },
+        { "Minimize", "+ Down" }, { "Close window", "@2" }, { "Lock", "@0" }, { "Clipboard history", "@3" },
+    };                                   /* "@n" rows are KM_* actions: click one, then press its new letter */
     u32 nr = sizeof ROWS / sizeof ROWS[0];
     card(p, x, y, cw, (i32)nr * 40);
     for (u32 i = 0; i < nr; i++) {
@@ -744,7 +746,12 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         if (i) row_sep(p, x + 1, ry, cw - 2);
         txt(x + 18, ry + (40 - lh(1)) / 2, ROWS[i][0], p->ink, 1, false);
         char k[40];
-        if (ROWS[i][1][0] == '+') {
+        int act = ROWS[i][1][0] == '@' ? ROWS[i][1][1] - '0' : -1;
+        if (act >= 0) {
+            if (s_km_capture == act) kstrcpy(k, "Press a letter");
+            else keymap_label((u32)act, k);
+            hit(rect_make(x, ry, cw, 40), A_KEYMAP, (i16)act, true);
+        } else if (ROWS[i][1][0] == '+') {
             /* Care + key shortcuts need the modifier held, which only Super can do. */
             ksprintf(k, "Super %s", ROWS[i][1]);
         } else if (ROWS[i][1][0]) kstrcpy(k, ROWS[i][1]);
@@ -753,8 +760,10 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         ui_kbd(x + cw - 18 - kw, ry + 10, k);
     }
     y += (i32)nr * 40 + 14;
-    y += gfx_str_role_wrap(x, y, cw, "Inside a virtual machine the host usually keeps Super, so use Ctrl Space for Home there. "
-                           "Shortcuts cannot be remapped yet.", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2);
+    y += gfx_str_role_wrap(x, y, cw, "Click Tile, Close, Lock or Clipboard history, then press the letter it should use with Super. "
+                           "Inside a virtual machine the host usually keeps Super, so use Ctrl Space for Home there.",
+                           p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR, 3) + 10;
+    if (!keymap_is_default()) { sbutton(p, x, y, "Reset shortcuts", false, A_KEYRESET, 0, true); y += 44; }
     return y - y0 + 6;
 }
 
@@ -1017,6 +1026,8 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_MOTION:  wm_pref_set_reduce_motion(!wm_pref_reduce_motion()); break;
     case A_UISOUND: wm_pref_set_ui_sounds(!wm_pref_ui_sounds()); break;
     case A_CAREKEY: wm_pref_set_care_key((u32)h->arg); break;
+    case A_KEYMAP: s_km_capture = s_km_capture == h->arg ? -1 : h->arg; break;
+    case A_KEYRESET: keymap_reset(); s_km_capture = -1; break;
     case A_FLOW_ACCENT: wm_flow_set_accent((u32)h->arg, (wm_flow_accent((u32)h->arg) + 1) % TK_AC_COUNT); break;
     case A_FLOW_FOCUS:  wm_flow_set_focus((u32)h->arg, !wm_flow_focus((u32)h->arg)); break;
     case A_FLOW_NEW:    { u32 back = g_current_desktop; if (wm_desktop_new() >= 0) wm_switch_desktop(back); } break;
@@ -1121,6 +1132,11 @@ static void edit_buf(char *buf, u32 cap, u32 *len_io, char c) {
 
 void app_settings_key(window_t *w, char c) {
     u8 k = (u8)c;
+    if (s_km_capture >= 0) {                          /* the next letter becomes that shortcut; anything else cancels */
+        keymap_set((u32)s_km_capture, c);
+        s_km_capture = -1;
+        return;
+    }
     if (k == KEY_NAV_UP || k == KEY_NAV_DOWN) {
         if (w->settings_field != F_SEARCH) return;
         u32 vis[SET_COUNT];

@@ -1,6 +1,7 @@
 /* gui/session/signup.c -- Sign up (Signup artboard).
  *
- * Drawn light whatever the system theme, over Care Day, as the artboard is.
+ * CareOS Next: the form follows the theme (Dusk or Daylight) on the window
+ * surface; the panel at the left stays dark with the accent glow.
  * Left: the CareOS panel with the three-step rail. Right: avatar colour, name,
  * username (validated live), password (show/hide, strength meter), optional
  * hint. Creating the account signs it in; onboarding continues at step 2.
@@ -13,17 +14,19 @@
 #include "care_wallpaper.h"
 #include "../../kernel/account_rules.h"
 
-/* The artboard's light palette, fixed. */
-#define C_INK     0x161A2Bu
-#define C_LABEL   0x4A5168u
-#define C_MUTED   0x6A7189u
-#define C_BORDER  0xE1E4EEu
-#define C_FILL    0xF5F6FAu
-#define C_FOCUS   0x4F5EF2u
-#define C_OKTEXT  0x1F7A4Du
-#define C_OKBAR   0x22A564u
-#define C_BAD     0xE5484Du
-#define C_WARN    0xD98A06u
+/* The form's colours are theme roles, so it reads in Dusk and in Daylight. */
+#define C_INK     (g_theme->ink)
+#define C_LABEL   (g_theme->ink2)
+#define C_MUTED   (g_theme->tx3)
+#define C_BORDER  (g_theme->line2)
+#define C_FILL    (g_theme->field)
+#define C_FOCUS   (g_theme->ac_tx)
+#define C_OKTEXT  (g_theme->success)
+#define C_OKBAR   (g_theme->success)
+#define C_BAD     (g_theme->error)
+#define C_WARN    (g_theme->warning)
+#define C_BODY    (g_theme->window_body)
+#define CARD_R    16
 
 #define CARD_W 1080
 #define CARD_H 680
@@ -97,7 +100,7 @@ static void build_art(signup_t *S, const slayout_t *o) {
         gfx_buffer_t off = { tmp, (u32)pw, (u32)ph, (u32)pw * 4u };
         gfx_buffer_t *prev = g_target;
         gfx_set_target(&off);
-        gfx_circle_fill(LEFT_W + 160 - 210, ph + 120 - 210, 210, ui_mix(0x151B2E, 0xFF7A59, 128));
+        gfx_circle_fill(LEFT_W + 160 - 210, ph + 120 - 210, 210, ui_mix(0x151B2E, (g_theme->ac), 128));
         gfx_circle_fill(-140 + 180, 160 + 180, 180, ui_mix(0x151B2E, 0x4F5EF2, 128));
         gfx_set_target(prev);
         glass_blur(tmp, (u32)pw, (u32)pw, (u32)ph, 70, S->panel, scratch);
@@ -120,11 +123,12 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     else gfx_clear(0xE9ECF7);
 
     rect_t c = o->card;
-    gfx_shadow_soft_ex(c.x, c.y, c.w, c.h, 32, 60, 46, 30);
-    gfx_rect_rounded(c.x, c.y, c.w, c.h, 32, 0xFFFFFF);
-    if (S->panel) gfx_blit_argb_rounded(c.x, c.y, S->panel, LEFT_W + 32, CARD_H, 32);
-    else gfx_rect_rounded(c.x, c.y, LEFT_W + 32, CARD_H, 32, 0x151B2E);
-    gfx_rect(c.x + LEFT_W, c.y, 40, CARD_H, 0xFFFFFF);           /* square seam */
+    gfx_shadow_soft_ex(c.x, c.y, c.w, c.h, CARD_R, 60, 46, 30);
+    gfx_rect_rounded(c.x, c.y, c.w, c.h, CARD_R, C_BODY);
+    if (S->panel) gfx_blit_argb_rounded(c.x, c.y, S->panel, LEFT_W + 32, CARD_H, CARD_R);
+    else gfx_rect_rounded(c.x, c.y, LEFT_W + 32, CARD_H, CARD_R, 0x151B2E);
+    gfx_rect(c.x + LEFT_W, c.y, 40, CARD_H, C_BODY);             /* square seam */
+    gfx_rect_rounded_outline(c.x, c.y, c.w, c.h, CARD_R, tk_hair2(C_BODY));
 
     /* Left panel */
     i32 lx = c.x + 48, ly = c.y + 48;
@@ -141,11 +145,11 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     i32 ry = c.y + CARD_H - 48 - 3 * 28 - 2 * 12;
     for (u32 i = 0; i < 3; i++, ry += 40) {
         char n[2] = { (char)('1' + i), 0 };
-        if (i == 0) gfx_circle_fill(lx + 14, ry + 14, 14, 0xFF7A59);
+        if (i == 0) gfx_circle_fill(lx + 14, ry + 14, 14, (g_theme->ac));
         else { gfx_circle(lx + 14, ry + 14, 13, 0x5A6385); gfx_circle(lx + 14, ry + 14, 14, 0x5A6385); }
         i32 nw = gfx_str_role_width(n, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role(lx + 14 - nw / 2, ry + 14 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2, n,
-                     i == 0 ? 0x2A120Au : 0xB4BBD2u, FONT_ROLE_UI, 1, FONT_W_BOLD);
+                     i == 0 ? (g_theme->ac_ink) : 0xB4BBD2u, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role(lx + 40, ry + 14 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2, RAIL[i],
                      i == 0 ? 0xEEF1FAu : 0xB4BBD2u, FONT_ROLE_UI, 1, i == 0 ? FONT_W_BOLD : FONT_W_REGULAR);
     }
@@ -153,7 +157,7 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     /* Form */
     i32 x = c.x + LEFT_W + 56;
     gfx_str_role(x, o->title_y, "Create your account", C_INK, FONT_ROLE_DISPLAY, 2, FONT_W_REGULAR);
-    gfx_str_role(x, o->sub_y, "Already have one?", 0x5A6178, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    gfx_str_role(x, o->sub_y, "Already have one?", C_LABEL, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     gfx_str_role(o->signin.x + 2, o->sub_y, "Sign in", C_FOCUS, FONT_ROLE_UI, 1, FONT_W_BOLD);
 
     const char *shown = S->f[F_NAME].len ? S->f[F_NAME].buf : (S->f[F_USER].len ? S->f[F_USER].buf : "?");
@@ -161,7 +165,7 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     gfx_str_role(o->swatch[0].x, o->avatar.y + 4, "Avatar color", C_LABEL, FONT_ROLE_UI, 1, FONT_W_BOLD);
     for (u32 i = 0; i < AVATAR_COLORS; i++) {
         rect_t r = o->swatch[i];
-        if (i == S->color) { gfx_circle_fill(r.x + 14, r.y + 14, 18, C_INK); gfx_circle_fill(r.x + 14, r.y + 14, 16, 0xFFFFFF); }
+        if (i == S->color) { gfx_circle_fill(r.x + 14, r.y + 14, 18, C_INK); gfx_circle_fill(r.x + 14, r.y + 14, 16, C_BODY); }
         session_avatar(r.x + 14, r.y + 14, 14, i, " ", false);
     }
 
@@ -170,7 +174,7 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     for (u32 i = 0; i < F_COUNT; i++) {
         rect_t r = o->field[i];
         label(r.x, r.y - gfx_role_line_h(FONT_ROLE_UI, 1) - 6, LBL[i], i == F_HINT ? "(optional)" : NULL);
-        session_field(r, &S->f[i], PH[i], S->focus == i, S->focus == i ? 0xFFFFFFu : C_FILL, C_BORDER, C_INK, 0x9AA3BD);
+        session_field(r, &S->f[i], PH[i], S->focus == i, C_FILL, C_BORDER, C_INK, C_MUTED);
     }
     /* Eye toggle */
     ui_glyph(UI_GLYPH_EYE, o->eye.x + 8, o->eye.y + 8, 20, S->f[F_PASS].reveal ? C_FOCUS : C_LABEL);
@@ -207,14 +211,15 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
 
     /* Buttons */
     bool hc = m && rect_contains(o->cancel, m->x, m->y), hk = m && rect_contains(o->create, m->x, m->y);
-    gfx_rect_rounded(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 14, hc ? 0xE1E4EEu : 0xEEF0F6u);
+    gfx_rect_rounded(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 12, hc ? g_theme->hover2 : g_theme->card);
+    gfx_rect_rounded_outline(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 12, tk_hair(g_theme->card));
     gfx_str_role(o->cancel.x + 20, o->cancel.y + (48 - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, "Cancel", C_INK,
                  FONT_ROLE_UI, 2, FONT_W_BOLD);
-    gfx_rect_rounded(o->create.x, o->create.y, o->create.w, o->create.h, 14, 0xFF7A59);
-    if (hk) gfx_rect_rounded_blend(o->create.x, o->create.y, o->create.w, o->create.h, 14, 0xFFFFFF, 40);
+    gfx_rect_rounded(o->create.x, o->create.y, o->create.w, o->create.h, 12, (g_theme->ac));
+    if (hk) gfx_rect_rounded_blend(o->create.x, o->create.y, o->create.w, o->create.h, 12, 0xFFFFFF, 40);
     gfx_str_role(o->create.x + 24, o->create.y + (48 - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, "Create account",
-                 0x2A120A, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    ui_glyph(UI_GLYPH_ARROW_R, o->create.x + o->create.w - 24 - 18, o->create.y + 15, 18, 0x2A120A);
+                 (g_theme->ac_ink), FONT_ROLE_UI, 2, FONT_W_BOLD);
+    ui_glyph(UI_GLYPH_ARROW_R, o->create.x + o->create.w - 24 - 18, o->create.y + 15, 18, (g_theme->ac_ink));
 }
 
 static bool create(signup_t *S) {

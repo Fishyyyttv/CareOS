@@ -280,6 +280,7 @@ C_SRC     := kernel/kernel.c       \
              gui/motion.c          \
              gui/desktops.c        \
              gui/flows.c           \
+             gui/shellprefs.c      \
              gui/hue.c             \
              gui/overview_layout.c \
              gui/overview.c        \

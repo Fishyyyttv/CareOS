@@ -103,6 +103,12 @@ foreach ($s in (($Steps -join ";") -split ";")) {
         Move-Rel $dx $dy; $mx += $dx; $my += $dy
       }
     }
+    "rclick" {
+      Invoke-Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"right"}}]}}' | Out-Null
+      Start-Sleep -Milliseconds 120
+      Invoke-Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":false,"button":"right"}}]}}' | Out-Null
+      Start-Sleep -Milliseconds 200
+    }
     "click" {
       Invoke-Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"left"}}]}}' | Out-Null
       Start-Sleep -Milliseconds 120

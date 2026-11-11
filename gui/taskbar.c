@@ -23,6 +23,7 @@
 #include "spring.h"
 #include "mixer.h"
 #include "audio_mixer.h"
+#include "shellprefs.h"
 #include "shellext.h"
 #include "session/session.h"
 #include "pip/pip.h"
@@ -112,17 +113,19 @@ void shell_launch_new(app_id_t app) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);
     if (!wm_app_multi(app)) { shell_launch(app, shell_app_name(app)); return; }
-    wm_open_new(app, shell_app_name(app), (sw - ww) / 2, (sh - SH_H - wh) / 2, ww, wh);
+    /* Step each further window down and right, so it does not hide the one before it. */
+    i32 step = 0;
+    for (int k = 0; k < MAX_WINDOWS; k++) {
+        window_t *o = wm_get_window(k);
+        if (o && o->active && o->app == app && wm_on_current_desktop(o)) step += 32;
+    }
+    if (step > 160) step = 160;
+    wm_open_new(app, shell_app_name(app), (sw - ww) / 2 + step, (sh - SH_H - wh) / 2 + step, ww, wh);
 }
 
 /* Pinned apps differ per Flow, so the bar stays short. */
-#define PIN_MAX 5
-static const app_id_t PINS[4][PIN_MAX] = {
-    { APP_TERMINAL, APP_EDITOR, APP_FILES, APP_BROWSER, APP_NONE },      /* Develop */
-    { APP_NOTES, APP_BROWSER, APP_FILES, APP_CALC, APP_NONE },           /* Study   */
-    { APP_PAINT, APP_PHOTOS, APP_NOTES, APP_FILES, APP_NONE },           /* Create  */
-    { APP_FILES, APP_BROWSER, APP_NOTES, APP_SETTINGS, APP_NONE },       /* any Flow the user adds */
-};
+/* The pins themselves are the user's (gui/shellprefs.c): right-click an app
+ * on the Shelf to pin it to the Flow in front, or to unpin it. */
 
 /* ---- Layout ------------------------------------------------------------------------- */
 #define SLOT_MAX 20
@@ -160,8 +163,9 @@ static void shelf_layout(shelf_t *L) {
     L->vr_x = x;                                                       x += 1 + SH_GAP;
 
     /* This Flow's pins, then anything else running here. */
-    const app_id_t *pins = PINS[g_current_desktop < 3 ? g_current_desktop : 3];
-    for (int p = 0; p < PIN_MAX && pins[p] != APP_NONE; p++) {
+    app_id_t pins[SP_PIN_MAX];
+    int np = (int)pins_get(g_current_desktop, pins, SP_PIN_MAX);
+    for (int p = 0; p < np; p++) {
         L->slots[L->n].app = pins[p];
         L->slots[L->n].win = window_here(pins[p]);
         L->n++;
@@ -739,6 +743,22 @@ bool shelf_handle_mouse(mouse_t *m) {
         } else return true;
     }
     if (!on_bar) return false;
+    if (m->right_clicked) {                           /* an app: pin it to this Flow, or unpin it */
+        for (int i = 0; i < L.n; i++) {
+            if (!over(L.slots[i].rect)) continue;
+            app_id_t app = L.slots[i].app;
+            char msg[112];
+            const char *flow = wm_desktop_name(g_current_desktop);
+            if (app == APP_SCRIPT) { notify_push("Shelf", "Installed apps open from Home and cannot be pinned yet.", g_theme->ac); return true; }
+            int r = pins_toggle(g_current_desktop, app);
+            if (r < 0) ksprintf(msg, "%s already has %u pinned apps. Unpin one first.", flow, (u32)SP_PIN_MAX);
+            else if (r) ksprintf(msg, "%s is pinned to %s.", shell_app_name(app), flow);
+            else ksprintf(msg, "%s is unpinned from %s.", shell_app_name(app), flow);
+            notify_push("Shelf", msg, g_theme->ac);
+            return true;
+        }
+        return true;
+    }
     if (!m->left_clicked) return true;
 
     if (over(L.home))   { s_pop = POP_NONE; launcher_open = !launcher_open; return true; }

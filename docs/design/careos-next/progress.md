@@ -59,18 +59,27 @@ Roadmap phase 3, Flow within a session (first two stages):
 - Onboarding: flat surfaces, kit switch, and copy that describes Home, the Panel and Flows. Sign-up keeps its two-panel card and the coral Care accent, the same as the login screen.
 - `wm_pointer()` lets app content draw hover states; a focused window is redrawn when the pointer moves over it.
 
+## Fifth pass (the open list)
+
+- Shortcuts: the letters for Lock, Tile, Close window and Clipboard history can be changed in Settings, Keyboard (click the row, press a letter; a letter already in use swaps; Reset shortcuts appears when anything differs). Help shows the current letters. Arrows, digits and Alt Tab are fixed.
+- Shelf pins are the user's, per Flow: right-click an app on the Shelf to pin it to the Flow in front or unpin it (six at most). A new Flow starts with the default four; removing a Flow shifts the later Flows' pins with them.
+- Both live in `~/.shell` (`gui/shellprefs.c`), read at sign-in.
+- Files: deleting shows "Moved to Trash" with Undo, which puts the item back where it was, and plays the trash sound.
+- Second windows: Calculator, Photos, Paint and Help join Files, Notes and Terminal (Shift-click the Shelf icon, or "Another ... window" in Home). Each further window opens stepped down and right.
+- Session: a Files window comes back in its folder, a Photos window with its picture, an editor window with its file. The session line carries the path after a tab; old files still load.
+- Sign-up: a 16 px card on the window surface that follows Dusk / Daylight; the dark panel with the accent glow stays.
+- Theme Studio's preview draws the glance card instead of the old widget column.
+
 ## Not done yet
 
-- Sign-up still has the v10 card (32 px radius, fixed light form). The script apps and Doom draw their own content and were not touched.
-- Theme Studio's preview still shows the old Clock / Calendar / System widget column.
-- The Shelf's CareStudio icon opens CareHub until CareStudio is installed; the plain Editor has no entry of its own in Home.
-- Second windows for every other app. Terminal, Browser, Editor and the rest keep state in file-scope variables and are still one window per app.
-- The session file restores windows, not what was in them: no open documents, scroll positions or terminal scrollback. It has no checksum or previous generation; a damaged file is skipped line by line.
+- Settings, Monitor, Browser, the editor, CareHub, Activity, CareFlow, Theme Studio, Users and Pip's Home are still one window each (they keep per-draw state in file-scope variables).
+- The session does not restore Notes' selection, Terminal scrollback, Browser tabs or scroll positions. It has no checksum or previous generation; a damaged file is skipped line by line.
+- Only the four letter shortcuts can be changed. Care + key shortcuts need Super held, so they do not work where the host keeps Super.
+- Installed (script) apps cannot be pinned. Pinning has no menu: it is a right-click and a toast.
 - Guests have no home folder, so nothing of theirs is kept.
-- Shortcuts cannot be remapped. Care + key shortcuts need Super held, so they do not work where the host keeps Super.
-- Per-Flow pinned apps are a fixed table in `gui/taskbar.c`.
-- Trash with Undo, and its sound. No battery, Wi-Fi or brightness hardware status (no drivers).
-- Pip's Home app and the Pip settings still describe the old pet in places.
+- Trash needs a mounted disk: with files held in memory, Delete is permanent and no Undo is offered.
+- No battery, Wi-Fi or brightness hardware status (no drivers).
+- The Shelf's CareStudio icon opens CareHub until CareStudio is installed; the plain Editor has no entry of its own in Home.
 
 ## Checking it
 
@@ -82,4 +91,6 @@ Roadmap phase 3, Flow within a session (first two stages):
 - QA auto-login builds sign in as the built-in `user` account and skip onboarding, so they have a home folder.
 - Third pass, seen working in QEMU: Files (grid, preview), Monitor overview, Notes, Terminal with `help`, CareHub.
 - Fourth pass, seen working in QEMU: Settings, About, Calculator, Clock, NetMon, Help, Users, CareFlow, Activity (off, on, Privacy), Pip's Home, Theme Studio, Photos, Paint, Browser start page; Daylight in Pip's Home, CareFlow, Theme Studio, Browser and Settings (Accessibility page). On the normal build: the login screen, New account, creating an account with a password, the four onboarding steps, and landing on Home.
+- Fifth pass, seen working in QEMU: unpinning Browser from the Shelf by right-click, changing Close window to Super G in Settings (and the Reset button appearing), two Calculator windows with separate values, a Files window coming back in Documents after signing out and in, the Theme Studio preview, the sign-up card in Dusk.
+- Not checked from the fifth pass: Undo after a delete (QEMU ran without a disk, so nothing reaches the Trash), pinning an app (only unpinning was seen), a changed shortcut actually firing, `~/.shell` surviving a restart, Photos and editor documents coming back, sign-up in Daylight.
 - Not checked: the Editor after its restyle (no way to open it from the shell without CareStudio installed), Maze and 3D, signing in to an existing account with its password, Files list view, the forced password change, the lock screen, a real restart with a disk mounted (QEMU ran from memory), interface sounds, Reduce motion, the Keyboard and Accessibility pages, Rename and Remove Flow, VirtualBox frame rate, Focus and Later with a real held notification, edge-drag snapping with the mouse, the legacy apps beyond a glance at Terminal, Files, Notes and Settings.

@@ -30,6 +30,7 @@
 #include "shadow.h"
 #include "desktops.h"
 #include "flows.h"
+#include "shellprefs.h"
 #include "tokens.h"
 
 static window_t windows[MAX_WINDOWS];
@@ -405,7 +406,11 @@ static void wm_start_restore(window_t *w) {
  * in file-scope variables and stay one-window-per-app until they are moved. */
 /* Terminal swaps its working directory in per window (term_enter), and its
  * scrollback lives in the window; only the command history is shared. */
-bool wm_app_multi(app_id_t app) { return app == APP_FILES || app == APP_NOTES || app == APP_TERMINAL; }
+/* Apps whose state lives in the window, so two of them cannot collide. */
+bool wm_app_multi(app_id_t app) {
+    return app == APP_FILES || app == APP_NOTES || app == APP_TERMINAL || app == APP_CALC || app == APP_PHOTOS ||
+           app == APP_PAINT || app == APP_HELP;
+}
 
 static bool s_force_new = false;
 window_t *wm_open_new(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h) {
@@ -1621,6 +1626,7 @@ u32 wm_flow_window_count(u32 d) {
 int wm_desktop_new(void) {
     int i = flows_add(&g_flows);
     if (i < 0) return -1;
+    pins_flow_added((u32)i);
     desks_save();
     wm_switch_desktop((u32)i);
     return i;
@@ -1637,6 +1643,7 @@ bool wm_desktop_delete(u32 d) {
     }
     u32 cur = g_current_desktop;
     flows_remove(&g_flows, d);
+    pins_flow_removed(d);
     if (cur == d) cur = into > d ? into - 1 : into;
     else if (cur > d) cur--;
     desks_save();
@@ -1689,21 +1696,38 @@ void wm_switch_desktop(u32 d) {
  * apps come back empty. A missing or damaged file just means an empty session:
  * every line is checked and anything odd is skipped. */
 #define SESSION_MAGIC "careos-session 1"
-#define SESSION_MAX   (MAX_WINDOWS * 96 + 64)
+#define SESSION_MAX   (MAX_WINDOWS * (96 + FS_PATH_MAX) + 64)
 
 static bool session_app_ok(app_id_t a) {
     return a > APP_NONE && a <= APP_CAREFLOW && a != APP_SCRIPT && a != APP_DOOM;
+}
+
+bool app_editor_open_path(window_t *w, const char *path);        /* apps/app_editor.c */
+bool app_files_open_dir(window_t *w, const char *path);          /* apps/app_files.c  */
+void app_photos_doc(window_t *w, char *out, u32 cap);            /* apps/app_photos.c */
+bool app_photos_load(window_t *w, const char *path);
+
+/* What the window has open, so the session can put it back: the folder for
+ * Files, the picture for Photos, the file for the editor. "" for the rest. */
+static void session_doc(window_t *w, char *out, u32 cap) {
+    out[0] = 0;
+    if (w->app == APP_FILES && w->fm_dir) { vfs_get_path(w->fm_dir, out, cap); if (!out[0]) kstrcpy(out, "/"); }
+    else if (w->app == APP_EDITOR) { kstrncpy(out, w->editor_path, cap - 1); out[cap - 1] = 0; }
+    else if (w->app == APP_PHOTOS) app_photos_doc(w, out, cap);
+    for (const char *c = out; *c; c++) if ((unsigned char)*c < 32) { out[0] = 0; break; }   /* keep the file one line each */
 }
 
 /* Changes whenever something the session file records changes. */
 u32 wm_session_signature(void) {
     u32 k = 2166136261u ^ g_current_desktop;
     for (int i = 0; i < MAX_WINDOWS; i++) {
-        const window_t *w = &windows[i];
+        window_t *w = &windows[i];
         if (!w->active || !session_app_ok(w->app) || w->anim_kind == WM_ANIM_CLOSE) continue;
         rect_t r = w->animating ? w->target_rect : w->rect;
         u32 parts[8] = { (u32)w->app, w->desktop, (u32)r.x, (u32)r.y, (u32)r.w, (u32)r.h, w->minimized, w->maximized };
         for (u32 p = 0; p < 8; p++) k = (k ^ parts[p]) * 16777619u;
+        char doc[FS_PATH_MAX]; session_doc(w, doc, sizeof doc);
+        for (const char *c = doc; *c; c++) k = (k ^ (u8)*c) * 16777619u;
     }
     return k;
 }
@@ -1714,13 +1738,17 @@ void wm_session_save(void) {
     static char buf[SESSION_MAX];
     ksprintf(buf, "%s %u\n", SESSION_MAGIC, g_current_desktop);
     u32 n = (u32)kstrlen(buf);
-    for (int i = 0; i < MAX_WINDOWS && n + 96 < SESSION_MAX; i++) {
-        const window_t *w = &windows[i];
+    for (int i = 0; i < MAX_WINDOWS && n + 96 + FS_PATH_MAX < SESSION_MAX; i++) {
+        window_t *w = &windows[i];
         if (!w->active || !session_app_ok(w->app) || w->desktop == 0xFF || w->anim_kind == WM_ANIM_CLOSE) continue;
         rect_t r = w->maximized ? w->restore_rect : (w->animating ? w->target_rect : w->rect);
         u32 flags = (w->minimized || w->anim_kind == WM_ANIM_MINIMIZE ? 1u : 0u) | (w->maximized ? 2u : 0u);
-        ksprintf(buf + n, "%u %u %d %d %d %d %u %s\n", (u32)w->app, w->desktop, r.x, r.y, r.w, r.h, flags, w->title);
+        /* The title, then a tab and what the window had open (when it has something). */
+        char doc[FS_PATH_MAX]; session_doc(w, doc, sizeof doc);
+        ksprintf(buf + n, "%u %u %d %d %d %d %u %s", (u32)w->app, w->desktop, r.x, r.y, r.w, r.h, flags, w->title);
         n += (u32)kstrlen(buf + n);
+        if (doc[0]) { ksprintf(buf + n, "\t%s", doc); n += (u32)kstrlen(buf + n); }
+        buf[n++] = '\n'; buf[n] = 0;
     }
     vfs_write(f, buf, n);
 }
@@ -1767,8 +1795,12 @@ u32 wm_session_restore(void) {
              w >= 120 && h >= 80 && w <= 8192 && h <= 8192 && q < eol;
         if (ok) {
             char title[32]; u32 tl = 0;
-            for (; q < eol && tl < sizeof title - 1; q++) if ((unsigned char)*q >= 32) title[tl++] = *q;
+            for (; q < eol && *q != '\t' && tl < sizeof title - 1; q++) if ((unsigned char)*q >= 32) title[tl++] = *q;
             title[tl] = 0;
+            char doc[FS_PATH_MAX]; u32 dl = 0;
+            while (q < eol && *q != '\t') q++;
+            if (q < eol) for (q++; q < eol && dl < sizeof doc - 1; q++) doc[dl++] = *q;
+            doc[dl] = 0;
             g_current_desktop = (u32)flow;
             window_t *win = wm_app_multi((app_id_t)app) ? wm_open_new((app_id_t)app, title, x, y, w, h)
                                                         : wm_open((app_id_t)app, title, x, y, w, h);
@@ -1784,6 +1816,11 @@ u32 wm_session_restore(void) {
                 win->rect = win->restore_rect = win->target_rect = r;
                 win->animating = false; win->anim_kind = WM_ANIM_NONE; win->opacity = 255;   /* no 20 windows opening at once */
                 win->focused = false;
+                if (doc[0]) {                             /* a folder or file that has gone is simply not reopened */
+                    if (app == APP_FILES) app_files_open_dir(win, doc);
+                    else if (app == APP_EDITOR) app_editor_open_path(win, doc);
+                    else if (app == APP_PHOTOS) app_photos_load(win, doc);
+                }
                 if (flags & 2) wm_maximize(win);
                 if (flags & 1) win->minimized = true;
                 opened++;

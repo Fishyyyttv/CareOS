@@ -337,13 +337,28 @@ static void fm_commit_input(window_t *w) {
     w->input_buf[0] = '\0'; w->input_len = 0;
 }
 
+/* Undo on the "Moved to Trash" toast puts the last trashed item back where it was. */
+static char s_trashed[FS_NAME_MAX];
+static void fm_undo_trash(u32 which) {
+    (void)which;
+    char home[64], where[FS_PATH_MAX];
+    if (user_current_uid() == 0) kstrcpy(home, "/root"); else ksprintf(home, "/home/%s", user_current_name());
+    if (s_trashed[0] && trash_restore(home, s_trashed, where, sizeof where) == 0) notify_push("Files", "Put back where it was", g_theme->success);
+    else notify_push("Files", "Couldn't put that back. It is still in the Trash.", g_theme->error);
+    s_trashed[0] = '\0';
+}
+
 static void fm_delete_sel(window_t *w) {
     if (!w->fm_dir || w->fm_sel >= w->fm_dir->child_count) return;
     fs_node_t *n = w->fm_dir->children[w->fm_sel];
     /* Delete = move to Trash. Inside the Trash (or for items that cannot be
      * trashed) it is permanent. */
     int tr = trash_is_inside(n) ? -2 : trash_put(n);
-    if (tr == 0) notify_push("Files", "Moved to Trash", g_theme->success);
+    if (tr == 0) {                                    /* trash_put renamed the node to its name in the Trash */
+        kstrncpy(s_trashed, n->name, sizeof s_trashed - 1); s_trashed[sizeof s_trashed - 1] = '\0';
+        notify_push_ex(APP_FILES, "Moved to Trash", s_trashed, "Undo", NULL, fm_undo_trash);
+        shell_sound(3 /* UI_SND_TRASH */);
+    }
     else if (tr == -6) notify_push("Files", "Trash is full - empty it first", g_theme->error);
     else if (vfs_delete(n) != 0) notify_push("Files", "Couldn't delete that", g_theme->error);
     if (w->fm_sel >= w->fm_dir->child_count && w->fm_sel > 0) w->fm_sel--;
@@ -1030,4 +1045,12 @@ bool app_files_drop(window_t *w, const dnd_payload_t *p, i32 x, i32 y) {
         return false;
     }
     return false;
+}
+
+/* For the session file: show this folder again after sign-in. */
+bool app_files_open_dir(window_t *w, const char *path) {
+    fs_node_t *d = path ? vfs_resolve_path(path) : NULL;
+    if (!d || d->type != FS_DIR) return false;
+    fm_go(w, d, false);
+    return true;
 }

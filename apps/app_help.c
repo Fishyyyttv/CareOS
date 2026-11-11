@@ -7,6 +7,7 @@
 #include "apps_common.h"
 #include "ui.h"
 #include "tokens.h"
+#include "shellprefs.h"
 
 typedef struct { const char *what; const char *key; } hrow_t;
 typedef struct { const char *title; const hrow_t *rows; u32 n; } hsec_t;
@@ -35,7 +36,9 @@ static const hrow_t R_APPS[] = {
     { "Clipboard history", "Ctrl Shift V" },
     { "Save (Notes saves on its own)", "Ctrl S" },
     { "Filter the folder in Files", "Ctrl F" },
-    { "Another window of Files, Notes or Terminal", "Shift-click its Shelf icon" },
+    { "Another window of Files, Notes, Terminal, Photos...", "Shift-click its Shelf icon" },
+    { "Pin or unpin an app for this Flow", "Right-click its Shelf icon" },
+    { "Put back what you just deleted in Files", "Undo on the toast" },
     { "Clear the Terminal", "Ctrl L" },
     { "Complete a command or path", "Tab" },
     { "Every Terminal command", "Type help" },
@@ -92,10 +95,15 @@ void app_help_draw(window_t *w){
         for (u32 i = 0; i < s->n; i++) {
             i32 ry = y + (i32)i * ROW_H;
             if (i) gfx_hline(x + 1, ry, cw - 2, tk_hair(body));
-            i32 kw = s->rows[i].key[0] ? gfx_str_role_width(s->rows[i].key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12 : 0;
+            /* The three letters the user can change come from their map. */
+            const char *key = s->rows[i].key; char kb[16];
+            if (!kstrcmp(key, "Super L")) { keymap_label(KM_LOCK, kb); key = kb; }
+            else if (!kstrcmp(key, "Super T")) { keymap_label(KM_TILE, kb); key = kb; }
+            else if (!kstrcmp(key, "Super W")) { keymap_label(KM_CLOSE, kb); key = kb; }
+            i32 kw = key[0] ? gfx_str_role_width(key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12 : 0;
             gfx_str_role_fit(x + 14, ry + (ROW_H - lh(1)) / 2, cw - 28 - kw - (kw ? 12 : 0), s->rows[i].what, g_theme->ink,
                              FONT_ROLE_UI, 1, FONT_W_REGULAR);
-            if (kw) ui_kbd(x + cw - 14 - kw, ry + (ROW_H - 20) / 2, s->rows[i].key);
+            if (kw) ui_kbd(x + cw - 14 - kw, ry + (ROW_H - 20) / 2, key);
         }
         y += (i32)s->n * ROW_H + 18;
     }

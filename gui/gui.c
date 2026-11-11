@@ -22,6 +22,7 @@
 #include "klog.h"
 #include "keychord.h"
 #include "desktops.h"
+#include "shellprefs.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -280,6 +281,7 @@ static void enter_desktop(mouse_t *mouse) {
     timeline_load();                  /* Activity Timeline (off unless the user turned it on) */
     theme_custom_restore();           /* an applied custom theme package */
     wm_desktops_load();               /* and their Flows: names, accents, Focus */
+    shellprefs_load();                /* this user's shortcut letters and Shelf pins */
     {
         u32 back = wm_session_restore();   /* the windows each Flow held last time */
         if (back) { char b[48]; ksprintf(b, "  [session] restored %u windows\n", back); serial_write(b); }
@@ -472,9 +474,10 @@ void gui_run(void) {
                  * window, W close, arrows snap / fill / minimize, 1..6 switch Flow. */
                 if (keyboard_super_held() && !launcher_open) {
                     window_t *fw = wm_focused();
-                    if (c == 'l' || c == 'L') { g_session_action = SESSION_ACT_LOCK; continue; }
-                    if (c == 't' || c == 'T') { wm_tile_all(); activity = true; continue; }
-                    if ((c == 'w' || c == 'W') && fw) { wm_close(fw); activity = true; continue; }
+                    /* The letters come from the user's map (Settings, Keyboard). */
+                    if (kl == keymap_get(KM_LOCK)) { g_session_action = SESSION_ACT_LOCK; continue; }
+                    if (kl == keymap_get(KM_TILE)) { wm_tile_all(); activity = true; continue; }
+                    if (kl == keymap_get(KM_CLOSE) && fw) { wm_close(fw); activity = true; continue; }
                     if (c == (char)KEY_NAV_LEFT)  { wm_snap_focused(SNAP_LEFT);  activity = true; continue; }
                     if (c == (char)KEY_NAV_RIGHT) { wm_snap_focused(SNAP_RIGHT); activity = true; continue; }
                     if (c == (char)KEY_NAV_UP)    { wm_snap_focused(SNAP_FULL);  activity = true; continue; }
@@ -538,7 +541,7 @@ void gui_run(void) {
                     if (ck == 'm' || ck == 'f') { wm_snap_focused(SNAP_FULL); continue; }
                 }
                 /* Clipboard history (Win+V / Ctrl+Shift+V), drag cancel, overlays. */
-                if ((keyboard_super_held() && (c == 'v' || c == 'V' || c == 0x16)) ||
+                if ((keyboard_super_held() && (kl == keymap_get(KM_CLIP) || (c == 0x16 && keymap_get(KM_CLIP) == 'v'))) ||
                     (keyboard_ctrl_held() && keyboard_shift_held() && ck == 'v')) {
                     clip_popup_toggle(); activity = true; continue;
                 }

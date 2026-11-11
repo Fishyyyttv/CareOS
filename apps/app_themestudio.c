@@ -140,12 +140,14 @@ static void draw_preview(const theme_pkg_t *t, rect_t p) {
     i32 cwid = p.w - ww - 24 - 24 - (t->dock_pos == 0 ? 0 : dock_h + 8) - 12;
     if (cwid > 40) {
         i32 cx = wx + ww + 12, cy = wy;
-        static const char *const WN[3] = { "Clock", "Calendar", "System" };
-        for (u32 i = 0; i < 3; i++) {
-            if (!((t->widgets >> i) & 1u)) continue;
-            gfx_rect_rounded_blend(cx, cy, cwid, 40, 10, t->surface, (u8)(t->glass_pct * 255 / 100));
-            gfx_str_role_fit(cx + 8, cy + (40 - slh(0)) / 2, cwid - 16, WN[i], t->text, FONT_ROLE_UI, 0, FONT_W_BOLD);
-            cy += 46;
+        /* The glance card of the Next desktop: the day, then two meters. */
+        i32 gh = 10 + slh(1) + 8 + 2 * 16 + 4;
+        gfx_rect_rounded(cx, cy, cwid, gh, 10, t->surface);
+        gfx_str_role_fit(cx + 10, cy + 10, cwid - 20, "Today", t->text, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        for (i32 i = 0; i < 2; i++) {
+            i32 my = cy + 10 + slh(1) + 10 + i * 16;
+            gfx_rect_rounded(cx + 10, my, cwid - 20, 4, 2, theme_color_mix(t->surface, t->text, 40));
+            gfx_rect_rounded(cx + 10, my, (cwid - 20) * (i ? 30 : 55) / 100, 4, 2, t->primary);
         }
     }
     /* dock */

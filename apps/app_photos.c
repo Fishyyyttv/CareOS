@@ -798,6 +798,17 @@ window_t *app_photos_open(const char *path) {
     return w;
 }
 
+/* For the session file: the picture this window shows, and loading one back. */
+void app_photos_doc(window_t *w, char *out, u32 cap) {
+    ph_t *s = ph_get(w);
+    out[0] = '\0';
+    if (s && s->img && s->path[0]) { kstrncpy(out, s->path, cap - 1); out[cap - 1] = '\0'; }
+}
+bool app_photos_load(window_t *w, const char *path) {
+    ph_t *s = ph_get(w);
+    return s && path && path[0] && ph_load(w, s, path);
+}
+
 /* -- Clipboard (central Ctrl+C / X / V dispatch, see gui/clipboard.h) ------------ */
 bool app_photos_clip_copy(window_t *w, bool cut) {
     (void)cut;
