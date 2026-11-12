@@ -31,7 +31,7 @@ static void pick_canvas_bg(page_t *pg) {
         }
 }
 
-/* Any <script> that would run (no type, or a JavaScript type)? */
+/* Any <script> that would run (no type, a JavaScript type, or a module)? */
 static bool doc_has_scripts(lxb_dom_node_t *n, int depth) {
     if (depth > 400) return false;
     for (lxb_dom_node_t *c = n->first_child; c; c = c->next) {
@@ -39,7 +39,7 @@ static bool doc_has_scripts(lxb_dom_node_t *n, int depth) {
         if (lxb_dom_node_tag_id(c) == LXB_TAG_SCRIPT) {
             size_t l = 0;
             const char *t = (const char *)lxb_dom_element_get_attribute(lxb_dom_interface_element(c), (const lxb_char_t *)"type", 4, &l);
-            if (!t || !l || w_istr(t, l, "javascript") || w_istr(t, l, "ecmascript")) return true;
+            if (!t || !l || w_istr(t, l, "javascript") || w_istr(t, l, "ecmascript") || w_istr(t, l, "module")) return true;
             continue;
         }
         if (doc_has_scripts(c, depth + 1)) return true;

@@ -626,6 +626,7 @@ static const unsigned char *web_font_cb(void *ctx, int face, size_t *len) {
     return a;
 }
 
+static void web_random_cb(void *ctx, unsigned char *out, size_t n) { (void)ctx; net_random(out, (u32)n); }
 static uint64_t web_now_cb(void *ctx) { (void)ctx; return (uint64_t)timer_ms(); }
 static void web_log_cb(void *ctx, const char *msg) { (void)ctx; serial_write("[web] "); serial_write(msg); serial_write("\n"); }
 
@@ -637,6 +638,7 @@ void browser_engine_init(void) {
     p.request = web_request_cb;
     p.cookie_get = web_cookie_get_cb;
     p.cookie_set = web_cookie_set_cb;
+    p.random = web_random_cb;
     p.font_data = web_font_cb;
     p.now_ms = web_now_cb;
     p.log = web_log_cb;
@@ -729,6 +731,7 @@ static void worker(void) {
             if (!s_pending) pg = web_page_load_ex(s_run_url, (const char *)body, len, vw, vh, WEB_LOAD_NO_SCRIPTS);
         }
 
+        int plain_h = pg ? web_page_height(pg) : 0;        /* measured before the GUI can take the page */
         f = irq_off();
         bool wanted = fetch_token_matches(&s_run, &s_cur) && !s_pending;
         if (wanted) s_page = pg;
@@ -741,6 +744,10 @@ static void worker(void) {
          * never paints a page whose DOM a script is mutating. */
         if (wanted && pg && body && web_page_has_scripts(pg)) {
             web_page_t *full = web_page_load_ex(s_run_url, (const char *)body, len, vw, vh, 0);
+            /* Scripts that ran out of time can leave less than they found (a page
+             * emptied for a redraw that never came). If the scripted page is a
+             * fraction of the plain one, the plain one stays. */
+            if (full && plain_h > vh && web_page_height(full) * 3 < plain_h) { web_page_free(full); full = NULL; }
             web_page_t *drop = full;
             f = irq_off();
             if (full && s_cur.gen == s_run.gen && !s_pending) {   /* nothing newer requested */

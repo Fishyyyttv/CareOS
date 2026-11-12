@@ -41,6 +41,8 @@ typedef struct {
      * url; cookie_set takes one "name=value; attributes" string. */
     void (*cookie_get)(void *ctx, const char *url, char *out, size_t cap);
     void (*cookie_set)(void *ctx, const char *url, const char *text);
+    /* Optional: n unpredictable bytes for crypto.getRandomValues. */
+    void (*random)(void *ctx, unsigned char *out, size_t n);
 } web_platform_t;
 
 typedef struct web_page web_page_t;

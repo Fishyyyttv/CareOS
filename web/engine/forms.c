@@ -441,6 +441,14 @@ int web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap) {
     box_t *f = pg->focus;
     lxb_dom_element_t *el = f->el;
     bool area = lxb_dom_element_tag_id(el) == LXB_TAG_TEXTAREA;
+    if (pg->js) {
+        /* Scripts see the key first and may take it (an app adding a row on Enter). */
+        bool taken = js_dispatch_key(pg->js, lxb_dom_interface_node(el), "keydown", key);
+        if (pg->js_dirty) { pg->js_dirty = 0; web_page_restyle_and_relayout(pg); }      /* frees the boxes: f is refetched below */
+        if (js_take_navigation(pg->js, url, cap)) return WEB_ACT_NAVIGATE;
+        if (taken || !pg->focus || pg->focus->el != el) return WEB_ACT_REPAINT;
+        f = pg->focus;
+    }
     if (key == WEB_KEY_ESCAPE) { web_page_blur(pg); return WEB_ACT_REPAINT; }
     if (key == WEB_KEY_TAB) {
         box_t *list[256]; int n = 0;
@@ -477,6 +485,7 @@ int web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap) {
     if (pg->js && el) {
         js_dispatch(pg->js, lxb_dom_interface_node(el), "input");
         if (key == WEB_KEY_ENTER) js_dispatch(pg->js, lxb_dom_interface_node(el), "change");
+        js_dispatch_key(pg->js, lxb_dom_interface_node(el), "keyup", key);
         if (pg->js_dirty) {
             pg->js_dirty = 0;
             web_page_restyle_and_relayout(pg);

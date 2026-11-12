@@ -696,6 +696,7 @@ extern char g_tls_cert_host[160];
 void tls_allow_host(const char *host);
 void tls_forget_allowed(void);
 bool tls_host_allowed(const char *host);
+void net_random(u8 *buf, u32 n);          /* unpredictable bytes */
 u64  net_unix_time(void);                 /* seconds since 1970, 0 if the clock is not set */
 u64  net_unix_from_civil(u32 year, u32 mon, u32 day, u32 hh, u32 mm, u32 ss);
 int  https_request(const char *hostname, const char *method, const char *path, const char *headers,

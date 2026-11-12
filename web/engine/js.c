@@ -18,13 +18,20 @@
 
 #define JS_MEM_LIMIT     (64u << 20)
 #define JS_STACK_LIMIT   (1u << 20)
-#define JS_LOAD_BUDGET   4000        /* ms for all scripts at load */
+#define JS_LOAD_BUDGET   8000        /* ms of running for all scripts at load (downloads not counted) */
 #define JS_EVENT_BUDGET  300         /* ms per handler / timer batch */
-#define JS_MAX_SCRIPTS   48
+#define JS_SCRIPT_BUDGET 3000        /* ms for one script a script added, or one batch while settling */
+#define JS_SETTLE_BUDGET 3000        /* ms of running after load while the page finishes building itself */
+#define JS_SETTLE_WALL   15000       /* ms, downloads included */
+#define JS_SETTLE_GAP    150         /* a timer further off than this is not waited for */
+#define JS_SETTLE_FRAMES 40          /* animation frames that count as building */
+#define JS_MAX_SCRIPTS   160
+#define JS_MAX_MODULES   400
+#define JS_MAX_DYN_SCRIPTS 120
 #define JS_MAX_TIMERS    256
 
 typedef struct {
-    int id; uint64_t due; int interval; bool used;
+    int id; uint64_t due; int interval; bool used, frame;
     JSValue fn;
 } jtimer_t;
 
@@ -45,6 +52,9 @@ struct jsctx {
     lxb_dom_node_t *current_script;
     char       nav[2048];
     int        scroll_req;   /* -1 none */
+    uint64_t   fetch_ms;     /* time spent downloading for scripts */
+    int        frames, inline_mods, modules_loaded, dyn_scripts;
+    JSValue    importmap;    /* the "imports" of <script type=importmap>, or undefined */
 };
 
 static uint64_t now_ms(void) { return g_web.now_ms ? g_web.now_ms(g_web.ctx) : 0; }
@@ -730,7 +740,8 @@ static JSValue h_setTimer(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         if (t->used) continue;
         t->used = true; t->id = ++j->next_timer;
         t->due = now_ms() + (uint64_t)ms;
-        t->interval = rep ? (ms < 10 ? 10 : ms) : 0;
+        t->interval = rep == 1 ? (ms < 10 ? 10 : ms) : 0;
+        t->frame = rep == 2;
         t->fn = JS_DupValue(ctx, argv[0]);
         return JS_NewInt32(ctx, t->id);
     }
@@ -830,7 +841,119 @@ static JSValue h_fetchText(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return r;
 }
 
+static bool eval_any(jsctx_t *j, const char *src, size_t len, const char *name, bool module, bool jobs);
+
+/* Every network read a script causes goes through here: the time it takes is
+ * the network's, not the script's, so it is given back to the running budget. */
+static unsigned char *js_fetch(jsctx_t *j, const char *url, size_t *len) {
+    if (!g_web.fetch) return NULL;
+    uint64_t t0 = now_ms();
+    unsigned char *body = g_web.fetch(g_web.ctx, url, len, NULL, 0);
+    uint64_t dt = now_ms() - t0;
+    j->fetch_ms += dt;
+    if (j->deadline) j->deadline += dt;
+    return body;
+}
+
+/* W.random(n): n random bytes as an ArrayBuffer (crypto.getRandomValues). */
+static JSValue h_random(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t n = 0;
+    if (argc) JS_ToInt32(ctx, &n, argv[0]);
+    if (n < 0) n = 0;
+    if (n > 65536) n = 65536;
+    uint8_t *buf = (uint8_t *)malloc((size_t)n + 1);
+    if (!buf) return JS_ThrowOutOfMemory(ctx);
+    if (g_web.random) g_web.random(g_web.ctx, buf, (size_t)n);
+    else {                               /* a platform without a source (the host renderer): varied, not secret */
+        static uint64_t s;
+        if (!s) s = now_ms() * 2654435761u + 88172645463325252ull;
+        for (int i = 0; i < n; i++) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; buf[i] = (uint8_t)(s >> 24); }
+    }
+    JSValue r = JS_NewArrayBufferCopy(ctx, buf, (size_t)n);
+    free(buf);
+    return r;
+}
+
+/* W.currentScript(): the <script> element being run, or null. */
+static JSValue h_currentScript(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return wrap(ctx, J(ctx)->current_script);
+}
+
+/* W.runScript(src, isModule, element, text): run a script a script added to the
+ * page. With text, that text; otherwise the file at src is fetched. Returns
+ * whether it loaded and ran without throwing. */
+static JSValue h_runScript(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    bool module = argc > 1 && JS_ToBool(ctx, argv[1]);
+    lxb_dom_node_t *el = argc > 2 ? unwrap(ctx, argv[2]) : NULL;
+    lxb_dom_node_t *prev = j->current_script;
+    uint64_t old = j->deadline, t0 = now_ms(), f0 = j->fetch_ms;
+    bool ok = false;
+    j->current_script = module ? NULL : el;
+    if (argc > 3 && JS_IsString(argv[3])) {
+        size_t len = 0;
+        const char *text = JS_ToCStringLen(ctx, &len, argv[3]);
+        if (text) {
+            char name[1100];
+            if (module) snprintf(name, sizeof name, "%s#module-%d", j->pg->url, ++j->inline_mods);
+            else snprintf(name, sizeof name, "<inline>");
+            j->deadline = now_ms() + JS_SCRIPT_BUDGET;
+            css_note_script_names(j->pg, text, len);
+            ok = eval_any(j, text, len, name, module, false);
+            JS_FreeCString(ctx, text);
+        }
+    } else if (argc > 0) {
+        const char *s = JS_ToCString(ctx, argv[0]);
+        char url[1024];
+        url[0] = 0;
+        if (s) { url_resolve(j->pg->url, s, url, sizeof url); JS_FreeCString(ctx, s); }
+        if (url[0] && j->dyn_scripts < JS_MAX_DYN_SCRIPTS && !web_url_blocked(j->pg, url)) {
+            size_t len = 0;
+            j->deadline = 0;
+            unsigned char *body = js_fetch(j, url, &len);
+            if (body) {
+                j->dyn_scripts++;
+                j->deadline = now_ms() + JS_SCRIPT_BUDGET;
+                css_note_script_names(j->pg, (const char *)body, len);
+                ok = eval_any(j, (const char *)body, len, url, module, false);
+                free(body);
+            }
+        }
+    }
+    j->current_script = prev;
+    /* the caller's budget does not pay for this script or its download */
+    j->deadline = old ? old + (now_ms() - t0) : 0;
+    (void)f0;
+    return JS_NewBool(ctx, ok);
+}
+
+/* document.createComment(text) */
+static JSValue m_createComment(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    size_t len = 0;
+    const char *s = arg_str(ctx, argc, argv, 0, &len);
+    lxb_dom_comment_t *c = lxb_dom_document_create_comment(lxb_dom_interface_document(j->pg->doc), (const lxb_char_t *)(s ? s : ""), s ? len : 0);
+    if (s) JS_FreeCString(ctx, s);
+    return c ? wrap(ctx, lxb_dom_interface_node(c)) : JS_NULL;
+}
+
+/* <template>._tcontent(): the fragment its markup was parsed into, or null. */
+static JSValue m_templateContent(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc; (void)argv;
+    THIS_NODE();
+    if (n->type != LXB_DOM_NODE_TYPE_ELEMENT || lxb_dom_node_tag_id(n) != LXB_TAG_TEMPLATE) return JS_NULL;
+    lxb_html_template_element_t *t = lxb_html_interface_template(n);
+    return t && t->content ? wrap(ctx, lxb_dom_interface_node(t->content)) : JS_NULL;
+}
+
 static const JSCFunctionListEntry host_funcs[] = {
+    JS_CFUNC_DEF("random", 1, h_random),
+    JS_CFUNC_DEF("currentScript", 0, h_currentScript),
+    JS_CFUNC_DEF("runScript", 4, h_runScript),
     JS_CFUNC_DEF("fetchText", 4, h_fetchText),
     JS_CFUNC_DEF("cookieGet", 0, h_cookieGet),
     JS_CFUNC_DEF("cookieSet", 1, h_cookieSet),
@@ -892,6 +1015,8 @@ static const JSCFunctionListEntry node_funcs[] = {
     JS_CFUNC_DEF("closest", 1, m_closest),
     JS_CFUNC_DEF("createElement", 1, m_createElement),
     JS_CFUNC_DEF("createTextNode", 1, m_createTextNode),
+    JS_CFUNC_DEF("createComment", 1, m_createComment),
+    JS_CFUNC_DEF("_tcontent", 0, m_templateContent),
     JS_CFUNC_DEF("createDocumentFragment", 0, m_createDocumentFragment),
     JS_CFUNC_DEF("getElementById", 1, m_getElementById),
     JS_CFUNC_DEF("write", 1, m_write),
@@ -934,6 +1059,83 @@ static bool eval(jsctx_t *j, const char *src, size_t len, const char *name) {
     return ok;
 }
 
+/* ---- ES modules ------------------------------------------------------- */
+
+static void mod_set_meta(JSContext *ctx, JSValueConst func, const char *url) {
+    JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(func);
+    JSValue meta = JS_GetImportMeta(ctx, m);
+    if (JS_IsException(meta)) return;
+    JS_DefinePropertyValueStr(ctx, meta, "url", JS_NewString(ctx, url), JS_PROP_C_W_E);
+    JS_FreeValue(ctx, meta);
+}
+
+/* "./x.js" against the importing module's address; a bare name through the
+ * page's import map when it has one. */
+static char *mod_normalize(JSContext *ctx, const char *base, const char *name, void *opaque) {
+    jsctx_t *j = (jsctx_t *)opaque;
+    char out[1024];
+    bool rel = name[0] == '/' || name[0] == '.' || strstr(name, "://") || !strncmp(name, "data:", 5);
+    if (!rel && JS_IsObject(j->importmap)) {
+        JSValue v = JS_GetPropertyStr(ctx, j->importmap, name);
+        const char *s = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+        JS_FreeValue(ctx, v);
+        if (s) { url_resolve(j->pg->url, s, out, sizeof out); JS_FreeCString(ctx, s); return js_strdup(ctx, out); }
+    }
+    url_resolve((base && strstr(base, "://")) ? base : j->pg->url, name, out, sizeof out);
+    return js_strdup(ctx, out);
+}
+
+static JSModuleDef *mod_loader(JSContext *ctx, const char *name, void *opaque) {
+    jsctx_t *j = (jsctx_t *)opaque;
+    size_t len = 0;
+    unsigned char *body = NULL;
+    if (web_url_blocked(j->pg, name)) { body = (unsigned char *)strdup(""); len = 0; }   /* a tracker: an empty module, so the importer still runs */
+    else if (j->modules_loaded < JS_MAX_MODULES) body = js_fetch(j, name, &len);
+    if (!body) { JS_ThrowReferenceError(ctx, "could not load module '%s'", name); return NULL; }
+    j->modules_loaded++;
+    css_note_script_names(j->pg, (const char *)body, len);
+    JSValue f = JS_Eval(ctx, (const char *)body, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(body);
+    if (JS_IsException(f)) return NULL;
+    mod_set_meta(ctx, f, name);
+    JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(f);
+    JS_FreeValue(ctx, f);                /* the runtime keeps its own reference */
+    return m;
+}
+
+/* Run source as a classic script or as a module. jobs: also run the promise
+ * jobs it leaves (not when called from inside a running script). */
+static bool eval_any(jsctx_t *j, const char *src, size_t len, const char *name, bool module, bool jobs) {
+    JSContext *ctx = j->ctx;
+    bool ok;
+    if (!module) {
+        JSValue r = JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_GLOBAL);
+        ok = !JS_IsException(r);
+        if (!ok) report_exception(ctx, name);
+        JS_FreeValue(ctx, r);
+    } else {
+        JSValue f = JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        ok = !JS_IsException(f);
+        if (!ok) report_exception(ctx, name);
+        else {
+            mod_set_meta(ctx, f, name);
+            JSValue r = JS_EvalFunction(ctx, f);
+            if (JS_IsException(r)) { ok = false; report_exception(ctx, name); }
+            else if (jobs) {
+                run_jobs(j);
+                if (JS_PromiseState(ctx, r) == JS_PROMISE_REJECTED) {
+                    JS_Throw(ctx, JS_PromiseResult(ctx, r));
+                    report_exception(ctx, name);
+                    ok = false;
+                }
+            }
+            JS_FreeValue(ctx, r);
+        }
+    }
+    if (jobs) run_jobs(j);
+    return ok;
+}
+
 jsctx_t *js_create(page_t *pg) {
     if (!g_web.now_ms) return NULL; /* Require a clock to bound untrusted code. */
     jsctx_t *j = (jsctx_t *)calloc(1, sizeof *j);
@@ -945,6 +1147,8 @@ jsctx_t *js_create(page_t *pg) {
     JS_SetMemoryLimit(j->rt, JS_MEM_LIMIT);
     JS_SetMaxStackSize(j->rt, JS_STACK_LIMIT);
     JS_SetInterruptHandler(j->rt, interrupt_cb, j);
+    JS_SetModuleLoaderFunc(j->rt, mod_normalize, mod_loader, j);
+    j->importmap = JS_UNDEFINED;
     j->ctx = JS_NewContext(j->rt);
     if (!j->ctx) { JS_FreeRuntime(j->rt); free(j); return NULL; }
     JS_SetContextOpaque(j->ctx, j);
@@ -984,6 +1188,7 @@ void js_destroy(jsctx_t *j) {
         JS_FreeValue(j->ctx, j->wrappers[i]);
     }
     free(j->wrappers);
+    JS_FreeValue(j->ctx, j->importmap);
     JS_FreeValue(j->ctx, j->node_proto);
     JS_FreeContext(j->ctx);
     JS_FreeRuntime(j->rt);
@@ -992,12 +1197,15 @@ void js_destroy(jsctx_t *j) {
     free(j);
 }
 
-static bool script_type_ok(lxb_dom_element_t *el) {
+/* 0: not something to run, 1: a classic script, 2: a module, 3: an import map. */
+static int script_kind(lxb_dom_element_t *el) {
     size_t l = 0;
     const char *t = (const char *)lxb_dom_element_get_attribute(el, (const lxb_char_t *)"type", 4, &l);
-    if (!t || !l) return true;
-    return w_ieqn(t, l, "text/javascript") || w_ieqn(t, l, "application/javascript") ||
-           w_ieqn(t, l, "text/ecmascript") || w_ieqn(t, l, "application/x-javascript");
+    if (!t || !l) return 1;
+    if (w_ieqn(t, l, "module")) return 2;
+    if (w_ieqn(t, l, "importmap")) return 3;
+    return (w_ieqn(t, l, "text/javascript") || w_ieqn(t, l, "application/javascript") ||
+            w_ieqn(t, l, "text/ecmascript") || w_ieqn(t, l, "application/x-javascript")) ? 1 : 0;
 }
 
 static void collect_scripts(lxb_dom_node_t *n, lxb_dom_node_t **out, int *cnt, int depth) {
@@ -1010,56 +1218,124 @@ static void collect_scripts(lxb_dom_node_t *n, lxb_dom_node_t **out, int *cnt, i
     }
 }
 
-/* Run the document's scripts in order (inline + external), then fire
- * DOMContentLoaded / load. Called before styles are computed. */
+static int run_timers(jsctx_t *j, unsigned budget_ms);
+
+/* After the load event: let the page finish what it started. Pages that build
+ * themselves fetch their data and render from timers and promises; without
+ * this the first picture would be the empty shell. Runs timers that are due
+ * soon (never intervals, and animation frames only for a while) until the page
+ * goes quiet or the budget is spent. */
+static void settle(jsctx_t *j) {
+    uint64_t start = now_ms(), f0 = j->fetch_ms;
+    j->frames = 0;
+    for (int round = 0; round < 600; round++) {
+        uint64_t t = now_ms();
+        if (t - start - (j->fetch_ms - f0) > JS_SETTLE_BUDGET || t - start > JS_SETTLE_WALL) break;
+        uint64_t next = UINT64_MAX;
+        for (int i = 0; i < JS_MAX_TIMERS; i++) {
+            jtimer_t *tm = &j->timers[i];
+            if (!tm->used || tm->interval || (tm->frame && j->frames >= JS_SETTLE_FRAMES)) continue;
+            if (tm->due < next) next = tm->due;
+        }
+        bool jobs = JS_IsJobPending(j->rt);
+        if (!jobs && (next == UINT64_MAX || next > t + JS_SETTLE_GAP)) break;
+        while (!jobs && now_ms() < next) { /* the platform has no sleep; the wait is short */ }
+        run_timers(j, JS_SCRIPT_BUDGET);
+    }
+}
+
+/* Run the document's scripts (inline + external): classic ones in order, then
+ * modules, then DOMContentLoaded / load, then what they leave running. Called
+ * before styles are computed. */
 void js_run_scripts(jsctx_t *j) {
     page_t *pg = j->pg;
-    lxb_dom_node_t *list[JS_MAX_SCRIPTS]; int cnt = 0;
+    JSContext *ctx = j->ctx;
+    lxb_dom_node_t *list[JS_MAX_SCRIPTS]; int cnt = 0, ran = 0;
     collect_scripts(lxb_dom_interface_node(pg->doc), list, &cnt, 0);
     uint64_t start = now_ms();
+    bool spent = false;
+    j->fetch_ms = 0;
     JS_UpdateStackTop(j->rt);
-    for (int i = 0; i < cnt; i++) {
-        lxb_dom_element_t *el = lxb_dom_interface_element(list[i]);
-        if (!script_type_ok(el)) continue;
-        if (lxb_dom_element_has_attribute(el, (const lxb_char_t *)"nomodule", 8)) {}
-        uint64_t t = now_ms();
-        if (t - start > JS_LOAD_BUDGET) { web_log("js: load budget exhausted, %d scripts skipped", cnt - i); break; }
-        j->deadline = start + JS_LOAD_BUDGET;
-        j->current_script = list[i];
-        size_t sl = 0;
-        const char *src = (const char *)lxb_dom_element_get_attribute(el, (const lxb_char_t *)"src", 3, &sl);
-        if (src && sl) {
-            char ref[1024], url[1024];
-            snprintf(ref, sizeof ref, "%.*s", (int)(sl < 1023 ? sl : 1023), src);
-            url_resolve(pg->url, ref, url, sizeof url);
-            size_t len = 0;
-            unsigned char *body = (g_web.fetch && !web_url_blocked(pg, url)) ? g_web.fetch(g_web.ctx, url, &len, NULL, 0) : NULL;
-            if (body) { css_note_script_names(pg, (const char *)body, len); eval(j, (const char *)body, len, url); free(body); }
-        } else {
-            size_t tl = 0;
-            lxb_char_t *txt = lxb_dom_node_text_content(list[i], &tl);
-            if (txt) { css_note_script_names(pg, (const char *)txt, tl); eval(j, (const char *)txt, tl, "<inline>"); lxb_dom_document_destroy_text(list[i]->owner_document, txt); }
+    for (int i = 0; i < cnt; i++) {      /* the import map, before any module resolves a name */
+        if (script_kind(lxb_dom_interface_element(list[i])) != 3) continue;
+        size_t tl = 0;
+        lxb_char_t *txt = lxb_dom_node_text_content(list[i], &tl);
+        if (!txt) continue;
+        JSValue map = JS_ParseJSON(ctx, (const char *)txt, tl, "<importmap>");
+        lxb_dom_document_destroy_text(list[i]->owner_document, txt);
+        if (JS_IsException(map)) { report_exception(ctx, "importmap"); continue; }
+        JSValue imports = JS_GetPropertyStr(ctx, map, "imports");
+        JS_FreeValue(ctx, map);
+        if (JS_IsObject(imports)) { JS_FreeValue(ctx, j->importmap); j->importmap = imports; }
+        else JS_FreeValue(ctx, imports);
+        break;
+    }
+    for (int pass = 1; pass <= 2 && !spent; pass++) {
+        for (int i = 0; i < cnt; i++) {
+            lxb_dom_element_t *el = lxb_dom_interface_element(list[i]);
+            if (script_kind(el) != pass) continue;
+            if (pass == 1 && lxb_dom_element_has_attribute(el, (const lxb_char_t *)"nomodule", 8)) continue;   /* the fallback for browsers without modules */
+            uint64_t used = now_ms() - start - j->fetch_ms;
+            if (used > JS_LOAD_BUDGET) { web_log("js: load budget exhausted, %d scripts not run", cnt - i); spent = true; break; }
+            j->deadline = now_ms() + (JS_LOAD_BUDGET - used);
+            j->current_script = pass == 1 ? list[i] : NULL;
+            size_t sl = 0;
+            const char *src = (const char *)lxb_dom_element_get_attribute(el, (const lxb_char_t *)"src", 3, &sl);
+            if (src && sl) {
+                char ref[1024], url[1024];
+                snprintf(ref, sizeof ref, "%.*s", (int)(sl < 1023 ? sl : 1023), src);
+                url_resolve(pg->url, ref, url, sizeof url);
+                size_t len = 0;
+                unsigned char *body = !web_url_blocked(pg, url) ? js_fetch(j, url, &len) : NULL;
+                if (body) { css_note_script_names(pg, (const char *)body, len); eval_any(j, (const char *)body, len, url, pass == 2, true); free(body); ran++; }
+            } else {
+                size_t tl = 0;
+                lxb_char_t *txt = lxb_dom_node_text_content(list[i], &tl);
+                if (txt) {
+                    char name[1100];
+                    if (pass == 2) snprintf(name, sizeof name, "%s#module-%d", pg->url, ++j->inline_mods);
+                    else snprintf(name, sizeof name, "<inline>");
+                    css_note_script_names(pg, (const char *)txt, tl);
+                    eval_any(j, (const char *)txt, tl, name, pass == 2, true);
+                    lxb_dom_document_destroy_text(list[i]->owner_document, txt);
+                    ran++;
+                }
+            }
         }
     }
     j->current_script = NULL;
-    j->deadline = now_ms() + 500;
+    j->deadline = now_ms() + 1000;
     const char load[] = "__weave.fireLoad && __weave.fireLoad()";
     eval(j, load, sizeof load - 1, "<load>");
     j->deadline = 0;
-    web_log("js: %d scripts in %ums", cnt, (unsigned)(now_ms() - start));
+    uint64_t t1 = now_ms();
+    if (!spent) settle(j);
+    j->deadline = 0;
+    web_log("js: %d of %d scripts in %ums (network %ums), then %ums settling; %d modules, %d added by scripts", ran, cnt,
+            (unsigned)(t1 - start), (unsigned)j->fetch_ms, (unsigned)(now_ms() - t1), j->modules_loaded, j->dyn_scripts);
 }
 
+static bool dispatch_ex(jsctx_t *j, lxb_dom_node_t *node, const char *type, int key);
+
 /* Dispatch a DOM event to node; true if a handler called preventDefault(). */
-bool js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type) {
+bool js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type) { return dispatch_ex(j, node, type, -1); }
+
+/* A keyboard event (keydown, keyup): key is the character typed, or 8, 9, 13, 27. */
+bool js_dispatch_key(jsctx_t *j, lxb_dom_node_t *node, const char *type, uint32_t key) {
+    int k = key == WEB_KEY_BACKSPACE ? 8 : key == WEB_KEY_TAB ? 9 : key == WEB_KEY_ENTER ? 13 : key == WEB_KEY_ESCAPE ? 27 : (int)key;
+    return dispatch_ex(j, node, type, k);
+}
+
+static bool dispatch_ex(jsctx_t *j, lxb_dom_node_t *node, const char *type, int key) {
     JS_UpdateStackTop(j->rt);
     JSValue global = JS_GetGlobalObject(j->ctx);
     JSValue host = JS_GetPropertyStr(j->ctx, global, "__weave");
     JSValue fn = JS_GetPropertyStr(j->ctx, host, "dispatch");
     bool prevented = false;
     if (JS_IsFunction(j->ctx, fn)) {
-        JSValue args[2] = { wrap(j->ctx, node), JS_NewString(j->ctx, type) };
+        JSValue args[3] = { wrap(j->ctx, node), JS_NewString(j->ctx, type), JS_NewInt32(j->ctx, key) };
         j->deadline = now_ms() + JS_EVENT_BUDGET;
-        JSValue r = JS_Call(j->ctx, fn, host, 2, args);
+        JSValue r = JS_Call(j->ctx, fn, host, 3, args);
         if (JS_IsException(r)) report_exception(j->ctx, type);
         else prevented = JS_ToBool(j->ctx, r);
         JS_FreeValue(j->ctx, r);
@@ -1071,16 +1347,17 @@ bool js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type) {
     return prevented;
 }
 
-/* Run due timers. Returns the number run. */
-int js_run_timers(jsctx_t *j) {
+/* Run due timers, each batch within budget_ms. Returns the number run. */
+static int run_timers(jsctx_t *j, unsigned budget_ms) {
     uint64_t t = now_ms();
     int ran = 0;
     JS_UpdateStackTop(j->rt);
-    j->deadline = t + JS_EVENT_BUDGET;
+    j->deadline = t + budget_ms;
     for (int i = 0; i < JS_MAX_TIMERS; i++) {
         jtimer_t *tm = &j->timers[i];
         if (!tm->used || tm->due > t) continue;
         JSValue fn = JS_DupValue(j->ctx, tm->fn);
+        if (tm->frame) j->frames++;
         if (tm->interval) tm->due = t + (uint64_t)tm->interval;
         else { JS_FreeValue(j->ctx, tm->fn); tm->used = false; }
         JSValue r = JS_Call(j->ctx, fn, JS_UNDEFINED, 0, NULL);
@@ -1094,6 +1371,8 @@ int js_run_timers(jsctx_t *j) {
     j->deadline = 0;
     return ran;
 }
+
+int js_run_timers(jsctx_t *j) { return run_timers(j, JS_EVENT_BUDGET); }
 
 bool js_has_timers(jsctx_t *j) {
     for (int i = 0; i < JS_MAX_TIMERS; i++) if (j->timers[i].used) return true;

@@ -224,6 +224,7 @@ jsctx_t *js_create(page_t *pg);
 void     js_destroy(jsctx_t *j);
 void     js_run_scripts(jsctx_t *j);
 bool     js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type);
+bool     js_dispatch_key(jsctx_t *j, lxb_dom_node_t *node, const char *type, uint32_t key);
 int      js_run_timers(jsctx_t *j);
 bool     js_has_timers(jsctx_t *j);
 bool     js_take_navigation(jsctx_t *j, char *url, size_t cap);

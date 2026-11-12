@@ -121,6 +121,9 @@ static void tls_rand(u8 *buf, u32 n) {
     kmemset(&in, 0, sizeof in);
 }
 
+/* Unpredictable bytes for the rest of the system (crypto.getRandomValues). */
+void net_random(u8 *buf, u32 n) { tls_rand(buf, n); }
+
 /* ── TCP send/recv wrappers ──────────────────────────────────────── */
 static int tls_tcp_send(int fd, const u8 *buf, u32 len) {
     return sock_send(fd, buf, len);

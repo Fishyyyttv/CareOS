@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><title>Script-built page</title>
+<script type="importmap">{"imports": {"greet": "./greet.js"}}</script>
+<style>body{font-family:sans-serif;margin:24px} .ok{color:#0a7a2f} .bad{color:#b3261e} x-card{display:block;border:1px solid #888;padding:8px;margin:8px 0}</style>
+</head><body>
+<h1>Script-built page</h1>
+<ul id="out"></ul>
+<template id="tpl"><li class="ok">template content cloned</li></template>
+<x-card title="parsed">from the markup</x-card>
+<div id="app"></div>
+<script nomodule>document.getElementById('out').innerHTML += '<li class="bad">nomodule ran</li>';</script>
+<script>
+  var out = document.getElementById('out');
+  function say(ok, text) { var li = document.createElement('li'); li.className = ok ? 'ok' : 'bad'; li.textContent = (ok ? 'PASS ' : 'FAIL ') + text; out.appendChild(li); console.log((ok ? 'PASS ' : 'FAIL ') + text); }
+  say(document.currentScript && document.currentScript.localName === 'script', 'document.currentScript');
+  // instanceof
+  say(out instanceof HTMLElement && out instanceof Element && out instanceof Node && !(document.createTextNode('x') instanceof Element) && document.createTextNode('x') instanceof Text, 'instanceof by node kind');
+  say(document.createComment('c').nodeType === 8, 'createComment');
+  // template
+  var t = document.getElementById('tpl');
+  say(t.content && t.content.firstChild && t.content.firstChild.localName === 'li', 'template.content');
+  out.appendChild(t.content.cloneNode(true));
+  // crypto
+  var a = new Uint8Array(16); crypto.getRandomValues(a);
+  say(a.some(function (x) { return x !== 0; }) && /^[0-9a-f-]{36}$/.test(crypto.randomUUID()), 'crypto.getRandomValues / randomUUID');
+  // MutationObserver
+  var seen = 0;
+  new MutationObserver(function (recs) { seen += recs.length; }).observe(document.getElementById('app'), { childList: true, subtree: true, attributes: true });
+  // custom element
+  class XCard extends HTMLElement {
+    static get observedAttributes() { return ['title']; }
+    constructor() { super(); this.made = true; }
+    connectedCallback() { var b = document.createElement('b'); b.textContent = '[' + (this.getAttribute('title') || '') + '] '; this.insertBefore(b, this.firstChild); this.connected = (this.connected || 0) + 1; }
+    attributeChangedCallback(n, o, v) { this.lastAttr = n + '=' + v; }
+  }
+  customElements.define('x-card', XCard);
+  var parsed = document.querySelector('x-card');
+  say(parsed.made && parsed.connected === 1 && parsed instanceof XCard && parsed.lastAttr === 'title=parsed', 'custom element upgraded from markup');
+  var made = document.createElement('x-card'); made.setAttribute('title', 'created'); made.append('by createElement');
+  document.getElementById('app').appendChild(made);
+  say(made.connected === 1 && made.lastAttr === 'title=created', 'custom element created by script');
+  document.getElementById('app').insertAdjacentHTML('beforeend', '<x-card title="html">by innerHTML</x-card>');
+  say(document.querySelectorAll('x-card')[2].connected === 1, 'custom element from inserted markup');
+  var viaNew = new XCard(); say(viaNew.localName === 'x-card', 'new on a custom element class');
+  // history
+  history.pushState({}, '', '/pushed?x=1'); say(location.pathname === '/pushed' && location.search === '?x=1', 'history.pushState moves location');
+  // script added by a script
+  var s = document.createElement('script'); s.src = 'added.js';
+  s.onload = function () { say(window.addedRan === 1, 'script added by a script ran, load fired'); };
+  s.onerror = function () { say(false, 'script added by a script'); };
+  document.head.appendChild(s);
+  var inl = document.createElement('script'); inl.textContent = 'window.inlineRan = 1;'; document.head.appendChild(inl);
+  say(window.inlineRan === 1, 'inline script added by a script ran at once');
+  var missing = document.createElement('script'); missing.src = 'nope.js'; missing.onerror = function () { say(true, 'missing script fires error'); }; document.head.appendChild(missing);
+  // promise + timer chain that a page would use to fetch and render
+  var ch = new MessageChannel(); ch.port1.onmessage = function (e) { say(e.data === 'ping', 'MessageChannel'); }; ch.port2.postMessage('ping');
+  setTimeout(function () { Promise.resolve().then(function () { say(seen >= 2, 'MutationObserver saw ' + seen + ' records'); }); }, 30);
+  var tw = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT), n = 0; while (tw.nextNode()) n++; say(n > 5, 'TreeWalker');
+</script>
+<script type="module">
+  import { hello } from './mod.js';
+  import greet from 'greet';
+  say(hello('module') === 'hello module', 'module with a static import');
+  say(greet() === 'greetings' , 'bare name through the import map');
+  say(import.meta.url.indexOf('#module-') > 0 || import.meta.url.indexOf('index.html') > 0, 'import.meta.url');
+  const lazy = await import('./lazy.js');
+  say(lazy.value === 42, 'dynamic import() and top-level await');
+</script>
+</body></html>
