@@ -600,8 +600,23 @@ static i32 render_html(rctx_t *c, const char *html) {
     return c->cy;
 }
 
+/* The certificate warning being shown: which window, for which host and address. */
+static u32  s_cert_inst;
+static char s_cert_host[160], s_cert_url[BROW_URL_MAX];
+
 /* ── Navigation ──────────────────────────────────────────────────── */
 static void app_browser_navigate(window_t *w, const char *url) {
+    /* "Open anyway" on the certificate warning: only that page can ask for it. */
+    if (!kstrcmp(url, "about:proceed")) {
+        if (s_cert_inst != w->instance_id || !s_cert_host[0]) return;
+        static char go[BROW_URL_MAX];
+        tls_allow_host(s_cert_host);
+        kstrcpy(go, s_cert_url);
+        s_cert_inst = 0; s_cert_host[0] = '\0';
+        app_browser_navigate(w, go);
+        return;
+    }
+    if (s_cert_inst == w->instance_id) s_cert_inst = 0;
     /* The page being left stays on screen until the next one is ready. */
     s_keep_inst = (w->browser_page && kstrncmp(url, "about:", 6) != 0) ? w->instance_id : 0;
     s_keep_tab = w->browser_tab_sel;
@@ -1154,8 +1169,16 @@ static void browser_draw_impl(window_t *w) {
     bool https = !kstrncmp(w->browser_url, "https://", 8);
     bool http  = !kstrncmp(w->browser_url, "http://", 7);
     bool about = !kstrncmp(w->browser_url, "about:", 6);
-    ui_glyph(w->browser_url_active || about ? UI_GLYPH_SEARCH : https ? UI_GLYPH_LOCK : UI_GLYPH_WIFI,
-             ux + 12, uy + 11, 18, https && !w->browser_url_active ? g_theme->success : p.ink2);
+    /* No padlock on the certificate warning, nor on a host opened in spite of one. */
+    bool unsafe = false;
+    if (https) {
+        char hh[160]; u32 hn = 0;
+        for (const char *c = w->browser_url + 8; *c && *c != '/' && *c != ':' && hn < sizeof hh - 1; c++) hh[hn++] = *c;
+        hh[hn] = 0;
+        unsafe = s_cert_inst == w->instance_id || tls_host_allowed(hh);
+    }
+    ui_glyph(w->browser_url_active || about ? UI_GLYPH_SEARCH : unsafe ? UI_GLYPH_WARN : https ? UI_GLYPH_LOCK : UI_GLYPH_WIFI,
+             ux + 12, uy + 11, 18, w->browser_url_active ? p.ink2 : unsafe ? g_theme->error : https ? g_theme->success : p.ink2);
     i32 tx = ux + 40, tmax = uw - 40 - 40;
     i32 ty = uy + (uh - ulh(2)) / 2;
     /* tracker shield: "N blocked", from the engine's blocklist */
@@ -1752,6 +1775,33 @@ void app_browser_tick(window_t *w) {
     for (u32 i = 0; i < 127 && h[i] && h[i] != '/'; i++) host[i] = h[i];
     if (n == -2) {                                   /* a file, not a page: into Downloads */
         browser_download(w, url);
+        return;
+    }
+    if (n <= 0 && !kstrncmp(url, "https://", 8) && g_tls_cert_host[0] && !kstrcmp(g_tls_cert_host, host)) {
+        /* The certificate did not check out: say so and stop. Never fall back
+         * to plain HTTP here; that is exactly what an impostor would want. */
+        extern char g_net_diag[];
+        if (pg) browser_fetch_release_page(pg);
+        const char *why = !kstrncmp(g_net_diag, "Certificate: ", 13) ? g_net_diag + 13 : "its certificate could not be checked";
+        kstrncpy(s_cert_url, url, BROW_URL_MAX - 1); s_cert_url[BROW_URL_MAX - 1] = '\0';
+        kstrcpy(s_cert_host, host);
+        s_cert_inst = w->instance_id;
+        ksprintf(w->browser_content,
+                 "<html><head><title>Not private</title></head><body style='font-family:sans-serif;margin:48px;color:#333;max-width:640px'>"
+                 "<h1 style='font-weight:600;color:#b3261e'>This connection is not private</h1>"
+                 "<p>CareOS could not confirm that this is really <b>%s</b>: %s.</p>"
+                 "<p>Someone on the network may be pretending to be this site, or the site is set up wrongly. "
+                 "Do not type passwords or card numbers here.</p>"
+                 "<p style='color:#777;margin-top:32px'>If you understand the risk: "
+                 "<a href='about:proceed'>open %s anyway</a>. The choice lasts until you sign out.</p></body></html>",
+                 host, why, host);
+        kstrcpy(w->browser_title, "Not private");
+        w->browser_content_ver++;
+        browser_engine_load(w, url, w->browser_content, (u32)kstrlen(w->browser_content));
+        ksprintf(g_status, "Not private: %s", host);
+        w->browser_loading = false;
+        w->browser_push_history = false;
+        w->browser_autohttps = false;
         return;
     }
     if (n <= 0) {

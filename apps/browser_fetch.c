@@ -81,17 +81,55 @@ static bool ieq_n(const char *a, const char *b, u32 n) {
 }
 
 /* ── Cookies ─────────────────────────────────────────────────────────
- * One jar for the browser, kept in memory until CareOS restarts. Set-Cookie
- * is honoured on every response (redirects included) and the matching
- * cookies go out with every request, which is what signing in to a site
- * needs. A cookie may only name its own host or a parent of it that has a
- * dot; Secure cookies only travel over HTTPS; HttpOnly ones are kept from
- * scripts. Expiry is only used to delete (Max-Age=0 or a past year). */
+ * One jar per signed-in user. Set-Cookie is honoured on every response
+ * (redirects included) and the matching cookies go out with every request,
+ * which is what signing in to a site needs. A cookie may only name its own
+ * host or a parent of it that has a dot; Secure cookies only travel over
+ * HTTPS; HttpOnly ones are kept from scripts; Max-Age and Expires are kept and
+ * obeyed. The jar is written to ~/.cookies a moment after it changes, read
+ * back at sign-in and emptied at sign-out, so a site stays signed in across a
+ * restart and the next person to sign in to CareOS does not inherit it.
+ * Cookies without an expiry (session cookies) come back too, as the windows
+ * do, but not from a file more than a week old. */
 #define CK_MAX     192
 #define CK_VAL_MAX 3072
-typedef struct { char domain[72], path[64], name[64]; char *value; bool host_only, secure, http_only; } cookie_t;
+#define CK_MAGIC   "CareOS cookies 1"
+#define CK_SESSION_KEEP_S (7u * 86400u)
+typedef struct { char domain[72], path[64], name[64]; char *value; u64 expires; bool host_only, secure, http_only; } cookie_t;
 static cookie_t s_ck[CK_MAX];
 static u32 s_nck;
+static volatile bool s_ck_dirty;
+static volatile u32  s_ck_changed;
+
+/* "Wed, 21 Oct 2026 07:28:00 GMT" (or 21-Oct-26) -> seconds since 1970, 0 if unreadable. */
+static u64 cookie_date(const char *a, u32 al) {
+    static const char MON[] = "janfebmaraprmayjunjulaugsepoctnovdec";
+    u32 day = 0, mon = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    bool have_time = false, have_year = false;
+    for (u32 i = 0; i < al; ) {
+        while (i < al && !((a[i] >= '0' && a[i] <= '9') || (lower(a[i]) >= 'a' && lower(a[i]) <= 'z'))) i++;
+        u32 s = i;
+        while (i < al && ((a[i] >= '0' && a[i] <= '9') || (lower(a[i]) >= 'a' && lower(a[i]) <= 'z') || a[i] == ':')) i++;
+        u32 l = i - s;
+        if (!l) break;
+        if (a[s] >= '0' && a[s] <= '9') {
+            u32 v[3] = {0, 0, 0}, part = 0; bool colon = false;
+            for (u32 k = s; k < i; k++) {
+                if (a[k] == ':') { colon = true; if (++part > 2) break; }
+                else if (a[k] >= '0' && a[k] <= '9') v[part] = v[part] * 10 + (u32)(a[k] - '0');
+            }
+            if (colon) { hh = v[0]; mm = v[1]; ss = v[2]; have_time = true; }
+            else if (l == 4) { year = v[0]; have_year = true; }
+            else if (!day) day = v[0];
+            else if (!have_year) { year = v[0] + (v[0] < 70 ? 2000 : 1900); have_year = true; }
+        } else if (l >= 3 && !mon) {
+            for (u32 m = 0; m < 12; m++)
+                if (lower(a[s]) == MON[m * 3] && lower(a[s + 1]) == MON[m * 3 + 1] && lower(a[s + 2]) == MON[m * 3 + 2]) mon = m + 1;
+        }
+    }
+    if (!day || !mon || !have_year || !have_time || year < 1970 || year > 9999) return 0;
+    return net_unix_from_civil(year, mon, day, hh, mm, ss);
+}
 
 static bool ck_host_ok(const char *host, const cookie_t *c) {
     if (!kstrcmp(host, c->domain)) return true;
@@ -124,7 +162,8 @@ static void cookie_store(const char *host, const char *line, u32 len, bool from_
     kstrncpy(nc.domain, host, sizeof nc.domain - 1);
     nc.host_only = true;
     kstrcpy(nc.path, "/");
-    bool del = false;
+    bool del = false, maxage = false;
+    u64 now = net_unix_time();
     while (i < len) {
         i++;
         while (i < len && line[i] == ' ') i++;
@@ -146,17 +185,19 @@ static void cookie_store(const char *host, const char *line, u32 len, bool from_
             if (a[5] == '/' && al - 5 < sizeof nc.path) { kmemcpy(nc.path, a + 5, al - 5); nc.path[al - 5] = '\0'; }
         } else if (al == 6 && ieq_n(a, "secure", 6)) nc.secure = true;
         else if (al == 8 && ieq_n(a, "httponly", 8)) nc.http_only = !from_script;
-        else if (al > 8 && ieq_n(a, "max-age=", 8)) { if (a[8] == '-' || (a[8] == '0' && al == 9)) del = true; }
-        else if (al > 8 && ieq_n(a, "expires=", 8)) {
-            rtc_time_t now; clock_read_local(&now);
-            for (u32 k = 8; k + 4 <= al; k++) {                     /* the four-digit year */
-                bool four = true;
-                for (u32 d = 0; d < 4; d++) if (a[k + d] < '0' || a[k + d] > '9') four = false;
-                if (!four || (k + 4 < al && a[k + 4] >= '0' && a[k + 4] <= '9') || (k > 8 && a[k - 1] >= '0' && a[k - 1] <= '9')) continue;
-                u32 y = (u32)(a[k] - '0') * 1000 + (u32)(a[k + 1] - '0') * 100 + (u32)(a[k + 2] - '0') * 10 + (u32)(a[k + 3] - '0');
-                if (now.year > 2000 && y < (u32)now.year) del = true;
-                break;
+        else if (al > 8 && ieq_n(a, "max-age=", 8)) {
+            maxage = true; del = false;
+            if (a[8] == '-' || (a[8] == '0' && al == 9)) del = true;
+            else {
+                u64 s = 0;
+                for (u32 k = 8; k < al && a[k] >= '0' && a[k] <= '9' && s < 4000000000ull; k++) s = s * 10 + (u64)(a[k] - '0');
+                if (s > 400ull * 86400) s = 400ull * 86400;          /* no cookie outlives 400 days */
+                nc.expires = now ? now + s : 0;
             }
+        } else if (al > 8 && ieq_n(a, "expires=", 8) && !maxage) {
+            u64 t = cookie_date(a + 8, al - 8);
+            if (t && now && t <= now) del = true;
+            else if (t) nc.expires = t > now + 400ull * 86400 && now ? now + 400ull * 86400 : t;
         }
     }
     char *val = NULL;
@@ -182,15 +223,120 @@ static void cookie_store(const char *host, const char *line, u32 len, bool from_
     }
     irq_on(f);
     if (old) kfree(old);
+    s_ck_dirty = true; s_ck_changed = timer_ms();
+}
+
+/* ── The jar on disk (GUI task only) ─────────────────────────────── */
+
+static void cookies_drop_all(void) {
+    char *vals[CK_MAX]; u32 n;
+    u64 f = irq_off();
+    n = s_nck;
+    for (u32 k = 0; k < n; k++) vals[k] = s_ck[k].value;
+    s_nck = 0;
+    irq_on(f);
+    for (u32 k = 0; k < n; k++) if (vals[k]) kfree(vals[k]);
+}
+
+static bool ck_plain(const char *s) { for (; *s; s++) if (*s == '\t' || *s == '\n' || *s == '\r') return false; return true; }
+
+/* Write the jar to ~/.cookies if it changed. Guests have no home: nothing is kept. */
+void browser_cookies_save(void) {
+    if (!s_ck_dirty) return;
+    s_ck_dirty = false;
+    fs_node_t *file = carehub_home_file(".cookies", true);
+    if (!file) return;
+    u64 now = net_unix_time();
+    u32 cap = 96;
+    u64 f = irq_off();
+    for (u32 k = 0; k < s_nck; k++) cap += (u32)kstrlen(s_ck[k].value) + 72 + 64 + 64 + 40;
+    irq_on(f);
+    char *buf = (char *)kmalloc(cap);
+    if (!buf) return;
+    ksprintf(buf, "%s %u\n", CK_MAGIC, (u32)now);
+    u32 n = (u32)kstrlen(buf);
+    f = irq_off();
+    for (u32 k = 0; k < s_nck; k++) {
+        const cookie_t *c = &s_ck[k];
+        if (c->expires && now && c->expires <= now) continue;
+        if (!ck_plain(c->name) || !ck_plain(c->value) || !ck_plain(c->path)) continue;
+        if (n + kstrlen(c->value) + 72 + 64 + 64 + 40 > cap) break;         /* grew since it was measured */
+        ksprintf(buf + n, "%s\t%u\t%u\t%s\t%s\t", c->domain,
+                 (u32)((c->host_only ? 1 : 0) | (c->secure ? 2 : 0) | (c->http_only ? 4 : 0)), (u32)c->expires, c->path, c->name);
+        n += (u32)kstrlen(buf + n);
+        u32 vl = (u32)kstrlen(c->value);
+        kmemcpy(buf + n, c->value, vl); n += vl;
+        buf[n++] = '\n';
+    }
+    irq_on(f);
+    vfs_write(file, buf, n);
+    kfree(buf);
+}
+
+/* The signed-in user's jar replaces whatever is in memory. */
+void browser_cookies_load(void) {
+    cookies_drop_all();
+    s_ck_dirty = false;
+    fs_node_t *file = carehub_home_file(".cookies", false);
+    if (!file || !file->size || file->size > (4u << 20)) return;
+    u32 size = file->size, ml = (u32)kstrlen(CK_MAGIC);
+    char *buf = (char *)kmalloc(size + 1);
+    if (!buf) return;
+    kmemcpy(buf, vfs_file_str(file), size);
+    buf[size] = '\0';
+    if (kstrncmp(buf, CK_MAGIC, ml) != 0 || buf[ml] != ' ') { kfree(buf); return; }
+    u64 now = net_unix_time(), saved = 0;
+    char *p = buf + ml + 1;
+    while (*p >= '0' && *p <= '9') saved = saved * 10 + (u64)(*p++ - '0');
+    bool keep_session = !now || !saved || (now >= saved && now - saved < CK_SESSION_KEEP_S);
+    while (*p && *p != '\n') p++;
+    while (*p) {
+        p++;                                             /* past the newline */
+        char *field[6]; u32 nf = 0;
+        char *line = p;
+        while (*p && *p != '\n') p++;
+        char *end = p;
+        field[nf++] = line;
+        for (char *q = line; q < end && nf < 6; q++) if (*q == '\t') { *q = '\0'; field[nf++] = q + 1; }
+        if (nf < 6 || end == line) continue;
+        char saved_end = *end; *end = '\0';
+        cookie_t c;
+        kmemset(&c, 0, sizeof c);
+        u32 flags = 0, exp = 0;
+        for (const char *d = field[1]; *d >= '0' && *d <= '9'; d++) flags = flags * 10 + (u32)(*d - '0');
+        for (const char *d = field[2]; *d >= '0' && *d <= '9'; d++) exp = exp * 10 + (u32)(*d - '0');
+        u32 vl = (u32)kstrlen(field[5]);
+        bool ok = kstrlen(field[0]) < sizeof c.domain && kstrlen(field[3]) < sizeof c.path && kstrlen(field[4]) < sizeof c.name &&
+                  field[0][0] && field[4][0] && vl < CK_VAL_MAX && s_nck < CK_MAX &&
+                  (exp ? (!now || exp > now) : keep_session);
+        if (ok && (c.value = (char *)kmalloc(vl + 1)) != NULL) {
+            kstrcpy(c.domain, field[0]); kstrcpy(c.path, field[3]); kstrcpy(c.name, field[4]);
+            kmemcpy(c.value, field[5], vl + 1);
+            c.expires = exp;
+            c.host_only = flags & 1; c.secure = (flags & 2) != 0; c.http_only = (flags & 4) != 0;
+            u64 f = irq_off();
+            s_ck[s_nck++] = c;
+            irq_on(f);
+        }
+        *end = saved_end;
+    }
+    kfree(buf);
+}
+
+/* Called every GUI loop: write the jar a couple of seconds after its last change. */
+void browser_cookies_tick(void) {
+    if (s_ck_dirty && timer_ms() - s_ck_changed > 2000u) browser_cookies_save();
 }
 
 /* "a=1; b=2" for a request to host/path into out; returns its length. */
 static u32 cookie_line(const char *host, const char *path, bool tls, bool for_script, char *out, u32 cap) {
     u32 n = 0;
     out[0] = '\0';
+    u64 now = net_unix_time();
     u64 f = irq_off();
     for (u32 k = 0; k < s_nck; k++) {
         const cookie_t *c = &s_ck[k];
+        if (c->expires && now && c->expires <= now) continue;       /* expired: never sent again */
         if ((c->secure && !tls) || (for_script && c->http_only) || !ck_host_ok(host, c) || !ck_path_ok(path, c->path)) continue;
         u32 nl = (u32)kstrlen(c->name), vl = (u32)kstrlen(c->value);
         if (n + nl + vl + 4 >= cap) break;
@@ -286,6 +432,25 @@ static void rc_put(const char *url, const u8 *data, u32 len) {
     }
 }
 
+/* Sign-out: this user's cookies go to their file and out of memory, with the
+ * cached files, the open connections and the certificate exceptions, so none
+ * of it reaches the next person to sign in. */
+void browser_session_end(void) {
+    browser_cookies_save();
+    cookies_drop_all();
+    s_ck_dirty = false;
+    for (u32 i = 0; i < RC_N; i++) {
+        u64 f = irq_off();
+        char *u = NULL; u8 *d = NULL;
+        if (s_rc[i].url && !s_rc[i].pins) { u = s_rc[i].url; d = s_rc[i].data; s_rc_bytes -= s_rc[i].len; kmemset(&s_rc[i], 0, sizeof s_rc[i]); }
+        irq_on(f);
+        if (u) kfree(u);
+        if (d) kfree(d);
+    }
+    http_close_idle();
+    tls_forget_allowed();
+}
+
 /* One request into a fresh kmalloc buffer (cap bytes): follows redirects,
  * carries cookies both ways, removes headers and chunked framing. body may be
  * NULL (a GET). cacheable is for stylesheets, scripts and images. Returns the
@@ -339,6 +504,7 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
             u32 cn = cookie_line(host, path, tls, false, hdr + 8, 8000);
             if (cn) kstrcat(hdr, "\r\n"); else hdr[0] = '\0';
         }
+        kstrcat(hdr, "Accept-Encoding: gzip\r\n");
         if (body && !get) {
             ksprintf(hdr + kstrlen(hdr), "Content-Type: %s\r\nOrigin: %s://%s\r\n",
                      ctype && ctype[0] ? ctype : "application/x-www-form-urlencoded", tls ? "https" : "http", host);
@@ -348,10 +514,8 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
             char *rh = kstrchr(ref, '#'); if (rh) *rh = '\0';
             ksprintf(hdr + kstrlen(hdr), "Referer: %s\r\n", ref);
         }
-        net_lock();
         int n = tls ? https_request(host, method, path, hdr, get ? NULL : body, get ? 0 : body_len, raw, cap - 1)
                     : http_request(host, port, method, path, hdr, get ? NULL : body, get ? 0 : body_len, raw, cap - 1);
-        net_unlock();
         kfree(hdr);
         if (n <= 0) { kfree(raw); return NULL; }
         raw[n] = '\0';
@@ -373,6 +537,7 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
             if (http_header(raw, (u32)n, "Content-Disposition", cd, sizeof cd) && has_word(cd, "attachment")) kstrcpy(s_ctype, "application/x-download");
         }
         char cc[96];
+        bool gz = http_header(raw, (u32)n, "Content-Encoding", cc, sizeof cc) && has_word(cc, "gzip");
         bool store = get && cacheable && code == 200 &&
                      !(http_header(raw, (u32)n, "Cache-Control", cc, sizeof cc) && (has_word(cc, "no-store") || has_word(cc, "private"))) &&
                      !http_header(raw, (u32)n, "Set-Cookie", cc, sizeof cc);
@@ -382,6 +547,14 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
         if (http_is_chunked(raw, (u32)n)) blen = http_dechunk(raw + off, blen);
         for (u32 i = 0; i < blen; i++) raw[i] = raw[off + i];   /* dst < src: forward copy */
         raw[blen] = '\0';
+        if (gz && blen) {                                  /* sent compressed: open it up */
+            char *plain = (char *)kmalloc(cap);
+            int pn = plain ? web_gunzip((const unsigned char *)raw, blen, (unsigned char *)plain, cap - 1) : -1;
+            kfree(raw);
+            if (pn < 0) { if (plain) kfree(plain); return NULL; }
+            raw = plain; blen = (u32)pn;
+            raw[blen] = '\0';
+        }
         if (store) rc_put(cur, (const u8 *)raw, blen);
         if (len) *len = blen;
         if (final_url && final_cap) {

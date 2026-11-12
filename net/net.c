@@ -78,7 +78,7 @@ static u16 ntohs16(u16 v){ return htons16(v); }
 static u16 be16(const u8 *p){ return (u16)((p[0]<<8)|p[1]); }
 static void wr16(u8 *p, u16 v){ p[0] = (u8)(v >> 8); p[1] = (u8)(v & 0xff); }
 
-static void net_set_error(const char *prefix, const char *detail){
+void net_set_error(const char *prefix, const char *detail){
     kstrncpy(net_error_buf, prefix ? prefix : "Network error", sizeof(net_error_buf) - 1);
     net_error_buf[sizeof(net_error_buf) - 1] = '\0';
     if (detail && detail[0]) {
@@ -482,6 +482,7 @@ int sock_recv(int fd, u8 *buf, u32 maxlen){
     u32 deadline = timer_ms() + 2000;
     while (timer_ms() < deadline) {
         net_poll();
+        if (s->type == SOCK_TCP && s->rx_len == 0 && (s->peer_closed || s->state != SOCK_ESTABLISHED)) return 0;   /* the other end hung up */
         if (s->rx_len > 0) {
             u32 n = s->rx_len < maxlen ? s->rx_len : maxlen;
             kmemcpy(buf, s->rx_buf, n);
@@ -497,6 +498,28 @@ int sock_recv(int fd, u8 *buf, u32 maxlen){
         __asm__ volatile ("pause");
     }
     return 0;
+}
+
+/* Is this TCP connection still open at both ends? */
+bool sock_alive(int fd){
+    if (fd < 0 || fd >= MAX_SOCKETS) return false;
+    net_poll();
+    socket_t *s = &sockets[fd];
+    return s->type == SOCK_TCP && s->state == SOCK_ESTABLISHED && !s->peer_closed;
+}
+
+/* Wait up to ms for data: 1 there is some, 0 not yet, -1 the connection ended. */
+int sock_wait(int fd, u32 ms){
+    if (fd < 0 || fd >= MAX_SOCKETS) return -1;
+    socket_t *s = &sockets[fd];
+    u32 start = timer_ms();
+    for (;;) {
+        net_poll();
+        if (s->rx_len > 0) return 1;
+        if (s->peer_closed || s->state != SOCK_ESTABLISHED) return -1;
+        if (timer_ms() - start >= ms) return 0;
+        __asm__ volatile ("pause");
+    }
 }
 
 void sock_close(int fd){
@@ -557,7 +580,8 @@ void net_handle_frame(const u8 *frame, u32 len){
         u16 sp = ntohs16(t->src_port);
         for (int i = 0; i < MAX_SOCKETS; i++) {
             socket_t *s = &sockets[i];
-            if (s->type != SOCK_TCP || s->remote_port != sp) continue;
+            if (s->type != SOCK_TCP || s->remote_port != sp || s->local_port != ntohs16(t->dst_port)) continue;
+            if (t->flags & 0x04) { s->peer_closed = true; continue; }   /* reset */
 
             if (s->state == SOCK_SYN_SENT && (t->flags & 0x12) == 0x12) {
                 s->ack = htonl32(t->seq) + 1;
@@ -585,6 +609,7 @@ void net_handle_frame(const u8 *frame, u32 len){
                 if (t->flags & 0x01) {
                     if (seg_seq == s->ack) s->ack = seg_seq + 1;
                     tcp_flags(s, 0x10, NULL, 0);
+                    s->peer_closed = true;
                 }
             }
         }
@@ -777,54 +802,11 @@ int dns_resolve(const char *host, u32 *out){
 }
 
 /* HTTP request: method, extra header lines ("Name: value\r\n", or NULL) and an
- * optional body. Returns the bytes of the raw response or -1. */
+ * optional body. Returns the bytes of the raw response or -1. The work is in
+ * net/tls.c (http_exchange), shared with HTTPS. */
 int http_request(const char *host, u16 port, const char *method, const char *path, const char *headers,
                  const u8 *body, u32 body_len, char *resp, u32 maxlen){
-    u32 ip;
-    net_error_buf[0] = '\0';
-    if (dns_resolve(host, &ip) != 0) {
-        net_set_error("DNS lookup failed", host);
-        return -1;
-    }
-
-    int sock = sock_create(SOCK_TCP);
-    if (sock < 0) {
-        net_set_error("No sockets available", host);
-        return -1;
-    }
-    if (sock_connect(sock, ip, port) != 0) {
-        sock_close(sock);
-        net_set_error("TCP connect failed", host);
-        return -1;
-    }
-
-    u32 hl = headers ? (u32)kstrlen(headers) : 0;
-    u32 cap = (u32)kstrlen(method) + (u32)kstrlen(path) + (u32)kstrlen(host) + hl + 400;
-    char *req = (char *)kmalloc(cap);
-    if (!req) { sock_close(sock); return -1; }
-    ksprintf(req, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: " CAREOS_HTTP_UA "\r\n"
-                  "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\n"
-                  "Connection: close\r\n", method, path, host);
-    if (hl) kstrcat(req, headers);
-    if (body && body_len) ksprintf(req + kstrlen(req), "Content-Length: %u\r\n", body_len);
-    kstrcat(req, "\r\n");
-    sock_send(sock, (const u8*)req, (u32)kstrlen(req));
-    if (body && body_len) sock_send(sock, body, body_len);
-    kfree(req);
-
-    u32 got = 0;
-    u8 buf[512];
-    int n;
-    while ((n = sock_recv(sock, buf, sizeof(buf))) > 0 && got < maxlen - 1) {
-        u32 c = (u32)n;
-        if (got + c >= maxlen) c = maxlen - got - 1;
-        kmemcpy(resp + got, buf, c);
-        got += c;
-    }
-    resp[got] = '\0';
-    sock_close(sock);
-    if (got == 0) net_set_error("No response body", host);
-    return (int)got;
+    return http_exchange(host, port, false, method, path, headers, body, body_len, resp, maxlen);
 }
 
 /* HTTP GET */
@@ -876,3 +858,5 @@ void net_selftest(void){
     serial_write(s_rx_bytes > rx0 ? "[net-test] RX frames received OK\n" : "[net-test] NO RX\n");
 }
 #endif
+
+void net_error_clear(void){ net_error_buf[0] = 0; }

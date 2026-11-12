@@ -282,6 +282,7 @@ static void enter_desktop(mouse_t *mouse) {
     theme_custom_restore();           /* an applied custom theme package */
     wm_desktops_load();               /* and their Flows: names, accents, Focus */
     shellprefs_load();                /* this user's shortcut letters and Shelf pins */
+    { extern void browser_cookies_load(void); browser_cookies_load(); }   /* and their browser cookies */
     {
         u32 back = wm_session_restore();   /* the windows each Flow held last time */
         if (back) { char b[48]; ksprintf(b, "  [session] restored %u windows\n", back); serial_write(b); }
@@ -403,12 +404,14 @@ void gui_run(void) {
 
     while (1) {
             klog_poll();
+            { extern void browser_cookies_tick(void); browser_cookies_tick(); }
             if (g_session_action != SESSION_ACT_NONE) {
                 session_action_t act = g_session_action;
                 g_session_action = SESSION_ACT_NONE;
                 launcher_open = false;
                 shelf_close_popovers();
                 wm_session_save();                   /* before a lock or a log-out closes anything */
+                { extern void browser_cookies_save(void); browser_cookies_save(); }
                 if (act == SESSION_ACT_LOCK) {
                     /* Real lock screen: re-authenticate the current user only.
                        No picker, no signup, windows/session stay exactly as
@@ -424,6 +427,7 @@ void gui_run(void) {
                     pip_session_end();   /* save before the next user */
                     pip_session_end();   /* save before the next user */
                     wm_close_all();      /* clean desktop for the next user */
+                    { extern void browser_session_end(void); browser_session_end(); }   /* their cookies leave memory */
                     session_end();
                     bool made = false;
                     session_login(&mouse, false, &made);

@@ -123,6 +123,10 @@ uint32_t *web_image_decode(const unsigned char *data, size_t len,
                            int *w, int *h, int *shrink);
 void      web_image_free(uint32_t *px);
 
+/* A gzip, zlib or bare deflate body into out; its length, or -1 (bad data, or
+ * larger than cap). */
+int web_gunzip(const unsigned char *in, size_t n, unsigned char *out, size_t cap);
+
 /* Debug: one line per box (tag, display, document geometry). */
 void web_page_dump(web_page_t *pg, void (*out)(const char *line));
 

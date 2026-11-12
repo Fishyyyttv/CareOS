@@ -651,6 +651,7 @@ typedef struct {
     u32 seq, ack;
     u8  rx_buf[NET_BUF_SIZE];
     u32 rx_len;
+    bool peer_closed;          /* the other end sent FIN or RST */
 } socket_t;
 
 /* -- Net API (net.c) ------------------------------------------------------ */
@@ -663,12 +664,16 @@ int  sock_connect(int fd, u32 ip, u16 port);
 int  sock_send(int fd, const u8 *data, u32 len);
 int  sock_recv(int fd, u8 *buf, u32 maxlen);
 void sock_close(int fd);
+bool sock_alive(int fd);                  /* TCP: open at both ends */
+int  sock_wait(int fd, u32 ms);           /* 1 data, 0 not yet, -1 ended */
 int  dns_resolve(const char *host, u32 *out);
 int  net_dhcp_renew(void);
 void net_set_dns_server(u32 ip);
 u32  net_get_dns_server(void);
 u32  net_get_gateway(void);
 const char *net_last_error(void);
+void net_set_error(const char *prefix, const char *detail);
+void net_error_clear(void);
 /* What CareOS says it is. Sites pick their markup from this string, and the
  * engine is tested against the pages a current desktop browser is given. */
 #define CAREOS_HTTP_UA "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 CareOS/10"
@@ -681,6 +686,18 @@ void icmp_ping(u32 dst, u32 seq);
 /* -- HTTPS/TLS (net/tls.c) ------------------------------------------------- */
 int  https_get(const char *hostname, const char *path,
                char *resp_buf, u32 maxlen);
+/* One request over TLS or plain TCP on a kept connection (net/tls.c). */
+int  http_exchange(const char *host, u16 port, bool tls, const char *method, const char *path, const char *headers,
+                   const u8 *body, u32 body_len, char *resp, u32 maxlen);
+void http_close_idle(void);
+/* Certificates: the host the last HTTPS attempt refused ("" if none), and the
+ * user's choice to open a host anyway (until sign-out). */
+extern char g_tls_cert_host[160];
+void tls_allow_host(const char *host);
+void tls_forget_allowed(void);
+bool tls_host_allowed(const char *host);
+u64  net_unix_time(void);                 /* seconds since 1970, 0 if the clock is not set */
+u64  net_unix_from_civil(u32 year, u32 mon, u32 day, u32 hh, u32 mm, u32 ss);
 int  https_request(const char *hostname, const char *method, const char *path, const char *headers,
                    const u8 *body, u32 body_len, char *resp_buf, u32 maxlen);
 

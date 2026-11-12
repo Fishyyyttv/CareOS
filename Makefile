@@ -237,6 +237,8 @@ C_SRC     := kernel/kernel.c       \
              net/aes_gcm.c         \
              net/x25519.c          \
              net/tls.c             \
+             net/pki.c             \
+             net/pki_roots.c       \
              shell/shell.c         \
              gui/gfx.c             \
              gui/blit.c            \

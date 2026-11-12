@@ -185,3 +185,21 @@ uint32_t *web_image_decode(const unsigned char *data, size_t len,
 }
 
 void web_image_free(uint32_t *px) { free(px); }
+
+/* A gzip (or zlib, or bare deflate) body into out. Returns its length, or -1
+ * when the data is bad or does not fit cap. */
+int web_gunzip(const unsigned char *in, size_t n, unsigned char *out, size_t cap) {
+    if (n >= 18 && in[0] == 0x1f && in[1] == 0x8b && in[2] == 8) {
+        unsigned flg = in[3];
+        size_t p = 10;
+        if (flg & 4) { if (p + 2 > n) return -1; p += 2 + (in[p] | ((size_t)in[p + 1] << 8)); }
+        if (flg & 8) { while (p < n && in[p]) p++; p++; }
+        if (flg & 16) { while (p < n && in[p]) p++; p++; }
+        if (flg & 2) p += 2;
+        if (p >= n) return -1;
+        return stbi_zlib_decode_noheader_buffer((char *)out, (int)cap, (const char *)in + p, (int)(n - p));
+    }
+    if (n >= 2 && (in[0] & 0x0f) == 8 && ((in[0] << 8) | in[1]) % 31 == 0)
+        return stbi_zlib_decode_buffer((char *)out, (int)cap, (const char *)in, (int)n);
+    return stbi_zlib_decode_noheader_buffer((char *)out, (int)cap, (const char *)in, (int)n);
+}

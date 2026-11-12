@@ -37,6 +37,14 @@ void  browser_js_call(void (*fn)(void *), void *arg);
 /* Free a page obtained from take() (safe while its images still load). */
 void  browser_fetch_release_page(web_page_t *pg);
 /* Is a request for this owner/tab pending, running or waiting to be taken? */
+/* The cookie jar on disk (GUI task): read ~/.cookies at sign-in, write it a
+ * moment after it changes, and at sign-out drop this user's cookies, cached
+ * files, open connections and certificate exceptions. */
+void  browser_cookies_load(void);
+void  browser_cookies_save(void);
+void  browser_cookies_tick(void);
+void  browser_session_end(void);
+
 bool  browser_fetch_busy(u32 owner, u32 tab);
 char *browser_fetch_buffer(void);
 u32   browser_fetch_buffer_size(void);
