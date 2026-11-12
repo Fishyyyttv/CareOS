@@ -20,6 +20,7 @@
 #include "fetch_token.h"
 #include "http_parse.h"
 #include "../web/engine/web.h"
+#include "media_play.h"
 
 #define BF_RESP_SZ 131072u
 #define BF_URL_MAX 1024u
@@ -436,6 +437,7 @@ static void rc_put(const char *url, const u8 *data, u32 len) {
  * cached files, the open connections and the certificate exceptions, so none
  * of it reaches the next person to sign in. */
 void browser_session_end(void) {
+    media_stop();                                         /* nobody else's music plays on */
     browser_cookies_save();
     cookies_drop_all();
     s_ck_dirty = false;
@@ -566,6 +568,20 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
     return NULL;
 }
 
+unsigned char *browser_fetch_get(const char *url, u32 cap, size_t *len) {
+    return fetch_core("GET", url, NULL, NULL, 0, NULL, cap, true, len, NULL, 0);
+}
+
+/* The page's <audio>.play() / pause(). */
+static bool web_media_cb(void *ctx, const char *url, int play) {
+    (void)ctx;
+    if (!play || !url) { media_stop(); return false; }
+    char t[96];
+    media_title_from_url(url, t, sizeof t);
+    media_play_url(url, t);
+    return true;
+}
+
 static unsigned char *web_fetch_cb(void *ctx, const char *url, size_t *len, char *final_url, size_t final_cap) {
     (void)ctx;
     return fetch_core("GET", url, NULL, NULL, 0, NULL, BF_SUB_MAX, true, len, final_url, final_cap);
@@ -639,6 +655,7 @@ void browser_engine_init(void) {
     p.cookie_get = web_cookie_get_cb;
     p.cookie_set = web_cookie_set_cb;
     p.random = web_random_cb;
+    p.media = web_media_cb;
     p.font_data = web_font_cb;
     p.now_ms = web_now_cb;
     p.log = web_log_cb;

@@ -45,6 +45,11 @@ void  browser_cookies_save(void);
 void  browser_cookies_tick(void);
 void  browser_session_end(void);
 
+/* A plain GET of url into a fresh kmalloc buffer of at most cap bytes, with
+ * cookies, redirects and certificates as for pages. Any task. The caller kfree()s it. */
+unsigned char *browser_fetch_get(const char *url, u32 cap, size_t *len);
+#define BF_DOC_LIMIT (4u << 20)          /* a document (or a linked file) is cut at this */
+
 bool  browser_fetch_busy(u32 owner, u32 tab);
 char *browser_fetch_buffer(void);
 u32   browser_fetch_buffer_size(void);

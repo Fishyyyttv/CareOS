@@ -293,6 +293,48 @@ static int control_changed(page_t *pg, lxb_dom_element_t *el, char *url, size_t 
     return WEB_ACT_REPAINT;
 }
 
+/* Does a media address end in one of CareOS's formats (.wav, .flac; the query aside)? */
+static bool playable_ext(const char *s, size_t l) {
+    size_t e = 0;
+    while (e < l && s[e] != '?' && s[e] != '#') e++;
+    return (e >= 4 && (w_ieqn(s + e - 4, 4, ".wav") || w_ieqn(s + e - 4, 4, ".mp3"))) || (e >= 5 && w_ieqn(s + e - 5, 5, ".flac"));
+}
+
+/* An <audio> or <video> under the point: 1 audio, 2 video, 0 neither. url gets
+ * its address (src, or the <source> CareOS is likeliest to play), or "". */
+int web_page_media_at(web_page_t *pg, int x, int y, char *url, size_t cap) {
+    if (!pg || !pg->root || !cap) return 0;
+    url[0] = 0;
+    for (box_t *b = page_hit_box(pg, (float)x, (float)y); b; b = b->parent) {
+        if (!b->el) continue;
+        uintptr_t tag = lxb_dom_element_tag_id(b->el);
+        if (tag != LXB_TAG_AUDIO && tag != LXB_TAG_VIDEO) continue;
+        size_t l = 0;
+        const char *s = attr(b->el, "src", &l);
+        if (!s || !l) {
+            const char *first = NULL; size_t fl = 0;
+            for (lxb_dom_node_t *c = lxb_dom_interface_node(b->el)->first_child; c; c = c->next) {
+                if (c->type != LXB_DOM_NODE_TYPE_ELEMENT || lxb_dom_node_tag_id(c) != LXB_TAG_SOURCE) continue;
+                lxb_dom_element_t *se = lxb_dom_interface_element(c);
+                size_t sl = 0, tl = 0;
+                const char *ss = attr(se, "src", &sl), *ty = attr(se, "type", &tl);
+                if (!ss || !sl) continue;
+                if (!first) { first = ss; fl = sl; }
+                bool ok = (ty && tl) ? (w_istr(ty, tl, "flac") || w_istr(ty, tl, "wav") || w_istr(ty, tl, "mpeg") || w_istr(ty, tl, "mp3")) : playable_ext(ss, sl);   /* the type says what it is */
+                if (ok) { first = ss; fl = sl; break; }
+            }
+            s = first; l = fl;
+        }
+        if (s && l) {
+            char ref[1024];
+            snprintf(ref, sizeof ref, "%.*s", (int)(l < 1023 ? l : 1023), s);
+            url_resolve(pg->url, ref, url, cap);
+        }
+        return tag == LXB_TAG_AUDIO ? 1 : 2;
+    }
+    return 0;
+}
+
 int web_page_click(web_page_t *pg, int x, int y, char *url, size_t cap) {
     if (!pg || !pg->root) return WEB_ACT_NONE;
     box_t *hit = page_hit_box(pg, (float)x, (float)y);

@@ -272,6 +272,7 @@ static box_t *make_replaced(page_t *pg, lxb_dom_element_t *el, style_t *st, uint
         b->img = img_request(pg, url);
     }
     if (tag == LXB_TAG_IFRAME && (v = attr(el, "src", &l)) && l) b->alt = arena_str(pg, v, l < 200 ? l : 200);
+    if (tag == LXB_TAG_VIDEO && !b->img) b->alt = arena_str(pg, "Video can't play in CareOS yet", 30);
     if (tag == LXB_TAG_AUDIO) { b->iw = 300; b->ih = 40; }
     return b;
 }

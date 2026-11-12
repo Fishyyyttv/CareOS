@@ -43,6 +43,9 @@ typedef struct {
     void (*cookie_set)(void *ctx, const char *url, const char *text);
     /* Optional: n unpredictable bytes for crypto.getRandomValues. */
     void (*random)(void *ctx, unsigned char *out, size_t n);
+    /* Optional: play (play = 1) the audio at url, or stop (play = 0, url NULL).
+     * Only asked from a click or key handler. Returns whether it is playing. */
+    bool (*media)(void *ctx, const char *url, int play);
 } web_platform_t;
 
 typedef struct web_page web_page_t;
@@ -102,6 +105,8 @@ bool web_page_link_at(web_page_t *pg, int x, int y, char *href, size_t cap);
 enum { WEB_ACT_NONE = 0, WEB_ACT_NAVIGATE, WEB_ACT_REPAINT };
 enum { WEB_KEY_BACKSPACE = 0x110000, WEB_KEY_ENTER, WEB_KEY_TAB, WEB_KEY_ESCAPE };
 int  web_page_click(web_page_t *pg, int x, int y, char *url, size_t cap);
+/* An <audio> (1) or <video> (2) under the point, and its address in url; 0 if none. */
+int  web_page_media_at(web_page_t *pg, int x, int y, char *url, size_t cap);
 /* Key for the focused control: a Unicode code point or WEB_KEY_*. */
 int  web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap);
 bool web_page_focused(web_page_t *pg);

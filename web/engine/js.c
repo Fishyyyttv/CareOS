@@ -875,6 +875,24 @@ static JSValue h_random(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return r;
 }
 
+/* W.mediaPlay(url) / W.mediaStop(): the platform's player. */
+static JSValue h_mediaPlay(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!s) return JS_FALSE;
+    char url[1024];
+    url_resolve(j->pg->url, s, url, sizeof url);
+    JS_FreeCString(ctx, s);
+    bool ok = g_web.media && !strncmp(url, "http", 4) && !web_url_blocked(j->pg, url) && g_web.media(g_web.ctx, url, 1);
+    return JS_NewBool(ctx, ok);
+}
+static JSValue h_mediaStop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    if (g_web.media) g_web.media(g_web.ctx, NULL, 0);
+    return JS_UNDEFINED;
+}
+
 /* W.currentScript(): the <script> element being run, or null. */
 static JSValue h_currentScript(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
@@ -952,6 +970,8 @@ static JSValue m_templateContent(JSContext *ctx, JSValueConst this_val, int argc
 
 static const JSCFunctionListEntry host_funcs[] = {
     JS_CFUNC_DEF("random", 1, h_random),
+    JS_CFUNC_DEF("mediaPlay", 1, h_mediaPlay),
+    JS_CFUNC_DEF("mediaStop", 0, h_mediaStop),
     JS_CFUNC_DEF("currentScript", 0, h_currentScript),
     JS_CFUNC_DEF("runScript", 4, h_runScript),
     JS_CFUNC_DEF("fetchText", 4, h_fetchText),

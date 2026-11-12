@@ -11,12 +11,12 @@ static volatile u32 ticks = 0;
 void timer_tick_advance(void) {
     ticks++;
     usb_poll_irq();     /* the scheduler replaces timer_irq, so poll from the tick itself */
+    audio_pump();       /* likewise: from timer_irq alone the mixer stopped once the scheduler ran */
 }
 
 static void timer_irq(registers_t *r) {
     (void)r;
     timer_tick_advance();
-    audio_pump();
 }
 
 void timer_init(u32 hz) {

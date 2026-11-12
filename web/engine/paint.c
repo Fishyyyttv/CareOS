@@ -306,6 +306,14 @@ static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) 
                 const u32 *px = img_scaled(im, iw, ih);
                 if (px) cv_image(c, px, iw, ih, dx, dy, clip[0], clip[1], clip[2], clip[3]);
             }
+        } else if (b->rkind == 6 && b->alt && ch > 16) {     /* a frame or a video: what it is, not a play button */
+            cv_fill(c, cx, cy, cw, ch, 0xFF202124u);
+            style_t tmp = *st; tmp.deco = 0; tmp.color = 0xFFBDC1C6u;
+            font_t *f = style_font(&tmp);
+            int saved[4]; memcpy(saved, c->clip, sizeof saved);
+            for (int i = 0; i < 4; i++) c->clip[i] = (i < 2) ? (clip[i] > saved[i] ? clip[i] : saved[i]) : (clip[i] < saved[i] ? clip[i] : saved[i]);
+            draw_text(c, &tmp, cx + 12, cy + ch / 2 - font_ascent(f) / 2 + font_ascent(f) / 2, b->alt, (u32)strlen(b->alt), 0);
+            memcpy(c->clip, saved, sizeof saved);
         } else if (b->rkind == 6) {
             cv_fill(c, cx, cy, cw, ch, 0xFF202124u);
             /* play triangle */

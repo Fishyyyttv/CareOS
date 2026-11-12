@@ -4,7 +4,7 @@
 # Steps:  sleep:<s>   shot:<name>   key:<qcode[+qcode...]>   type:<text>   click:<x>,<y>  move:<x>,<y>
 # Build the ISO with QA_AUTOLOGIN=1 so the login gate does not block the run.
 param([string[]]$Steps = @("sleep:3","shot:desk"), [string]$Prefix = "next", [string]$OutDir = "qa\next\shots",
-      [int]$Port = 4477, [string]$WaitFor = "entering main loop", [int]$BootTimeout = 240, [int]$Tries = 6, [string]$Iso = "careos.iso")
+      [int]$Port = 4477, [string]$WaitFor = "entering main loop", [int]$BootTimeout = 240, [int]$Tries = 6, [string]$Iso = "careos.iso", [string]$Audio = "")
 
 Add-Type -AssemblyName System.Drawing
 $qemu = "C:\Program Files\qemu\qemu-system-x86_64.exe"
@@ -39,10 +39,10 @@ function Save-Png([string]$ppm, [string]$png) {
 $p = $null; $ready = $false
 for ($try = 1; $try -le $Tries -and -not $ready; $try++) {
   if (Test-Path $log) { Remove-Item $log -Force }
-  $p = Start-Process -FilePath $qemu -PassThru -ArgumentList @(
+  $p = Start-Process -FilePath $qemu -PassThru -ArgumentList (@(
     "-m","2048M","-smp","2","-cdrom",(Join-Path $root $Iso),"-no-reboot","-boot","d",
     "-serial","file:$log","-vga","std","-machine","pc,usb=off","-display","none",
-    "-qmp","tcp:127.0.0.1:$Port,server,nowait")
+    "-qmp","tcp:127.0.0.1:$Port,server,nowait") + $(if ($Audio) { @("-audiodev","wav,id=snd,path=$Audio","-device","intel-hda","-device","hda-output,audiodev=snd") } else { @() }))
   $t0 = Get-Date
   while (((Get-Date) - $t0).TotalSeconds -lt $BootTimeout) {
     Start-Sleep -Milliseconds 700
@@ -70,6 +70,7 @@ function Send-Keys([string[]]$codes) {
   Start-Sleep -Milliseconds 120
 }
 $map = @{ ' '='spc'; '.'='dot'; ','='comma'; '/'='slash'; '-'='minus'; '='='equal'; ';'='semicolon'; "'"='apostrophe' }
+$smap = @{ ':'='semicolon'; '_'='minus'; '?'='slash'; '#'='3'; '&'='7'; '%'='5'; '('='9'; ')'='0'; '!'='1'; '@'='2'; '+'='equal' }
 $mx = 0; $my = 0
 function Move-Rel([int]$dx, [int]$dy) {
   Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"rel","data":{"axis":"x","value":' + $dx + '}},{"type":"rel","data":{"axis":"y","value":' + $dy + '}}]}}') | Out-Null
@@ -90,7 +91,8 @@ foreach ($s in (($Steps -join ";") -split ";")) {
     "type"  {
       foreach ($ch in $v.ToCharArray()) {
         $c = [string]$ch
-        if ($map.ContainsKey($c)) { Send-Keys @($map[$c]) }
+        if ($smap.ContainsKey($c)) { Send-Keys @("shift", $smap[$c]) }
+        elseif ($map.ContainsKey($c)) { Send-Keys @($map[$c]) }
         elseif ($c -cmatch '[A-Z]') { Send-Keys @("shift", $c.ToLower()) }
         else { Send-Keys @($c) }
       }

@@ -1,6 +1,8 @@
 /* CareOS v9 -- apps/app_browser.c -- Web Browser */
 #include "apps_common.h"
 #include "http_parse.h"
+#include "audio_dec.h"
+#include "media_play.h"
 #include "browser_fetch.h"
 #include "../gui/careflow/careflow_runner.h"
 #include "font.h"
@@ -856,7 +858,7 @@ void app_browser_init(window_t *w) {
 /* ── v10 chrome state (w->app_state) ─────────────────────────────── */
 enum { BA_NONE = 0, BA_TAB, BA_TAB_CLOSE, BA_NEW_TAB, BA_BACK, BA_FWD, BA_RELOAD, BA_URL,
        BA_BOOKMARK, BA_MENU, BA_M_FIND, BA_M_SOURCE, BA_M_HOME, BA_M_BM, BA_M_BM_DEL,
-       BA_HOME_SEARCH, BA_ADD_SITE };
+       BA_HOME_SEARCH, BA_ADD_SITE, BA_MEDIA_PAUSE, BA_MEDIA_STOP };
 typedef struct { rect_t r; u8 act; i32 arg; } bhit_t;
 typedef struct {
     bhit_t tb[12];   u32 ntb;      /* title-bar tabs */
@@ -1232,10 +1234,40 @@ static void browser_draw_impl(window_t *w) {
     gfx_hline(cr.x, cr.y + bar_h - 1, cr.w, p.line);
 
     /* ── Status line (only while something is happening) ─────────── */
-    bool show_status = w->browser_loading || !kstrncmp(g_status, "Failed", 6) || !kstrncmp(g_status, "Stopped", 7);
-    i32 stat_h = show_status ? BROW_STAT_H : 0;
+    media_status_t ms; media_status(&ms);
+    bool media_err = ms.error[0] && timer_ms() - ms.error_ms < 8000;
+    bool show_media = !w->browser_loading && (ms.active || ms.loading || media_err);
+    bool show_status = w->browser_loading || show_media || !kstrncmp(g_status, "Failed", 6) || !kstrncmp(g_status, "Stopped", 7);
+    i32 stat_h = show_status ? (show_media ? BROW_STAT_H + 20 : BROW_STAT_H) : 0;   /* the player: clear of the window's resize edge */
     i32 stat_y = cr.y + cr.h - stat_h;
-    if (stat_h) {
+    if (stat_h && show_media) {
+        /* the player: what plays, how far, pause and stop */
+        gfx_rect(cr.x, stat_y, cr.w, stat_h, p.strip);
+        gfx_hline(cr.x, stat_y, cr.w, p.line);
+        char line[200];
+        /* controls on the left, inset past the window's resize edges */
+        i32 by = stat_y + 4, bx = cr.x + 20, bs = stat_h - 14;
+        if (ms.active) {
+            gfx_rect_rounded(bx, by, bs, bs, 6, p.field);
+            ui_glyph(ms.paused ? UI_GLYPH_PLAY : UI_GLYPH_PAUSE, bx + (bs - 18) / 2, by + (bs - 18) / 2, 18, p.ink);
+            bhit(s, rect_make(bx, by, bs, bs), BA_MEDIA_PAUSE, 0);
+            bx += bs + 6;
+            gfx_rect_rounded(bx, by, bs, bs, 6, p.field);
+            gfx_rect(bx + bs / 2 - 5, by + bs / 2 - 5, 10, 10, p.ink);          /* stop */
+            bhit(s, rect_make(bx, by, bs, bs), BA_MEDIA_STOP, 0);
+            bx += bs + 14;
+            if (ms.len_s) ksprintf(line, "%s   %u:%02u / %u:%02u%s", ms.title, ms.pos_s / 60, ms.pos_s % 60, ms.len_s / 60, ms.len_s % 60, ms.paused ? "   paused" : "");
+            else ksprintf(line, "%s   %u:%02u%s", ms.title, ms.pos_s / 60, ms.pos_s % 60, ms.paused ? "   paused" : "");
+        } else if (ms.loading) {
+            gfx_rect_rounded(bx, by, bs, bs, 6, p.field);
+            gfx_rect(bx + bs / 2 - 5, by + bs / 2 - 5, 10, 10, p.ink);
+            bhit(s, rect_make(bx, by, bs, bs), BA_MEDIA_STOP, 0);
+            bx += bs + 14;
+            ksprintf(line, "Fetching %s...", ms.title);
+        } else { ksprintf(line, "Can't play %s", ms.error); bx += 4; }
+        gfx_str_role_fit(bx, stat_y + (stat_h - 10 - ulh(0)) / 2 + 2, cr.x + cr.w - bx - 24, line,
+                         ms.error[0] && !ms.active && !ms.loading ? g_theme->error : p.ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    } else if (stat_h) {
         gfx_rect(cr.x, stat_y, cr.w, stat_h, p.strip);
         gfx_str_role_fit(cr.x + 14, stat_y + (stat_h - ulh(0)) / 2, cr.w - 28,
                          w->browser_loading ? browser_loading_text() : g_status, p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
@@ -1643,6 +1675,8 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
         case BA_M_HOME:   app_browser_navigate(w, "about:home"); break;
         case BA_M_BM:     if ((u32)h->arg < w->browser_bm_count) smart_navigate(w, w->browser_bm_url[h->arg]); break;
         case BA_M_BM_DEL: bookmark_remove(w, (u32)h->arg); break;
+        case BA_MEDIA_PAUSE: media_toggle_pause(); break;
+        case BA_MEDIA_STOP:  media_stop(); break;
         case BA_HOME_SEARCH:
             if (h->arg == 1 && w->browser_url_active && w->browser_url[0]) {
                 w->browser_url_active = false;
@@ -1681,6 +1715,17 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
         }
     }
     if (w->browser_page) {
+        char murl[BROW_URL_MAX];
+        int mk = web_page_media_at(w->browser_page, x - cr.x, y - cont_y + w->browser_scroll, murl, sizeof murl);
+        if (mk == 1 && murl[0]) {
+            char t[96], msg[140];
+            media_title_from_url(murl, t, sizeof t);
+            media_play_url(murl, t);
+            ksprintf(msg, "Playing %s", t);
+            notify_push("Browser", msg, COL_ACCENT);
+            return;
+        }
+        if (mk == 2) notify_push("Browser", "CareOS can't play video yet", g_theme->warning);
         /* links, buttons, form controls (focus / toggle / submit) */
         char abs[1024];
         int r = engine_click(w->browser_page, x - cr.x, y - cont_y + w->browser_scroll,
@@ -1710,7 +1755,28 @@ static void browser_download(window_t *w, const char *url) {
     name[nl] = '\0';
     if (!nl || name[0] == '.') kstrcpy(name, "download");
     char dir[96]; careflow_downloads_path(dir);
-    if (browser_fetch_take_download(&data, &len)) {
+    const char *kind = NULL;
+    if (browser_fetch_take_download(&data, &len)) kind = adec_sniff(data, len);
+    if (kind && (!kstrcmp(kind, "WAV") || !kstrcmp(kind, "FLAC") || !kstrcmp(kind, "MP3"))) {
+        /* something CareOS can play: play it instead of saving it */
+        char t[96];
+        media_title_from_url(url, t, sizeof t);
+        if (len >= BF_DOC_LIMIT - 65536) { kfree(data); media_play_url(url, t); }   /* cut at the page limit: fetch it whole */
+        else media_play_buffer(data, len, t);
+        ksprintf(w->browser_content,
+                 "<html><head><title>%s</title></head><body style=\"font-family:sans-serif;margin:48px;color:#333\">"
+                 "<h1 style=\"font-weight:600\">Now playing</h1><p><b>%s</b> (%s)</p>"
+                 "<p style=\"color:#777\">Pause and stop are at the bottom of this window. It keeps playing if you go to another page.</p></body></html>",
+                 t, t, kind);
+        kstrncpy(w->browser_title, t, 127);
+        w->browser_content_ver++;
+        browser_engine_load(w, url, w->browser_content, (u32)kstrlen(w->browser_content));
+        kstrcpy(g_status, "Ready");
+        if (w->browser_push_history) { history_push(w, url); w->browser_push_history = false; }
+        w->browser_loading = false;
+        return;
+    }
+    if (data) {
         fs_node_t *d = vfs_resolve_path(dir);
         if (d && d->type == FS_DIR) {
             char base[64]; kstrcpy(base, name);
@@ -1720,13 +1786,14 @@ static void browser_download(window_t *w, const char *url) {
         }
         kfree(data);
     }
-    if (ok) { ksprintf(shown, "Saved %s to Downloads", name); notify_push("Browser", shown, g_theme->success); }
+    if (ok && kind) { ksprintf(shown, "CareOS can't play %s yet: saved %s to Downloads", kind, name); notify_push("Browser", shown, g_theme->warning); }
+    else if (ok) { ksprintf(shown, "Saved %s to Downloads", name); notify_push("Browser", shown, g_theme->success); }
     else notify_push("Browser", "The download could not be saved", g_theme->error);
     ksprintf(w->browser_content,
              "<html><head><title>Download</title></head><body style=\"font-family:sans-serif;margin:48px;color:#333\">"
              "<h1 style=\"font-weight:600\">%s</h1><p><b>%s</b>, %u KB, is in %s.</p>"
              "<p style=\"color:#777\">Open it from Files. Back returns to the page you were on.</p></body></html>",
-             ok ? "Downloaded" : "Download failed", name, (len + 1023) / 1024, dir);
+             !ok ? "Download failed" : kind ? "CareOS can't play this yet, so it was saved" : "Downloaded", name, (len + 1023) / 1024, dir);
     kstrcpy(w->browser_title, "Download");
     w->browser_content_ver++;
     browser_engine_load(w, url, w->browser_content, (u32)kstrlen(w->browser_content));

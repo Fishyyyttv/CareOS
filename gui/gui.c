@@ -2,6 +2,7 @@
  * CareOS gui/gui.c -- main GUI entry point with splash, login, and desktop
  * ============================================================================= */
 #include "pip/pip.h"
+#include "../apps/media_play.h"
 #include "pip/pip.h"
 #include "careflow/careflow_runner.h"
 #include "clipboard.h"
@@ -646,11 +647,16 @@ void gui_run(void) {
             /* The browser fetch worker owns the NIC while it runs (it polls it
              * itself); poll here only when the network is free. */
             if (now - last_netmon >= 100 && net_trylock()) { net_poll(); net_unlock(); last_netmon = now; }
+            static u32 last_media;
             for (int bi = 0; bi < MAX_WINDOWS; bi++) {
                 window_t *bw = wm_get_window(bi);
                 if (bw && bw->active && bw->app == APP_BROWSER) {
                     app_browser_tick(bw);
                     if (bw->browser_loading) activity = true; /* spinner + result */
+                    else if (now - last_media >= 500) {         /* the player's clock */
+                        media_status_t ms; media_status(&ms);
+                        if (ms.active || ms.loading || ms.error[0]) { activity = true; last_media = now; }
+                    }
                 }
             }
             if (now - last_notify >= 100)  { notify_tick(); last_notify = now; }

@@ -124,7 +124,6 @@ def(P, 'offsetParent', function () { return this.parentElement; });
 def(P, 'scrollHeight', function () { return rect(this).height | 0; });
 def(P, 'scrollWidth', function () { return rect(this).width | 0; });
 def(P, 'scrollTop', () => 0, () => {}); def(P, 'scrollLeft', () => 0, () => {});
-def(P, 'readyState', () => 'complete');
 def(P, 'cookie', () => W.cookieGet(), v => { W.cookieSet(String(v)); });
 def(P, 'defaultView', () => g);
 def(P, 'activeElement', () => doc.body);
@@ -542,6 +541,7 @@ g.addEventListener = addL; g.removeEventListener = remL;
 g.dispatchEvent = function (ev) { if (!ev.target) ev.target = g; fire(g, ev); return !ev.defaultPrevented; };
 P.dispatchEvent = function (ev) { return this == null ? g.dispatchEvent(ev) : dispatch.call(this, ev); };
 P.click = function () { this.dispatchEvent(new g.MouseEvent('click', { bubbles: true, cancelable: true })); };
+let gesture = false;
 W.dispatch = function (node, type, key) {
   let ev;
   if (key !== undefined && key >= 0) {     // a key press: key is the character, or 8 / 9 / 13 / 27
@@ -554,7 +554,8 @@ W.dispatch = function (node, type, key) {
     ev.getModifierState = () => false;
   } else ev = new (type === 'click' ? g.MouseEvent : Event)(type, { bubbles: true, cancelable: true });
   ev.isTrusted = true; ev.button = 0;
-  node.dispatchEvent(ev);
+  gesture = type === 'click' || type === 'keydown';   // audio may start only from these
+  try { node.dispatchEvent(ev); } finally { gesture = false; }
   return ev.defaultPrevented;
 };
 W.fireLoad = function () {
@@ -831,7 +832,28 @@ P.isDefaultNamespace = () => true;
 P.checkValidity = P.reportValidity = () => true;
 P.setCustomValidity = function () {};
 P.getContext = () => null;             // <canvas>: no drawing surface
-P.canPlayType = () => '';
+// <audio>: WAV, FLAC and MP3 play through CareOS's player, and only when the user
+// clicked or typed (no sound starts by itself). Video does not play.
+P.canPlayType = t => /wav|flac|mpeg|mp3/i.test(String(t)) ? 'maybe' : '';
+P.play = function () {
+  const srcEl = this.getAttribute('src') ? this : this.querySelector && this.querySelector('source[src]');
+  const src = srcEl ? srcEl.src : '';
+  if (this.localName === 'audio' && src && gesture && W.mediaPlay(src)) {
+    this.__playing = true;
+    g.setTimeout(() => { this.dispatchEvent(new Event('play')); this.dispatchEvent(new Event('playing')); }, 0);
+    return Promise.resolve();
+  }
+  return Promise.reject(new g.DOMException('The element has no supported sources.', 'NotSupportedError'));
+};
+P.pause = function () { if (this.__playing) { this.__playing = false; W.mediaStop(); this.dispatchEvent(new Event('pause')); } };
+P.load = function () {};
+def(P, 'paused', function () { return !this.__playing; });
+def(P, 'currentTime', () => 0, () => {});
+def(P, 'duration', () => NaN);
+def(P, 'volume', () => 1, () => {});
+def(P, 'muted', () => false, () => {});
+def(P, 'readyState', function () { return this.nodeType === 9 ? 'complete' : 0; });
+g.Audio = function (src) { const a = doc.createElement('audio'); if (src !== undefined) a.setAttribute('src', String(src)); return a; };
 def(P, 'isContentEditable', () => false);
 def(P, 'sheet', () => null);
 def(P, 'validity', () => ({ valid: true }));

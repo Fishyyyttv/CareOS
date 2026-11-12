@@ -345,6 +345,8 @@ C_SRC     := kernel/kernel.c       \
              apps/app_browser.c    \
              apps/http_parse.c     \
              apps/browser_fetch.c  \
+             apps/audio_dec.c      \
+             apps/media_play.c     \
              apps/fetch_token.c    \
              apps/app_pkgmgr.c     \
              apps/app_script.c     \
