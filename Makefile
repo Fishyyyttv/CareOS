@@ -13,10 +13,12 @@ LIBGCC    := $(shell gcc -print-libgcc-file-name 2>/dev/null)
 #   QA_AUTOLOGIN=1  skip the login gate (headless QA only -- never ship)
 #   PERF_BENCH=1    run the 10 s compositor benchmark 3 s after the desktop
 #   QA_LAYOUT=1     cycle every app at its minimum size for screenshots
+#   QA_SLOWJS=1     page scripts get 20x the time (QEMU without acceleration is ~30x slower than a PC)
 SMOKE        ?= 0
 QA_AUTOLOGIN ?= 0
 PERF_BENCH   ?= 0
 QA_LAYOUT    ?= 0
+QA_SLOWJS    ?= 0
 # opt-in switches from merged patches (all default OFF)
 # BLK_SELFTEST=1: write/readback self-test of every block device at boot
 # SMP=1: start application processors (experimental, see docs/SMP.md)
@@ -48,6 +50,9 @@ BUILD_DEFS += -DCAREOS_QA_SCRIPTAPP
 endif
 ifeq ($(QA_AUTOLOGIN),1)
 BUILD_DEFS += -DCAREOS_QA_AUTOLOGIN
+endif
+ifeq ($(QA_SLOWJS),1)
+BUILD_DEFS += -DWEB_SLOW_CPU=20
 endif
 BUILD_DEFS += -DGPU_PRESENT_DEFAULT=$(GPU_PRESENT)
 BUILD_DEFS += -DGMR_PRESENT_DEFAULT=$(GMR_PRESENT)
@@ -404,7 +409,7 @@ STORE_BUNDLE := store/catalog.bundle
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
-$(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG
+$(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG $(if $(filter 1,$(QA_SLOWJS)),-DWEB_SLOW_CPU=20,)
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
 $(filter web/third_party/webp/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/webp -U__SSE2__ -U__SSE4_1__ -U__AVX2__ -w
 $(filter web/third_party/musl-math/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/musl-math -Dhidden= -ffp-contract=off
@@ -467,7 +472,7 @@ web/font_fallback.o: fonts/Unifont.otf
 # Rebuild objects that read BUILD_DEFS whenever the flag set changes.
 .build-defs: FORCE
 	@echo '$(BUILD_DEFS)' | cmp -s - $@ || echo '$(BUILD_DEFS)' > $@
-kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o apps/app_editor.o gui/session/login.o gui/pip/pip.o gui/pip/pip_desktop.o: .build-defs
+web/engine/js.o kernel/kernel.o gui/gui.o gui/perf.o gui/gfx.o drivers/vmsvga.o apps/app_script.o apps/app_editor.o gui/session/login.o gui/pip/pip.o gui/pip/pip_desktop.o: .build-defs
 drivers/usb/xhci.o drivers/storage/blk.o kernel/smp.o tests/fs_selftest.o: .build-defs
 .PHONY: FORCE
 FORCE:

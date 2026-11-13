@@ -82,7 +82,7 @@ static bool wm_app_always_live(const window_t *w) {
     case APP_DOOM: case APP_MAZE: case APP_3D: case APP_PIP:
         return true;
     case APP_BROWSER:
-        return w->browser_loading;
+        return w->browser_loading || app_browser_live(w);   /* a playing video */
     default:
         return false;
     }
@@ -1004,6 +1004,7 @@ static void draw_window(window_t *w) {
         gfx_rect(wx, wy, wd, ht, COL_BLACK);
         gfx_set_clip_base(wx, wy, wd, ht);
         if (w->app == APP_DOOM) app_doom_draw(w);
+        else if (w->app == APP_BROWSER) app_browser_draw(w);   /* a video or a page in full screen */
         gfx_clear_clip_base();
         return;
     }

@@ -464,6 +464,7 @@ typedef struct {
     int  status;                /* HTTP status of the final answer */
     char content_range[96];     /* lowercased Content-Range, "" if none */
     char content_type[96];
+    char *hdr_out; u32 hdr_cap; /* the answer's headers ("name: value\r\n"), Set-Cookie left out; may be NULL */
 } fetch_extra_t;
 
 static unsigned char *fetch_core_ex(const char *method, const char *url, const char *ctype,
@@ -506,7 +507,7 @@ static unsigned char *fetch_core_ex(const char *method, const char *url, const c
             }
         }
         /* Request headers: cookies, and for a body its type and where it came from. */
-        char *hdr = (char *)kmalloc(8192 + 1600);
+        char *hdr = (char *)kmalloc(8192 + 4800);
         char *raw = (char *)kmalloc(cap);
         if (!hdr || !raw) { if (hdr) kfree(hdr); if (raw) kfree(raw); return NULL; }
         hdr[0] = '\0';
@@ -515,7 +516,7 @@ static unsigned char *fetch_core_ex(const char *method, const char *url, const c
             u32 cn = cookie_line(host, path, tls, false, hdr + 8, 8000);
             if (cn) kstrcat(hdr, "\r\n"); else hdr[0] = '\0';
         }
-        if (ex && ex->headers) { if (kstrlen(ex->headers) < 1000) kstrcat(hdr, ex->headers); }
+        if (ex && ex->headers) { if (kstrlen(ex->headers) < 4000) kstrcat(hdr, ex->headers); }
         else kstrcat(hdr, "Accept-Encoding: gzip\r\n");
         if (body && !get) {
             ksprintf(hdr + kstrlen(hdr), "Content-Type: %s\r\nOrigin: %s://%s\r\n",
@@ -553,6 +554,23 @@ static unsigned char *fetch_core_ex(const char *method, const char *url, const c
             if (!http_header(raw, (u32)n, "Content-Range", ex->content_range, sizeof ex->content_range)) ex->content_range[0] = 0;
             for (char *c = ex->content_range; *c; c++) *c = lower(*c);
             if (!http_header(raw, (u32)n, "Content-Type", ex->content_type, sizeof ex->content_type)) ex->content_type[0] = 0;
+            if (ex->hdr_out && ex->hdr_cap) {
+                /* the header lines after the status line, up to the blank line */
+                u32 end = http_body_offset(raw, (u32)n), o = 0, i = 0;
+                if (end > (u32)n) end = (u32)n;
+                while (i < end && raw[i] != '\n') i++;
+                i++;
+                while (i < end) {
+                    u32 j = i;
+                    while (j < end && raw[j] != '\n') j++;
+                    u32 len = j - i;
+                    if (len && raw[i + len - 1] == '\r') len--;
+                    bool skip = !len || (len >= 11 && !kstrncmp(raw + i, "Set-Cookie:", 11)) || (len >= 11 && !kstrncmp(raw + i, "set-cookie:", 11));
+                    if (!skip && o + len + 3 < ex->hdr_cap) { kmemcpy(ex->hdr_out + o, raw + i, len); o += len; ex->hdr_out[o++] = '\r'; ex->hdr_out[o++] = '\n'; }
+                    i = j + 1;
+                }
+                ex->hdr_out[o] = 0;
+            }
         }
         char cc[96];
         bool gz = http_header(raw, (u32)n, "Content-Encoding", cc, sizeof cc) && has_word(cc, "gzip");
@@ -653,6 +671,225 @@ static bool web_media_state_cb(void *ctx, double *pos, double *dur, int *paused)
     return true;
 }
 
+/* ── Requests from scripts (fetch / XMLHttpRequest), in the background ──
+ * A few worker tasks take requests from a table; the page's timer step polls
+ * for answers (web_platform_t.net_start / net_poll). The GUI never waits on
+ * the network for a script, and a page's player can have its next pieces of
+ * video coming while the desktop keeps running. */
+#define NET_SLOTS   24
+#define NET_WORKERS 3
+#define NET_MAX     (8u << 20)          /* largest answer handed to a script */
+typedef struct {
+    volatile int state;                 /* 0 free, 1 queued, 2 running, 3 done, 4 dropped while running */
+    int handle;
+    char method[12];
+    char *url, *headers, *ctype, *referer;
+    u8 *body; u32 body_len;
+    web_resp_t resp;
+} net_slot_t;
+static net_slot_t s_net[NET_SLOTS];
+static int s_net_task[NET_WORKERS] = { -1, -1, -1 };
+static int s_net_next = 1;
+static volatile bool s_net_wake;
+
+static char *net_dup(const char *s) { if (!s) return NULL; u32 n = (u32)kstrlen(s); char *d = (char *)kmalloc(n + 1); if (d) kmemcpy(d, s, n + 1); return d; }
+static void net_free_req(net_slot_t *q) {
+    if (q->url) kfree(q->url);
+    if (q->headers) kfree(q->headers);
+    if (q->ctype) kfree(q->ctype);
+    if (q->referer) kfree(q->referer);
+    if (q->body) kfree(q->body);
+    q->url = q->headers = q->ctype = q->referer = NULL; q->body = NULL;
+}
+static void net_free_resp(net_slot_t *q) {
+    if (q->resp.body) kfree(q->resp.body);
+    if (q->resp.headers) kfree(q->resp.headers);
+    kmemset(&q->resp, 0, sizeof q->resp);
+}
+
+static void net_worker(void) {
+    char *hdrs = (char *)kmalloc(16384);
+    for (;;) {
+        u64 f = irq_off();
+        net_slot_t *q = NULL;
+        for (int i = 0; i < NET_SLOTS; i++) if (s_net[i].state == 1) { q = &s_net[i]; break; }
+        if (q) q->state = 2;
+        else s_net_wake = false;
+        irq_on(f);
+        if (!q) { task_block_unless(&s_net_wake); continue; }
+        fetch_extra_t ex; kmemset(&ex, 0, sizeof ex);
+        ex.headers = q->headers ? q->headers : "";
+        ex.hdr_out = hdrs; ex.hdr_cap = hdrs ? 16384 : 0;
+        if (hdrs) hdrs[0] = 0;
+        size_t len = 0;
+        char final_url[BF_URL_MAX];
+        unsigned char *body = fetch_core_ex(q->method, q->url, q->ctype, q->body, q->body_len, q->referer, NET_MAX, false,
+                                            &len, final_url, sizeof final_url, &ex);
+        if (!body || ex.status >= 400) {   /* a script request that failed: what, and how (serial) */
+            char lg[200]; char u[120]; kstrncpy(u, q->url, sizeof u - 1); u[sizeof u - 1] = 0;
+            ksprintf(lg, "[net] %s %s -> %d, %u bytes\n", q->method, u, body ? (ex.status ? ex.status : 200) : 0, (u32)len);
+            serial_write(lg);
+        }
+        f = irq_off();
+        bool dropped = q->state == 4;
+        if (!dropped) {
+            q->resp.status = body ? (ex.status ? ex.status : 200) : 0;
+            q->resp.body = body; q->resp.len = len;
+            kstrncpy(q->resp.final_url, body ? final_url : "", sizeof q->resp.final_url - 1);
+            kstrncpy(q->resp.content_type, ex.content_type, sizeof q->resp.content_type - 1);
+            q->resp.headers = NULL;
+            q->state = 3;
+        } else q->state = 0;
+        irq_on(f);
+        if (dropped) { if (body) kfree(body); net_free_req(q); continue; }
+        /* the headers go with the answer (copied outside the lock) */
+        char *h = hdrs && hdrs[0] ? net_dup(hdrs) : NULL;
+        f = irq_off();
+        if (q->state == 3) { q->resp.headers = h; h = NULL; }
+        irq_on(f);
+        if (h) kfree(h);
+        net_free_req(q);
+    }
+}
+
+/* The script's headers, less Content-Type (fetch_core_ex sends that from ctype). */
+static void split_ctype(const char *in, char **headers, char **ctype) {
+    *headers = NULL; *ctype = NULL;
+    if (!in || !in[0]) { *headers = net_dup("Accept-Encoding: gzip\r\n"); return; }
+    u32 n = (u32)kstrlen(in);
+    char *h = (char *)kmalloc(n + 32);
+    if (!h) return;
+    u32 o = 0;
+    for (const char *p = in; *p; ) {
+        const char *e = p; while (*e && *e != '\n') e++;
+        u32 len = (u32)(e - p) + (*e ? 1 : 0);
+        bool is_ct = len > 13 && (p[0] == 'c' || p[0] == 'C') && !kstrncmp(p + 1, "ontent-", 7) && (p[8] == 't' || p[8] == 'T') && !kstrncmp(p + 9, "ype:", 4);
+        bool is_range = len > 6 && (p[0] == 'r' || p[0] == 'R') && !kstrncmp(p + 1, "ange:", 5);
+        if (is_ct) {
+            const char *v = p + 13; while (*v == ' ') v++;
+            u32 vl = (u32)(e - v); while (vl && (v[vl - 1] == '\r' || v[vl - 1] == ' ')) vl--;
+            char *c = (char *)kmalloc(vl + 1);
+            if (c) { kmemcpy(c, v, vl); c[vl] = 0; if (*ctype) kfree(*ctype); *ctype = c; }
+        } else { kmemcpy(h + o, p, len); o += len; }
+        (void)is_range;
+        p += len;
+    }
+    h[o] = 0;
+    /* a ranged request gets the bytes as they are; anything else may come compressed */
+    bool ranged = false;
+    for (const char *p = h; *p; p++) if ((p == h || p[-1] == '\n') && (p[0] == 'R' || p[0] == 'r') && !kstrncmp(p + 1, "ange:", 5)) ranged = true;
+    if (!ranged && o + 26 < n + 32) kstrcat(h, "Accept-Encoding: gzip\r\n");
+    *headers = h;
+}
+
+static int web_net_start_cb(void *ctx, const web_req_t *rq) {
+    (void)ctx;
+    if (!rq || !rq->url || kstrlen(rq->url) >= BF_URL_MAX) return 0;
+    for (int w = 0; w < NET_WORKERS; w++) if (s_net_task[w] < 0) s_net_task[w] = task_create("web-net", net_worker);
+    if (s_net_task[0] < 0) return 0;
+    char *url = net_dup(rq->url), *ref = net_dup(rq->referer), *headers = NULL, *ctype = NULL;
+    split_ctype(rq->headers, &headers, &ctype);
+    u8 *body = NULL;
+    if (rq->body && rq->body_len) { body = (u8 *)kmalloc(rq->body_len); if (body) kmemcpy(body, rq->body, rq->body_len); }
+    if (!url || (rq->body_len && !body)) { if (url) kfree(url); if (ref) kfree(ref); if (headers) kfree(headers); if (ctype) kfree(ctype); if (body) kfree(body); return 0; }
+    u64 f = irq_off();
+    net_slot_t *q = NULL;
+    for (int i = 0; i < NET_SLOTS; i++) if (!s_net[i].state) { q = &s_net[i]; break; }
+    int h = 0;
+    if (q) {
+        q->state = 1; h = q->handle = s_net_next++;
+        if (s_net_next > 0x3FFFFFFF) s_net_next = 1;
+        kstrncpy(q->method, rq->method && rq->method[0] ? rq->method : "GET", sizeof q->method - 1);
+        q->url = url; q->referer = ref; q->headers = headers; q->ctype = ctype;
+        q->body = body; q->body_len = body ? (u32)rq->body_len : 0;
+        kmemset(&q->resp, 0, sizeof q->resp);
+        s_net_wake = true;
+    }
+    irq_on(f);
+    if (!q) { kfree(url); if (ref) kfree(ref); if (headers) kfree(headers); if (ctype) kfree(ctype); if (body) kfree(body); return 0; }
+    for (int w = 0; w < NET_WORKERS; w++) if (s_net_task[w] >= 0) task_wake(s_net_task[w]);
+    return h;
+}
+
+static int web_net_poll_cb(void *ctx, int h, web_resp_t *out) {
+    (void)ctx;
+    u64 f = irq_off();
+    int r = -1;
+    for (int i = 0; i < NET_SLOTS; i++) {
+        net_slot_t *q = &s_net[i];
+        if (!q->state || q->state == 4 || q->handle != h) continue;
+        if (q->state != 3) { r = 0; break; }
+        *out = q->resp;                                 /* the engine frees body and headers */
+        kmemset(&q->resp, 0, sizeof q->resp);
+        q->state = 0;
+        r = 1;
+        break;
+    }
+    irq_on(f);
+    return r;
+}
+
+static void web_net_cancel_cb(void *ctx, int h) {
+    (void)ctx;
+    u64 f = irq_off();
+    net_slot_t *q = NULL; int st = 0;
+    for (int i = 0; i < NET_SLOTS; i++) if (s_net[i].state && s_net[i].handle == h) { q = &s_net[i]; st = q->state; break; }
+    if (q) { if (st == 2) q->state = 4; else q->state = 0; }
+    irq_on(f);
+    if (!q) return;
+    if (st == 1) net_free_req(q);                        /* never started */
+    else if (st == 3) net_free_resp(q);                  /* answered, never taken */
+}
+
+/* Media Source and the player, for pages' own players. */
+static uint64_t web_lock_cb(void *ctx) { (void)ctx; return irq_off(); }
+static void web_unlock_cb(void *ctx, uint64_t t) { (void)ctx; irq_on(t); }
+
+static bool web_mse_play_cb(void *ctx, int session, int kind, double start) {
+    (void)ctx;
+    u32 tok = media_play_mse(session, "Video", kind == 3, start > 0 ? (u32)(start * 1000.0) : 0);
+    u64 f = irq_off(); s_vid_req_token = tok; irq_on(f);
+    return tok != 0;
+}
+
+static void web_media_ctl_cb(void *ctx, int op, double v) {
+    (void)ctx;
+    switch (op) {
+    case WEB_MEDIA_PAUSE:  media_set_paused(v != 0); break;
+    case WEB_MEDIA_SEEK:   media_seek_ms(v > 0 ? (u32)(v * 1000.0) : 0); break;
+    case WEB_MEDIA_VOLUME: media_set_volume((u8)(v <= 0 ? 0 : v >= 1 ? 100 : v * 100.0 + 0.5)); break;
+    case WEB_MEDIA_MUTE:   media_set_muted(v != 0); break;
+    case WEB_MEDIA_STOP:   media_stop(); break;
+    default: break;
+    }
+}
+
+static bool web_media_info_cb(void *ctx, web_media_info_t *o) {
+    (void)ctx;
+    media_status_t ms; media_status(&ms);
+    if (!ms.active && !ms.loading && !ms.ended) return false;
+    o->pos = ms.pos_ms / 1000.0; o->dur = ms.len_ms / 1000.0;
+    o->paused = ms.paused; o->buffering = ms.buffering || ms.loading; o->ended = ms.ended && !ms.active;
+    o->active = ms.active || ms.loading;
+    o->vw = (int)ms.vw; o->vh = (int)ms.vh;
+    o->volume = ms.volume / 100.0; o->muted = ms.muted;
+    u32 shown = 0, dropped = 0; media_counts(&shown, &dropped);
+    o->shown = shown; o->dropped = dropped;
+    return true;
+}
+
+/* The playing video's picture, for the engine to paint in the page's <video> box. */
+static const uint32_t *web_video_frame_cb(void *ctx, int want_w, int want_h, int *w, int *h) {
+    (void)ctx;
+    media_status_t ms; media_status(&ms);
+    if (!ms.video && !ms.loading) return NULL;
+    media_video_target(want_w, want_h);
+    u32 fw = 0, fh = 0;
+    const u32 *px = media_video_frame(&fw, &fh);
+    *w = (int)fw; *h = (int)fh;
+    return px;
+}
+
 static unsigned char *web_fetch_cb(void *ctx, const char *url, size_t *len, char *final_url, size_t final_cap) {
     (void)ctx;
     return fetch_core("GET", url, NULL, NULL, 0, NULL, BF_SUB_MAX, true, len, final_url, final_cap);
@@ -728,6 +965,15 @@ void browser_engine_init(void) {
     p.random = web_random_cb;
     p.media = web_media_cb;
     p.media_state = web_media_state_cb;
+    p.lock = web_lock_cb;
+    p.unlock = web_unlock_cb;
+    p.mse_play = web_mse_play_cb;
+    p.media_ctl = web_media_ctl_cb;
+    p.media_info = web_media_info_cb;
+    p.net_start = web_net_start_cb;
+    p.net_poll = web_net_poll_cb;
+    p.net_cancel = web_net_cancel_cb;
+    p.video_frame = web_video_frame_cb;
     p.font_data = web_font_cb;
     p.now_ms = web_now_cb;
     p.log = web_log_cb;

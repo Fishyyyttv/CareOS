@@ -303,15 +303,16 @@ static bool playable_ext(const char *s, size_t l) {
 void *web_page_video_at(web_page_t *pg, int idx);
 
 /* How much CareOS wants a <source> of a video: 0 not at all. Codecs it has:
- * H.264 (MP4), VP8 / VP9 (WebM), Theora (Ogg); AAC, Opus, Vorbis sound. Of
+ * H.264, HEVC and MPEG-4 Part 2 (MP4), VP8 / VP9 (WebM), Theora (Ogg); AAC,
+ * Opus, Vorbis, AC-3 sound -- not AV1. HEVC costs the most to decode, so it is
+ * taken only when nothing else is offered. Of
  * those, the one nearest target lines tall (smaller rather than larger:
  * decoding is in software). */
 static int video_source_score(lxb_dom_element_t *se, const char *src, size_t sl, int target) {
     size_t tl = 0, hl = 0;
     const char *ty = attr(se, "type", &tl);
     if (ty && tl) {
-        if (w_istr(ty, tl, "av01") || w_istr(ty, tl, "hvc1") || w_istr(ty, tl, "hev1") || w_istr(ty, tl, "mp4v") ||
-            w_istr(ty, tl, "x-mpegurl") || w_istr(ty, tl, "dash")) return 0;
+        if (w_istr(ty, tl, "av01") || w_istr(ty, tl, "x-mpegurl") || w_istr(ty, tl, "dash")) return 0;
         if (!(w_istr(ty, tl, "mp4") || w_istr(ty, tl, "webm") || w_istr(ty, tl, "ogg") || w_istr(ty, tl, "quicktime"))) return 0;
     } else {
         size_t e = 0;
@@ -337,6 +338,7 @@ static int video_source_score(lxb_dom_element_t *se, const char *src, size_t sl,
     if (h) score = h <= target ? 2000 - (target - h) : 1500 - (h - target);
     if (score < 1) score = 1;
     if (ty && tl && w_istr(ty, tl, "mp4")) score += 5;      /* H.264 decodes fastest */
+    if (ty && tl && (w_istr(ty, tl, "hvc1") || w_istr(ty, tl, "hev1"))) score = score / 4 > 0 ? score / 4 : 1;   /* last resort */
     return score;
 }
 
@@ -599,6 +601,22 @@ static size_t utf8_back(const char *s, size_t n) {
     n--;
     while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
     return n;
+}
+
+/* A key with nothing focused goes to the page's body, as in other browsers
+ * (players' shortcuts: space, k, f, arrows). WEB_ACT_REPAINT when a script
+ * took it (called preventDefault); WEB_ACT_NONE otherwise, so the browser can
+ * still use it (scrolling). */
+int web_page_key_unfocused(web_page_t *pg, uint32_t key, char *url, size_t cap) {
+    if (!pg || !pg->js || !pg->doc) return WEB_ACT_NONE;
+    lxb_dom_node_t *target = pg->doc->body ? lxb_dom_interface_node(pg->doc->body) : lxb_dom_interface_node(pg->doc);
+    bool taken = js_dispatch_key(pg->js, target, "keydown", key);
+    js_dispatch_key(pg->js, target, "keyup", key);
+    if (js_take_navigation(pg->js, url, cap)) return WEB_ACT_NAVIGATE;
+    bool changed = pg->js_dirty;
+    if (pg->js_dirty) { pg->js_dirty = 0; web_page_restyle_and_relayout(pg); }
+    (void)changed;                         /* relaid out already; the browser repaints on the new generation */
+    return taken ? WEB_ACT_REPAINT : WEB_ACT_NONE;
 }
 
 int web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap) {

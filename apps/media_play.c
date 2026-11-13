@@ -28,6 +28,7 @@ static volatile bool s_wake;
 static u8 *s_req_data; static u32 s_req_len;
 static char s_req_url[MP_URL_MAX], s_req_title[96];
 static bool s_req_video, s_req_muted;
+static int s_req_mse = -1; static u32 s_req_start;
 static u32 s_req_token, s_next_token = 1;
 
 void mp_set_error(const char *msg, const char *title) {
@@ -122,11 +123,18 @@ static void worker(void) {
         char url[MP_URL_MAX], title[96];
         kstrcpy(url, s_req_url); kstrcpy(title, s_req_title);
         bool video = s_req_video;
+        int mse = s_req_mse; u32 start = s_req_start;
+        mp_st.mse = mse; mp_st.ended = false;
         mp_muted = s_req_muted;
         mp_st.token = s_req_token;
         s_req_data = NULL; mp_req = false; mp_stop = false; mp_seek_ms = -1; mp_pause = false;
         mp_irq_on(f);
-        if (video && url[0]) {
+        if (mse >= 0) {
+            mp_st.loading = true; mp_st.active = false;
+            kstrncpy(mp_st.title, title, sizeof mp_st.title - 1);
+            av_play_mse(mse, title, start);
+            mp_st.loading = false;
+        } else if (video && url[0]) {
             mp_st.loading = true; mp_st.active = false;
             kstrncpy(mp_st.title, title, sizeof mp_st.title - 1);
             av_play_url(url, title);
@@ -148,7 +156,7 @@ static void worker(void) {
     }
 }
 
-static u32 request(u8 *data, u32 len, const char *url, const char *title, bool video, bool muted) {
+static u32 request_ex(u8 *data, u32 len, const char *url, const char *title, bool video, bool muted, int mse, u32 start) {
     if (mp_task < 0) {
         mp_task = task_create("media-player", worker);
         if (mp_task < 0) { if (data) kfree(data); mp_set_error("the player could not start", title); return 0; }
@@ -158,22 +166,29 @@ static u32 request(u8 *data, u32 len, const char *url, const char *title, bool v
     s_req_data = data; s_req_len = len;
     kstrncpy(s_req_url, url ? url : "", MP_URL_MAX - 1); s_req_url[MP_URL_MAX - 1] = '\0';
     kstrncpy(s_req_title, title && title[0] ? title : "Audio", sizeof s_req_title - 1);
-    s_req_video = video; s_req_muted = muted;
+    s_req_video = video; s_req_muted = muted; s_req_mse = mse; s_req_start = start;
     u32 token = s_req_token = s_next_token++;
     mp_req = true; s_wake = true;
     mp_st.error[0] = '\0';
-    if (url && !data) { mp_st.loading = true; mp_st.token = token; kstrncpy(mp_st.title, s_req_title, sizeof mp_st.title - 1); }
+    if ((url && !data) || mse >= 0) { mp_st.loading = true; mp_st.token = token; kstrncpy(mp_st.title, s_req_title, sizeof mp_st.title - 1); }
     mp_irq_on(f);
     if (old) kfree(old);
     task_wake(mp_task);
     return token;
 }
 
+static u32 request(u8 *data, u32 len, const char *url, const char *title, bool video, bool muted) {
+    return request_ex(data, len, url, title, video, muted, -1, 0);
+}
+u32  media_play_mse(int session, const char *title, bool muted, u32 start_ms) { return request_ex(NULL, 0, NULL, title, true, muted, session, start_ms); }
+void media_set_paused(bool p) { if (mp_st.active || mp_st.loading) mp_pause = p; }
+void media_set_volume(u8 v) { mp_volume = v > 100 ? 100 : v; }
+void media_counts(u32 *shown, u32 *dropped) { *shown = mp_shown; *dropped = mp_dropped; }
 void media_play_buffer(u8 *data, u32 len, const char *title) { request(data, len, NULL, title, false, false); }
 void media_play_url(const char *url, const char *title) { request(NULL, 0, url, title, false, false); }
 u32  media_play_video(const char *url, const char *title, bool muted) { return request(NULL, 0, url, title, true, muted); }
 void media_toggle_pause(void) { if (mp_st.active) mp_pause = !mp_pause; }
-void media_seek_ms(u32 ms) { if (mp_st.active && mp_st.seekable) mp_seek_ms = (i32)ms; }
+void media_seek_ms(u32 ms) { if ((mp_st.active && mp_st.seekable) || (mp_st.loading && mp_st.mse >= 0)) mp_seek_ms = (i32)ms; }
 void media_set_muted(bool m) { mp_muted = m; }
 void media_stop(void) {
     u64 f = mp_irq_off();

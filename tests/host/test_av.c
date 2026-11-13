@@ -4,11 +4,16 @@
  * "player task"), pieces fetched in another (--range: like a server that
  * streams; otherwise the file is handed over whole), and this thread as the
  * GUI, taking pictures by the clock. The sound goes nowhere but is drained in
- * real time. Prints what played and a checksum of the 20th picture. */
+ * real time. Prints what played and a checksum of the 20th picture.
+ *   --mse: a WebM is cut into its init segment and clusters, which are
+ *   appended to a Media Source session (web/engine/mse.c, the real one) while
+ *   it plays, the way a page's player does; with --seek, the page "appends
+ *   the new place" too. Build with -DWITH_MSE and web/engine/mse.c. */
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #include "av_host.h"
+#include "../../web/engine/web.h"
 #include "../../apps/media_int.h"
 
 volatile bool mp_stop, mp_pause, mp_req, mp_muted;
@@ -59,6 +64,23 @@ bool audio_stream_drained(u32 id) { (void)id; return queued() == 0; }
 int audio_stream_close(u32 id, bool d) { (void)id; (void)d; s_open = false; return 0; }
 void audio_stream_stop(u32 id) { (void)id; s_written = drained_bytes(); }
 int audio_stream_set_muted(u32 id, bool m) { (void)id; (void)m; return 0; }
+int audio_stream_set_volume(u32 id, u8 v) { (void)id; (void)v; return 0; }
+#ifdef WITH_MSE
+/* what web/engine/mse.c needs from the rest of the engine */
+#include <stdarg.h>
+#include <strings.h>
+web_platform_t g_web;
+void web_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); fputc('\n', stderr); }
+const char *w_istr(const char *h, size_t hl, const char *n) { size_t nl = strlen(n); for (size_t i = 0; i + nl <= hl; i++) if (!strncasecmp(h + i, n, nl)) return h + i; return NULL; }
+static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t mx_lock(void *c) { (void)c; pthread_mutex_lock(&s_mx); return 0; }
+static void mx_unlock(void *c, uint64_t x) { (void)c; (void)x; pthread_mutex_unlock(&s_mx); }
+#else
+int web_mse_buffers(int s) { (void)s; return 0; }
+double web_mse_duration(int s) { (void)s; return 0; }
+void web_mse_cursor_at(web_mse_cursor_t *c, double t) { memset(c, 0, sizeof *c); c->target = t; }
+int web_mse_read(int s, int b, web_mse_cursor_t *c, unsigned char *d, int cap) { (void)s; (void)b; (void)c; (void)d; (void)cap; return -1; }
+#endif
 
 /* the network: ranges of a local file */
 static u8 *s_file; static u32 s_flen; static bool s_ranges;
@@ -80,9 +102,11 @@ unsigned char *browser_fetch_get(const char *url, u32 cap, size_t *len) {
     u8 *d = malloc(s_flen); memcpy(d, s_file, s_flen); *len = s_flen; return d;
 }
 
+static int s_session = -1;
 static void *player(void *arg) {
     const char *file = arg;
-    if (s_ranges) av_play_url(file, "test");
+    if (s_session >= 0) av_play_mse(s_session, "test", 0);
+    else if (s_ranges) av_play_url(file, "test");
     else { av_play_mem(s_file, s_flen, "test"); }
     return NULL;
 }
@@ -90,9 +114,10 @@ static void *player(void *arg) {
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    double secs = 4; int seek = -1, tw = 640, th = 360;
+    double secs = 4; int seek = -1, tw = 640, th = 360; bool mse = false;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--range")) s_ranges = true;
+        else if (!strcmp(argv[i], "--mse")) mse = true;
         else if (!strcmp(argv[i], "--seek") && i + 1 < argc) seek = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &tw, &th);
         else secs = atof(argv[i]);
@@ -102,6 +127,36 @@ int main(int argc, char **argv) {
     fseek(f, 0, SEEK_END); s_flen = (u32)ftell(f); fseek(f, 0, SEEK_SET);
     s_file = malloc(s_flen); if (fread(s_file, 1, s_flen, f) != s_flen) return 1; fclose(f);
     media_video_target(tw, th);
+    /* --mse: the file as a page would hand it over: init segment, then clusters */
+    u32 cl_off[4096], ncl = 0, init_len = 0, next_cl = 0;
+#ifdef WITH_MSE
+    if (mse) {
+        g_web.lock = mx_lock; g_web.unlock = mx_unlock;
+        /* EBML header, Segment header, then level-1 elements; Clusters are the media segments */
+        u32 p = 0;
+        for (int lvl = 0; p + 12 < s_flen && ncl < 4095; ) {
+            u32 id = 0; int il = 1; u8 m = 0x80; while (il <= 4 && !(s_file[p] & m)) { il++; m >>= 1; }
+            for (int k = 0; k < il; k++) id = id << 8 | s_file[p + k];
+            u64 sz = 0; int sl = 1; m = 0x80; while (sl <= 8 && !(s_file[p + il] & m)) { sl++; m >>= 1; }
+            sz = s_file[p + il] & (m - 1); for (int k = 1; k < sl; k++) sz = sz << 8 | s_file[p + il + k];
+            if (id == 0x18538067) { p += il + sl; lvl = 1; continue; }          /* enter the Segment */
+            if (id == 0x1F43B675) { if (!init_len) init_len = p; cl_off[ncl++] = p; }
+            p += il + sl + (u32)sz;
+            (void)lvl;
+        }
+        cl_off[ncl] = s_flen;
+        while (ncl && cl_off[ncl] > s_flen) ncl--;
+        s_session = web_mse_create();
+        int b = web_mse_add(s_session, "video/webm; codecs=\"vp9,opus\"");
+        int r = web_mse_append(s_session, b, s_file, init_len, 0);
+        web_mse_set_duration(s_session, 600);
+        for (; next_cl < 3 && next_cl < ncl; next_cl++) r |= web_mse_append(s_session, b, s_file + cl_off[next_cl], cl_off[next_cl + 1] - cl_off[next_cl], 0);
+        double rr[8]; int nr = web_mse_buffered(s_session, b, rr, 4);
+        printf("mse: init %u bytes, %u clusters, append %d, buffered %.2f-%.2f\n", init_len, ncl, r, nr ? rr[0] : 0, nr ? rr[1] : 0);
+    }
+#else
+    (void)mse;
+#endif
     pthread_t pt; pthread_create(&pt, NULL, player, argv[1]);
     u32 shown = 0, fw = 0, fh = 0; u64 sum20 = 0; bool started = false, seeked = false;
     u32 end_ms = (u32)(secs * 1000);
@@ -111,6 +166,16 @@ int main(int argc, char **argv) {
         if (started && !mp_st.active && !mp_st.loading) break;
         if (timer_ms() > end_ms) { mp_stop = true; }
         if (seek >= 0 && !seeked && timer_ms() > 1500 && mp_st.active) { mp_seek_ms = seek; seeked = true; }
+#ifdef WITH_MSE
+        /* the page keeps a few clusters ahead of the player, in parts (a cluster split in two) */
+        if (s_session >= 0 && next_cl < ncl && timer_ms() % 200 < 10) {
+            u32 a = cl_off[next_cl], n = cl_off[next_cl + 1] - a, h = n / 2;
+            web_mse_append(s_session, 0, s_file + a, h, 0);
+            web_mse_append(s_session, 0, s_file + a + h, n - h, 0);
+            next_cl++;
+            if (next_cl == ncl) web_mse_set_ended(s_session, true);
+        }
+#endif
         if (media_video_due()) {
             const u32 *px = media_video_frame(&fw, &fh);
             if (px) {

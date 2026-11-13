@@ -10,7 +10,11 @@
  *
  * The clock is the sound actually played when there is sound, the timer when
  * there is not. Pictures that are late are dropped; when many are, the H.264
- * loop filter and then non-reference frames are skipped until it catches up. */
+ * loop filter and then non-reference frames are skipped until it catches up.
+ *
+ * A page's own player (YouTube's) feeds media in through Media Source
+ * Extensions instead: then each SourceBuffer (web/engine/mse.c) is an input of
+ * its own, read as a stream; seeking starts the readers again at the new time. */
 #ifdef HOST_TEST
 #include "../tests/host/av_host.h"                /* tests/host/test_av.c */
 #include "media_int.h"
@@ -28,6 +32,7 @@
 #include "libavutil/opt.h"
 #include "libavutil/mem.h"
 #include "libavutil/error.h"
+#include "../web/engine/web.h"
 
 #ifndef EAGAIN
 #define EAGAIN 11                      /* as web/third_party/ffmpeg_careos.h, which FFmpeg was built with */
@@ -416,9 +421,94 @@ static void log_av(const char *what, int err) {
     serial_write(b);
 }
 
-static void play(src_t *src, const char *title) {
-    AVFormatContext *fmt = NULL;
-    AVIOContext *io = NULL;
+/* An input: one demuxer, over a streamed / in-memory file, or over one
+ * SourceBuffer of a page's Media Source (web/engine/mse.c). A file has both
+ * picture and sound in one input; a Media Source usually has two. */
+typedef struct {
+    AVFormatContext *fmt;
+    AVIOContext *io;
+    src_t *src;                         /* a file, or */
+    int session, buf;                   /* a Media Source buffer (session -1: a file) */
+    web_mse_cursor_t cur;
+    bool reinit;                        /* the next part needs another init segment */
+} input_t;
+
+/* Media Source: what the page appended, waiting while it has not appended enough. */
+static int mse_read(void *opaque, uint8_t *buf, int size) {
+    input_t *in = (input_t *)opaque;
+    u32 waited = 0;
+    for (;;) {
+        int r = web_mse_read(in->session, in->buf, &in->cur, buf, size);
+        if (r > 0) { if (waited) mp_st.buffering = false; return r; }
+        if (r == -1) return AVERROR_EOF;
+        if (r == -2) { in->reinit = true; return AVERROR_EOF; }
+        if (should_quit() || mp_seek_ms >= 0) return AVERROR_EXIT;
+        if (!web_mse_buffers(in->session)) return AVERROR_EOF;          /* the page went away */
+        if (waited > 250) mp_st.buffering = true;
+        timer_wait(10); waited += 10;
+    }
+}
+
+static void input_close(input_t *in) {
+    if (in->fmt) avformat_close_input(&in->fmt);
+    if (in->io) { av_freep(&in->io->buffer); avio_context_free(&in->io); }
+    in->reinit = false;
+}
+
+/* (Re)open an input; a Media Source one from time t (seconds). 0 or an AVERROR. */
+static int input_open(input_t *in, double t) {
+    input_close(in);
+    u8 *iobuf = (u8 *)av_malloc(65536);
+    if (!iobuf) return AVERROR(ENOMEM);
+    if (in->session >= 0) {
+        web_mse_cursor_at(&in->cur, t);
+        in->io = avio_alloc_context(iobuf, 65536, 0, in, mse_read, NULL, NULL);    /* no seeking: a stream */
+    } else in->io = avio_alloc_context(iobuf, 65536, 0, in->src, src_read, NULL, src_seek);
+    if (!in->io) { av_free(iobuf); return AVERROR(ENOMEM); }
+    AVFormatContext *fmt = avformat_alloc_context();
+    if (!fmt) return AVERROR(ENOMEM);
+    fmt->pb = in->io;
+    fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    fmt->probesize = in->session >= 0 ? (256 << 10) : (2 << 20);
+    fmt->max_analyze_duration = (in->session >= 0 ? 1 : 3) * AV_TIME_BASE;
+    int r = avformat_open_input(&fmt, "stream", NULL, NULL);          /* frees fmt when it fails */
+    if (r < 0) return r;
+    in->fmt = fmt;
+    r = avformat_find_stream_info(fmt, NULL);
+    if (r < 0 && should_quit()) return AVERROR_EXIT;
+    return 0;
+}
+
+/* The first stream of a kind in an input that CareOS can decode (-1 none);
+ * *skipped names a codec it could not. */
+static int pick_stream(AVFormatContext *fmt, enum AVMediaType type, const char **skipped) {
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        AVCodecParameters *cp = fmt->streams[i]->codecpar;
+        if (cp->codec_type != type) continue;
+        if (type == AVMEDIA_TYPE_VIDEO && (fmt->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+        if (!avcodec_find_decoder(cp->codec_id)) { if (skipped && !*skipped) *skipped = codec_words(cp->codec_id); continue; }
+        return (int)i;
+    }
+    return -1;
+}
+
+static AVCodecContext *open_decoder(AVStream *st, bool audio, const char **fail) {
+    AVCodecContext *c = avcodec_alloc_context3(avcodec_find_decoder(st->codecpar->codec_id));
+    if (!c || avcodec_parameters_to_context(c, st->codecpar) < 0) { if (c) avcodec_free_context(&c); *fail = "out of memory"; return NULL; }
+    c->thread_count = 1;
+    c->pkt_timebase = st->time_base;
+    if (audio) c->request_sample_fmt = AV_SAMPLE_FMT_S16;
+    else if (c->width * c->height > 1920 * 1088) { avcodec_free_context(&c); *fail = "the video is larger than 1080p, more than CareOS can decode"; return NULL; }
+    int r = avcodec_open2(c, NULL, NULL);
+    if (r < 0) { log_av(audio ? "audio decoder" : "video decoder", r); avcodec_free_context(&c); *fail = audio ? NULL : "its video could not be decoded"; return NULL; }
+    return c;
+}
+
+volatile u8 mp_volume = 100;
+volatile u32 mp_dropped, mp_shown;
+
+/* Play ins[0..nin) (one file, or a Media Source's buffers) from start_ms. */
+static void play(input_t *ins, int nin, const char *title, i64 start_ms) {
     AVCodecContext *vc = NULL, *ac = NULL;
     SwrContext *swr = NULL;
     AVPacket *pkt = NULL;
@@ -427,64 +517,52 @@ static void play(src_t *src, const char *title) {
     int sid = -1;
     const char *fail = NULL;
     char why[112];
+    const bool mse = ins[0].session >= 0;
+    const int session = ins[0].session;
+    AVFrame *pend = NULL;
+    AVPacket *vq[VQ_N]; int vq_h = 0, vq_n = 0;          /* video packets waiting for the decoder */
+    int r;
 
-    u8 *iobuf = (u8 *)av_malloc(65536);
-    io = iobuf ? avio_alloc_context(iobuf, 65536, 0, src, src_read, NULL, src_seek) : NULL;
-    fmt = avformat_alloc_context();
-    if (!io || !fmt) { fail = "out of memory"; goto out; }
-    fmt->pb = io;
-    fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
-    fmt->probesize = 2 << 20;
-    fmt->max_analyze_duration = 3 * AV_TIME_BASE;
-    int r = avformat_open_input(&fmt, "stream", NULL, NULL);
-    if (r < 0) { log_av("open", r); fail = should_quit() ? NULL : "it is not a video or sound file CareOS can read (MP4, WebM, Ogg)"; fmt = NULL; goto out; }
-    r = avformat_find_stream_info(fmt, NULL);
-    if (r < 0 && should_quit()) goto out;
-
-    int vi = -1, ai = -1;
-    const char *skipped = NULL;
-    for (unsigned i = 0; i < fmt->nb_streams; i++) {
-        AVCodecParameters *cp = fmt->streams[i]->codecpar;
-        fmt->streams[i]->discard = AVDISCARD_ALL;
-        const AVCodec *dec = avcodec_find_decoder(cp->codec_id);
-        if (cp->codec_type == AVMEDIA_TYPE_VIDEO && !(fmt->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
-            if (!dec) { if (!skipped) skipped = codec_words(cp->codec_id); continue; }
-            if (vi < 0) vi = (int)i;
-        } else if (cp->codec_type == AVMEDIA_TYPE_AUDIO) {
-            if (!dec) { if (!skipped) skipped = codec_words(cp->codec_id); continue; }
-            if (ai < 0) ai = (int)i;
+    for (int k = 0; k < nin; k++) {
+        r = input_open(&ins[k], start_ms / 1000.0);
+        if (r < 0) {
+            if (r != AVERROR_EXIT) log_av("open", r);
+            if (!should_quit()) fail = mse ? "the page sent media CareOS cannot read" : "it is not a video or sound file CareOS can read (MP4, WebM, Ogg)";
+            goto out;
         }
     }
-    if (vi < 0 && ai < 0) {
+
+    /* which input holds the pictures, which the sound */
+    int vin = -1, vi = -1, ain = -1, ai = -1;
+    const char *skipped = NULL;
+    for (int k = 0; k < nin; k++) {
+        AVFormatContext *fmt = ins[k].fmt;
+        for (unsigned i = 0; i < fmt->nb_streams; i++) fmt->streams[i]->discard = AVDISCARD_ALL;
+        if (vin < 0) { int s = pick_stream(fmt, AVMEDIA_TYPE_VIDEO, &skipped); if (s >= 0) { vin = k; vi = s; } }
+        if (ain < 0) { int s = pick_stream(fmt, AVMEDIA_TYPE_AUDIO, &skipped); if (s >= 0) { ain = k; ai = s; } }
+    }
+    if (vin < 0 && ain < 0) {
         if (skipped) { ksprintf(why, "it uses %s, which CareOS can't decode yet", skipped); fail = why; }
         else fail = "it has no picture or sound CareOS can decode";
         goto out;
     }
-    AVStream *vs = vi >= 0 ? fmt->streams[vi] : NULL, *as = ai >= 0 ? fmt->streams[ai] : NULL;
-    if (vs) {
-        vc = avcodec_alloc_context3(avcodec_find_decoder(vs->codecpar->codec_id));
-        if (!vc || avcodec_parameters_to_context(vc, vs->codecpar) < 0) { fail = "out of memory"; goto out; }
-        vc->thread_count = 1;
-        vc->pkt_timebase = vs->time_base;
-        if (vc->width * vc->height > 1920 * 1088) { fail = "the video is larger than 1080p, more than CareOS can decode"; goto out; }
-        if ((r = avcodec_open2(vc, NULL, NULL)) < 0) { log_av("video decoder", r); fail = "its video could not be decoded"; goto out; }
-        vs->discard = AVDISCARD_DEFAULT;
+    #define VS (vin >= 0 ? ins[vin].fmt->streams[vi] : NULL)
+    #define AS (ain >= 0 ? ins[ain].fmt->streams[ai] : NULL)
+    if (vin >= 0) {
+        vc = open_decoder(VS, false, &fail);
+        if (!vc) goto out;
+        VS->discard = AVDISCARD_DEFAULT;
     }
-    if (as) {
-        ac = avcodec_alloc_context3(avcodec_find_decoder(as->codecpar->codec_id));
-        if (ac && avcodec_parameters_to_context(ac, as->codecpar) >= 0) {
-            ac->thread_count = 1;
-            ac->pkt_timebase = as->time_base;
-            ac->request_sample_fmt = AV_SAMPLE_FMT_S16;
-            if ((r = avcodec_open2(ac, NULL, NULL)) < 0) { log_av("audio decoder", r); avcodec_free_context(&ac); }
-        } else if (ac) avcodec_free_context(&ac);
-        if (ac) as->discard = AVDISCARD_DEFAULT; else as = NULL;
+    if (ain >= 0) {
+        const char *af = NULL;
+        ac = open_decoder(AS, true, &af);
+        if (ac) AS->discard = AVDISCARD_DEFAULT; else ain = -1;
     }
     if (!vc && !ac) { fail = "it could not be decoded"; goto out; }
 
     u32 rate = 0, och = 0;
     if (ac) {
-        if (!audio_available()) { if (!vc) { fail = "this computer has no sound device CareOS can use"; goto out; } }
+        if (!audio_available()) { if (!vc) { fail = "this computer has no sound device CareOS can use"; goto out; } avcodec_free_context(&ac); ain = -1; }
         else {
             rate = (u32)ac->sample_rate;
             och = ac->ch_layout.nb_channels >= 2 ? 2 : 1;
@@ -492,30 +570,35 @@ static void play(src_t *src, const char *title) {
             if (swr_alloc_set_opts2(&swr, &ol, AV_SAMPLE_FMT_S16, (int)rate, &ac->ch_layout, ac->sample_fmt, (int)rate, 0, NULL) < 0 ||
                 swr_init(swr) < 0) { swr_free(&swr); }
             if (swr) sid = audio_stream_open(title, rate, (u8)och, 16, AUDIO_KIND_MEDIA, mp_task);
-            if (sid < 0) { if (swr) swr_free(&swr); avcodec_free_context(&ac); as = NULL; }
-            else if (mp_muted) audio_stream_set_muted((u32)sid, true);
+            if (sid < 0) { if (swr) swr_free(&swr); avcodec_free_context(&ac); ain = -1; }
+            else { if (mp_muted) audio_stream_set_muted((u32)sid, true); audio_stream_set_volume((u32)sid, mp_volume); }
         }
     }
-    pkt = av_packet_alloc(); fr = av_frame_alloc();
-    if (!pkt || !fr) { fail = "out of memory"; goto out; }
+    pkt = av_packet_alloc(); fr = av_frame_alloc(); pend = av_frame_alloc();
+    if (!pkt || !fr || !pend) { fail = "out of memory"; goto out; }
 
-    i64 len_ms = fmt->duration > 0 ? fmt->duration / 1000 : 0;
+    /* A file's times start at 0; a Media Source's are the presentation times the page uses. */
+    #define TS_MS(pts, st) (av_rescale_q((pts), (st)->time_base, (AVRational){1, 1000}) - \
+        (!mse && (st)->start_time != AV_NOPTS_VALUE ? av_rescale_q((st)->start_time, (st)->time_base, (AVRational){1, 1000}) : 0))
+    i64 len_ms = mse ? (i64)(web_mse_duration(session) * 1000.0) : (ins[0].fmt->duration > 0 ? ins[0].fmt->duration / 1000 : 0);
     {
         u64 f = mp_irq_off();
-        mp_st.active = true; mp_st.loading = false; mp_st.paused = false; mp_pause = false;
+        mp_st.active = true; mp_st.loading = false; mp_st.ended = false;
+        mp_st.paused = mp_pause;
         kstrncpy(mp_st.title, title, sizeof mp_st.title - 1);
         mp_st.video = vc != NULL; mp_st.vw = vc ? (u32)vc->width : 0; mp_st.vh = vc ? (u32)vc->height : 0;
         mp_st.len_ms = (u32)len_ms; mp_st.len_s = (u32)(len_ms / 1000);
-        mp_st.pos_ms = 0; mp_st.pos_s = 0;
-        mp_st.seekable = (src->mem || src->total) && len_ms > 0;
-        mp_st.muted = mp_muted;
+        mp_st.pos_ms = (u32)start_ms; mp_st.pos_s = (u32)(start_ms / 1000);
+        mp_st.seekable = mse || ((ins[0].src->mem || ins[0].src->total) && len_ms > 0);
+        mp_st.muted = mp_muted; mp_st.volume = mp_volume;
+        mp_dropped = mp_shown = 0;
         mp_irq_on(f);
     }
     {
-        char b[200];
-        ksprintf(b, "[media] playing %s: %s %ux%u%s%s, %u Hz %u ch, %u s\n", title, fmt->iformat->name,
-                 vc ? (u32)vc->width : 0, vc ? (u32)vc->height : 0, vc ? " " : "", vc ? vc->codec->name : "",
-                 rate, och, (u32)(len_ms / 1000));
+        char b[220];
+        ksprintf(b, "[media] playing %s: %s%s %ux%u%s%s, %u Hz %u ch, %u s%s\n", title, ins[0].fmt->iformat->name,
+                 nin > 1 ? " + another" : "", vc ? (u32)vc->width : 0, vc ? (u32)vc->height : 0, vc ? " " : "", vc ? vc->codec->name : "",
+                 rate, och, (u32)(len_ms / 1000), mse ? " (Media Source)" : "");
         serial_write(b);
     }
 
@@ -528,17 +611,15 @@ static void play(src_t *src, const char *title) {
     i64 a_base_ms = 0;                                   /* the time of the first sound written since a (re)start */
     u64 a_written = 0;                                   /* frames written since then */
     bool a_based = false;
-    bool clock_started = false, was_paused = false, eof = false;
-    i64 seek_floor = -1;                                 /* drop what decodes before this (after a seek) */
+    bool clock_started = false, was_paused = false, veof = vc == NULL, aeof = ac == NULL, finished = false;
+    i64 seek_floor = start_ms > 0 ? start_ms : -1;       /* drop what decodes before this (after a seek) */
     i64 last_shown_pts = -1;
     u32 late_run = 0, last_pic_ms = timer_ms();
     int skip_level = 0, said = 0, ontime = 0;
-    AVFrame *pend = av_frame_alloc();                    /* a decoded picture waiting for a free slot */
     bool have_pend = false; i64 pend_pms = 0;
-    AVPacket *vq[VQ_N]; int vq_h = 0, vq_n = 0;          /* video packets waiting for the decoder */
     bool vflush_sent = false, vflushed = false;
-    if (!pend) { fail = "out of memory"; goto out; }
-    clock_set(0, false);
+    u8 vol = mp_volume;
+    clock_set(start_ms, false);
 
     while (!should_quit()) {
         /* where the clock is, from the sound actually played */
@@ -552,31 +633,50 @@ static void play(src_t *src, const char *title) {
         }
         i64 now = clock_now();
         mp_st.pos_ms = now > 0 ? (u32)now : 0; mp_st.pos_s = mp_st.pos_ms / 1000;
+        if (mse) { len_ms = (i64)(web_mse_duration(session) * 1000.0); mp_st.len_ms = (u32)len_ms; mp_st.len_s = (u32)(len_ms / 1000); }
 
         /* a seek */
         if (mp_seek_ms >= 0 && mp_st.seekable) {
             i64 to = mp_seek_ms;
             mp_seek_ms = -1;
-            if (to > len_ms) to = len_ms;
-            int sr = avformat_seek_file(fmt, -1, INT64_MIN, to * 1000, to * 1000, 0);
-            if (sr < 0) sr = av_seek_frame(fmt, -1, to * 1000, AVSEEK_FLAG_BACKWARD);
-            if (vc) avcodec_flush_buffers(vc);
-            if (ac) avcodec_flush_buffers(ac);
-            if (swr) swr_init(swr);
+            if (len_ms > 0 && to > len_ms) to = len_ms;
             if (sid >= 0) audio_stream_stop((u32)sid);
             ring_clear(true);
             while (vq_n) { av_packet_free(&vq[vq_h]); vq_h = (vq_h + 1) % VQ_N; vq_n--; }
             if (have_pend) { av_frame_unref(pend); have_pend = false; }
+            if (mse) {
+                /* a stream cannot seek: start each reader again where the page has (or will put) that time */
+                mp_st.buffering = true;
+                bool ok = true;
+                for (int k = 0; k < nin && ok; k++) {
+                    r = input_open(&ins[k], to / 1000.0);
+                    if (r < 0) ok = false;
+                }
+                mp_st.buffering = false;
+                if (!ok) { if (should_quit()) break; if (mp_seek_ms >= 0) continue; fail = "the page's media could not be read after seeking"; goto out; }
+                for (int k = 0; k < nin; k++) for (unsigned i = 0; i < ins[k].fmt->nb_streams; i++) ins[k].fmt->streams[i]->discard = AVDISCARD_ALL;
+                if (vin >= 0) { int s = pick_stream(ins[vin].fmt, AVMEDIA_TYPE_VIDEO, NULL); if (s < 0) { fail = "the picture went missing"; goto out; } vi = s; VS->discard = AVDISCARD_DEFAULT; }
+                if (ain >= 0) { int s = pick_stream(ins[ain].fmt, AVMEDIA_TYPE_AUDIO, NULL); if (s < 0) { avcodec_free_context(&ac); ain = -1; } else { ai = s; AS->discard = AVDISCARD_DEFAULT; } }
+            } else {
+                for (int k = 0; k < nin; k++) {
+                    int sr = avformat_seek_file(ins[k].fmt, -1, INT64_MIN, to * 1000, to * 1000, 0);
+                    if (sr < 0) av_seek_frame(ins[k].fmt, -1, to * 1000, AVSEEK_FLAG_BACKWARD);
+                }
+            }
+            if (vc) avcodec_flush_buffers(vc);
+            if (ac) avcodec_flush_buffers(ac);
+            if (swr) swr_init(swr);
             vflush_sent = vflushed = false;
-            a_based = false; a_written = 0; eof = false;
+            a_based = false; a_written = 0; veof = vc == NULL; aeof = ac == NULL;
             seek_floor = to;
             clock_set(to, false); clock_started = false;
-            mp_st.pos_ms = (u32)to; mp_st.pos_s = (u32)(to / 1000);
+            mp_st.pos_ms = (u32)to; mp_st.pos_s = (u32)(to / 1000); mp_st.ended = false;
             { char b[64]; ksprintf(b, "[media] seek to %u ms\n", (u32)to); serial_write(b); }
             continue;
         }
         mp_seek_ms = -1;
         if (mp_muted != mp_st.muted) { mp_st.muted = mp_muted; if (sid >= 0) audio_stream_set_muted((u32)sid, mp_muted); }
+        if (mp_volume != vol) { vol = mp_volume; mp_st.volume = vol; if (sid >= 0) audio_stream_set_volume((u32)sid, vol); }
 
         /* pause */
         if (mp_pause) {
@@ -600,48 +700,85 @@ static void play(src_t *src, const char *title) {
         }
 
         /* a picture that waited for a free slot */
-        if (have_pend && free_slot() >= 0) { place(pend, pend_pms); av_frame_unref(pend); have_pend = false; last_shown_pts = pend_pms; last_pic_ms = timer_ms(); }
+        if (have_pend && free_slot() >= 0) { place(pend, pend_pms); mp_shown++; av_frame_unref(pend); have_pend = false; last_shown_pts = pend_pms; last_pic_ms = timer_ms(); }
 
         /* the end: everything decoded, wait for the last picture and sound */
-        if (eof && !vq_n && !have_pend && vflushed) {
+        if (veof && aeof && !vq_n && !have_pend && vflushed) {
             bool pics_left = vc && ready_count() > 0;
             bool snd_left = sid >= 0 && !audio_stream_drained((u32)sid);
-            if (!pics_left && !snd_left) break;
+            if (!pics_left && !snd_left) { finished = true; break; }
             timer_wait(10);
             continue;
         }
 
         /* enough decoded ahead? */
         i64 a_ahead = a_based ? (i64)(a_base_ms + (i64)a_written * 1000 / rate) - now : 0;
-        bool need_audio = sid >= 0 && !eof && (!a_based || a_ahead < ahead_ms);
-        bool need_video = vc && !have_pend && (vq_n || !eof) && free_slot() >= 0;
+        bool need_audio = sid >= 0 && !aeof && (!a_based || a_ahead < ahead_ms);
+        bool need_video = vc && !have_pend && (vq_n || !veof) && free_slot() >= 0;
         if (!need_audio && !need_video) { timer_wait(3); continue; }
 
-        /* read a packet unless the queued pictures are plenty and the sound is fine */
-        bool read_more = !eof && vq_n < VQ_N && (need_audio || vq_n < 8);
-        if (read_more) {
-            r = av_read_frame(fmt, pkt);
-            if (r == AVERROR_EXIT) { if (should_quit()) break; continue; }   /* a seek arrived mid-read */
+        /* read packets: from the input that has what is needed */
+        bool want_v = vc && !veof && vq_n < VQ_N && (vq_n < 8 || (vin == ain && need_audio));
+        bool want_a = need_audio && !aeof;
+        int from[2], nfrom = 0;
+        if (vin >= 0 && vin == ain) { if (want_v || want_a) from[nfrom++] = vin; }
+        else { if (want_a) from[nfrom++] = ain; if (want_v) from[nfrom++] = vin; }
+        bool read_any = false;
+        for (int q = 0; q < nfrom; q++) {
+            int k = from[q];
+            r = av_read_frame(ins[k].fmt, pkt);
+            if (r == AVERROR_EXIT) break;                    /* a seek, or stopping, arrived mid-read */
+            read_any = true;
             if (r < 0) {
+                if (mse && ins[k].reinit) {
+                    /* a new init segment (another quality): a new reader, and a new decoder */
+                    double t = ins[k].cur.target;
+                    { char b[96]; ksprintf(b, "[media] the page changed the stream's format at %u ms\n", (u32)(t * 1000)); serial_write(b); }
+                    if (input_open(&ins[k], t) < 0) { if (should_quit() || mp_seek_ms >= 0) break; fail = "the page's new stream could not be read"; goto out; }
+                    for (unsigned i = 0; i < ins[k].fmt->nb_streams; i++) ins[k].fmt->streams[i]->discard = AVDISCARD_ALL;
+                    if (k == vin) {
+                        int s = pick_stream(ins[k].fmt, AVMEDIA_TYPE_VIDEO, NULL);
+                        if (s < 0) { fail = "the picture went missing"; goto out; }
+                        vi = s; VS->discard = AVDISCARD_DEFAULT;
+                        while (vq_n) { av_packet_free(&vq[vq_h]); vq_h = (vq_h + 1) % VQ_N; vq_n--; }
+                        avcodec_free_context(&vc);
+                        vc = open_decoder(VS, false, &fail);
+                        if (!vc) goto out;
+                        mp_st.vw = (u32)vc->width; mp_st.vh = (u32)vc->height;
+                        skip_level = 0; late_run = 0;
+                    }
+                    if (k == ain) {
+                        int s = pick_stream(ins[k].fmt, AVMEDIA_TYPE_AUDIO, NULL);
+                        if (s >= 0) {
+                            ai = s; AS->discard = AVDISCARD_DEFAULT;
+                            const char *af = NULL;
+                            AVCodecContext *n = open_decoder(AS, true, &af);
+                            if (n && n->sample_rate == ac->sample_rate && n->ch_layout.nb_channels == ac->ch_layout.nb_channels) { avcodec_free_context(&ac); ac = n; }
+                            else if (n) avcodec_free_context(&n);
+                        }
+                    }
+                    continue;
+                }
                 if (r != AVERROR_EOF) log_av("read", r);
-                eof = true;
-                if (ac) avcodec_send_packet(ac, NULL);
-            } else if (vc && pkt->stream_index == vi) {
-                AVPacket *q = av_packet_alloc();
-                if (q) { av_packet_move_ref(q, pkt); vq[(vq_h + vq_n) % VQ_N] = q; vq_n++; }
-            } else if (ac && pkt->stream_index == ai) {
+                if (k == vin) veof = true;
+                if (k == ain) { aeof = true; if (ac) avcodec_send_packet(ac, NULL); }
+            } else if (vc && k == vin && pkt->stream_index == vi) {
+                AVPacket *qp = av_packet_alloc();
+                if (qp) { av_packet_move_ref(qp, pkt); vq[(vq_h + vq_n) % VQ_N] = qp; vq_n++; }
+            } else if (ac && k == ain && pkt->stream_index == ai) {
                 avcodec_send_packet(ac, pkt);
             }
             if (r >= 0) av_packet_unref(pkt);
-        } else if (!vq_n && !have_pend && (eof || !need_video)) timer_wait(2);
+        }
+        if (nfrom && r == AVERROR_EXIT && !read_any) { if (should_quit()) break; continue; }
+        if (!nfrom && !vq_n && !have_pend) timer_wait(2);
 
         /* pictures: feed the decoder from the queue, take what it gives */
         while (vc && !have_pend) {
             int rr = avcodec_receive_frame(vc, fr);
             if (rr == 0) {
                 i64 pts = fr->best_effort_timestamp;
-                i64 pms = pts == AV_NOPTS_VALUE ? last_shown_pts + 33 : av_rescale_q(pts, vs->time_base, (AVRational){1, 1000});
-                if (vs->start_time != AV_NOPTS_VALUE) pms -= av_rescale_q(vs->start_time, vs->time_base, (AVRational){1, 1000});
+                i64 pms = pts == AV_NOPTS_VALUE ? last_shown_pts + 33 : TS_MS(pts, VS);
                 if (seek_floor >= 0 && pms < seek_floor - 20) { av_frame_unref(fr); continue; }
                 if (!clock_started && sid < 0) {                 /* no sound: the clock starts with the first picture */
                     clock_set(seek_floor >= 0 ? seek_floor : pms, true); clock_started = true;
@@ -650,7 +787,7 @@ static void play(src_t *src, const char *title) {
                 now = clock_now();
                 bool late = clock_started && pms < now - 50;
                 if (late && timer_ms() - last_pic_ms < 250) {
-                    late_run++;
+                    late_run++; mp_dropped++;
                     if (late_run > 3 && skip_level < 1) { skip_level = 1; vc->skip_loop_filter = AVDISCARD_ALL; if (!(said & 1)) serial_write("[media] behind: skipping the loop filter\n"); said |= 1; }
                     if (late_run > 20 && skip_level < 2) { skip_level = 2; vc->skip_frame = AVDISCARD_NONREF; if (!(said & 2)) serial_write("[media] behind: skipping some frames\n"); said |= 2; }
                     av_frame_unref(fr);
@@ -667,7 +804,8 @@ static void play(src_t *src, const char *title) {
                     }
                 }
                 if (free_slot() < 0) { av_frame_move_ref(pend, fr); pend_pms = pms; have_pend = true; break; }
-                place(fr, pms);
+                place(fr, pms); mp_shown++;
+                if ((u32)fr->width != mp_st.vw || (u32)fr->height != mp_st.vh) { mp_st.vw = (u32)fr->width; mp_st.vh = (u32)fr->height; }
                 last_shown_pts = pms; last_pic_ms = timer_ms();
                 av_frame_unref(fr);
                 continue;
@@ -680,7 +818,7 @@ static void play(src_t *src, const char *title) {
                 av_packet_free(&vq[vq_h]); vq_h = (vq_h + 1) % VQ_N; vq_n--;
                 continue;
             }
-            if (eof && !vflush_sent) { avcodec_send_packet(vc, NULL); vflush_sent = true; continue; }
+            if (veof && !vflush_sent) { avcodec_send_packet(vc, NULL); vflush_sent = true; continue; }
             break;
         }
         if (!vc) vflushed = true;
@@ -688,8 +826,7 @@ static void play(src_t *src, const char *title) {
         while (ac && avcodec_receive_frame(ac, fr) == 0) {
             if (sid < 0 || !swr) { av_frame_unref(fr); continue; }
             i64 pts = fr->best_effort_timestamp;
-            i64 pms = pts == AV_NOPTS_VALUE ? -1 : av_rescale_q(pts, as->time_base, (AVRational){1, 1000});
-            if (pms >= 0 && as->start_time != AV_NOPTS_VALUE) pms -= av_rescale_q(as->start_time, as->time_base, (AVRational){1, 1000});
+            i64 pms = pts == AV_NOPTS_VALUE ? -1 : TS_MS(pts, AS);
             if (seek_floor >= 0 && pms >= 0 && pms < seek_floor - 30 && vc) { av_frame_unref(fr); continue; }
             u32 outn = (u32)swr_get_out_samples(swr, fr->nb_samples);
             if (outn * och > pcm_cap) {
@@ -712,10 +849,13 @@ static void play(src_t *src, const char *title) {
             av_frame_unref(fr);
         }
     }
+    #undef VS
+    #undef AS
+    #undef TS_MS
 
-    while (vq_n) { av_packet_free(&vq[vq_h]); vq_h = (vq_h + 1) % VQ_N; vq_n--; }
-    av_frame_free(&pend);
 out:
+    while (vq_n) { av_packet_free(&vq[vq_h]); vq_h = (vq_h + 1) % VQ_N; vq_n--; }
+    if (pend) av_frame_free(&pend);
     s_video_on = false;
     if (fail) mp_set_error(fail, title);
     serial_write(mp_req ? "[media] replaced\n" : mp_stop ? "[media] stopped\n" : fail ? "" : "[media] finished\n");
@@ -729,12 +869,11 @@ out:
     if (ac) avcodec_free_context(&ac);
     if (fr) av_frame_free(&fr);
     if (pkt) av_packet_free(&pkt);
-    if (fmt) avformat_close_input(&fmt);
-    if (io) { av_freep(&io->buffer); avio_context_free(&io); }
-    else if (iobuf) av_free(iobuf);
+    for (int k = 0; k < nin; k++) input_close(&ins[k]);
     ring_clear(false);
     u64 f = mp_irq_off();
     mp_st.active = false; mp_st.paused = false; mp_st.video = false; mp_st.buffering = false; mp_st.loading = false;
+    mp_st.ended = finished && !fail;
     mp_irq_on(f);
 }
 
@@ -753,13 +892,19 @@ static void av_once(void) {
     av_log_set_callback(av_log_serial);
 }
 
+static void play_src(src_t *s, const char *title) {
+    input_t in; kmemset(&in, 0, sizeof in);
+    in.src = s; in.session = -1;
+    play(&in, 1, title, 0);
+}
+
 void av_play_mem(const u8 *data, u32 len, const char *title) {
     av_once();
     src_t *s = (src_t *)kmalloc(sizeof(src_t));
     if (!s) { mp_set_error("out of memory", title); return; }
     kmemset(s, 0, sizeof *s);
     s->mem = data; s->mem_len = len;
-    play(s, title);
+    play_src(s, title);
     kfree(s);
 }
 
@@ -799,6 +944,18 @@ void av_play_url(const char *url, const char *title) {
     s_src = s; s_src_gen++; s_want = -1; s_read_piece = 0; s_fetch_fail = false;
     mp_irq_on(f);
     if (!s->mem && s_fetch_task < 0) s_fetch_task = task_create("media-fetch", fetch_worker);
-    play(s, title);
+    play_src(s, title);
     src_close(s);
+}
+
+/* A page's Media Source: its SourceBuffers are the inputs. */
+void av_play_mse(int session, const char *title, u32 start_ms) {
+    av_once();
+    input_t ins[2];
+    kmemset(ins, 0, sizeof ins);
+    int n = web_mse_buffers(session);
+    if (n <= 0) { mp_set_error("the page's media went away", title); return; }
+    if (n > 2) n = 2;
+    for (int k = 0; k < n; k++) { ins[k].session = session; ins[k].buf = k; }
+    play(ins, n, title, (i64)start_ms);
 }

@@ -300,7 +300,6 @@ static void play_badge(canvas_t *c, float cx, float cy, float cw, float ch) {
 }
 
 static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) {
-    (void)pg;
     const style_t *st = b->st;
     if (st->visibility) return;
     float cx = x + b->b[3] + b->p[3], cy = y + b->b[0] + b->p[0];
@@ -308,6 +307,14 @@ static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) 
     float ch = b->h - b->b[0] - b->b[2] - b->p[0] - b->p[2];
     if (cw <= 0 || ch <= 0) return;
     int clip[4]; canvas_clip_rect(c, cx, cy, cw, ch, clip);
+    /* the <video> the platform's player plays: its picture, letterboxed in the box */
+    if (b->rkind == 6 && b->el && b->el == pg->media_el && g_web.video_frame && lxb_dom_element_tag_id(b->el) == LXB_TAG_VIDEO) {
+        int fw = 0, fh = 0;
+        const u32 *px = g_web.video_frame(g_web.ctx, (int)cw, (int)ch, &fw, &fh);
+        cv_fill(c, cx, cy, cw, ch, 0xFF000000u);
+        if (px && fw > 0 && fh > 0) cv_image(c, px, fw, fh, cx + (cw - fw) / 2, cy + (ch - fh) / 2, clip[0], clip[1], clip[2], clip[3]);
+        return;
+    }
     web_img_t *im = b->img;
     switch (b->rkind) {
     case 0: case 6: /* img / media */

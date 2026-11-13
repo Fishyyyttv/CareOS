@@ -20,6 +20,10 @@ typedef struct {
     bool muted;
     bool buffering;             /* playing, but waiting for the network */
     u32  token;                 /* which request this is (media_play_video's answer) */
+    /* added for pages' own players (Media Source) */
+    bool ended;                 /* the last thing played to its end */
+    u8   volume;                /* 0..100 */
+    int  mse;                   /* the Media Source session playing, -1 none */
 } media_status_t;
 
 /* Play a file already in memory. Takes data (kmalloc'd); it is freed when done. */
@@ -30,7 +34,12 @@ void media_play_url(const char *url, const char *title);
  * the request's token, which media_status() reports while it is the one
  * playing. muted: start without sound (a page's autoplay muted). */
 u32  media_play_video(const char *url, const char *title, bool muted);
+/* Play a page's Media Source session (web/engine/mse.c) from start_ms. Returns the token. */
+u32  media_play_mse(int session, const char *title, bool muted, u32 start_ms);
 void media_toggle_pause(void);
+void media_set_paused(bool p);
+void media_set_volume(u8 percent);
+void media_counts(u32 *shown, u32 *dropped);
 void media_stop(void);
 void media_seek_ms(u32 ms);
 void media_set_muted(bool m);

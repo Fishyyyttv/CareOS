@@ -5,9 +5,9 @@ const D = process.argv[2];
 const cfg = fs.readFileSync(path.join(D, 'configure'), 'utf8');
 
 const seeds = {
-  decoder: ['h264', 'vp8', 'vp9', 'theora', 'aac', 'opus', 'vorbis', 'mp3float'],
+  decoder: ['h264', 'hevc', 'mpeg4', 'vp8', 'vp9', 'theora', 'aac', 'opus', 'vorbis', 'mp3float', 'ac3', 'eac3'],
   demuxer: ['mov', 'matroska', 'ogg'],
-  parser: ['h264', 'vp8', 'vp9', 'aac', 'opus', 'vorbis', 'mpegaudio'],
+  parser: ['h264', 'hevc', 'mpeg4video', 'vp8', 'vp9', 'aac', 'ac3', 'opus', 'vorbis', 'mpegaudio'],
   bsf: [],
 };
 const base = ['avutil', 'avcodec', 'avformat', 'swresample', 'small', 'safe_bitstream_reader'];

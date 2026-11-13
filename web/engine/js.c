@@ -16,19 +16,28 @@
 #include <lexbor/selectors/selectors.h>
 #include <stdio.h>
 
-#define JS_MEM_LIMIT     (64u << 20)
+#ifndef JS_MEM_LIMIT
+#define JS_MEM_LIMIT     (160u << 20)  /* YouTube's app holds ~105 MB */
+#endif
 #define JS_STACK_LIMIT   (1u << 20)
-#define JS_LOAD_BUDGET   8000        /* ms of running for all scripts at load (downloads not counted) */
-#define JS_EVENT_BUDGET  300         /* ms per handler / timer batch */
-#define JS_SCRIPT_BUDGET 3000        /* ms for one script a script added, or one batch while settling */
-#define JS_SETTLE_BUDGET 3000        /* ms of running after load while the page finishes building itself */
-#define JS_SETTLE_WALL   15000       /* ms, downloads included */
+#define JS_LOAD_BUDGET   (45000 * JS_SLOW)       /* ms of running for all scripts at load (downloads not counted); big apps (YouTube) need it */
+#define JS_EVENT_BUDGET  (2500 * JS_SLOW)        /* ms per handler / timer batch: a stuck script is stopped, a busy app is not */
+#define JS_SCRIPT_BUDGET (30000 * JS_SLOW)       /* ms for one script a script added (an 8 MB app bundle), or one batch while settling */
+#define JS_SETTLE_BUDGET (8000 * JS_SLOW)        /* ms of running after load while the page finishes building itself */
+#define JS_SETTLE_WALL   (25000 * JS_SLOW)       /* ms, downloads included */
 #define JS_SETTLE_GAP    150         /* a timer further off than this is not waited for */
 #define JS_SETTLE_FRAMES 40          /* animation frames that count as building */
+#ifdef WEB_SLOW_CPU                  /* a QA build for an emulator many times slower than a PC */
+#define JS_SLOW WEB_SLOW_CPU
+#else
+#define JS_SLOW 1
+#endif
 #define JS_MAX_SCRIPTS   160
 #define JS_MAX_MODULES   400
 #define JS_MAX_DYN_SCRIPTS 120
 #define JS_MAX_TIMERS    256
+#define JS_MAX_NETS      48
+#define JS_NET_MAX       (16u << 20)  /* largest response handed to a script */
 
 typedef struct {
     int id; uint64_t due; int interval; bool used, frame;
@@ -55,6 +64,8 @@ struct jsctx {
     uint64_t   fetch_ms;     /* time spent downloading for scripts */
     int        frames, inline_mods, modules_loaded, dyn_scripts;
     JSValue    importmap;    /* the "imports" of <script type=importmap>, or undefined */
+    int        mse[4], nmse; /* Media Source sessions this page made */
+    int        nets[JS_MAX_NETS], nnet;   /* requests in flight (platform handles) */
 };
 
 static uint64_t now_ms(void) { return g_web.now_ms ? g_web.now_ms(g_web.ctx) : 0; }
@@ -702,9 +713,9 @@ static JSValue m_computed(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         snprintf(buf, sizeof buf, "%gpx", b->w); JS_SetPropertyStr(ctx, o, "width", JS_NewString(ctx, buf));
         snprintf(buf, sizeof buf, "%gpx", b->h); JS_SetPropertyStr(ctx, o, "height", JS_NewString(ctx, buf));
         snprintf(buf, sizeof buf, "%g", st->opacity); JS_SetPropertyStr(ctx, o, "opacity", JS_NewString(ctx, buf));
-    } else {
+    } else if (pg->root) {                 /* laid out, and no box: not displayed */
         JS_SetPropertyStr(ctx, o, "display", JS_NewString(ctx, "none"));
-    }
+    }                                      /* not laid out yet: the script gets initial values */
     return o;
 }
 
@@ -987,7 +998,299 @@ static JSValue m_templateContent(JSContext *ctx, JSValueConst this_val, int argc
     return t && t->content ? wrap(ctx, lxb_dom_interface_node(t->content)) : JS_NULL;
 }
 
+/* ---- bytes from a script: a Uint8Array or an ArrayBuffer ---- */
+static const uint8_t *js_bytes(JSContext *ctx, JSValueConst v, size_t *len) {
+    size_t n = 0;
+    uint8_t *p = JS_GetUint8Array(ctx, &n, v);
+    if (!p) { JS_FreeValue(ctx, JS_GetException(ctx)); p = JS_GetArrayBuffer(ctx, &n, v); }
+    if (!p) { JS_FreeValue(ctx, JS_GetException(ctx)); *len = 0; return NULL; }
+    *len = n;
+    return p;
+}
+
+/* W.utf8Decode(bytes) / W.utf8Encode(string): TextDecoder / TextEncoder, natively. */
+static JSValue h_utf8Decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    size_t n = 0;
+    const uint8_t *p = argc ? js_bytes(ctx, argv[0], &n) : NULL;
+    if (!p || !n) return JS_NewString(ctx, "");
+    if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { p += 3; n -= 3; }
+    return JS_NewStringLen(ctx, (const char *)p, n);
+}
+static JSValue h_utf8Encode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    size_t n = 0;
+    const char *s = argc ? JS_ToCStringLen(ctx, &n, argv[0]) : NULL;
+    if (!s) return JS_NewUint8ArrayCopy(ctx, (const uint8_t *)"", 0);
+    JSValue r = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)s, n);
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
+static int mse_arg(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    int32_t v = -1;
+    if (argc > i) JS_ToInt32(ctx, &v, argv[i]);
+    jsctx_t *j = J(ctx);
+    for (int k = 0; k < j->nmse; k++) if (j->mse[k] == v) return v;   /* only this page's own sessions */
+    return -1;
+}
+
+/* W.mseCreate(): a Media Source session, or -1. */
+static JSValue h_mseCreate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    jsctx_t *j = J(ctx);
+    if (j->nmse >= 4) return JS_NewInt32(ctx, -1);
+    int s = web_mse_create();
+    if (s >= 0) j->mse[j->nmse++] = s;
+    return JS_NewInt32(ctx, s);
+}
+static JSValue h_mseFree(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    int s = mse_arg(ctx, argc, argv, 0);
+    if (s < 0) return JS_UNDEFINED;
+    if (g_web.media_ctl && j->pg->media_mse == s) { g_web.media_ctl(g_web.ctx, WEB_MEDIA_STOP, 0); j->pg->media_mse = -1; }
+    web_mse_free(s);
+    for (int k = 0; k < j->nmse; k++) if (j->mse[k] == s) { j->mse[k] = j->mse[--j->nmse]; break; }
+    return JS_UNDEFINED;
+}
+/* W.mseAdd(s, mime): a buffer index, or -1. */
+static JSValue h_mseAdd(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    const char *m = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+    int r = s >= 0 && m ? web_mse_add(s, m) : -1;
+    if (m) JS_FreeCString(ctx, m);
+    return JS_NewInt32(ctx, r);
+}
+/* W.mseAppend(s, b, bytes, playPos): 0, -1 (bad media), -2 (full). */
+static JSValue h_mseAppend(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    int32_t b = -1; double pos = 0;
+    if (argc > 1) JS_ToInt32(ctx, &b, argv[1]);
+    if (argc > 3) JS_ToFloat64(ctx, &pos, argv[3]);
+    size_t n = 0;
+    const uint8_t *p = argc > 2 ? js_bytes(ctx, argv[2], &n) : NULL;
+    if (s < 0 || !p) return JS_NewInt32(ctx, -1);
+    return JS_NewInt32(ctx, web_mse_append(s, b, p, n, pos));
+}
+static JSValue h_mseRemove(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    int32_t b = -1; double a = 0, e = 0;
+    if (argc > 3) { JS_ToInt32(ctx, &b, argv[1]); JS_ToFloat64(ctx, &a, argv[2]); JS_ToFloat64(ctx, &e, argv[3]); }
+    if (s >= 0) web_mse_remove(s, b, a, e);
+    return JS_UNDEFINED;
+}
+static JSValue h_mseAbort(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    int32_t b = -1;
+    if (argc > 1) JS_ToInt32(ctx, &b, argv[1]);
+    if (s >= 0) web_mse_abort(s, b);
+    return JS_UNDEFINED;
+}
+/* W.mseBuffered(s, b): [start0, end0, start1, end1, ...] */
+static JSValue h_mseBuffered(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    int32_t b = -1;
+    if (argc > 1) JS_ToInt32(ctx, &b, argv[1]);
+    double r[64];
+    int n = s >= 0 ? web_mse_buffered(s, b, r, 32) : 0;
+    JSValue a = JS_NewArray(ctx);
+    for (int i = 0; i < 2 * n; i++) JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewFloat64(ctx, r[i]));
+    return a;
+}
+/* W.mseInfo(s, b): [hasInit, width, height, video, audio] */
+static JSValue h_mseInfo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    int32_t b = -1;
+    if (argc > 1) JS_ToInt32(ctx, &b, argv[1]);
+    int w = 0, h = 0; bool v = false, au = false;
+    bool has = s >= 0 && web_mse_info(s, b, &w, &h, &v, &au);
+    JSValue a = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, a, 0, JS_NewBool(ctx, has));
+    JS_SetPropertyUint32(ctx, a, 1, JS_NewInt32(ctx, w));
+    JS_SetPropertyUint32(ctx, a, 2, JS_NewInt32(ctx, h));
+    JS_SetPropertyUint32(ctx, a, 3, JS_NewBool(ctx, v));
+    JS_SetPropertyUint32(ctx, a, 4, JS_NewBool(ctx, au));
+    return a;
+}
+static JSValue h_mseDuration(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    double d = 0;
+    if (argc > 1) JS_ToFloat64(ctx, &d, argv[1]);
+    if (s >= 0) web_mse_set_duration(s, d);
+    return JS_UNDEFINED;
+}
+static JSValue h_mseEnded(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int s = mse_arg(ctx, argc, argv, 0);
+    if (s >= 0) web_mse_set_ended(s, argc > 1 && JS_ToBool(ctx, argv[1]));
+    return JS_UNDEFINED;
+}
+/* W.msePlay(s, el, kind): start the platform's player on a session. */
+static JSValue h_msePlay(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    int s = mse_arg(ctx, argc, argv, 0);
+    int32_t kind = 2; double start = 0;
+    if (argc > 2) JS_ToInt32(ctx, &kind, argv[2]);
+    if (argc > 3) JS_ToFloat64(ctx, &start, argv[3]);
+    if (kind != 2 && kind != 3) kind = 2;
+    lxb_dom_node_t *n = argc > 1 ? unwrap(ctx, argv[1]) : NULL;
+    bool ok = s >= 0 && g_web.mse_play && g_web.mse_play(g_web.ctx, s, kind, start);
+    if (ok) {
+        j->pg->media_mse = s;
+        if (n && n->type == LXB_DOM_NODE_TYPE_ELEMENT) j->pg->media_el = lxb_dom_interface_element(n);
+    }
+    return JS_NewBool(ctx, ok);
+}
+/* W.mediaCtl(op, value): pause, seek, volume, mute, stop the platform's player. */
+static JSValue h_mediaCtl(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t op = 0; double v = 0;
+    if (argc > 0) JS_ToInt32(ctx, &op, argv[0]);
+    if (argc > 1) JS_ToFloat64(ctx, &v, argv[1]);
+    if (g_web.media_ctl && op >= WEB_MEDIA_PAUSE && op <= WEB_MEDIA_STOP) g_web.media_ctl(g_web.ctx, op, v);
+    return JS_UNDEFINED;
+}
+/* W.mediaInfo(el): {pos, dur, paused, buffering, ended, vw, vh, volume, muted,
+ * dropped, shown} when el is what the player plays, else null. */
+static JSValue h_mediaInfo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc ? unwrap(ctx, argv[0]) : NULL;
+    web_media_info_t mi; memset(&mi, 0, sizeof mi);
+    if (!n || !g_web.media_info || (void *)lxb_dom_interface_element(n) != (void *)j->pg->media_el ||
+        !g_web.media_info(g_web.ctx, &mi)) return JS_NULL;
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "pos", JS_NewFloat64(ctx, mi.pos));
+    JS_SetPropertyStr(ctx, o, "dur", JS_NewFloat64(ctx, mi.dur));
+    JS_SetPropertyStr(ctx, o, "paused", JS_NewBool(ctx, mi.paused));
+    JS_SetPropertyStr(ctx, o, "buffering", JS_NewBool(ctx, mi.buffering));
+    JS_SetPropertyStr(ctx, o, "ended", JS_NewBool(ctx, mi.ended));
+    JS_SetPropertyStr(ctx, o, "active", JS_NewBool(ctx, mi.active));
+    JS_SetPropertyStr(ctx, o, "vw", JS_NewInt32(ctx, mi.vw));
+    JS_SetPropertyStr(ctx, o, "vh", JS_NewInt32(ctx, mi.vh));
+    JS_SetPropertyStr(ctx, o, "volume", JS_NewFloat64(ctx, mi.volume));
+    JS_SetPropertyStr(ctx, o, "muted", JS_NewBool(ctx, mi.muted));
+    JS_SetPropertyStr(ctx, o, "dropped", JS_NewUint32(ctx, mi.dropped));
+    JS_SetPropertyStr(ctx, o, "shown", JS_NewUint32(ctx, mi.shown));
+    return o;
+}
+
+/* W.netStart(method, url, headers, body): an asynchronous request; its handle
+ * (> 0), or 0 when the platform cannot (the caller falls back to fetchText).
+ * When it finishes, __weave.netDone(handle, status, url, type, headers, bytes)
+ * runs from the timer step. */
+static JSValue h_netStart(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    if (!g_web.net_start || j->nnet >= JS_MAX_NETS || argc < 2) return JS_NewInt32(ctx, 0);
+    const char *method = JS_ToCString(ctx, argv[0]);
+    const char *u = JS_ToCString(ctx, argv[1]);
+    const char *hd = argc > 2 && JS_IsString(argv[2]) ? JS_ToCString(ctx, argv[2]) : NULL;
+    char url[2048];
+    url[0] = 0;
+    if (u) url_resolve(j->pg->url, u, url, sizeof url);
+    int h = 0;
+    if (method && url[0] && (!strncmp(url, "http", 4)) && !web_url_blocked(j->pg, url)) {
+        size_t bl = 0;
+        const uint8_t *body = NULL;
+        const char *sbody = NULL;
+        if (argc > 3 && JS_IsString(argv[3])) { sbody = JS_ToCStringLen(ctx, &bl, argv[3]); body = (const uint8_t *)sbody; }
+        else if (argc > 3 && !JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) body = js_bytes(ctx, argv[3], &bl);
+        web_req_t rq = { method, url, hd, body, bl, j->pg->url };
+        h = g_web.net_start(g_web.ctx, &rq);
+        if (sbody) JS_FreeCString(ctx, sbody);
+        if (h > 0) j->nets[j->nnet++] = h;
+    } else if (method && url[0]) h = -1;                 /* refused (a tracker): the caller reports a network error */
+    if (method) JS_FreeCString(ctx, method);
+    if (u) JS_FreeCString(ctx, u);
+    if (hd) JS_FreeCString(ctx, hd);
+    return JS_NewInt32(ctx, h);
+}
+static JSValue h_netCancel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    int32_t h = 0;
+    if (argc) JS_ToInt32(ctx, &h, argv[0]);
+    for (int k = 0; k < j->nnet; k++) if (j->nets[k] == h) {
+        if (g_web.net_cancel) g_web.net_cancel(g_web.ctx, h);
+        j->nets[k] = j->nets[--j->nnet];
+        break;
+    }
+    return JS_UNDEFINED;
+}
+
+static void report_exception(JSContext *ctx, const char *where);
+
+/* Hand finished requests to the script. Returns how many finished. */
+static int poll_nets(jsctx_t *j) {
+    if (!j->nnet || !g_web.net_poll) return 0;
+    int done = 0;
+    JSContext *ctx = j->ctx;
+    JSValue global = JS_GetGlobalObject(ctx), host = JS_GetPropertyStr(ctx, global, "__weave");
+    JSValue fn = JS_GetPropertyStr(ctx, host, "netDone");
+    for (int k = 0; k < j->nnet; k++) {
+        web_resp_t rs; memset(&rs, 0, sizeof rs);
+        int r = g_web.net_poll(g_web.ctx, j->nets[k], &rs);
+        if (r == 0) continue;
+        int h = j->nets[k];
+        j->nets[k] = j->nets[--j->nnet]; k--;
+        done++;
+        if (r < 0) { rs.status = 0; }
+        if (JS_IsFunction(ctx, fn)) {
+            JSValue args[6];
+            args[0] = JS_NewInt32(ctx, h);
+            args[1] = JS_NewInt32(ctx, rs.status);
+            args[2] = JS_NewString(ctx, rs.final_url);
+            args[3] = JS_NewString(ctx, rs.content_type);
+            args[4] = JS_NewString(ctx, rs.headers ? rs.headers : "");
+            args[5] = rs.body && rs.len <= JS_NET_MAX ? JS_NewArrayBufferCopy(ctx, rs.body, rs.len) : JS_NewArrayBufferCopy(ctx, (const uint8_t *)"", 0);
+            JSValue res = JS_Call(ctx, fn, host, 6, args);
+            if (JS_IsException(res)) report_exception(ctx, "network");
+            JS_FreeValue(ctx, res);
+            for (int a = 0; a < 6; a++) JS_FreeValue(ctx, args[a]);
+        }
+        free(rs.body); free(rs.headers);
+    }
+    JS_FreeValue(ctx, fn); JS_FreeValue(ctx, host); JS_FreeValue(ctx, global);
+    return done;
+}
+
+/* W.fullscreen(on): the page enters / leaves full screen (the browser follows). */
+static JSValue h_fullscreen(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    J(ctx)->pg->fullscreen = argc && JS_ToBool(ctx, argv[0]);
+    dirty(ctx);
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry host_funcs[] = {
+    JS_CFUNC_DEF("fullscreen", 1, h_fullscreen),
+    JS_CFUNC_DEF("mseCreate", 0, h_mseCreate),
+    JS_CFUNC_DEF("mseFree", 1, h_mseFree),
+    JS_CFUNC_DEF("mseAdd", 2, h_mseAdd),
+    JS_CFUNC_DEF("mseAppend", 4, h_mseAppend),
+    JS_CFUNC_DEF("mseRemove", 4, h_mseRemove),
+    JS_CFUNC_DEF("mseAbort", 2, h_mseAbort),
+    JS_CFUNC_DEF("mseBuffered", 2, h_mseBuffered),
+    JS_CFUNC_DEF("mseInfo", 2, h_mseInfo),
+    JS_CFUNC_DEF("mseDuration", 2, h_mseDuration),
+    JS_CFUNC_DEF("mseEnded", 2, h_mseEnded),
+    JS_CFUNC_DEF("msePlay", 4, h_msePlay),
+    JS_CFUNC_DEF("utf8Decode", 1, h_utf8Decode),
+    JS_CFUNC_DEF("utf8Encode", 1, h_utf8Encode),
+    JS_CFUNC_DEF("mediaCtl", 2, h_mediaCtl),
+    JS_CFUNC_DEF("mediaInfo", 1, h_mediaInfo),
+    JS_CFUNC_DEF("netStart", 4, h_netStart),
+    JS_CFUNC_DEF("netCancel", 1, h_netCancel),
     JS_CFUNC_DEF("random", 1, h_random),
     JS_CFUNC_DEF("mediaPlay", 1, h_mediaPlay),
     JS_CFUNC_DEF("mediaStop", 0, h_mediaStop),
@@ -1207,6 +1510,7 @@ jsctx_t *js_create(page_t *pg) {
     JSValue host = JS_NewObject(j->ctx);
     JS_SetPropertyFunctionList(j->ctx, host, host_funcs, (int)(sizeof host_funcs / sizeof host_funcs[0]));
     JS_SetPropertyStr(j->ctx, host, "url", JS_NewString(j->ctx, pg->url));
+    { extern bool web_mse_log; JS_SetPropertyStr(j->ctx, host, "debugClicks", JS_NewBool(j->ctx, web_mse_log)); }
     JS_SetPropertyStr(j->ctx, host, "width", JS_NewInt32(j->ctx, pg->vw));
     JS_SetPropertyStr(j->ctx, host, "height", JS_NewInt32(j->ctx, pg->vh));
     JS_SetPropertyStr(j->ctx, host, "NodeProto", JS_DupValue(j->ctx, j->node_proto));
@@ -1221,6 +1525,9 @@ jsctx_t *js_create(page_t *pg) {
 
 void js_destroy(jsctx_t *j) {
     if (!j) return;
+    for (int k = 0; k < j->nnet; k++) if (g_web.net_cancel) g_web.net_cancel(g_web.ctx, j->nets[k]);
+    if (j->pg && j->pg->media_mse >= 0 && g_web.media_ctl) g_web.media_ctl(g_web.ctx, WEB_MEDIA_STOP, 0);
+    for (int k = 0; k < j->nmse; k++) web_mse_free(j->mse[k]);
     for (int i = 0; i < JS_MAX_TIMERS; i++) if (j->timers[i].used) JS_FreeValue(j->ctx, j->timers[i].fn);
     for (size_t i = 0; i < j->nwrap; i++) {
         lxb_dom_node_t *n = (lxb_dom_node_t *)JS_GetOpaque(j->wrappers[i], j->node_class);
@@ -1278,6 +1585,7 @@ static void settle(jsctx_t *j) {
             if (tm->due < next) next = tm->due;
         }
         bool jobs = JS_IsJobPending(j->rt);
+        if (j->nnet && next > t + 10) next = t + 10;      /* requests in flight: look again soon */
         if (!jobs && (next == UINT64_MAX || next > t + JS_SETTLE_GAP)) break;
         while (!jobs && now_ms() < next) { /* the platform has no sleep; the wait is short */ }
         run_timers(j, JS_SCRIPT_BUDGET);
@@ -1393,6 +1701,7 @@ static int run_timers(jsctx_t *j, unsigned budget_ms) {
     int ran = 0;
     JS_UpdateStackTop(j->rt);
     j->deadline = t + budget_ms;
+    ran += poll_nets(j);
     for (int i = 0; i < JS_MAX_TIMERS; i++) {
         jtimer_t *tm = &j->timers[i];
         if (!tm->used || tm->due > t) continue;
@@ -1415,6 +1724,7 @@ static int run_timers(jsctx_t *j, unsigned budget_ms) {
 int js_run_timers(jsctx_t *j) { return run_timers(j, JS_EVENT_BUDGET); }
 
 bool js_has_timers(jsctx_t *j) {
+    if (j->nnet) return true;
     for (int i = 0; i < JS_MAX_TIMERS; i++) if (j->timers[i].used) return true;
     return false;
 }
@@ -1425,6 +1735,40 @@ bool js_take_navigation(jsctx_t *j, char *url, size_t cap) {
     snprintf(url, cap, "%s", j->nav);
     j->nav[0] = 0;
     return true;
+}
+
+/* Debugging: evaluate src on the page and write the result as text. */
+void web_page_eval(web_page_t *pg, const char *src, char *out, size_t cap) {
+    page_t *p = (page_t *)pg;
+    if (cap) out[0] = 0;
+    if (!p || !p->js) { snprintf(out, cap, "(no scripts)"); return; }
+    jsctx_t *j = p->js;
+    JS_UpdateStackTop(j->rt);
+    j->deadline = now_ms() + 5000;
+    JSValue r = JS_Eval(j->ctx, src, strlen(src), "<eval>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) { JSValue e = JS_GetException(j->ctx); const char *s = JS_ToCString(j->ctx, e); snprintf(out, cap, "exception: %s", s ? s : "?"); if (s) JS_FreeCString(j->ctx, s); JS_FreeValue(j->ctx, e); }
+    else { const char *s = JS_ToCString(j->ctx, r); snprintf(out, cap, "%s", s ? s : "?"); if (s) JS_FreeCString(j->ctx, s); }
+    JS_FreeValue(j->ctx, r);
+    j->deadline = 0;
+}
+
+bool web_page_fullscreen(web_page_t *pg) { return pg && ((page_t *)pg)->fullscreen; }
+void web_page_exit_fullscreen(web_page_t *pg) {
+    page_t *p = (page_t *)pg;
+    if (!p || !p->fullscreen) return;
+    p->fullscreen = false;
+    if (!p->js) return;
+    char out[16];
+    web_page_eval(pg, "__weave.leaveFullscreen && __weave.leaveFullscreen()", out, sizeof out);
+    if (p->js_dirty) { p->js_dirty = 0; web_page_restyle_and_relayout(p); }
+}
+
+/* Bytes the page's scripts hold (malloc'd by the JS runtime). */
+size_t web_page_js_bytes(web_page_t *pg) {
+    page_t *p = (page_t *)pg;
+    if (!p || !p->js) return 0;
+    JSMemoryUsage mu; JS_ComputeMemoryUsage(p->js->rt, &mu);
+    return (size_t)mu.malloc_size;
 }
 
 int js_take_scroll(jsctx_t *j) { int s = j->scroll_req; j->scroll_req = -1; return s; }

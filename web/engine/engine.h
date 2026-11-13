@@ -200,6 +200,8 @@ struct web_page {
     box_t *focus;                 /* focused form control (replaced box) */
     struct jsctx *js;
     lxb_dom_element_t *media_el;  /* the <audio>/<video> the player plays for this page */
+    int   media_mse;              /* the Media Source session it plays, -1 none */
+    bool  fullscreen;             /* the page asked for full screen */
     bool  has_scripts;            /* document contains runnable <script>s */
     int   js_dirty;
     int   scroll_y;

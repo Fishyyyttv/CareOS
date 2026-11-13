@@ -138,9 +138,12 @@ typedef void (*isr_handler_t)(registers_t*);
  * Consumers: three screen-sized buffers (backbuffer + wallpaper/desktop
  * caches, 8 MB each at 1080p), the image cache (RES_BUDGET_BYTES, 32 MB),
  * unfocused-window pixel caches, DOOM's 6 MB zone, and VFS file contents.
- * It was 512 MB, which made the kernel image 554 MB and ruled out small VMs. */
+ * It was 512 MB, which made the kernel image 554 MB and ruled out small VMs.
+ * 2026-11-12: 448 MB. The browser runs whole web apps now: YouTube's scripts
+ * hold ~105 MB (JS_MEM_LIMIT in web/engine/js.c is 160 MB), its Media Source
+ * buffers up to 36 MB, plus the decoder, pages and images. A VM needs ~1 GB. */
 #define KERNEL_HEAP_START   0x400000    /* vestigial; heap_mem[] lives in .bss */
-#define KERNEL_HEAP_SIZE    (192*1024*1024) /* 192 MB heap */
+#define KERNEL_HEAP_SIZE    (448*1024*1024) /* 448 MB heap */
 
 /* FLOOR for the physical frames paging_init() withholds from pmm_alloc_frame().
  * The real reservation is computed from the _kernel_end symbol emitted by

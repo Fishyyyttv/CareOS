@@ -55,6 +55,7 @@ web_page_t *web_page_load(const char *url, const char *html, size_t len, int vw,
 
 web_page_t *web_page_load_ex(const char *url, const char *html, size_t len, int vw, int vh, unsigned flags) {
     page_t *pg = (page_t *)calloc(1, sizeof(page_t));
+    if (pg) pg->media_mse = -1;
     if (!pg) return NULL;
     snprintf(pg->url, sizeof pg->url, "%s", url ? url : "about:blank");
     pg->vw = vw > 0 ? vw : 800; pg->vh = vh > 0 ? vh : 600;
@@ -198,6 +199,13 @@ const char *web_page_url(web_page_t *pg) { return pg ? pg->url : ""; }
 void web_page_paint(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int sx, int sy) {
     if (pg) pg->scroll_y = sy;
     canvas_t c = { px, cw, ch, stride, sx, sy, { 0, 0, cw, ch }, 1.0f };
+    paint_page(pg, &c);
+}
+
+void web_page_paint_region(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int rx, int ry, int scroll) {
+    if (!pg || cw <= 0 || ch <= 0) return;
+    pg->scroll_y = scroll;                 /* fixed boxes stay where the viewport has them */
+    canvas_t c = { px, cw, ch, stride, rx, scroll + ry, { 0, 0, cw, ch }, 1.0f };
     paint_page(pg, &c);
 }
 
@@ -386,6 +394,7 @@ bool web_page_element_rect(web_page_t *pg, void *el, int *x, int *y, int *w, int
 }
 
 void *web_page_media_el(web_page_t *pg) { return pg ? pg->media_el : NULL; }
+int   web_page_media_mse(web_page_t *pg) { return pg ? pg->media_mse : -1; }
 void  web_page_set_media_el(web_page_t *pg, void *el) { if (pg) pg->media_el = (lxb_dom_element_t *)el; }
 
 /* Deepest box under a document point (text boxes included), or NULL. */

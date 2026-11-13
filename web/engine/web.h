@@ -18,6 +18,8 @@ enum {
     WEB_FONT_COUNT
 };
 
+struct web_media_info; struct web_req; struct web_resp;
+
 typedef struct {
     void *ctx;
     /* Fetch a URL synchronously. Returns a malloc()ed body (the engine free()s
@@ -49,7 +51,82 @@ typedef struct {
     /* Optional: where the platform's player is (seconds) and whether it is
      * paused, for the element web_page_media_el() names. false if idle. */
     bool (*media_state)(void *ctx, double *pos, double *dur, int *paused);
+    /* Optional: a lock around state the player task shares with the page
+     * (Media Source buffers). lock returns what unlock wants back. */
+    uint64_t (*lock)(void *ctx);
+    void (*unlock)(void *ctx, uint64_t token);
+    /* Optional: play a Media Source session (web_mse_*) from start seconds; kind as media's. */
+    bool (*mse_play)(void *ctx, int session, int kind, double start);
+    /* Optional: control the platform's player: WEB_MEDIA_PAUSE (v 1 / 0),
+     * WEB_MEDIA_SEEK (seconds), WEB_MEDIA_VOLUME (0..1), WEB_MEDIA_MUTE (1 / 0),
+     * WEB_MEDIA_STOP. */
+    void (*media_ctl)(void *ctx, int op, double v);
+    /* Optional: the player's state for scripts. false if idle. */
+    bool (*media_info)(void *ctx, struct web_media_info *out);
+    /* Optional: asynchronous requests (fetch / XMLHttpRequest). start returns a
+     * handle > 0, or 0 when it cannot; poll returns 0 while pending, 1 when done
+     * (filling *resp; the engine free()s resp->body and resp->headers), -1 for
+     * an unknown handle. cancel forgets one. */
+    int  (*net_start)(void *ctx, const struct web_req *req);
+    int  (*net_poll)(void *ctx, int handle, struct web_resp *resp);
+    void (*net_cancel)(void *ctx, int handle);
+    /* Optional: the picture the platform's player shows now for the page's
+     * playing <video> (web_page_media_el), wanted at want_w x want_h; ARGB,
+     * valid until the next call; NULL if none. The engine paints it in the
+     * element's box, under whatever the page draws on top (its controls). */
+    const uint32_t *(*video_frame)(void *ctx, int want_w, int want_h, int *w, int *h);
 } web_platform_t;
+
+enum { WEB_MEDIA_PAUSE = 1, WEB_MEDIA_SEEK, WEB_MEDIA_VOLUME, WEB_MEDIA_MUTE, WEB_MEDIA_STOP };
+
+typedef struct web_media_info {
+    double pos, dur;            /* seconds */
+    bool paused, buffering, ended, active;
+    int vw, vh;                 /* the video's size, 0 when unknown */
+    double volume;              /* 0..1 */
+    bool muted;
+    unsigned dropped, shown;    /* pictures */
+} web_media_info_t;
+
+typedef struct web_req {
+    const char *method, *url;
+    const char *headers;        /* "Name: value\r\n" lines, may be NULL */
+    const unsigned char *body; size_t body_len;
+    const char *referer;        /* may be NULL */
+} web_req_t;
+
+typedef struct web_resp {
+    int status;                 /* 0: network error */
+    unsigned char *body; size_t len;   /* malloc()ed */
+    char final_url[1024];
+    char content_type[128];
+    char *headers;              /* malloc()ed "name: value\r\n" lines, or NULL */
+} web_resp_t;
+
+/* ---- Media Source Extensions: what pages append, for the player ---- */
+/* Script side (js.c) */
+int  web_mse_create(void);                               /* a session, or -1 */
+void web_mse_free(int s);
+int  web_mse_add(int s, const char *mime);               /* a buffer index, or -1 */
+/* 0 appended, -1 not media CareOS can read, -2 full (QuotaExceededError) */
+int  web_mse_append(int s, int b, const unsigned char *data, size_t len, double play_pos);
+void web_mse_remove(int s, int b, double start, double end);
+void web_mse_abort(int s, int b);
+int  web_mse_buffered(int s, int b, double *ranges, int max_pairs);   /* pairs written */
+/* has an init segment; the video's size and the kinds of track in it */
+bool web_mse_info(int s, int b, int *w, int *h, bool *video, bool *audio);
+void web_mse_set_duration(int s, double d);
+void web_mse_set_ended(int s, bool ended);
+/* Player side (any task) */
+int    web_mse_buffers(int s);                           /* 0 for a dead session */
+double web_mse_duration(int s);
+bool   web_mse_ended(int s);
+typedef struct { double target, last_t1; uint32_t init, seg, off; bool started, in_init; } web_mse_cursor_t;
+void web_mse_cursor_at(web_mse_cursor_t *c, double t);
+/* > 0 bytes read; 0 nothing yet (wait); -1 the end of the stream; -2 the
+ * next part needs a different init segment (start a new reader: the cursor
+ * was moved there) */
+int  web_mse_read(int s, int b, web_mse_cursor_t *c, unsigned char *dst, int cap);
 /* media play values: 1 audio, 2 video, 3 video without sound (muted) */
 
 typedef struct web_page web_page_t;
@@ -120,6 +197,8 @@ bool web_page_autoplay_video(web_page_t *pg, char *url, size_t cap, void **el, b
 /* The media element the page last played from script (or the platform said
  * it plays), and setting it. */
 void *web_page_media_el(web_page_t *pg);
+/* The Media Source session the page plays through the platform, -1 none. */
+int   web_page_media_mse(web_page_t *pg);
 /* The n-th <video> of the document (0-based) and back. */
 int   web_page_video_index(web_page_t *pg, void *el);
 void *web_page_video_at(web_page_t *pg, int idx);
@@ -128,6 +207,8 @@ void  web_page_set_media_el(web_page_t *pg, void *el);
 /* Key for the focused control: a Unicode code point or WEB_KEY_*. */
 int  web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap);
 bool web_page_focused(web_page_t *pg);
+/* A key with no control focused: to the page's body (keydown, keyup). */
+int  web_page_key_unfocused(web_page_t *pg, uint32_t key, char *url, size_t cap);
 void web_page_blur(web_page_t *pg);
 
 /* JavaScript timer/mutation step; returns true if canvas changed. */
@@ -139,6 +220,19 @@ bool web_page_take_navigation(web_page_t *pg, char *url, size_t cap);
 /* Document y of an element id (for #fragment navigation), or -1. */
 int  web_page_anchor_y(web_page_t *pg, const char *id);
 
+/* Repaint only the rectangle (rx, ry, cw x ch) of the viewport scrolled to
+ * scroll, into px (stride pixels a row, px pointing at the rectangle's corner):
+ * a video's new picture without repainting the page. */
+void web_page_paint_region(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int rx, int ry, int scroll);
+/* The page asked for full screen (element.requestFullscreen()) and has not left it. */
+bool web_page_fullscreen(web_page_t *pg);
+/* Leave it (Esc): the page hears fullscreenchange. */
+void web_page_exit_fullscreen(web_page_t *pg);
+
+/* Debugging: run src in the page and get the result as text. */
+void web_page_eval(web_page_t *pg, const char *src, char *out, size_t cap);
+
+size_t web_page_js_bytes(web_page_t *pg);   /* memory the page's scripts hold */
 void web_page_free(web_page_t *pg);
 
 /* Decode PNG/JPEG/GIF/BMP bytes to a malloc()ed top-down 0xAARRGGBB buffer

@@ -77,9 +77,20 @@ static void relayout_cb(void *a) { js_input_t *in = a; web_page_relayout_if_need
 typedef struct { web_page_t *pg; u32 *px; int w, h, scroll; } paint_req_t;
 static void paint_cb(void *a) { paint_req_t *p = a; web_page_paint(p->pg, p->px, p->w, p->h, p->w, 0, p->scroll); }
 
+typedef struct { web_page_t *pg; u32 *px; int w, h, stride, rx, ry, scroll; } region_req_t;
+static void region_cb(void *a) { region_req_t *r = a; web_page_paint_region(r->pg, r->px, r->w, r->h, r->stride, r->rx, r->ry, r->scroll); }
+static void exit_fs_cb(void *a) { web_page_exit_fullscreen((web_page_t *)a); }
+
 static int engine_click(web_page_t *pg, int x, int y, char *url, size_t cap) {
     js_input_t in = { pg, x, y, 0, url, cap, WEB_ACT_NONE };
     browser_js_call(js_click_cb, &in);
+    return in.r;
+}
+
+static void js_key_unfocused_cb(void *a) { js_input_t *in = a; in->r = web_page_key_unfocused(in->pg, in->key, in->url, in->cap); }
+static int engine_key_unfocused(web_page_t *pg, u32 key, char *url, size_t cap) {
+    js_input_t in = { pg, 0, 0, key, url, cap, WEB_ACT_NONE };
+    browser_js_call(js_key_unfocused_cb, &in);
     return in.r;
 }
 
@@ -1157,13 +1168,20 @@ extern i32 g_pointer_x, g_pointer_y;
 static struct {
     bool on, full, ended;
     bool direct;                         /* a video file opened on its own: always fills the window */
+    bool page_ui;                        /* the page draws its own controls (YouTube): the engine paints the picture in the page */
     u32  inst, token, move_ms, start_ms;
     int  idx;                            /* which <video> of the page */
     char url[BROW_URL_MAX];              /* the page it belongs to */
     char src[BROW_URL_MAX];              /* what plays */
-    rect_t vr, bar, b_play, b_mute, b_full, seek;
+    rect_t vr, bar, b_play, b_mute, b_full, seek, vol;
     i32 last_px, last_py;
 } s_vid;
+
+bool app_browser_live(const window_t *w) {
+    if (!s_vid.on || s_vid.inst != w->instance_id) return false;
+    media_status_t ms; media_status(&ms);
+    return ms.token == s_vid.token && (ms.active || ms.loading);
+}
 
 static void video_start(window_t *w, const char *src, int idx, bool muted) {
     char t[96];
@@ -1173,7 +1191,7 @@ static void video_start(window_t *w, const char *src, int idx, bool muted) {
     s_vid.on = s_vid.token != 0;
     s_vid.inst = w->instance_id;
     s_vid.idx = idx;
-    s_vid.full = false; s_vid.ended = false; s_vid.direct = false;
+    s_vid.full = false; s_vid.ended = false; s_vid.direct = false; s_vid.page_ui = false;
     s_vid.move_ms = s_vid.start_ms = timer_ms();
     s_vid.vr = rect_make(0, 0, 0, 0);
     kstrncpy(s_vid.url, w->browser_url, BROW_URL_MAX - 1);
@@ -1233,6 +1251,9 @@ static void video_tick(window_t *w) {
         void *el = web_page_media_el(pg);
         s_vid.on = true; s_vid.token = tok; s_vid.inst = w->instance_id; s_vid.full = false; s_vid.ended = false;
         s_vid.idx = el ? web_page_video_index(pg, el) : -1;
+        /* a page's script started it: its own controls, unless it asked for the native ones */
+        s_vid.page_ui = !(el && web_page_el_has_attr(pg, el, "controls"));
+        s_vid.direct = false;
         s_vid.move_ms = s_vid.start_ms = timer_ms();
         kstrncpy(s_vid.url, w->browser_url, BROW_URL_MAX - 1);
         s_vid.src[0] = '\0';
@@ -1274,6 +1295,7 @@ static void video_draw(window_t *w, rect_t cr, i32 cont_y, i32 cont_h) {
         s_vid.on = false; return;
     }
     bool playing = ms.active || ms.loading;
+    if (s_vid.page_ui && !s_vid.full) { s_vid.vr = rect_make(0, 0, 0, 0); return; }   /* in the page, under its controls */
     rect_t content = rect_make(cr.x, cont_y, cr.w, cont_h);
     rect_t vr;
     if (s_vid.full) vr = content;
@@ -1342,8 +1364,20 @@ static void video_draw(window_t *w, rect_t cr, i32 cont_y, i32 cont_h) {
             right -= 38;
         }
         s_vid.b_mute = rect_make(right - 32, by + 4, 32, 32);
-        ui_glyph(ms.muted ? UI_GLYPH_MUTE : UI_GLYPH_SOUND, right - 32 + 7, cy - 9, 18, 0xFFFFFFFFu);
-        right -= 44;
+        ui_glyph(ms.muted || !ms.volume ? UI_GLYPH_MUTE : UI_GLYPH_SOUND, right - 32 + 7, cy - 9, 18, 0xFFFFFFFFu);
+        right -= 38;
+        /* volume: a short slider beside the sound button */
+        s_vid.vol = rect_make(0, 0, 0, 0);
+        if (vr.w >= 360) {
+            i32 vw = 72, vx = right - vw;
+            s_vid.vol = rect_make(vx - 4, by + 6, vw + 8, bh - 12);
+            gfx_rect_rounded(vx, cy - 2, vw, 4, 2, 0x60FFFFFFu);
+            i32 fx = ms.muted ? 0 : (i32)(vw * ms.volume / 100);
+            if (fx > 0) gfx_rect_rounded(vx, cy - 2, fx, 4, 2, 0xFFFFFFFFu);
+            gfx_circle_fill(vx + fx, cy, 6, 0xFFFFFFFFu);
+            right -= vw + 14;
+        }
+        right -= 6;
         s_vid.seek = rect_make(0, 0, 0, 0);
         if (right - x > 40) {
             s_vid.seek = rect_make(x, by + 8, right - x, bh - 16);
@@ -1379,6 +1413,14 @@ static bool video_click(window_t *w, i32 x, i32 y) {
         if (rect_contains(s_vid.b_play, x, y)) { if (playing) media_toggle_pause(); else if (s_vid.src[0]) video_restart(w); return true; }
         if (rect_contains(s_vid.b_full, x, y)) { if (!s_vid.direct) s_vid.full = !s_vid.full; return true; }
         if (rect_contains(s_vid.b_mute, x, y)) { media_set_muted(!ms.muted); return true; }
+        if (s_vid.vol.w && rect_contains(s_vid.vol, x, y)) {
+            i32 v = (x - (s_vid.vol.x + 4)) * 100 / (s_vid.vol.w - 8);
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            media_set_volume((u8)v);
+            if (ms.muted && v > 0) media_set_muted(false);
+            return true;
+        }
         if (s_vid.seek.w && rect_contains(s_vid.seek, x, y) && ms.len_ms && ms.seekable) {
             media_seek_ms((u32)((i64)(x - s_vid.seek.x) * ms.len_ms / s_vid.seek.w));
             return true;
@@ -1388,6 +1430,68 @@ static bool video_click(window_t *w, i32 x, i32 y) {
     if (playing) media_toggle_pause();
     else if (s_vid.src[0]) video_restart(w);
     return true;
+}
+
+/* A page that draws its own video controls: when a new picture is due, repaint
+ * only the <video>'s box in the cached page (the engine paints the picture
+ * there, and the page's controls over it). */
+static void video_region_repaint(window_t *w, web_page_t *pg, rect_t cr, i32 cont_h, u32 gen) {
+    if (!s_vid.on || !s_vid.page_ui || s_vid.full || s_vid.inst != w->instance_id) return;
+    if (!w->bview_valid || w->bview_scroll != w->browser_scroll || w->bview_ver != gen) return;   /* a whole repaint comes anyway */
+    if (!media_video_due()) return;
+    void *el = web_page_media_el(pg);
+    int ex, ey, ew, eh;
+    if (!el || !web_page_element_rect(pg, el, &ex, &ey, &ew, &eh)) return;
+    i32 x0 = ex, y0 = ey - w->browser_scroll, x1 = ex + ew, y1 = y0 + eh;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > cr.w) x1 = cr.w;
+    if (y1 > cont_h) y1 = cont_h;
+    if (x1 <= x0 || y1 <= y0) { u32 fw, fh; media_video_frame(&fw, &fh); return; }   /* off screen: take the picture anyway */
+    region_req_t rq = { pg, w->bview_px + (size_t)y0 * (size_t)cr.w + (size_t)x0, x1 - x0, y1 - y0, (int)cr.w, x0, y0, (int)w->browser_scroll };
+    browser_js_call(region_cb, &rq);
+}
+
+/* Full screen: a page that asked for it (requestFullscreen), or CareOS's own
+ * player's full-window button. The window covers the screen, without toolbar. */
+static u32 s_fs_inst;
+static bool browser_fs_wanted(window_t *w) {
+    if (w->browser_page && web_page_fullscreen(w->browser_page)) return true;
+    return s_vid.on && s_vid.full && !s_vid.direct && s_vid.inst == w->instance_id;
+}
+static void browser_fs_sync(window_t *w) {
+    bool want = browser_fs_wanted(w);
+    if (want && !(w->fullscreen && s_fs_inst == w->instance_id)) {
+        if (!w->fullscreen) wm_set_fullscreen(w, true);
+        s_fs_inst = w->instance_id; w->bview_valid = false;
+    } else if (!want && s_fs_inst == w->instance_id) {
+        if (w->fullscreen) wm_set_fullscreen(w, false);
+        s_fs_inst = 0; w->bview_valid = false;
+    }
+}
+static bool browser_fs_on(window_t *w) { return w->fullscreen && s_fs_inst == w->instance_id; }
+
+static void browser_draw_fullscreen(window_t *w, rect_t cr) {
+    gfx_rect(cr.x, cr.y, cr.w, cr.h, 0xFF000000u);
+    web_page_t *pg = w->browser_page;
+    if (pg && web_page_fullscreen(pg)) {
+        js_input_t lay = { pg, (int)cr.w, (int)cr.h, 0, NULL, 0, 0 };
+        browser_js_call(relayout_cb, &lay);
+        if (w->bview_px && (w->bview_w != cr.w || w->bview_h != cr.h)) { kfree(w->bview_px); w->bview_px = NULL; w->bview_valid = false; }
+        if (!w->bview_px) { w->bview_px = (u32 *)kmalloc((size_t)cr.w * (size_t)cr.h * 4u); w->bview_valid = false; }
+        if (w->bview_px) {
+            u32 gen = web_page_generation(pg) ^ (u32)(uintptr_t)pg;
+            video_region_repaint(w, pg, cr, cr.h, gen);
+            if (!w->bview_valid || w->bview_scroll != w->browser_scroll || w->bview_ver != gen) {
+                paint_req_t pr = { pg, w->bview_px, (int)cr.w, (int)cr.h, (int)w->browser_scroll };
+                browser_js_call(paint_cb, &pr);
+                w->bview_w = cr.w; w->bview_h = cr.h; w->bview_scroll = w->browser_scroll; w->bview_ver = gen; w->bview_valid = true;
+            }
+            gfx_blit_argb(cr.x, cr.y, w->bview_px, cr.w, cr.h, cr.x, cr.y, cr.w, cr.h);
+        }
+    }
+    video_draw(w, cr, cr.y, cr.h);
+    gfx_clear_clip();
 }
 
 /* A round toolbar button with a glyph. */
@@ -1403,6 +1507,8 @@ static void browser_draw_impl(window_t *w) {
     g_nlinks = 0;
     if (s) s->nhits = 0;
 
+    browser_fs_sync(w);
+    if (browser_fs_on(w)) { browser_draw_fullscreen(w, cr); return; }
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.page);
 
     /* ── Toolbar: back, forward, reload, address pill, menu ──────── */
@@ -1613,6 +1719,7 @@ static void browser_draw_impl(window_t *w) {
             }
             if (w->bview_px) {
                 u32 gen = web_page_generation(pg) ^ (u32)(uintptr_t)pg;
+                video_region_repaint(w, pg, cr, cont_h, gen);
                 if (!w->bview_valid || w->bview_scroll != w->browser_scroll || w->bview_ver != gen) {
                     paint_req_t pr = { pg, w->bview_px, (int)cr.w, (int)cont_h, (int)w->browser_scroll };
                     browser_js_call(paint_cb, &pr);
@@ -1740,10 +1847,30 @@ menu:
 /* ── Input ───────────────────────────────────────────────────────── */
 void app_browser_key(window_t *w, char c) {
     extern bool keyboard_ctrl_held(void);
+    if (c == 27 && w->browser_page && web_page_fullscreen(w->browser_page) && !w->browser_url_active) {
+        browser_js_call(exit_fs_cb, w->browser_page); w->bview_valid = false; return;
+    }
 
     if (s_vid.on && s_vid.inst == w->instance_id && !w->browser_url_active && !w->browser_find_active) {
         if (c == 27 && s_vid.full && !s_vid.direct) { s_vid.full = false; return; }
+        if (c == 27 && w->browser_page && web_page_fullscreen(w->browser_page)) { browser_js_call(exit_fs_cb, w->browser_page); w->bview_valid = false; return; }
         if (c == ' ' && s_vid.full) { media_toggle_pause(); s_vid.move_ms = timer_ms(); return; }
+        /* CareOS's own player (not a page's): F full screen, M sound, + / - volume */
+        if (!s_vid.page_ui && !(w->browser_page && web_page_focused(w->browser_page))) {
+            media_status_t ms; media_status(&ms);
+            bool live = ms.token == s_vid.token && (ms.active || ms.loading);
+            if (live && (c == 'f' || c == 'F') && !s_vid.direct) { s_vid.full = !s_vid.full; s_vid.move_ms = timer_ms(); return; }
+            if (live && (c == 'm' || c == 'M')) { media_set_muted(!ms.muted); s_vid.move_ms = timer_ms(); return; }
+            if (live && (c == '+' || c == '=' || c == '-')) {
+                i32 v = (i32)ms.volume + (c == '-' ? -10 : 10);
+                if (v < 0) v = 0;
+                if (v > 100) v = 100;
+                media_set_volume((u8)v);
+                if (ms.muted && v > 0) media_set_muted(false);
+                s_vid.move_ms = timer_ms();
+                return;
+            }
+        }
     }
     if (c == 27 && w->browser_loading && !w->browser_url_active && !w->browser_find_active) {
         browser_fetch_cancel(w->instance_id);
@@ -1874,6 +2001,28 @@ void app_browser_key(window_t *w, char c) {
         }
     }
 
+    /* Nothing focused: the page's scripts hear the key first (a player's
+     * space / k / f / arrows); what they leave alone scrolls. */
+    if (w->browser_page && !w->browser_url_active && !w->browser_find_active) {
+        u32 k = 0;
+        if (c == '\b') k = WEB_KEY_BACKSPACE;
+        else if (c == '\n') k = WEB_KEY_ENTER;
+        else if (c == '\t') k = WEB_KEY_TAB;
+        else if (c == 27) k = WEB_KEY_ESCAPE;
+        else if ((u8)c >= 32 && (u8)c < 127) k = (u8)c;
+        if (k) {
+            char abs[1024];
+            int r = engine_key_unfocused(w->browser_page, k, abs, sizeof abs);
+            if (r == WEB_ACT_NAVIGATE) {
+                w->browser_push_history = true;
+                w->browser_autohttps = false;
+                app_browser_navigate(w, abs);
+                return;
+            }
+            if (r == WEB_ACT_REPAINT) return;                /* the page took it */
+        }
+    }
+
     /* Scroll */
     if (c == ' ' || c == '\n') w->browser_scroll += FH * 10;
     else if (c == '\b')        w->browser_scroll -= FH * 10;
@@ -1896,6 +2045,16 @@ void app_browser_scroll(window_t *w, i32 delta) {
 void app_browser_click(window_t *w, i32 x, i32 y) {
     bstate_t *s = bst(w);
     if (!s) return;
+    if (browser_fs_on(w)) {
+        rect_t fr = wm_client_rect(w);
+        if (video_click(w, x, y)) return;
+        if (w->browser_page) {
+            char abs[1024];
+            int r = engine_click(w->browser_page, x - fr.x, y - fr.y + w->browser_scroll, abs, sizeof abs);
+            if (r == WEB_ACT_NAVIGATE) { w->browser_push_history = true; w->browser_autohttps = false; app_browser_navigate(w, abs); }
+        }
+        return;
+    }
     bool was_menu = s->menu_open;
     for (u32 i = s->nhits; i-- > 0;) {
         const bhit_t *h = &s->hits[i];
@@ -1977,6 +2136,7 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
         char murl[BROW_URL_MAX];
         void *mel = NULL;
         int mk = web_page_media_at(w->browser_page, x - cr.x, y - cont_y + w->browser_scroll, murl, sizeof murl, &mel);
+        if (mk == 2 && mel && !web_page_el_has_attr(w->browser_page, mel, "controls") && web_page_has_scripts(w->browser_page)) mk = 0;   /* the page's own player */
         if (mk == 1 && murl[0]) {
             char t[96], msg[140];
             media_title_from_url(murl, t, sizeof t);
@@ -2086,6 +2246,7 @@ void app_browser_tick(window_t *w) {
         }
         browser_js_call(js_step_cb, w->browser_page);   /* timers; may restyle */
         video_tick(w);
+        browser_fs_sync(w);
         int sy = web_page_take_scroll(w->browser_page);
         if (sy >= 0) w->browser_scroll = sy;
         const char *title = web_page_title(w->browser_page);

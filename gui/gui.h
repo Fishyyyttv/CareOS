@@ -682,6 +682,7 @@ void      wm_minimize(window_t *w);
 void      wm_close_all(void);
 window_t *wm_get_window(int i);
 void      wm_set_fullscreen(window_t *w, bool on);   /* borderless, whole screen */
+bool      app_browser_live(const window_t *w);   /* a video plays in this browser window */
 bool      wm_chrome_hidden(void);          /* a true-fullscreen window hides the menu bar */
 bool      wm_fullscreen_active(void);      /* a maximized window is showing */
 

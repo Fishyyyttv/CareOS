@@ -8004,6 +8004,22 @@ JSValue JS_GetGlobalObject(JSContext *ctx)
 JSValue JS_Throw(JSContext *ctx, JSValue obj)
 {
     JSRuntime *rt = ctx->rt;
+#ifdef WEAVE_DEBUG_THROW
+    if (getenv("QJS_ERRORS") && JS_IsObject(obj) && !rt->in_build_stack_trace) {   /* every Error a page raises: a debugging aid */
+        static int depth_;
+        if (!depth_++) {
+            JSValue st_ = JS_GetPropertyStr(ctx, obj, "stack");
+            if (!JS_IsString(st_)) { JSValue e2_ = JS_NewError(ctx); JS_FreeValue(ctx, st_); st_ = JS_GetPropertyStr(ctx, e2_, "stack"); JS_FreeValue(ctx, e2_); }
+            const char *m_ = JS_ToCString(ctx, obj), *s_ = JS_IsString(st_) ? JS_ToCString(ctx, st_) : NULL;
+            fprintf(stderr, "[quickjs] error raised: %s%s%.600s\n", m_ ? m_ : "?", s_ ? " | " : "", s_ ? s_ : "");
+            if (m_) JS_FreeCString(ctx, m_);
+            if (s_) JS_FreeCString(ctx, s_);
+            JS_FreeValue(ctx, st_);
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        depth_--;
+    }
+#endif
     JS_FreeValue(ctx, rt->current_exception);
     rt->current_exception = obj;
     return JS_EXCEPTION;
@@ -18683,6 +18699,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
         CASE(OP_throw):
+#ifdef WEAVE_DEBUG_THROW
+            if (getenv("QJS_ALL_THROWS") || !JS_IsObject(sp[-1])) {   /* where a page throws: a debugging aid */
+                sf->cur_pc = pc;
+                JSValue e_ = JS_NewError(ctx);
+                JSValue st_ = JS_GetPropertyStr(ctx, e_, "stack");
+                const char *s_ = JS_ToCString(ctx, st_);
+                fprintf(stderr, "[quickjs] throw of a non-object:%s\n", s_ ? s_ : "?");
+                if (s_) JS_FreeCString(ctx, s_);
+                JS_FreeValue(ctx, st_); JS_FreeValue(ctx, e_);
+            }
+#endif
             JS_Throw(ctx, *--sp);
             goto exception;
 

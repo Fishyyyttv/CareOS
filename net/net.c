@@ -596,18 +596,23 @@ void net_handle_frame(const u8 *frame, u32 len){
                 u32 doff    = (t->data_offset >> 4) * 4;
                 u32 seg_seq = htonl32(t->seq);
                 u32 tl      = (plen > doff) ? (plen - doff) : 0;
+                u32 fin_seq = seg_seq + tl;                 /* where the FIN sits: after all of this segment's data */
                 if (tl > 0) {
                     if (seg_seq == s->ack) {
-                        if (tl > NET_BUF_SIZE - s->rx_len) tl = NET_BUF_SIZE - s->rx_len;
-                        kmemcpy(s->rx_buf + s->rx_len, pl + doff, tl);
-                        s->rx_len += tl;
-                        s->ack = seg_seq + tl;
+                        u32 take = tl;
+                        if (take > NET_BUF_SIZE - s->rx_len) take = NET_BUF_SIZE - s->rx_len;   /* the rest comes again */
+                        kmemcpy(s->rx_buf + s->rx_len, pl + doff, take);
+                        s->rx_len += take;
+                        s->ack = seg_seq + take;
                     }
                     tcp_flags(s, 0x10, NULL, 0);   /* cumulative ACK */
                 }
-                /* Server FIN: acknowledge so the close completes cleanly. */
-                if (t->flags & 0x01) {
-                    if (seg_seq == s->ack) s->ack = seg_seq + 1;
+                /* Server FIN: only once every byte before it has arrived. A FIN
+                 * past a gap (data dropped because the buffer was full, or lost)
+                 * used to end the connection there, cutting the answer short at
+                 * a multiple of the buffer; now it is left for the resend. */
+                if ((t->flags & 0x01) && fin_seq == s->ack) {
+                    s->ack = fin_seq + 1;
                     tcp_flags(s, 0x10, NULL, 0);
                     s->peer_closed = true;
                 }
