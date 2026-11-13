@@ -457,9 +457,18 @@ void browser_session_end(void) {
  * carries cookies both ways, removes headers and chunked framing. body may be
  * NULL (a GET). cacheable is for stylesheets, scripts and images. Returns the
  * body or NULL. */
-static unsigned char *fetch_core(const char *method, const char *url, const char *ctype,
+/* A ranged request (media streaming): extra request headers in, what the
+ * server said about the answer out. Such requests skip the cache and gzip. */
+typedef struct {
+    const char *headers;        /* "Name: value\r\n" lines */
+    int  status;                /* HTTP status of the final answer */
+    char content_range[96];     /* lowercased Content-Range, "" if none */
+    char content_type[96];
+} fetch_extra_t;
+
+static unsigned char *fetch_core_ex(const char *method, const char *url, const char *ctype,
                                  const u8 *body, u32 body_len, const char *referer, u32 cap, bool cacheable,
-                                 size_t *len, char *final_url, size_t final_cap) {
+                                 size_t *len, char *final_url, size_t final_cap, fetch_extra_t *ex) {
     if (len) *len = 0;
     if (final_url && final_cap) final_url[0] = '\0';
     char cur[BF_URL_MAX + 512], frag[160];
@@ -487,7 +496,7 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
             for (char *d = colon + 1; *d >= '0' && *d <= '9'; d++) port = (u16)(port * 10 + (*d - '0'));
             if (!port) port = 80;
         }
-        if (get && cacheable) {
+        if (get && cacheable && !ex) {
             u32 cl = 0;
             u8 *hit = rc_get(cur, &cl);
             if (hit) {
@@ -506,7 +515,8 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
             u32 cn = cookie_line(host, path, tls, false, hdr + 8, 8000);
             if (cn) kstrcat(hdr, "\r\n"); else hdr[0] = '\0';
         }
-        kstrcat(hdr, "Accept-Encoding: gzip\r\n");
+        if (ex && ex->headers) { if (kstrlen(ex->headers) < 1000) kstrcat(hdr, ex->headers); }
+        else kstrcat(hdr, "Accept-Encoding: gzip\r\n");
         if (body && !get) {
             ksprintf(hdr + kstrlen(hdr), "Content-Type: %s\r\nOrigin: %s://%s\r\n",
                      ctype && ctype[0] ? ctype : "application/x-www-form-urlencoded", tls ? "https" : "http", host);
@@ -538,9 +548,15 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
             if (!http_header(raw, (u32)n, "Content-Type", s_ctype, sizeof s_ctype)) s_ctype[0] = '\0';
             if (http_header(raw, (u32)n, "Content-Disposition", cd, sizeof cd) && has_word(cd, "attachment")) kstrcpy(s_ctype, "application/x-download");
         }
+        if (ex) {
+            ex->status = code;
+            if (!http_header(raw, (u32)n, "Content-Range", ex->content_range, sizeof ex->content_range)) ex->content_range[0] = 0;
+            for (char *c = ex->content_range; *c; c++) *c = lower(*c);
+            if (!http_header(raw, (u32)n, "Content-Type", ex->content_type, sizeof ex->content_type)) ex->content_type[0] = 0;
+        }
         char cc[96];
         bool gz = http_header(raw, (u32)n, "Content-Encoding", cc, sizeof cc) && has_word(cc, "gzip");
-        bool store = get && cacheable && code == 200 &&
+        bool store = get && cacheable && !ex && code == 200 &&
                      !(http_header(raw, (u32)n, "Cache-Control", cc, sizeof cc) && (has_word(cc, "no-store") || has_word(cc, "private"))) &&
                      !http_header(raw, (u32)n, "Set-Cookie", cc, sizeof cc);
         u32 off = http_body_offset(raw, (u32)n);
@@ -568,17 +584,72 @@ static unsigned char *fetch_core(const char *method, const char *url, const char
     return NULL;
 }
 
+#define fetch_core(...) fetch_core_ex(__VA_ARGS__, NULL)
+
+/* Bytes [start, start+want) of url. *total gets the whole file's size (0 if
+ * the server did not say). A server that ignores ranges sends the whole file:
+ * then *whole is true and the answer starts at byte 0 (cut at cap). */
+unsigned char *browser_fetch_range(const char *url, u32 start, u32 want, u32 cap, size_t *len, u32 *total,
+                                   bool *whole, char *final_url, size_t final_cap) {
+    fetch_extra_t ex; kmemset(&ex, 0, sizeof ex);
+    char h[96];
+    ksprintf(h, "Range: bytes=%u-%u\r\nAccept-Encoding: identity\r\n", start, start + want - 1);
+    ex.headers = h;
+    *total = 0; *whole = false;
+    if (len) *len = 0;
+    unsigned char *d = fetch_core_ex("GET", url, NULL, NULL, 0, NULL, cap, true, len, final_url, final_cap, &ex);
+    if (!d) return NULL;
+    if (ex.status == 206) {
+        const char *sl = kstrchr(ex.content_range, '/');
+        if (sl) for (const char *c = sl + 1; *c >= '0' && *c <= '9'; c++) *total = *total * 10 + (u32)(*c - '0');
+        u32 got_start = 0;
+        const char *c = ex.content_range;
+        while (*c && (*c < '0' || *c > '9')) c++;
+        while (*c >= '0' && *c <= '9') got_start = got_start * 10 + (u32)(*c++ - '0');
+        if (got_start != start) { kfree(d); return NULL; }
+    } else if (ex.status == 200) { *whole = true; *total = (u32)*len; }
+    else { kfree(d); if (len) *len = 0; return NULL; }
+    return d;
+}
+
 unsigned char *browser_fetch_get(const char *url, u32 cap, size_t *len) {
     return fetch_core("GET", url, NULL, NULL, 0, NULL, cap, true, len, NULL, 0);
 }
 
-/* The page's <audio>.play() / pause(). */
+/* A video a page's script started: the browser window claims it (and finds
+ * its element with web_page_media_el()) on its next paint. */
+static volatile u32 s_vid_req_token;
+
+u32 browser_fetch_take_video_request(void) {
+    u64 f = irq_off();
+    u32 t = s_vid_req_token;
+    s_vid_req_token = 0;
+    irq_on(f);
+    return t;
+}
+
+/* The page's <audio>/<video>.play() / pause(). play: 1 audio, 2 video, 3 muted video. */
 static bool web_media_cb(void *ctx, const char *url, int play) {
     (void)ctx;
     if (!play || !url) { media_stop(); return false; }
     char t[96];
     media_title_from_url(url, t, sizeof t);
+    if (play >= 2) {
+        media_status_t ms; media_status(&ms);
+        if ((ms.active || ms.loading) && ms.video && ms.paused) { media_toggle_pause(); return true; }   /* play() after pause() */
+        u32 tok = media_play_video(url, t, play == 3);
+        u64 f = irq_off(); s_vid_req_token = tok; irq_on(f);
+        return tok != 0;
+    }
     media_play_url(url, t);
+    return true;
+}
+
+static bool web_media_state_cb(void *ctx, double *pos, double *dur, int *paused) {
+    (void)ctx;
+    media_status_t ms; media_status(&ms);
+    if (!ms.active && !ms.loading) return false;
+    *pos = ms.pos_ms / 1000.0; *dur = ms.len_ms / 1000.0; *paused = ms.paused;
     return true;
 }
 
@@ -656,6 +727,7 @@ void browser_engine_init(void) {
     p.cookie_set = web_cookie_set_cb;
     p.random = web_random_cb;
     p.media = web_media_cb;
+    p.media_state = web_media_state_cb;
     p.font_data = web_font_cb;
     p.now_ms = web_now_cb;
     p.log = web_log_cb;

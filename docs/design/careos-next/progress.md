@@ -131,3 +131,21 @@ Measured first with the host renderer (`bash qa/next/web.sh <url>...`, PNGs in `
 - Seen in QEMU: Wikipedia over checked TLS; a mismatched certificate refused with the warning page and "open anyway" working; an httpbin cookie surviving sign-out and sign-in; TodoMVC (React) and svelte.dev built by script; a FLAC link, a WAV link and the MP3 behind a Wikimedia Commons `<audio>` heard in the recording, with pause, resume and stop; an Ogg link refused and saved.
 - Not done: video of any kind (no H.264 / VP9 / AV1 decoder; `<video>` boxes say so); Ogg Vorbis, Opus and AAC audio; no seeking; HTTP/2; certificate revocation (no OCSP / CRL), and TLS 1.2-only servers still fail the handshake; canvas, WebGL, shadow DOM rendering (shadow trees are kept apart and not drawn); pages that need a long-running script loop or WebSockets; downloads over 4 MB (media fetched by the player may be up to 48 MB).
 - Not checked: a real sign-in on a site end to end; a cookie surviving a full restart (sign-out and sign-in was seen); YouTube; `audio.play()` from a page script on a real site; certificate dates when the machine clock is wrong (a day of slack is allowed; with no clock set the dates are not checked).
+
+## Ninth pass: video (2026-11-12)
+
+The user asked for video next ("focus on that").
+
+**Added**
+- FFmpeg 7.1 decoders vendored in `web/third_party/ffmpeg` (LGPL; H.264, VP8, VP9, Theora, AAC, Opus, Vorbis, MP3; MP4/WebM/Ogg demuxers; swresample). Configured by hand (`careos_gen.js`; running FFmpeg's configure on the host was not allowed). Missing libc pieces in `web/third_party/ffmpeg_shim.c` + `ffmpeg_careos.h`. ISO +3 MB.
+- `apps/av_play.c`: streams a file with HTTP Range requests (`browser_fetch_range`, 512 KB pieces, 6 ahead, own "media-fetch" task; servers without ranges: whole file up to 96 MB), demux/decode in the player task, sound to the mixer through swresample, pictures converted to ARGB at the size the GUI draws (bilinear when enlarged) into a 6-slot queue taken by the clock (sound played, or timer). Late pictures dropped; H.264 loop filter then non-reference frames skipped while behind. Seek, pause, mute.
+- `apps/media_play.c` routes: video URLs to av_play; Ogg/Opus/Vorbis/AAC/M4A audio (refused before) to av_play after adec refuses.
+- Engine: `<source>` choice (MP4/WebM/Ogg, never AV1/HEVC/MPEG-4 Part 2/DASH/HLS; nearest 480 lines, 360 for boxes under 300 px), `web_page_element_rect`, videos by index, autoplay detection, play badge instead of "can't play", hit test also by video box (Wikipedia overlays the player), JS `play()` for video (gesture or muted), `paused`/`currentTime`/`duration` from the player (`media_state` platform callback, new field at the end).
+- Browser: video drawn over its box (follows scroll/relayout/scripted rebuild), control bar on hover/pause (play/pause, time, seek bar, sound, full window), full-window mode (Esc leaves, space pauses), muted autoplay, `loop`, links ending .mp4/.webm/.ogv/.mov/.m4v/.mkv open straight into a full-window player without fetching the file as a page. gui.c redraws when a new picture is due.
+- Host test: `qa/next/av.sh` runs `apps/av_play.c` + FFmpeg under ASan (memory, ranges, seek, enlarged), `tests/host/test_av.c`.
+
+**Seen in QEMU (TCG, slow):** MDN flower.mp4 (H.264, silent track) plays through; Commons Big Buck Bunny 360p and 240p VP9 + Opus stream with sound in the recording; the Wikipedia article's inline video plays in place (240p chosen), controls, full window and back; pause/resume; seek to 5:13 on a 30 MB stream.
+
+**Bugs found on the way:** `av_malloc` undeclared in av_play.c truncated pointers (host only); a decoder wait for a free picture slot deadlocked against the sound clock (now pictures queue and video packets wait in a queue); `sincos()` shim recursed into itself under -fbuiltin and triple-faulted the kernel.
+
+**Not done / unverified:** YouTube and other MSE/DASH/HLS players (they need Media Source Extensions); AV1, HEVC; DRM; real fullscreen (full window only); picture-in-picture; subtitles; volume slider; canvas drawing of video; VirtualBox or real hardware; speed on real hardware (QEMU TCG drops frames at 360p VP9).

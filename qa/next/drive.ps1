@@ -4,7 +4,7 @@
 # Steps:  sleep:<s>   shot:<name>   key:<qcode[+qcode...]>   type:<text>   click:<x>,<y>  move:<x>,<y>
 # Build the ISO with QA_AUTOLOGIN=1 so the login gate does not block the run.
 param([string[]]$Steps = @("sleep:3","shot:desk"), [string]$Prefix = "next", [string]$OutDir = "qa\next\shots",
-      [int]$Port = 4477, [string]$WaitFor = "entering main loop", [int]$BootTimeout = 240, [int]$Tries = 6, [string]$Iso = "careos.iso", [string]$Audio = "")
+      [int]$Port = 4477, [string]$WaitFor = "entering main loop", [int]$BootTimeout = 240, [int]$Tries = 6, [string]$Iso = "careos.iso", [string]$Audio = "", [string]$QemuLog = "")
 
 Add-Type -AssemblyName System.Drawing
 $qemu = "C:\Program Files\qemu\qemu-system-x86_64.exe"
@@ -42,7 +42,7 @@ for ($try = 1; $try -le $Tries -and -not $ready; $try++) {
   $p = Start-Process -FilePath $qemu -PassThru -ArgumentList (@(
     "-m","2048M","-smp","2","-cdrom",(Join-Path $root $Iso),"-no-reboot","-boot","d",
     "-serial","file:$log","-vga","std","-machine","pc,usb=off","-display","none",
-    "-qmp","tcp:127.0.0.1:$Port,server,nowait") + $(if ($Audio) { @("-audiodev","wav,id=snd,path=$Audio","-device","intel-hda","-device","hda-output,audiodev=snd") } else { @() }))
+    "-qmp","tcp:127.0.0.1:$Port,server,nowait") + $(if ($Audio) { @("-audiodev","wav,id=snd,path=$Audio","-device","intel-hda","-device","hda-output,audiodev=snd") } else { @() }) + $(if ($QemuLog) { @("-d","int,cpu_reset,guest_errors","-D",$QemuLog) } else { @() }))
   $t0 = Get-Date
   while (((Get-Date) - $t0).TotalSeconds -lt $BootTimeout) {
     Start-Sleep -Milliseconds 700

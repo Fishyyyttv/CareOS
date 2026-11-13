@@ -3,6 +3,8 @@
  * ============================================================================= */
 #include "pip/pip.h"
 #include "../apps/media_play.h"
+
+i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in apps */
 #include "pip/pip.h"
 #include "careflow/careflow_runner.h"
 #include "clipboard.h"
@@ -569,6 +571,7 @@ void gui_run(void) {
 
             mouse_set_relative(app_doom_wants_mouse() && !launcher_open);
             mouse_update(&mouse);
+            { extern i32 g_pointer_x, g_pointer_y; g_pointer_x = mouse.x; g_pointer_y = mouse.y; }
             if (mouse.x != lx || mouse.y != ly || mouse.left != lb || mouse.left_clicked || mouse.right_clicked || mouse.scroll_delta != 0) {
                 activity = true; lx = mouse.x; ly = mouse.y; lb = mouse.left;
                 g_last_activity_tick = timer_ms();
@@ -653,6 +656,7 @@ void gui_run(void) {
                 if (bw && bw->active && bw->app == APP_BROWSER) {
                     app_browser_tick(bw);
                     if (bw->browser_loading) activity = true; /* spinner + result */
+                    else if (media_video_due()) activity = true; /* a video's next picture */
                     else if (now - last_media >= 500) {         /* the player's clock */
                         media_status_t ms; media_status(&ms);
                         if (ms.active || ms.loading || ms.error[0]) { activity = true; last_media = now; }

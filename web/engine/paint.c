@@ -281,6 +281,24 @@ static void draw_text(canvas_t *c, const style_t *st, float x, float base, const
     }
 }
 
+/* A round play button in the middle of a video that is not playing. */
+static void play_badge(canvas_t *c, float cx, float cy, float cw, float ch) {
+    float r = (cw < ch ? cw : ch) * 0.13f;
+    if (r < 14) r = 14;
+    if (r > 40) r = 40;
+    if (r * 2 > cw || r * 2 > ch) return;
+    float mx = cx + cw / 2, my = cy + ch / 2;
+    for (int dy = (int)-r; dy <= (int)r; dy++) {
+        float hw = sqrtf(r * r - (float)dy * dy);
+        cv_fill(c, mx - hw, my + dy, hw * 2, 1, 0xA0000000u);
+    }
+    float s = r * 0.9f;                                  /* triangle, pointing right */
+    for (int i = 0; i < (int)s; i++) {
+        float hh = (s - i) * 0.58f;
+        cv_fill(c, mx - s * 0.36f + i, my - hh, 1, hh * 2, 0xF0FFFFFFu);
+    }
+}
+
 static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) {
     (void)pg;
     const style_t *st = b->st;
@@ -302,10 +320,12 @@ static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) 
                 dx = cx + (cw - dw) / 2; dy = cy + (ch - dh) / 2;
             }
             int iw = (int)(dw + 0.5f), ih = (int)(dh + 0.5f);
+            if (b->rkind == 6 && b->el && lxb_dom_element_tag_id(b->el) == LXB_TAG_VIDEO) cv_fill(c, cx, cy, cw, ch, 0xFF000000u);
             if (iw > 0 && ih > 0 && iw <= 8192 && ih <= 8192) {
                 const u32 *px = img_scaled(im, iw, ih);
                 if (px) cv_image(c, px, iw, ih, dx, dy, clip[0], clip[1], clip[2], clip[3]);
             }
+            if (b->rkind == 6 && b->el && lxb_dom_element_tag_id(b->el) == LXB_TAG_VIDEO) play_badge(c, cx, cy, cw, ch);
         } else if (b->rkind == 6 && b->alt && ch > 16) {     /* a frame or a video: what it is, not a play button */
             cv_fill(c, cx, cy, cw, ch, 0xFF202124u);
             style_t tmp = *st; tmp.deco = 0; tmp.color = 0xFFBDC1C6u;
@@ -315,11 +335,9 @@ static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) 
             draw_text(c, &tmp, cx + 12, cy + ch / 2 - font_ascent(f) / 2 + font_ascent(f) / 2, b->alt, (u32)strlen(b->alt), 0);
             memcpy(c->clip, saved, sizeof saved);
         } else if (b->rkind == 6) {
-            cv_fill(c, cx, cy, cw, ch, 0xFF202124u);
-            /* play triangle */
-            float s = (cw < ch ? cw : ch) * 0.18f;
-            for (int i = 0; i < (int)s; i++)
-                cv_fill(c, cx + cw / 2 - s / 3 + i * 0.9f, cy + ch / 2 - (s - i) / 2, 1, s - i, 0xC0FFFFFFu);
+            bool vid = b->el && lxb_dom_element_tag_id(b->el) == LXB_TAG_VIDEO;
+            cv_fill(c, cx, cy, cw, ch, vid ? 0xFF000000u : 0xFF202124u);
+            play_badge(c, cx, cy, cw, ch);
         } else if (b->alt && ch > 8) {
             style_t tmp = *st; tmp.deco = 0; tmp.color = 0xFF606060u;
             font_t *f = style_font(&tmp);

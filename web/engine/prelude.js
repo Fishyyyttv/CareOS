@@ -832,13 +832,19 @@ P.isDefaultNamespace = () => true;
 P.checkValidity = P.reportValidity = () => true;
 P.setCustomValidity = function () {};
 P.getContext = () => null;             // <canvas>: no drawing surface
-// <audio>: WAV, FLAC and MP3 play through CareOS's player, and only when the user
-// clicked or typed (no sound starts by itself). Video does not play.
-P.canPlayType = t => /wav|flac|mpeg|mp3/i.test(String(t)) ? 'maybe' : '';
+// <audio> and <video> play through CareOS's player (WAV, FLAC, MP3, AAC, Opus,
+// Vorbis; H.264, VP8, VP9, Theora), and only when the user clicked or typed --
+// except a muted video, which may start by itself as in other browsers.
+P.canPlayType = t => { t = String(t); return /av01|hvc1|hev1|mpegurl|dash/i.test(t) ? '' : /wav|flac|mpeg|mp3|mp4|aac|ogg|opus|vorbis|webm|vp8|vp9|avc1|theora/i.test(t) ? 'maybe' : ''; };
 P.play = function () {
-  const srcEl = this.getAttribute('src') ? this : this.querySelector && this.querySelector('source[src]');
+  const video = this.localName === 'video';
+  let srcEl = this.getAttribute('src') ? this : null;
+  if (!srcEl && this.querySelectorAll) {
+    for (const s of this.querySelectorAll('source[src]')) { if (!s.type || this.canPlayType(s.type)) { srcEl = s; break; } }
+  }
   const src = srcEl ? srcEl.src : '';
-  if (this.localName === 'audio' && src && gesture && W.mediaPlay(src)) {
+  const muted = video && (this.muted || this.hasAttribute('muted'));
+  if ((this.localName === 'audio' || video) && src && (gesture || muted) && W.mediaPlay(src, this, video ? (muted ? 3 : 2) : 1)) {
     this.__playing = true;
     g.setTimeout(() => { this.dispatchEvent(new Event('play')); this.dispatchEvent(new Event('playing')); }, 0);
     return Promise.resolve();
@@ -847,11 +853,11 @@ P.play = function () {
 };
 P.pause = function () { if (this.__playing) { this.__playing = false; W.mediaStop(); this.dispatchEvent(new Event('pause')); } };
 P.load = function () {};
-def(P, 'paused', function () { return !this.__playing; });
-def(P, 'currentTime', () => 0, () => {});
-def(P, 'duration', () => NaN);
+def(P, 'paused', function () { const s = W.mediaState(this); return s ? s[2] : !this.__playing; });
+def(P, 'currentTime', function () { const s = W.mediaState(this); return s ? s[0] : 0; }, () => {});
+def(P, 'duration', function () { const s = W.mediaState(this); return s ? s[1] : NaN; });
 def(P, 'volume', () => 1, () => {});
-def(P, 'muted', () => false, () => {});
+def(P, 'muted', function () { return !!this.__muted || this.hasAttribute && this.hasAttribute('muted'); }, function (v) { this.__muted = !!v; });
 def(P, 'readyState', function () { return this.nodeType === 9 ? 'complete' : 0; });
 g.Audio = function (src) { const a = doc.createElement('audio'); if (src !== undefined) a.setAttribute('src', String(src)); return a; };
 def(P, 'isContentEditable', () => false);

@@ -349,6 +349,45 @@ void web_page_dump(web_page_t *pg, void (*out)(const char *line)) {
 
 uint32_t web_page_generation(web_page_t *pg) { return pg ? pg->generation : 0; }
 
+/* The box of an element and its document position (walks like hit_box). */
+static box_t *find_box(box_t *b, lxb_dom_element_t *t, float x, float y, float *ox, float *oy, int depth) {
+    if (depth > 400) return NULL;
+    if (b->el == t && (b->kind == K_ELEM || b->kind == K_REPLACED)) { *ox = x; *oy = y; return b; }
+    for (box_t *c = b->first; c; c = c->next) {
+        if (c->kind == K_TEXT || c->kind == K_BR || c->kind == K_MARKER) continue;
+        if (b->has_inline_kids && c->outer_inline) continue;
+        if (c->kind == K_ELEM && c->outer_inline && c->st->display == D_INLINE) {
+            for (box_t *q = c->first; q; q = q->next)
+                if (q->is_float || q->is_abs) { box_t *r = find_box(q, t, x + q->x + q->rel_x, y + q->y + q->rel_y, ox, oy, depth + 1); if (r) return r; }
+            continue;
+        }
+        box_t *r = find_box(c, t, x + c->x + c->rel_x, y + c->y + c->rel_y, ox, oy, depth + 1);
+        if (r) return r;
+    }
+    for (u32 i = 0; i < b->nfrag; i++) {
+        frag_t *f = &b->frags[i];
+        if (!f->atomic) continue;
+        box_t *r = find_box(f->box, t, x + f->box->x + f->box->rel_x, y + f->box->y + f->box->rel_y, ox, oy, depth + 1);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+bool web_page_element_rect(web_page_t *pg, void *el, int *x, int *y, int *w, int *h) {
+    if (!pg || !pg->root || !el) return false;
+    float ax = 0, ay = 0;
+    box_t *b = find_box(pg->root, (lxb_dom_element_t *)el, pg->root->x, pg->root->y, &ax, &ay, 0);
+    if (!b || b->st->visibility != 0) return false;
+    float cw = b->w - b->b[1] - b->b[3] - b->p[1] - b->p[3], ch = b->h - b->b[0] - b->b[2] - b->p[0] - b->p[2];
+    if (cw < 2 || ch < 2) return false;
+    *x = (int)(ax + b->b[3] + b->p[3]); *y = (int)(ay + b->b[0] + b->p[0]);
+    *w = (int)cw; *h = (int)ch;
+    return true;
+}
+
+void *web_page_media_el(web_page_t *pg) { return pg ? pg->media_el : NULL; }
+void  web_page_set_media_el(web_page_t *pg, void *el) { if (pg) pg->media_el = (lxb_dom_element_t *)el; }
+
 /* Deepest box under a document point (text boxes included), or NULL. */
 box_t *page_hit_box(page_t *pg, float x, float y) {
     if (!pg || !pg->root) return NULL;

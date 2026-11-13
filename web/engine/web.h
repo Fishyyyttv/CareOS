@@ -46,7 +46,11 @@ typedef struct {
     /* Optional: play (play = 1) the audio at url, or stop (play = 0, url NULL).
      * Only asked from a click or key handler. Returns whether it is playing. */
     bool (*media)(void *ctx, const char *url, int play);
+    /* Optional: where the platform's player is (seconds) and whether it is
+     * paused, for the element web_page_media_el() names. false if idle. */
+    bool (*media_state)(void *ctx, double *pos, double *dur, int *paused);
 } web_platform_t;
+/* media play values: 1 audio, 2 video, 3 video without sound (muted) */
 
 typedef struct web_page web_page_t;
 
@@ -105,8 +109,22 @@ bool web_page_link_at(web_page_t *pg, int x, int y, char *href, size_t cap);
 enum { WEB_ACT_NONE = 0, WEB_ACT_NAVIGATE, WEB_ACT_REPAINT };
 enum { WEB_KEY_BACKSPACE = 0x110000, WEB_KEY_ENTER, WEB_KEY_TAB, WEB_KEY_ESCAPE };
 int  web_page_click(web_page_t *pg, int x, int y, char *url, size_t cap);
-/* An <audio> (1) or <video> (2) under the point, and its address in url; 0 if none. */
-int  web_page_media_at(web_page_t *pg, int x, int y, char *url, size_t cap);
+/* An <audio> (1) or <video> (2) under the point, and its address in url (the
+ * <source> CareOS is likeliest to play); 0 if none. *el (may be NULL) gets the
+ * element, for web_page_element_rect(). */
+int  web_page_media_at(web_page_t *pg, int x, int y, char *url, size_t cap, void **el);
+/* Where an element's content box is now, in document coordinates. */
+bool web_page_element_rect(web_page_t *pg, void *el, int *x, int *y, int *w, int *h);
+/* The first <video autoplay> with a source CareOS can play. */
+bool web_page_autoplay_video(web_page_t *pg, char *url, size_t cap, void **el, bool *muted);
+/* The media element the page last played from script (or the platform said
+ * it plays), and setting it. */
+void *web_page_media_el(web_page_t *pg);
+/* The n-th <video> of the document (0-based) and back. */
+int   web_page_video_index(web_page_t *pg, void *el);
+void *web_page_video_at(web_page_t *pg, int idx);
+bool  web_page_el_has_attr(web_page_t *pg, void *el, const char *name);
+void  web_page_set_media_el(web_page_t *pg, void *el);
 /* Key for the focused control: a Unicode code point or WEB_KEY_*. */
 int  web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap);
 bool web_page_focused(web_page_t *pg);

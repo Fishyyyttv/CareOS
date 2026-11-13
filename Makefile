@@ -347,6 +347,7 @@ C_SRC     := kernel/kernel.c       \
              apps/browser_fetch.c  \
              apps/audio_dec.c      \
              apps/media_play.c     \
+             apps/av_play.c        \
              apps/fetch_token.c    \
              apps/app_pkgmgr.c     \
              apps/app_script.c     \
@@ -372,6 +373,11 @@ WEB_SRC   += $(addprefix web/third_party/quickjs/,quickjs.c libregexp.c libunico
 WEB_SRC   += $(shell find web/third_party/webp/src -name '*.c')
 WEB_SRC   := $(filter-out web/engine/math.c,$(WEB_SRC)) $(wildcard web/third_party/musl-math/*.c)
 WEB_OBJ   := $(WEB_SRC:.c=.o)
+# FFmpeg decoders (video, AAC, Opus, Vorbis) for apps/av_play.c: only the files
+# listed in careos_srcs.txt, configured by hand (config.h) -- see its README.
+FF_DIR    := web/third_party/ffmpeg
+FF_SRC    := $(addprefix $(FF_DIR)/,$(shell cat $(FF_DIR)/careos_srcs.txt)) web/third_party/ffmpeg_shim.c
+FF_OBJ    := $(FF_SRC:.c=.o)
 WEB_FONT_SRC := fonts/IBMPlexSans-Regular.ttf fonts/IBMPlexSans-Bold.ttf \
                 fonts/IBMPlexMono-Regular.ttf fonts/IBMPlexMono-Bold.ttf
 WEB_FONT_OBJ := web/font_sans.o web/font_sans_bold.o web/font_mono.o web/font_mono_bold.o web/font_fallback.o
@@ -402,10 +408,14 @@ $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATI
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
 $(filter web/third_party/webp/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/webp -U__SSE2__ -U__SSE4_1__ -U__AVX2__ -w
 $(filter web/third_party/musl-math/%,$(WEB_OBJ)): CFLAGS += -Iweb/third_party/musl-math -Dhidden= -ffp-contract=off
+$(FF_OBJ): CFLAGS = $(FP_CFLAGS) -fbuiltin -I$(FF_DIR) -I$(@D)/.. -DHAVE_AV_CONFIG_H -std=c17 -fno-math-errno -fno-signed-zeros -w \
+                   -include web/third_party/ffmpeg_careos.h
+apps/av_play.o: CFLAGS += -I$(FF_DIR)
+web/third_party/ffmpeg_shim.o: CFLAGS += -fno-builtin
 web/engine/js.o: web/engine/js_prelude.h
 web/engine/js_prelude.h: web/engine/prelude.js web/host/gen_prelude.sh
 	bash web/host/gen_prelude.sh
-ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o
+ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(FF_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o
 
 .PHONY: all run run-1080p run-kvm run-whpx run-nowindow debug clean clean-all help disk reset-disk test-elfs format-disk host-test
 

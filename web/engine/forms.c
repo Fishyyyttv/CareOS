@@ -300,39 +300,162 @@ static bool playable_ext(const char *s, size_t l) {
     return (e >= 4 && (w_ieqn(s + e - 4, 4, ".wav") || w_ieqn(s + e - 4, 4, ".mp3"))) || (e >= 5 && w_ieqn(s + e - 5, 5, ".flac"));
 }
 
-/* An <audio> or <video> under the point: 1 audio, 2 video, 0 neither. url gets
- * its address (src, or the <source> CareOS is likeliest to play), or "". */
-int web_page_media_at(web_page_t *pg, int x, int y, char *url, size_t cap) {
+void *web_page_video_at(web_page_t *pg, int idx);
+
+/* How much CareOS wants a <source> of a video: 0 not at all. Codecs it has:
+ * H.264 (MP4), VP8 / VP9 (WebM), Theora (Ogg); AAC, Opus, Vorbis sound. Of
+ * those, the one nearest target lines tall (smaller rather than larger:
+ * decoding is in software). */
+static int video_source_score(lxb_dom_element_t *se, const char *src, size_t sl, int target) {
+    size_t tl = 0, hl = 0;
+    const char *ty = attr(se, "type", &tl);
+    if (ty && tl) {
+        if (w_istr(ty, tl, "av01") || w_istr(ty, tl, "hvc1") || w_istr(ty, tl, "hev1") || w_istr(ty, tl, "mp4v") ||
+            w_istr(ty, tl, "x-mpegurl") || w_istr(ty, tl, "dash")) return 0;
+        if (!(w_istr(ty, tl, "mp4") || w_istr(ty, tl, "webm") || w_istr(ty, tl, "ogg") || w_istr(ty, tl, "quicktime"))) return 0;
+    } else {
+        size_t e = 0;
+        while (e < sl && src[e] != '?' && src[e] != '#') e++;
+        if (e >= 5 && w_ieqn(src + e - 5, 5, ".m3u8")) return 0;
+        if (e >= 4 && w_ieqn(src + e - 4, 4, ".mpd")) return 0;
+    }
+    int h = 0;
+    const char *hv = attr(se, "data-height", &hl);
+    if (!hv) hv = attr(se, "height", &hl);
+    if (!hv) hv = attr(se, "size", &hl);
+    if (!hv) hv = attr(se, "res", &hl);
+    if (hv) for (size_t i = 0; i < hl && hv[i] >= '0' && hv[i] <= '9'; i++) h = h * 10 + (hv[i] - '0');
+    if (!h) {                                          /* "...480p.vp9.webm", "...360p.webm" */
+        for (size_t i = 1; i + 1 < sl; i++)
+            if ((src[i] == 'p' || src[i] == 'P') && src[i - 1] >= '0' && src[i - 1] <= '9') {
+                size_t k = i; int v = 0, m = 1;
+                while (k > 0 && src[k - 1] >= '0' && src[k - 1] <= '9' && m < 10000) { v += (src[k - 1] - '0') * m; m *= 10; k--; }
+                if (v >= 120 && v <= 2160) h = v;
+            }
+    }
+    int score = 1000;
+    if (h) score = h <= target ? 2000 - (target - h) : 1500 - (h - target);
+    if (score < 1) score = 1;
+    if (ty && tl && w_istr(ty, tl, "mp4")) score += 5;      /* H.264 decodes fastest */
+    return score;
+}
+
+/* The address CareOS should play for an <audio>/<video> element, or "". */
+static void media_src(page_t *pg, lxb_dom_element_t *el, bool video, char *url, size_t cap) {
+    url[0] = 0;
+    size_t l = 0;
+    const char *s = attr(el, "src", &l);
+    if (!s || !l) {
+        const char *first = NULL; size_t fl = 0; int best = 0;
+        int target = 480, ex, ey, ew, eh;                 /* a small box gets a small picture */
+        if (video && web_page_element_rect(pg, el, &ex, &ey, &ew, &eh) && eh < 300) target = 360;
+        for (lxb_dom_node_t *c = lxb_dom_interface_node(el)->first_child; c; c = c->next) {
+            if (c->type != LXB_DOM_NODE_TYPE_ELEMENT || lxb_dom_node_tag_id(c) != LXB_TAG_SOURCE) continue;
+            lxb_dom_element_t *se = lxb_dom_interface_element(c);
+            size_t sl = 0, tl = 0;
+            const char *ss = attr(se, "src", &sl), *ty = attr(se, "type", &tl);
+            if (!ss || !sl) continue;
+            if (video) {
+                int sc = video_source_score(se, ss, sl, target);
+                if (sc > best) { best = sc; first = ss; fl = sl; }
+                continue;
+            }
+            if (!first) { first = ss; fl = sl; }
+            bool ok = (ty && tl) ? (w_istr(ty, tl, "flac") || w_istr(ty, tl, "wav") || w_istr(ty, tl, "mpeg") || w_istr(ty, tl, "mp3") ||
+                                    w_istr(ty, tl, "ogg") || w_istr(ty, tl, "opus") || w_istr(ty, tl, "aac") || w_istr(ty, tl, "mp4") || w_istr(ty, tl, "webm"))
+                                 : playable_ext(ss, sl);   /* the type says what it is */
+            if (ok) { first = ss; fl = sl; break; }
+        }
+        s = first; l = fl;
+    }
+    if (s && l) {
+        char ref[1024];
+        snprintf(ref, sizeof ref, "%.*s", (int)(l < 1023 ? l : 1023), s);
+        url_resolve(pg->url, ref, url, cap);
+    }
+}
+
+/* An <audio> or <video> under the point: 1 audio, 2 video, 0 neither. */
+int web_page_media_at(web_page_t *pg, int x, int y, char *url, size_t cap, void **el) {
+    if (el) *el = NULL;
     if (!pg || !pg->root || !cap) return 0;
     url[0] = 0;
     for (box_t *b = page_hit_box(pg, (float)x, (float)y); b; b = b->parent) {
         if (!b->el) continue;
         uintptr_t tag = lxb_dom_element_tag_id(b->el);
         if (tag != LXB_TAG_AUDIO && tag != LXB_TAG_VIDEO) continue;
-        size_t l = 0;
-        const char *s = attr(b->el, "src", &l);
-        if (!s || !l) {
-            const char *first = NULL; size_t fl = 0;
-            for (lxb_dom_node_t *c = lxb_dom_interface_node(b->el)->first_child; c; c = c->next) {
-                if (c->type != LXB_DOM_NODE_TYPE_ELEMENT || lxb_dom_node_tag_id(c) != LXB_TAG_SOURCE) continue;
-                lxb_dom_element_t *se = lxb_dom_interface_element(c);
-                size_t sl = 0, tl = 0;
-                const char *ss = attr(se, "src", &sl), *ty = attr(se, "type", &tl);
-                if (!ss || !sl) continue;
-                if (!first) { first = ss; fl = sl; }
-                bool ok = (ty && tl) ? (w_istr(ty, tl, "flac") || w_istr(ty, tl, "wav") || w_istr(ty, tl, "mpeg") || w_istr(ty, tl, "mp3")) : playable_ext(ss, sl);   /* the type says what it is */
-                if (ok) { first = ss; fl = sl; break; }
-            }
-            s = first; l = fl;
-        }
-        if (s && l) {
-            char ref[1024];
-            snprintf(ref, sizeof ref, "%.*s", (int)(l < 1023 ? l : 1023), s);
-            url_resolve(pg->url, ref, url, cap);
-        }
+        media_src(pg, b->el, tag == LXB_TAG_VIDEO, url, cap);
+        if (el) *el = b->el;
         return tag == LXB_TAG_AUDIO ? 1 : 2;
     }
+    /* Sites often lay a link or a scripted player over the <video>: the point
+     * inside a video's box counts too. */
+    for (int i = 0; i < 64; i++) {
+        lxb_dom_element_t *v = web_page_video_at(pg, i);
+        if (!v) break;
+        int vx, vy, vw, vh;
+        if (!web_page_element_rect(pg, v, &vx, &vy, &vw, &vh)) continue;
+        if (x < vx || y < vy || x >= vx + vw || y >= vy + vh) continue;
+        media_src(pg, v, true, url, cap);
+        if (el) *el = v;
+        return 2;
+    }
     return 0;
+}
+
+/* Videos by their order in the document: survives the page being rebuilt. */
+static lxb_dom_element_t *nth_video(lxb_dom_node_t *n, void *want, int *k, int depth) {
+    if (depth > 300) return NULL;
+    for (lxb_dom_node_t *c = n->first_child; c; c = c->next) {
+        if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+        lxb_dom_element_t *e = lxb_dom_interface_element(c);
+        if (lxb_dom_node_tag_id(c) == LXB_TAG_VIDEO) {
+            if (want ? (void *)e == want : *k == 0) return e;
+            if (!want) (*k)--; else (*k)++;
+        }
+        lxb_dom_element_t *r = nth_video(c, want, k, depth + 1);
+        if (r) return r;
+    }
+    return NULL;
+}
+int web_page_video_index(web_page_t *pg, void *el) {
+    if (!pg || !pg->doc || !pg->doc->body || !el) return -1;
+    int k = 0;
+    return nth_video(lxb_dom_interface_node(pg->doc->body), el, &k, 0) ? k : -1;
+}
+void *web_page_video_at(web_page_t *pg, int idx) {
+    if (!pg || !pg->doc || !pg->doc->body || idx < 0) return NULL;
+    int k = idx;
+    return nth_video(lxb_dom_interface_node(pg->doc->body), NULL, &k, 0);
+}
+bool web_page_el_has_attr(web_page_t *pg, void *el, const char *name) {
+    (void)pg;
+    return el && has_attr((lxb_dom_element_t *)el, name);
+}
+
+static lxb_dom_element_t *find_autoplay(lxb_dom_node_t *n, int depth) {
+    if (depth > 300) return NULL;
+    for (lxb_dom_node_t *c = n->first_child; c; c = c->next) {
+        if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+        lxb_dom_element_t *e = lxb_dom_interface_element(c);
+        if (lxb_dom_node_tag_id(c) == LXB_TAG_VIDEO && has_attr(e, "autoplay")) return e;
+        lxb_dom_element_t *r = find_autoplay(c, depth + 1);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+bool web_page_autoplay_video(web_page_t *pg, char *url, size_t cap, void **el, bool *muted) {
+    if (!pg || !pg->doc || !pg->doc->body || !cap) return false;
+    lxb_dom_element_t *v = find_autoplay(lxb_dom_interface_node(pg->doc->body), 0);
+    if (!v) return false;
+    int x, y, w, h;
+    if (!web_page_element_rect(pg, v, &x, &y, &w, &h) || w < 40 || h < 30) return false;   /* hidden or tiny: not worth decoding */
+    media_src(pg, v, true, url, cap);
+    if (!url[0] || strncmp(url, "http", 4)) return false;
+    *el = v;
+    *muted = has_attr(v, "muted");
+    return true;
 }
 
 int web_page_click(web_page_t *pg, int x, int y, char *url, size_t cap) {

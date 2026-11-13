@@ -884,8 +884,27 @@ static JSValue h_mediaPlay(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     char url[1024];
     url_resolve(j->pg->url, s, url, sizeof url);
     JS_FreeCString(ctx, s);
-    bool ok = g_web.media && !strncmp(url, "http", 4) && !web_url_blocked(j->pg, url) && g_web.media(g_web.ctx, url, 1);
+    int kind = 1;
+    if (argc > 2) JS_ToInt32(ctx, &kind, argv[2]);
+    if (kind < 1 || kind > 3) kind = 1;
+    lxb_dom_node_t *n = argc > 1 ? unwrap(ctx, argv[1]) : NULL;
+    bool ok = g_web.media && !strncmp(url, "http", 4) && !web_url_blocked(j->pg, url) && g_web.media(g_web.ctx, url, kind);
+    if (ok && n && n->type == LXB_DOM_NODE_TYPE_ELEMENT) j->pg->media_el = lxb_dom_interface_element(n);
     return JS_NewBool(ctx, ok);
+}
+/* W.mediaState(el): [position, duration, paused] when el is what plays, else null. */
+static JSValue h_mediaState(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc ? unwrap(ctx, argv[0]) : NULL;
+    double pos = 0, dur = 0; int paused = 1;
+    if (!n || !g_web.media_state || (void *)lxb_dom_interface_element(n) != (void *)j->pg->media_el ||
+        !g_web.media_state(g_web.ctx, &pos, &dur, &paused)) return JS_NULL;
+    JSValue a = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, a, 0, JS_NewFloat64(ctx, pos));
+    JS_SetPropertyUint32(ctx, a, 1, JS_NewFloat64(ctx, dur > 0 ? dur : NAN));
+    JS_SetPropertyUint32(ctx, a, 2, JS_NewBool(ctx, paused));
+    return a;
 }
 static JSValue h_mediaStop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)ctx; (void)this_val; (void)argc; (void)argv;
@@ -972,6 +991,7 @@ static const JSCFunctionListEntry host_funcs[] = {
     JS_CFUNC_DEF("random", 1, h_random),
     JS_CFUNC_DEF("mediaPlay", 1, h_mediaPlay),
     JS_CFUNC_DEF("mediaStop", 0, h_mediaStop),
+    JS_CFUNC_DEF("mediaState", 1, h_mediaState),
     JS_CFUNC_DEF("currentScript", 0, h_currentScript),
     JS_CFUNC_DEF("runScript", 4, h_runScript),
     JS_CFUNC_DEF("fetchText", 4, h_fetchText),

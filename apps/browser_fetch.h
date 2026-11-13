@@ -48,6 +48,13 @@ void  browser_session_end(void);
 /* A plain GET of url into a fresh kmalloc buffer of at most cap bytes, with
  * cookies, redirects and certificates as for pages. Any task. The caller kfree()s it. */
 unsigned char *browser_fetch_get(const char *url, u32 cap, size_t *len);
+/* Bytes [start, start+want) of url (a Range request), into a buffer of cap
+ * bytes. *total: the file's size (0 unknown). *whole: the server ignored the
+ * range and sent the file from byte 0. final_url: where redirects ended. */
+/* The token of a video a page's script started since the last call, 0 if none. */
+u32 browser_fetch_take_video_request(void);
+unsigned char *browser_fetch_range(const char *url, u32 start, u32 want, u32 cap, size_t *len, u32 *total,
+                                   bool *whole, char *final_url, size_t final_cap);
 #define BF_DOC_LIMIT (4u << 20)          /* a document (or a linked file) is cut at this */
 
 bool  browser_fetch_busy(u32 owner, u32 tab);

@@ -607,6 +607,9 @@ static u32  s_cert_inst;
 static char s_cert_host[160], s_cert_url[BROW_URL_MAX];
 
 /* ── Navigation ──────────────────────────────────────────────────── */
+static void video_page(window_t *w, const char *url);
+static bool video_url(const char *url);
+
 static void app_browser_navigate(window_t *w, const char *url) {
     /* "Open anyway" on the certificate warning: only that page can ask for it. */
     if (!kstrcmp(url, "about:proceed")) {
@@ -635,6 +638,13 @@ static void app_browser_navigate(window_t *w, const char *url) {
         kstrcpy(w->browser_title, "New Tab");
         kstrcpy(g_status, "about:home");
         w->browser_loading = false;
+        return;
+    }
+
+    /* A video file: no need to fetch it as a page first; the player streams it. */
+    if (video_url(url)) {
+        browser_fetch_cancel(w->instance_id);
+        video_page(w, url);
         return;
     }
 
@@ -1137,6 +1147,249 @@ void app_browser_draw(window_t *w) {
     if (!s_draw_cached) browser_save_links(w);
 }
 
+/* ── Video ───────────────────────────────────────────────────────────
+ * One video plays at a time (apps/media_play.c). It belongs to a browser
+ * window and a page; it is drawn over the page's <video> box (found again by
+ * its order in the document each frame, so it follows scrolling, relayout and
+ * the page's scripted rebuild) or over the whole content area in full-window
+ * mode, with a control bar: play/pause, time, seek bar, sound, full window. */
+extern i32 g_pointer_x, g_pointer_y;
+static struct {
+    bool on, full, ended;
+    bool direct;                         /* a video file opened on its own: always fills the window */
+    u32  inst, token, move_ms, start_ms;
+    int  idx;                            /* which <video> of the page */
+    char url[BROW_URL_MAX];              /* the page it belongs to */
+    char src[BROW_URL_MAX];              /* what plays */
+    rect_t vr, bar, b_play, b_mute, b_full, seek;
+    i32 last_px, last_py;
+} s_vid;
+
+static void video_start(window_t *w, const char *src, int idx, bool muted) {
+    char t[96];
+    media_title_from_url(src, t, sizeof t);
+    if (w->browser_title[0] && kstrncmp(w->browser_url, src, kstrlen(src))) kstrncpy(t, w->browser_title, sizeof t - 1);
+    s_vid.token = media_play_video(src, t, muted);
+    s_vid.on = s_vid.token != 0;
+    s_vid.inst = w->instance_id;
+    s_vid.idx = idx;
+    s_vid.full = false; s_vid.ended = false; s_vid.direct = false;
+    s_vid.move_ms = s_vid.start_ms = timer_ms();
+    s_vid.vr = rect_make(0, 0, 0, 0);
+    kstrncpy(s_vid.url, w->browser_url, BROW_URL_MAX - 1);
+    kstrncpy(s_vid.src, src, BROW_URL_MAX - 1);
+    if (w->browser_page) web_page_set_media_el(w->browser_page, web_page_video_at(w->browser_page, idx));
+}
+
+/* A page for a video file opened directly: the video, filling the window, playing. */
+static void video_page(window_t *w, const char *url) {
+    char t[96];
+    media_title_from_url(url, t, sizeof t);
+    if (kstrlen(url) >= BROW_URL_MAX - 1) return;
+    char safe[BROW_URL_MAX];                             /* the URL inside an attribute: no quotes or brackets */
+    u32 n = 0;
+    for (const char *c = url; *c && n + 1 < sizeof safe; c++) if (*c != '"' && *c != '<' && *c != '>') safe[n++] = *c;
+    safe[n] = '\0';
+    ksprintf(w->browser_content,
+             "<html><head><title>%s</title></head><body style=\"margin:0;background:#0d0d0f\">"
+             "<video src=\"%s\" style=\"display:block;width:100%%;height:100vh;background:#000\" controls></video>"
+             "</body></html>",
+             t, safe);
+    kstrncpy(w->browser_title, t, 127);
+    w->browser_content_ver++;
+    kstrncpy(w->browser_url, url, BROW_URL_MAX - 1); w->browser_url[BROW_URL_MAX - 1] = '\0';
+    browser_engine_load(w, url, w->browser_content, (u32)kstrlen(w->browser_content));
+    kstrcpy(g_status, "Ready");
+    if (w->browser_push_history) { history_push(w, url); w->browser_push_history = false; }
+    w->browser_loading = false;
+    video_start(w, url, 0, false);
+    s_vid.direct = s_vid.full = true;
+}
+
+/* Does a URL's path end like a video file? */
+static bool video_url(const char *url) {
+    if (kstrncmp(url, "http://", 7) && kstrncmp(url, "https://", 8)) return false;
+    const char *e = url;
+    while (*e && *e != '?' && *e != '#') e++;
+    static const char *const ext[] = { ".mp4", ".m4v", ".webm", ".ogv", ".mov", ".mkv" };
+    for (u32 i = 0; i < sizeof ext / sizeof ext[0]; i++) {
+        u32 l = (u32)kstrlen(ext[i]);
+        if ((u32)(e - url) > l) {
+            bool m = true;
+            for (u32 k = 0; k < l && m; k++) { char c = e[-(i32)l + (i32)k]; if (c >= 'A' && c <= 'Z') c += 32; m = c == ext[i][k]; }
+            if (m) return true;
+        }
+    }
+    return false;
+}
+
+/* Autoplay (muted only, as other browsers do), videos started by a page's
+ * script, and the end of a video that loops. */
+static void video_tick(window_t *w) {
+    web_page_t *pg = w->browser_page;
+    if (!pg) return;
+    u32 tok = browser_fetch_take_video_request();
+    if (tok) {
+        void *el = web_page_media_el(pg);
+        s_vid.on = true; s_vid.token = tok; s_vid.inst = w->instance_id; s_vid.full = false; s_vid.ended = false;
+        s_vid.idx = el ? web_page_video_index(pg, el) : -1;
+        s_vid.move_ms = s_vid.start_ms = timer_ms();
+        kstrncpy(s_vid.url, w->browser_url, BROW_URL_MAX - 1);
+        s_vid.src[0] = '\0';
+        return;
+    }
+    media_status_t ms; media_status(&ms);
+    if (s_vid.on && s_vid.inst == w->instance_id && s_vid.token == ms.token && !ms.active && !ms.loading) {
+        void *el = web_page_video_at(pg, s_vid.idx);
+        if (!ms.error[0] && el && s_vid.src[0] && web_page_el_has_attr(pg, el, "loop") && timer_ms() - s_vid.start_ms > 1500) {
+            bool full = s_vid.full;
+            video_start(w, s_vid.src, s_vid.idx, ms.muted);
+            s_vid.full = full;
+        } else if (!s_vid.ended) s_vid.ended = true;
+        return;
+    }
+    if (ms.active || ms.loading) return;                          /* something already plays */
+    static web_page_t *tried;
+    if (tried == pg) return;
+    tried = pg;
+    char src[BROW_URL_MAX]; void *el = NULL; bool muted = false;
+    if (web_page_autoplay_video(pg, src, sizeof src, &el, &muted) && muted) {
+        video_start(w, src, web_page_video_index(pg, el), true);
+        serial_write("[media] autoplay (muted)\n");
+    }
+}
+
+static void fmt_time(char *out, u32 ms) {
+    u32 s = ms / 1000;
+    if (s >= 3600) ksprintf(out, "%u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);
+    else ksprintf(out, "%u:%02u", s / 60, s % 60);
+}
+
+static void video_draw(window_t *w, rect_t cr, i32 cont_y, i32 cont_h) {
+    if (!s_vid.on || s_vid.inst != w->instance_id) return;
+    media_status_t ms; media_status(&ms);
+    if (ms.token != s_vid.token) { s_vid.on = false; return; }        /* something else plays now */
+    if (kstrcmp(w->browser_url, s_vid.url)) {                         /* its page is gone */
+        if (ms.active || ms.loading) media_stop();
+        s_vid.on = false; return;
+    }
+    bool playing = ms.active || ms.loading;
+    rect_t content = rect_make(cr.x, cont_y, cr.w, cont_h);
+    rect_t vr;
+    if (s_vid.full) vr = content;
+    else {
+        void *el = w->browser_page ? web_page_video_at(w->browser_page, s_vid.idx) : NULL;
+        int ex, ey, ew, eh;
+        if (!el || !web_page_element_rect(w->browser_page, el, &ex, &ey, &ew, &eh)) { s_vid.vr = rect_make(0, 0, 0, 0); return; }
+        vr = rect_make(cr.x + ex, cont_y + ey - w->browser_scroll, ew, eh);
+    }
+    s_vid.vr = vr;
+    if (!playing && !s_vid.full && s_vid.ended) return;               /* the page's poster and play button again */
+    gfx_set_clip(content.x, content.y, content.w, content.h);
+    media_video_target(vr.w, vr.h);
+    gfx_rect(vr.x, vr.y, vr.w, vr.h, 0xFF000000u);
+    u32 fw = 0, fh = 0;
+    const u32 *px = ms.video ? media_video_frame(&fw, &fh) : NULL;
+    if (px && fw && fh) {
+        i32 dx = vr.x + (vr.w - (i32)fw) / 2, dy = vr.y + (vr.h - (i32)fh) / 2;
+        i32 x0 = vr.x > content.x ? vr.x : content.x, y0 = vr.y > content.y ? vr.y : content.y;
+        i32 x1 = vr.x + vr.w < content.x + content.w ? vr.x + vr.w : content.x + content.w;
+        i32 y1 = vr.y + vr.h < content.y + content.h ? vr.y + vr.h : content.y + content.h;
+        if (x1 > x0 && y1 > y0) gfx_blit_argb(dx, dy, px, (i32)fw, (i32)fh, x0, y0, x1 - x0, y1 - y0);
+    } else {
+        const char *msg = ms.loading ? "Loading video..." : ms.error[0] && !playing ? ms.error : ms.active && !ms.video ? ms.title : playing ? "Starting..." : "";
+        if (msg[0]) {
+            i32 tw = gfx_str_role_width(msg, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            if (tw > vr.w - 24) tw = vr.w - 24;
+            gfx_str_role_fit(vr.x + (vr.w - tw) / 2, vr.y + vr.h / 2 - ulh(1) / 2, vr.w - 24, msg, 0xFFD0D0D6u, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        }
+    }
+    if (ms.buffering && px) {
+        const char *bm = "Buffering...";
+        i32 tw = gfx_str_role_width(bm, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_rect_rounded(vr.x + (vr.w - tw) / 2 - 12, vr.y + vr.h / 2 - 16, tw + 24, 32, 10, 0xC0000000u);
+        gfx_str_role(vr.x + (vr.w - tw) / 2, vr.y + vr.h / 2 - ulh(1) / 2, bm, 0xFFFFFFFFu, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    }
+
+    /* the control bar: while paused, loading, or the pointer is over the video */
+    bool hover = rect_contains(vr, g_pointer_x, g_pointer_y);
+    if (hover && (g_pointer_x != s_vid.last_px || g_pointer_y != s_vid.last_py)) s_vid.move_ms = timer_ms();
+    s_vid.last_px = g_pointer_x; s_vid.last_py = g_pointer_y;
+    bool show = ms.paused || ms.loading || !px || timer_ms() - s_vid.move_ms < 2500;
+    s_vid.bar = rect_make(0, 0, 0, 0);
+    if (show && vr.w >= 120 && vr.h >= 60 && vr.y + 60 < content.y + content.h) {
+        i32 bh = 40, vis_bottom = vr.y + vr.h < content.y + content.h ? vr.y + vr.h : content.y + content.h;
+        i32 by = vis_bottom - bh;                                    /* on the part of the video that shows */
+        if (by < vr.y) by = vr.y;
+        s_vid.bar = rect_make(vr.x, by, vr.w, bh);
+        gfx_rect_alpha(vr.x, by - 10, vr.w, 10, 0xFF000000u, 50);
+        gfx_rect_alpha(vr.x, by, vr.w, bh, 0xFF000000u, 150);
+        i32 x = vr.x + 8, cy = by + bh / 2;
+        s_vid.b_play = rect_make(x, by + 4, 32, 32);
+        ui_glyph(ms.paused || !playing ? UI_GLYPH_PLAY : UI_GLYPH_PAUSE, x + 7, cy - 9, 18, 0xFFFFFFFFu);
+        x += 38;
+        char a[16], bt[16], line[40];
+        fmt_time(a, ms.pos_ms);
+        if (ms.len_ms) { fmt_time(bt, ms.len_ms); ksprintf(line, "%s / %s", a, bt); } else kstrcpy(line, a);
+        i32 tw = gfx_str_role_width(line, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        gfx_str_role(x, cy - ulh(0) / 2, line, 0xFFFFFFFFu, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        x += tw + 14;
+        i32 right = vr.x + vr.w - 8;
+        s_vid.b_full = rect_make(0, 0, 0, 0);
+        if (!s_vid.direct) {
+            s_vid.b_full = rect_make(right - 32, by + 4, 32, 32);
+            ui_glyph(UI_GLYPH_FULL, right - 32 + 8, cy - 8, 16, 0xFFFFFFFFu);
+            right -= 38;
+        }
+        s_vid.b_mute = rect_make(right - 32, by + 4, 32, 32);
+        ui_glyph(ms.muted ? UI_GLYPH_MUTE : UI_GLYPH_SOUND, right - 32 + 7, cy - 9, 18, 0xFFFFFFFFu);
+        right -= 44;
+        s_vid.seek = rect_make(0, 0, 0, 0);
+        if (right - x > 40) {
+            s_vid.seek = rect_make(x, by + 8, right - x, bh - 16);
+            i32 tx = x, tw2 = right - x, ty = cy - 2;
+            gfx_rect_rounded(tx, ty, tw2, 4, 2, 0x60FFFFFFu);
+            if (ms.len_ms) {
+                i32 fx = (i32)((i64)tw2 * (ms.pos_ms > ms.len_ms ? ms.len_ms : ms.pos_ms) / ms.len_ms);
+                gfx_rect_rounded(tx, ty, fx > 4 ? fx : 4, 4, 2, g_theme->ac);
+                if (ms.seekable) gfx_circle_fill(tx + fx, ty + 2, 6, 0xFFFFFFFFu);
+            }
+        }
+    }
+    gfx_clear_clip();
+}
+
+/* Play the same video again from the start (its end, or after an error). */
+static void video_restart(window_t *w) {
+    bool direct = s_vid.direct, full = s_vid.full;
+    video_start(w, s_vid.src, s_vid.idx, false);
+    s_vid.direct = direct; s_vid.full = full;
+}
+
+/* A click on the playing video or its controls; true if it was one. */
+static bool video_click(window_t *w, i32 x, i32 y) {
+    if (!s_vid.on || s_vid.inst != w->instance_id || !s_vid.vr.w) return false;
+    if (!rect_contains(s_vid.vr, x, y)) return false;
+    media_status_t ms; media_status(&ms);
+    if (ms.token != s_vid.token) return false;
+    bool playing = ms.active || ms.loading;
+    s_vid.move_ms = timer_ms();
+    if (!playing && !s_vid.full) return false;                       /* ended: the page's own click starts it again */
+    if (s_vid.bar.w && rect_contains(s_vid.bar, x, y)) {
+        if (rect_contains(s_vid.b_play, x, y)) { if (playing) media_toggle_pause(); else if (s_vid.src[0]) video_restart(w); return true; }
+        if (rect_contains(s_vid.b_full, x, y)) { if (!s_vid.direct) s_vid.full = !s_vid.full; return true; }
+        if (rect_contains(s_vid.b_mute, x, y)) { media_set_muted(!ms.muted); return true; }
+        if (s_vid.seek.w && rect_contains(s_vid.seek, x, y) && ms.len_ms && ms.seekable) {
+            media_seek_ms((u32)((i64)(x - s_vid.seek.x) * ms.len_ms / s_vid.seek.w));
+            return true;
+        }
+        return true;
+    }
+    if (playing) media_toggle_pause();
+    else if (s_vid.src[0]) video_restart(w);
+    return true;
+}
+
 /* A round toolbar button with a glyph. */
 static void tb_button(bstate_t *s, const bpal_t *p, i32 x, i32 y, ui_glyph_t g, bool enabled, u8 act) {
     ui_glyph(g, x + 10, y + 10, 18, enabled ? p->ink : p->muted);
@@ -1370,7 +1623,8 @@ static void browser_draw_impl(window_t *w) {
                 gfx_blit_argb(cr.x, cont_y, w->bview_px, cr.w, cont_h, cr.x, cont_y, cr.w, cont_h);
             }
         }
-        if (max_sc > 0) {
+        video_draw(w, cr, cont_y, cont_h);
+        if (max_sc > 0 && !(s_vid.on && s_vid.full && s_vid.inst == w->instance_id)) {
             i32 sb_x = cr.x + cr.w - 7;
             i32 sb_h = (cont_h * cont_h) / (total_h > 1 ? total_h : 1);
             if (sb_h < 24) sb_h = 24;
@@ -1487,6 +1741,10 @@ menu:
 void app_browser_key(window_t *w, char c) {
     extern bool keyboard_ctrl_held(void);
 
+    if (s_vid.on && s_vid.inst == w->instance_id && !w->browser_url_active && !w->browser_find_active) {
+        if (c == 27 && s_vid.full && !s_vid.direct) { s_vid.full = false; return; }
+        if (c == ' ' && s_vid.full) { media_toggle_pause(); s_vid.move_ms = timer_ms(); return; }
+    }
     if (c == 27 && w->browser_loading && !w->browser_url_active && !w->browser_find_active) {
         browser_fetch_cancel(w->instance_id);
         w->browser_loading = false;
@@ -1714,9 +1972,11 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
             return;
         }
     }
+    if (video_click(w, x, y)) return;
     if (w->browser_page) {
         char murl[BROW_URL_MAX];
-        int mk = web_page_media_at(w->browser_page, x - cr.x, y - cont_y + w->browser_scroll, murl, sizeof murl);
+        void *mel = NULL;
+        int mk = web_page_media_at(w->browser_page, x - cr.x, y - cont_y + w->browser_scroll, murl, sizeof murl, &mel);
         if (mk == 1 && murl[0]) {
             char t[96], msg[140];
             media_title_from_url(murl, t, sizeof t);
@@ -1725,7 +1985,11 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
             notify_push("Browser", msg, COL_ACCENT);
             return;
         }
-        if (mk == 2) notify_push("Browser", "CareOS can't play video yet", g_theme->warning);
+        if (mk == 2) {
+            if (murl[0] && !kstrncmp(murl, "http", 4)) { video_start(w, murl, web_page_video_index(w->browser_page, mel), false); return; }
+            notify_push("Browser", "This video has no format CareOS can play (it plays MP4, WebM and Ogg files)", g_theme->warning);
+            return;
+        }
         /* links, buttons, form controls (focus / toggle / submit) */
         char abs[1024];
         int r = engine_click(w->browser_page, x - cr.x, y - cont_y + w->browser_scroll,
@@ -1757,6 +2021,13 @@ static void browser_download(window_t *w, const char *url) {
     char dir[96]; careflow_downloads_path(dir);
     const char *kind = NULL;
     if (browser_fetch_take_download(&data, &len)) kind = adec_sniff(data, len);
+    if (kind && (!kstrcmp(kind, "MP4 / AAC") || !kstrcmp(kind, "WebM") || !kstrcmp(kind, "Ogg"))) {
+        /* a video (or a sound in a video's wrapping): a page that plays it, streamed */
+        kfree(data);
+        video_page(w, url);
+        return;
+    }
+    if (kind && (!kstrcmp(kind, "Opus") || !kstrcmp(kind, "Ogg Vorbis") || !kstrcmp(kind, "AAC"))) kind = "MP3";   /* plays like one: through the player */
     if (kind && (!kstrcmp(kind, "WAV") || !kstrcmp(kind, "FLAC") || !kstrcmp(kind, "MP3"))) {
         /* something CareOS can play: play it instead of saving it */
         char t[96];
@@ -1814,6 +2085,7 @@ void app_browser_tick(window_t *w) {
             w->bview_valid = false;
         }
         browser_js_call(js_step_cb, w->browser_page);   /* timers; may restyle */
+        video_tick(w);
         int sy = web_page_take_scroll(w->browser_page);
         if (sy >= 0) w->browser_scroll = sy;
         const char *title = web_page_title(w->browser_page);
