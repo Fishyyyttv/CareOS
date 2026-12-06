@@ -296,6 +296,7 @@ C_SRC     := kernel/kernel.c       \
              gui/fonts/font_bricolage_xbold.c \
              gui/fonts/font_bricolage_clock.c \
              gui/font_roles.c      \
+             gui/prefs_codec.c gui/userprefs.c gui/a11y.c \
              gui/ui.c              \
              gui/ui_glyph.c        \
              gui/ui_glyph_raster.c \
@@ -823,6 +824,9 @@ HOST_TESTS    += timeline_core catalog theme_pkg kbd_layout
 HOST_TESTS    += trust_codec
 HT_SRC_trust_codec := kernel/trust_codec.c
 $(HOST_TEST_DIR)/test_trust_codec: kernel/trust_codec.h
+HOST_TESTS    += prefs_codec
+HT_SRC_prefs_codec := gui/prefs_codec.c
+$(HOST_TEST_DIR)/test_prefs_codec: gui/prefs_codec.h
 HT_SRC_timeline_core := kernel/timeline_core.c
 HT_SRC_catalog := apps/catalog.c apps/store_model.c
 HT_SRC_theme_pkg := gui/theme_pkg.c apps/store_model.c

@@ -13,6 +13,7 @@
 #include "kernel.h"
 #include "gui.h"
 #include "usb.h"
+#include "a11y.h"
 
 #define MOUSE_IRQ            (IRQ0 + 12)
 #define MOUSE_RESOLUTION_CMD 0x02  /* 4 counts/mm */
@@ -380,6 +381,20 @@ void mouse_draw_cursor(i32 x, i32 y) {
         return;
     }
 
+    /* Settings > Accessibility > Bigger pointer: the same arrow at twice the size. */
+    if (a11y_big_pointer()) {
+        for (i32 row = 0; row < 19; row++)
+            for (i32 col = 0; col < 13; col++)
+                if (cur_outl[row] & (u16)(1 << (12 - col)))
+                    gfx_rect(x + col * 2 + 2, y + row * 2 + 2, 2, 2, rgb(0x08,0x08,0x10));
+        for (i32 row = 0; row < 19; row++)
+            for (i32 col = 0; col < 13; col++) {
+                u16 bit = (u16)(1 << (12 - col));
+                if (!(cur_outl[row] & bit)) continue;
+                gfx_rect(x + col * 2, y + row * 2, 2, 2, (cur_fill[row] & bit) ? COL_WHITE : COL_BLACK);
+            }
+        return;
+    }
     /* Shadow pass (offset by 1,1, dark) */
     for (i32 row = 0; row < 19; row++) {
         for (i32 col = 0; col < 13; col++) {

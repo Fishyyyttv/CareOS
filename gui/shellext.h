@@ -37,6 +37,8 @@ typedef enum { DLG_OK = 1, DLG_CANCEL = 0, DLG_YES = 1, DLG_NO = 2 } dialog_resu
 void dialog_message(const char *title, const char *msg);                 /* OK button */
 int  dialog_confirm(const char *title, const char *msg, const char *yes, const char *no);
                                                                          /* DLG_YES / DLG_NO */
+int  dialog_choice(const char *title, const char *msg, const char *a, const char *b, const char *c, u32 primary);
+int  dialog_choice_warn(const char *title, const char *msg, const char *a, const char *b, u32 primary);
 bool dialog_prompt(const char *title, const char *msg, const char *initial,
                    char *out, u32 cap);                                  /* false = cancelled */
 /* File picker. start_dir NULL = the user's home. Writes the chosen absolute path to

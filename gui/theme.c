@@ -76,6 +76,14 @@ static theme_t theme_light = {
 
 theme_t *g_theme = &theme_dark;
 
+/* High contrast (Settings > Accessibility): g_theme points at a copy of the
+ * active palette with stronger text, lines and focus edges. The copies are
+ * rebuilt from theme_dark / theme_light whenever those change (accent, custom
+ * theme), so every other path keeps editing the base palettes. */
+static theme_t theme_dark_hc, theme_light_hc;
+static bool    s_hc;
+static void theme_hc_refresh(void);
+
 void theme_set_accent(u32 idx);
 static u32 g_accent_idx = TK_AC_CARE;
 
@@ -102,7 +110,8 @@ void theme_set_glass(u32 pct, bool reduce) {
 
 void theme_switch(bool dark) {
     if (!theme_dark.ac) theme_set_accent(g_accent_idx);   /* first use: fill the accent roles */
-    g_theme = dark ? &theme_dark : &theme_light;
+    if (s_hc) { theme_hc_refresh(); g_theme = dark ? &theme_dark_hc : &theme_light_hc; }
+    else g_theme = dark ? &theme_dark : &theme_light;
     /* The procedural wallpaper is drawn from theme colours, so a theme change
      * must drop the cached backdrop. */
     gfx_wallpaper_cache_invalidate();
@@ -187,6 +196,7 @@ void theme_set_accent(u32 idx) {
         set_triplet(&theme_dark, a->d_ac, a->d_ink, a->d_tx);
         set_triplet(&theme_light, a->l_ac, a->l_ink, a->l_tx);
     }
+    theme_hc_refresh();
     gfx_wallpaper_cache_invalidate();
     gfx_desktop_cache_invalidate();
     gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
@@ -253,6 +263,7 @@ void theme_apply_custom(const theme_pkg_t *t) {
     theme_t *th = t->dark ? &theme_dark : &theme_light;
     *th = t->dark ? s_snap_dark : s_snap_light;       /* start from the designed palette each time */
     recolour(th, t);
+    theme_hc_refresh();
     s_custom_on = true;
     widgets_set_mask(t->widgets);
     settings_set_theme_mode(t->dark ? 0u : 1u);
@@ -263,6 +274,7 @@ void theme_apply_custom(const theme_pkg_t *t) {
 void theme_custom_reset(void) {
     if (!s_snapped) return;
     theme_dark = s_snap_dark; theme_light = s_snap_light; s_custom_on = false;
+    theme_hc_refresh();
     widgets_set_mask(7u);
     theme_set_accent(g_accent_idx);
     theme_switch(g_theme->is_dark);
@@ -285,3 +297,60 @@ void theme_custom_restore(void) {
     theme_pkg_t t;
     if (theme_pkg_parse(vfs_file_str(f), f->size, &t)) theme_apply_custom(&t);
 }
+
+/* ── High contrast ───────────────────────────────────────────────────────────
+ * Built from the base palette: the same roles, pushed apart. Text is pure
+ * white / near black, secondary text keeps at least ~7:1 against the window,
+ * hairlines become visible lines, and the accent edge used for focus and
+ * selection is the full accent colour instead of a 50 % blend. */
+static void hc_apply(theme_t *t) {
+    bool d = t->is_dark;
+    u32 ink   = d ? 0xFFFFFFu : 0x000000u;
+    u32 ink2  = d ? 0xE4E7EFu : 0x1B1F2Bu;
+    u32 ink3  = d ? 0xC8CCD8u : 0x323849u;
+    u32 win   = d ? 0x05070Bu : 0xFFFFFFu;
+    u32 pane  = d ? 0x000000u : 0xF2F3F6u;
+    u32 card  = d ? 0x141821u : 0xE8EAF0u;
+    u32 hov   = d ? 0x262C3Bu : 0xD9DDE7u;
+    u32 line  = d ? 0xA3A9BAu : 0x444B60u;
+    u32 line2 = d ? 0xD0D4DFu : 0x252A3Au;
+    t->text = t->ink = t->cursor = ink;
+    t->dim = t->ink2 = ink2;
+    t->muted = t->tx3 = ink3;
+    t->surface = t->window_body = t->winbar = t->field = t->input_bg = t->pop = t->panel_tint = t->glass_tint = win;
+    t->bg = t->ground = d ? 0x000000u : 0xD5DAE5u;
+    t->pane = t->shelf = t->taskbar = t->dock_tint = t->menubar_tint = t->surface_alt = pane;
+    t->card = t->surface2 = t->raised = card;
+    t->hover = t->hover2 = t->surface3 = t->raised2 = hov;
+    t->line = t->border = line;
+    t->line2 = t->track = line2;
+    t->hairline = ink; t->hairline_alpha = d ? 120 : 140;
+    t->wring = ink; t->wring_alpha = d ? 90 : 120;
+    t->success = d ? 0x5FE0A0u : 0x0B6B3Fu;
+    t->warning = d ? 0xFFD060u : 0x6E4A00u;
+    t->error   = d ? 0xFF9A93u : 0xA3241Fu;
+    /* Accent text must read on the window; the accent edge is the full colour. */
+    t->ac_tx = d ? mix(t->ac, 0xFFFFFF, 110) : mix(t->ac, 0x000000, 90);
+    derive(t);
+    t->ac_line = t->ac;
+}
+
+static void theme_hc_refresh(void) {
+    if (!s_hc) return;
+    bool was_dark = g_theme->is_dark;
+    theme_dark_hc = theme_dark;   hc_apply(&theme_dark_hc);
+    theme_light_hc = theme_light; hc_apply(&theme_light_hc);
+    g_theme = was_dark ? &theme_dark_hc : &theme_light_hc;
+}
+
+void theme_set_high_contrast(bool on) {
+    if (on == s_hc) return;
+    bool dark = g_theme->is_dark;
+    s_hc = on;
+    if (on) theme_hc_refresh();
+    else g_theme = dark ? &theme_dark : &theme_light;
+    gfx_wallpaper_cache_invalidate();
+    gfx_desktop_cache_invalidate();
+    gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+}
+bool theme_high_contrast(void) { return s_hc; }
