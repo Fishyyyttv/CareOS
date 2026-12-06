@@ -1762,7 +1762,7 @@ static void desks_save(void) {
 static void flow_apply(void) {
     u32 want = g_flows.follow ? g_flows.accent[g_current_desktop] : settings_get()->accent;
     if (theme_get_accent() != want) theme_set_accent(want);
-    notify_set_dnd(g_flows.focus[g_current_desktop] != 0);
+    notify_set_focus_hold(g_flows.focus[g_current_desktop] != 0);
     notify_release();                                /* what waited for this Flow arrives now */
     motion_set_reduced(g_flows.reduce_motion);
 }

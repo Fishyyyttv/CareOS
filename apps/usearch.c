@@ -139,7 +139,7 @@ struct us_sink {
 };
 
 void us_result_init(us_result_t *r, u8 kind) {
-    r->kind = kind; r->provider = 0; r->nact = 1;
+    r->kind = kind; r->provider = 0; r->nact = 1; r->glyph = US_GLYPH_NONE;
     r->act[0] = "Open"; r->act[1] = NULL; r->act[2] = NULL;
     r->score = 0; r->id = 0;
     r->title[0] = r->subtitle[0] = r->payload[0] = '\0';
@@ -153,7 +153,11 @@ static bool same_target(const us_result_t *a, const us_result_t *b) {
 
 void us_emit(us_sink_t *s, const us_result_t *r) {
     if (!s || !r || r->score <= 0 || r->kind >= US_K_COUNT) return;
-    if (!(s->q->kinds & US_KIND_BIT(r->kind))) return;
+    /* A kind the grammar did not ask for is dropped -- except an action whose
+     * title holds every typed word: "new note" reads as a text-file filter
+     * ("note"), but the user clearly means the "New note" command. */
+    if (!(s->q->kinds & US_KIND_BIT(r->kind)) &&
+        !(r->kind == US_K_ACTION && us_match(s->q->raw, r->title) > 0)) return;
     i32 sc = r->score + s->boost;
     if (s->q->restricted) sc += 300;   /* the user asked for this kind */
     if (sc < 1) sc = 1;
@@ -612,5 +616,142 @@ bool us_calc(const char *expr, i64 *out) {
     c_ws(&c);
     if (c.err || *c.p) return false;
     *out = v;
+    return true;
+}
+
+/* ---- decimal calculator (fixed point, 6 decimals) ----------------------------- */
+#define DC_S   1000000LL                     /* scale: 1.0 */
+#define DC_LIM 1000000000000000000LL         /* 1e12 in fixed point */
+typedef struct { const char *p; bool err; u32 depth; } dp_t;
+static void d_ws(dp_t *c) { while (*c->p == ' ') c->p++; }
+static i64 d_chk(dp_t *c, i64 v) { if (v > DC_LIM || v < -DC_LIM) c->err = true; return v; }
+static u64 d_abs(i64 v) { return v < 0 ? (u64)(-v) : (u64)v; }
+
+static i64 d_mul(dp_t *c, i64 a, i64 b) {
+    bool neg = (a < 0) != (b < 0);
+    u64 x = d_abs(a), y = d_abs(b);
+    u64 xi = x / DC_S, xf = x % DC_S, yi = y / DC_S, yf = y % DC_S;
+    /* x*y/S = xi*yi*S + xi*yf + xf*yi + xf*yf/S, each term bounded by 1e18 */
+    if (xi && yi > (u64)DC_LIM / DC_S / xi) { c->err = true; return 0; }
+    u64 r = xi * yi * DC_S;
+    u64 t1 = xi * yf, t2 = xf * yi, t3 = (xf * yf + DC_S / 2) / DC_S;
+    r += t1 + t2 + t3;
+    if (r > (u64)DC_LIM) { c->err = true; return 0; }
+    return neg ? -(i64)r : (i64)r;
+}
+static i64 d_div(dp_t *c, i64 a, i64 b) {
+    if (b == 0) { c->err = true; return 0; }
+    bool neg = (a < 0) != (b < 0);
+    u64 x = d_abs(a), y = d_abs(b);
+    u64 q = x / y, r = x % y;
+    if (q > (u64)DC_LIM / DC_S) { c->err = true; return 0; }
+    u64 f = 0;
+    for (int k = 0; k < 6; k++) { r *= 10; f = f * 10 + r / y; r %= y; }
+    r *= 10; if (r / y >= 5) f++;            /* round the 7th digit */
+    u64 v = q * DC_S + f;
+    if (v > (u64)DC_LIM) { c->err = true; return 0; }
+    return neg ? -(i64)v : (i64)v;
+}
+static i64 d_expr(dp_t *c);
+static i64 d_atom(dp_t *c) {
+    d_ws(c);
+    if (*c->p == '-') { c->p++; return -d_atom(c); }
+    if (*c->p == '+') { c->p++; return d_atom(c); }
+    if (*c->p == '(') {
+        if (++c->depth > 16) { c->err = true; return 0; }
+        c->p++; i64 v = d_expr(c); d_ws(c);
+        if (*c->p != ')') c->err = true; else c->p++;
+        c->depth--; return v;
+    }
+    if ((*c->p < '0' || *c->p > '9') && *c->p != '.') { c->err = true; return 0; }
+    u64 ip = 0, fp = 0; u32 id = 0, fd = 0;
+    while (*c->p >= '0' && *c->p <= '9') { ip = ip * 10 + (u64)(*c->p - '0'); c->p++; if (++id > 13) { c->err = true; return 0; } }
+    if (*c->p == '.') {
+        c->p++;
+        while (*c->p >= '0' && *c->p <= '9') { if (fd < 6) { fp = fp * 10 + (u64)(*c->p - '0'); fd++; } c->p++; }
+    }
+    if (!id && !fd) { c->err = true; return 0; }
+    while (fd < 6) { fp *= 10; fd++; }
+    if (ip > 1000000000000ULL) { c->err = true; return 0; }
+    return (i64)(ip * DC_S + fp);
+}
+static i64 d_pow(dp_t *c) {                  /* a ^ n, n a whole number 0..64 (or negative) */
+    i64 b = d_atom(c);
+    d_ws(c);
+    if (*c->p != '^') return b;
+    c->p++;
+    i64 e = d_pow(c);                        /* right associative */
+    if (c->err) return 0;
+    if (e % DC_S) { c->err = true; return 0; }
+    i64 n = e / DC_S; bool inv = n < 0; if (inv) n = -n;
+    if (n > 64) { c->err = true; return 0; }
+    i64 r = DC_S;
+    for (i64 k = 0; k < n && !c->err; k++) r = d_mul(c, r, b);
+    return inv ? d_div(c, DC_S, r) : r;
+}
+static i64 d_term(dp_t *c) {
+    i64 v = d_pow(c);
+    for (;;) {
+        d_ws(c);
+        char o = *c->p;
+        if (o != '*' && o != '/' && o != '%' && o != 'x' && o != 'X') return v;
+        c->p++;
+        i64 r = d_pow(c);
+        if (c->err) return 0;
+        if (o == '*' || o == 'x' || o == 'X') v = d_mul(c, v, r);
+        else if (o == '/') v = d_div(c, v, r);
+        else { if (r == 0) { c->err = true; return 0; } v = v % r; }
+        if (c->err) return 0;
+    }
+}
+static i64 d_expr(dp_t *c) {
+    i64 v = d_term(c);
+    for (;;) {
+        d_ws(c);
+        char o = *c->p;
+        if (o != '+' && o != '-') return v;
+        c->p++;
+        i64 r = d_term(c);
+        v = d_chk(c, (o == '+') ? v + r : v - r);
+        if (c->err) return 0;
+    }
+}
+
+bool us_calc_str(const char *expr, char *out, u32 cap, bool group) {
+    if (!out || cap < 2) return false;
+    out[0] = '\0';
+    if (!expr) return false;
+    while (*expr == ' ' || *expr == '=') expr++;
+    /* Only calculator characters, at least one digit and one binary operator
+     * after a digit (so "-5" or "42" alone are not answers). */
+    bool op = false, digit = false;
+    for (const char *p = expr; *p; p++) {
+        char ch = *p;
+        if (ch >= '0' && ch <= '9') digit = true;
+        else if (ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == '%' || ch == '^' || ch == 'x' || ch == 'X') { if (digit) op = true; }
+        else if (ch != ' ' && ch != '(' && ch != ')' && ch != '.') return false;
+    }
+    if (!op || !digit) return false;
+    dp_t c = { expr, false, 0 };
+    i64 v = d_expr(&c);
+    d_ws(&c);
+    if (c.err || *c.p) return false;
+    bool neg = v < 0;
+    u64 a = d_abs(v), ip = a / DC_S, fp = a % DC_S;
+    char ib[32]; u32 n = 0;
+    do {
+        if (group && n && (n % 4) == 3) ib[n++] = ',';
+        ib[n++] = (char)('0' + ip % 10); ip /= 10;
+    } while (ip && n < 30);
+    char fb[8]; u32 fn = 0;
+    if (fp) {
+        u64 d = DC_S / 10;
+        while (d && fp) { fb[fn++] = (char)('0' + fp / d); fp %= d; d /= 10; }
+    }
+    u32 o = 0;
+    if (neg && (a / DC_S || fn)) { if (o + 1 < cap) out[o++] = '-'; }
+    while (n && o + 1 < cap) out[o++] = ib[--n];
+    if (fn && o + 1 < cap) { out[o++] = '.'; for (u32 k = 0; k < fn && o + 1 < cap; k++) out[o++] = fb[k]; }
+    out[o] = '\0';
     return true;
 }

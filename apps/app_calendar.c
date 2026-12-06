@@ -676,6 +676,18 @@ static void draw_editor(const cal_view_t *v, rect_t p) {
     }
 }
 
+/* Care Search: show event idx, its week (or month) in view and the event chosen. */
+void app_calendar_show_event(window_t *w, u32 idx) {
+    cal_view_t *v = w ? view_of(w) : NULL;
+    if (!v || idx >= g_cal.nev) return;
+    const cal_event_t *e = &g_cal.ev[idx];
+    i32 n = ev_dnum(e);
+    v->week = n - wday_of(n);
+    v->my = e->y; v->mm = e->m;
+    v->sel = (i32)idx;
+    v->editing = false;
+}
+
 void app_calendar_draw(window_t *w) {
     rect_t cr = wm_client_rect(w);
     cal_view_t *v = view_of(w);

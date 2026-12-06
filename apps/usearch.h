@@ -37,8 +37,9 @@
 /* Result kinds. Also bit positions in us_query_t.kinds. */
 enum {
     US_K_APP = 0, US_K_FILE, US_K_SETTING, US_K_COMMAND, US_K_HISTORY,
-    US_K_ACTION, US_K_WEB, US_K_CALC, US_K_COUNT
+    US_K_ACTION, US_K_WEB, US_K_CALC, US_K_EVENT, US_K_COUNT
 };
+#define US_GLYPH_NONE   0xFFu       /* us_result_t.glyph: draw the kind's glyph */
 #define US_KIND_BIT(k)  (1u << (k))
 #define US_KIND_ALL     ((1u << US_K_COUNT) - 1u)
 
@@ -70,6 +71,7 @@ typedef struct {
     u8   kind;                  /* US_K_*                                      */
     u8   provider;              /* filled by the core on emit                  */
     u8   nact;                  /* 1..US_MAX_ACTS                              */
+    u8   glyph;                 /* a UI_GLYPH_* for the row, or US_GLYPH_NONE  */
     const char *act[US_MAX_ACTS];   /* static labels: "Open", "Reveal", "Copy" */
     i32  score;                 /* match score from us_match(); 0 = reject     */
     u32  id;                    /* provider-private handle                     */
@@ -147,5 +149,13 @@ void us_history_search(const us_query_t *q, us_sink_t *out);
 
 /* Tiny integer calculator for "12*(3+4)" style queries: true + *out on success. */
 bool us_calc(const char *expr, i64 *out);
+
+/* Decimal calculator for the search box: + - * x / % ^ and parentheses over
+ * numbers with up to 6 decimals (fixed point, no floats: this file is built
+ * with kernel flags). The answer is written to out ("8192", "3.333333",
+ * "-0.5"); group adds thousands separators ("8,192"). False (and out empty)
+ * for anything that is not a complete expression with at least one operator,
+ * for division by zero, and for results beyond +-1e12. */
+bool us_calc_str(const char *expr, char *out, u32 cap, bool group);
 
 #endif

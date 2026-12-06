@@ -11,8 +11,11 @@
 #include "gui.h"
 #include "ui.h"
 #include "shellext.h"
+#include "../apps/notif_prefs.h"
 
-#define NOTE_MAX    24
+void shellprefs_notif_changed(void);           /* gui/shellprefs.c: save ~/.shell */
+
+#define NOTE_MAX    40         /* the history: a bounded ring, the oldest drops off */
 #define TOAST_MAX      3
 /* Next toast: 340 wide, 12 padding, 14 radius, a 30 px icon, small buttons. */
 #define CARD_W       TK_TOAST_W
@@ -37,6 +40,8 @@ typedef struct {
     u32      snooze_ms;        /* reminders: action 0 re-posts after this long */
     u8       flow;             /* the Flow it belongs to (its app's window, else the Flow in front) */
     bool     held;             /* waiting in Later: Focus was on, or it came from another Flow */
+    bool     unread;           /* not yet seen in the Notification Center */
+    u8       hh, mm;           /* local wall-clock time it arrived */
 } note_t;
 
 /* Delivery results (so a publishing app can ask what the user did). */
@@ -62,7 +67,13 @@ static sched_t s_sched[SCHED_MAX];
 
 static note_t notes[NOTE_MAX];
 static u32    note_seq = 0;
-static bool   s_dnd = false;
+static bool   s_focus_hold = false;      /* the Flow in front has Focus on: hold for Later */
+static notif_prefs_t s_np;               /* Do Not Disturb + muted apps (per user, ~/.shell) */
+
+/* Apps that have sent something this session, for Settings > Notifications. */
+#define SENDER_MAX 16
+static notify_sender_t s_senders[SENDER_MAX];
+static u32 s_nsenders;
 static bool   s_center_visible = false;   /* toasts hide while the center shows */
 
 static const char *app_label_id(app_id_t app) {
@@ -106,14 +117,32 @@ static u32 push_note(app_id_t app, const char *app_name, const char *title, cons
     n->active = true;
     /* Later: a notification from another Flow, or one that arrives while Focus
      * is on, waits instead of interrupting. It is released by notify_release(). */
+    n->app = app;
+    copy(n->app_name, app_name, sizeof(n->app_name));
     {
         window_t *aw = app != APP_NONE ? wm_find_app(app) : NULL;
         n->flow = (u8)((aw && aw->desktop != 0xFF) ? aw->desktop : g_current_desktop);
-        n->held = s_dnd || n->flow != g_current_desktop;
+        /* Do Not Disturb and muted apps: kept in the list, no banner, no sound. */
+        np_route_t rt = np_route(&s_np, note_label(n), s_focus_hold, n->flow != g_current_desktop);
+        n->held = rt.held;
+        n->toast = rt.toast;
+        if (rt.sound) audio_notify_beep();
     }
-    n->toast = !n->held;
-    if (n->toast) audio_notify_beep();
-    n->app = app;
+    n->unread = true;
+    {
+        rtc_time_t t; clock_read_local(&t);
+        n->hh = (u8)t.hour; n->mm = (u8)t.minute;
+    }
+    {
+        const char *lab = note_label(n);
+        bool seen = false;
+        for (u32 i = 0; i < s_nsenders; i++) if (!kstrcmp(s_senders[i].name, lab)) { seen = true; break; }
+        if (!seen && s_nsenders < SENDER_MAX) {
+            copy(s_senders[s_nsenders].name, lab, sizeof(s_senders[0].name));
+            s_senders[s_nsenders].app = app;
+            s_nsenders++;
+        }
+    }
     copy(n->title, title, sizeof(n->title));
     copy(n->body, body, sizeof(n->body));
     copy(n->act[0], action0, sizeof(n->act[0]));
@@ -123,7 +152,6 @@ static u32 push_note(app_id_t app, const char *app_name, const char *title, cons
     n->seq = ++note_seq;
     n->id = id ? id : s_next_id++;
     n->snooze_ms = snooze_ms;
-    copy(n->app_name, app_name, sizeof(n->app_name));
     return n->id;
 }
 
@@ -215,8 +243,54 @@ void notify_push(const char *title, const char *body, u32 icon_color) {
     notify_push_ex(APP_NONE, title, body, NULL, NULL, NULL);
 }
 
-void notify_set_dnd(bool on) { s_dnd = on; if (on) for (u32 i = 0; i < NOTE_MAX; i++) notes[i].toast = false; }
-bool notify_dnd(void) { return s_dnd; }
+/* Do Not Disturb (the user's switch): banners and sounds stop, everything
+ * still collects in the Notification Center. Saved per user. */
+void notify_set_dnd(bool on) {
+    bool changed = s_np.dnd != on;
+    s_np.dnd = on;
+    if (on) for (u32 i = 0; i < NOTE_MAX; i++) notes[i].toast = false;
+    if (changed) shellprefs_notif_changed();
+}
+bool notify_dnd(void) { return s_np.dnd; }
+
+/* Focus on the Flow in front: notifications wait in Later until it ends. */
+void notify_set_focus_hold(bool on) { s_focus_hold = on; if (on) for (u32 i = 0; i < NOTE_MAX; i++) notes[i].toast = false; }
+
+notif_prefs_t *notify_prefs(void) { return &s_np; }
+
+bool notify_app_muted(const char *app) { return np_muted(&s_np, app); }
+bool notify_set_app_muted(const char *app, bool muted) {
+    if (!np_set_muted(&s_np, app, muted)) return false;
+    if (muted) for (u32 i = 0; i < NOTE_MAX; i++) if (notes[i].active && !kstrcmp(note_label(&notes[i]), app)) notes[i].toast = false;
+    shellprefs_notif_changed();
+    return true;
+}
+
+/* Senders for Settings: the apps that notify in CareOS, then whoever else
+ * sent something this session, then muted names not seen yet. */
+static void add_sender(notify_sender_t *out, u32 *n, u32 max, const char *name, app_id_t app) {
+    for (u32 k = 0; k < *n; k++) if (!kstrcmp(out[k].name, name)) return;
+    if (*n >= max) return;
+    copy(out[*n].name, name, sizeof(out[*n].name));
+    out[*n].app = app;
+    (*n)++;
+}
+
+u32 notify_senders(notify_sender_t *out, u32 max) {
+    static const app_id_t KNOWN[] = { APP_CALENDAR, APP_CLOCK, APP_NONE, APP_FILES, APP_PKGMGR, APP_BROWSER };
+    u32 n = 0;
+    for (u32 i = 0; i < sizeof KNOWN / sizeof KNOWN[0]; i++) add_sender(out, &n, max, app_label_id(KNOWN[i]), KNOWN[i]);
+    for (u32 i = 0; i < s_nsenders; i++) add_sender(out, &n, max, s_senders[i].name, s_senders[i].app);
+    for (u32 i = 0; i < s_np.nmute; i++) add_sender(out, &n, max, s_np.mute[i], APP_NONE);
+    return n;
+}
+
+u32 notify_unread_count(void) {
+    u32 c = 0;
+    for (u32 i = 0; i < NOTE_MAX; i++) if (notes[i].active && notes[i].unread) c++;
+    return c;
+}
+void notify_mark_all_read(void) { for (u32 i = 0; i < NOTE_MAX; i++) notes[i].unread = false; }
 
 /* Held notifications ("2 later" on the Shelf). */
 u32 notify_later_count(void) {
@@ -228,14 +302,16 @@ u32 notify_later_count(void) {
 /* Called when the Flow in front or its Focus switch changes: everything held
  * for this Flow arrives now, as a toast, unless Focus is on here. */
 void notify_release(void) {
-    if (s_dnd) return;
+    if (s_focus_hold) return;
     u32 now = timer_ms();
     bool any = false;
     for (u32 i = 0; i < NOTE_MAX; i++) {
         note_t *n = &notes[i];
         if (!n->active || !n->held) continue;
         if (n->flow != g_current_desktop && n->flow < wm_desktop_count()) continue;
-        n->held = false; n->toast = true; n->born_ms = now;
+        n->held = false;
+        if (s_np.dnd) continue;                  /* Do Not Disturb: it stays in the list, quietly */
+        n->toast = true; n->born_ms = now;
         any = true;
     }
     if (any) audio_notify_beep();
@@ -445,6 +521,14 @@ u32 notify_items(notify_item_t *out, u32 max) {
         out[i].app = list[i]->app;
         out[i].flow = list[i]->flow;
         out[i].held = list[i]->held;
+        out[i].unread = list[i]->unread;
+        out[i].seq = list[i]->seq;
+        {   /* "1:35 PM", or "13:35" with the 24-hour clock (as on the Shelf) */
+            const careos_settings_t *cfg = settings_get();
+            int h = list[i]->hh, m = list[i]->mm;
+            if (cfg && cfg->clock_24h) ksprintf(out[i].clock, "%02d:%02d", h, m);
+            else ksprintf(out[i].clock, "%d:%02d %s", h % 12 ? h % 12 : 12, m, h >= 12 ? "PM" : "AM");
+        }
         copy(out[i].app_name, note_label(list[i]), sizeof(out[i].app_name));
         copy(out[i].title, list[i]->title, sizeof(out[i].title));
         copy(out[i].body, list[i]->body, sizeof(out[i].body));

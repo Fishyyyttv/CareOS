@@ -30,6 +30,7 @@
 #include "nightlight.h"
 #include "../apps/clock_tools.h"
 #include "../apps/usearch.h"
+#include "../apps/search_core.h"
 
 void usearch_register(void);              /* gui/usearch_ui.c: the built-in search providers */
 
@@ -47,7 +48,12 @@ void usearch_register(void);              /* gui/usearch_ui.c: the built-in sear
 static i32 s_mx = -10000, s_my = -10000;
 static bool s_pressed = false;
 
-enum { POP_NONE = 0, POP_FLOW, POP_PANEL, POP_PIP, POP_CLOCK };
+enum { POP_NONE = 0, POP_FLOW, POP_PANEL, POP_PIP, POP_CLOCK, POP_NOTES };
+/* The Notification Center popover (gui/notif_center.c). */
+rect_t notif_center_rect(rect_t bell, i32 rise);
+void   notif_center_draw(rect_t bell, i32 rise, i32 mx, i32 my);
+int    notif_center_mouse(rect_t bell, i32 rise, mouse_t *m);
+void   notif_center_frame(bool open);
 static int      s_pop = POP_NONE;
 static spring_t s_pop_sp;                 /* 0 = just opened (8 px low), 1 = in place */
 static u32      s_pop_ms = 0;
@@ -134,7 +140,7 @@ void shell_launch_new(app_id_t app) {
 #define SLOT_MAX 20
 typedef struct { rect_t rect; app_id_t app; window_t *win; } shelf_slot_t;
 typedef struct {
-    rect_t bar, home, overview, pill, status, clock, focus, later, pip;
+    rect_t bar, home, overview, pill, status, clock, focus, later, pip, bell;
     bool   has_focus, has_later, has_pip, net, sound, night;
     i32    vr_x;
     shelf_slot_t slots[SLOT_MAX];
@@ -236,6 +242,9 @@ static void shelf_layout(shelf_t *L) {
     i32 stw = 20 + ng * 16 + (ng - 1) * 12;
     rx -= SH_GAP + stw;
     L->status = rect_make(rx, cy - SH_STATUS_H / 2, stw, SH_STATUS_H);
+    /* The bell: the Notification Center, with a dot while something is unread. */
+    rx -= SH_GAP + SH_STATUS_H;
+    L->bell = rect_make(rx, cy - SH_STATUS_H / 2, SH_STATUS_H, SH_STATUS_H);
 
     /* Pip is optional: the nook shows only while Pip is on and shown. */
     if (pip_brain()->enabled && pip_brain()->show) {
@@ -338,6 +347,18 @@ void taskbar_draw(void) {
         if (over(L.pip) || s_pop == POP_PIP) gfx_rect_rounded(L.pip.x, L.pip.y, L.pip.w, L.pip.h, TK_R_SHELF, tk_hover(shelf));
         pip_draw(L.pip.x + 4, L.pip.y + 4, 36, (u32)pip_mood(), !pip_brain()->anim);
     }
+    {   /* The bell: a moon while Do Not Disturb is on; an accent dot for unread. */
+        rect_t r = L.bell;
+        bool on = s_pop == POP_NOTES;
+        if (on) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, tk_soft(shelf));
+        else if (over(r)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, tk_hover(shelf));
+        i32 gx = r.x + (r.w - 18) / 2, gy = r.y + (r.h - 18) / 2;
+        ui_glyph(notify_dnd() ? UI_GLYPH_MOON : UI_GLYPH_BELL, gx, gy, 18, on ? g_theme->ac_tx : g_theme->dim);
+        if (notify_unread_count() && !on) {
+            ui_dot(gx + 15, gy + 2, 5, shelf);              /* a ring in the Shelf colour */
+            ui_dot(gx + 15, gy + 2, 3, g_theme->ac);
+        }
+    }
     {   /* .status: 40 tall, padding 10, 12 px gaps, 16 px glyphs in --tx2. */
         rect_t r = L.status;
         if (over(r) || s_pop == POP_PANEL) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, tk_hover(shelf));
@@ -364,6 +385,7 @@ void taskbar_draw(void) {
     if (s_pop == POP_NONE && !launcher_open) {
         const char *tip = NULL; rect_t at = L.overview;
         if (over(L.overview)) tip = "Overview";
+        if (over(L.bell)) { tip = notify_dnd() ? "Notifications (Do Not Disturb)" : "Notifications"; at = L.bell; }
         for (int i = 0; i < L.n && !tip; i++)
             if (over(L.slots[i].rect)) { tip = shell_app_name(L.slots[i].app); at = L.slots[i].rect; }
         if (tip) {
@@ -394,6 +416,7 @@ void shelf_close_popovers(void) { s_pop = POP_NONE; s_drag = 0; }
 bool shelf_popover_open(void)   { return s_pop != POP_NONE; }
 void shelf_toggle_panel(void)   { pop_open(POP_PANEL); }
 void shelf_toggle_flow_menu(void) { pop_open(POP_FLOW); }
+void shelf_open_notifications(void) { if (s_pop != POP_NOTES) pop_open(POP_NOTES); }
 
 static i32 pop_rise(void) {
     if (!s_pop_ready) return 0;
@@ -444,14 +467,15 @@ static void pip_run(const char *text) {
         us_result_t *r = &res[i];
         /* Not in Pip's action table: terminal commands, history, the web. */
         if (r->kind == US_K_COMMAND || r->kind == US_K_HISTORY || r->kind == US_K_WEB || r->kind == US_K_CALC) continue;
-        bool risky = r->kind == US_K_ACTION && (!kstrncmp(r->title, "Shut", 4) || !kstrncmp(r->title, "Restart", 7));
+        bool risky = sc_command_needs_confirm(r);     /* Restart, Shut down, Sign out */
         if (risky) {
             char ask[96];
             ksprintf(ask, "%s? Everything open will close.", r->title);
             if (dialog_confirm("Pip", ask, r->title, "Cancel") != DLG_YES) { kstrcpy(s_pip_reply, "Okay, I left it alone."); return; }
         }
         us_result_t pick = *r;
-        us_activate(&pick, 0);
+        if (risky) sc_command_run(&pick);            /* already asked: skip Search's own question */
+        else us_activate(&pick, 0);
         ksprintf(s_pip_reply, "Done: %s.", pick.title);
         return;
     }
@@ -1041,6 +1065,8 @@ void shelf_popovers_draw(void) {
     else if (s_pop == POP_PANEL) panel_draw();
     else if (s_pop == POP_PIP) pippop_draw();
     else if (s_pop == POP_CLOCK) clockpop_draw();
+    else if (s_pop == POP_NOTES) { shelf_t L; shelf_layout(&L); notif_center_draw(L.bell, pop_rise(), s_mx, s_my); }
+    notif_center_frame(s_pop == POP_NOTES);
 }
 
 /* Tracks the pointer and handles the Shelf and its popovers. Returns true when
@@ -1059,11 +1085,13 @@ bool shelf_handle_mouse(mouse_t *m) {
         if (s_pop == POP_FLOW)     { flowmenu_t F; flowmenu_layout(&F); pr = F.panel; }
         else if (s_pop == POP_PIP) { pippop_t P; pippop_layout(&P); pr = P.panel; }
         else if (s_pop == POP_CLOCK) { clockpop_t C; clockpop_layout(&C); pr = C.panel; }
+        else if (s_pop == POP_NOTES) pr = notif_center_rect(L.bell, pop_rise());
         else                       { panel_t P; panel_layout(&P); pr = P.panel; }
         if (s_drag || rect_contains(pr, m->x, m->y)) {
             if (s_pop == POP_FLOW) { if (m->left_clicked) flowmenu_click(); }
             else if (s_pop == POP_PIP) { if (m->left_clicked) pippop_click(); }
             else if (s_pop == POP_CLOCK) { if (m->left_clicked) clockpop_click(); }
+            else if (s_pop == POP_NOTES) { if (notif_center_mouse(L.bell, pop_rise(), m) == 2) s_pop = POP_NONE; }
             else panel_mouse(m);
             return true;
         }
@@ -1096,7 +1124,8 @@ bool shelf_handle_mouse(mouse_t *m) {
     if (over(L.overview)) { s_pop = POP_NONE; launcher_open = false; overview_toggle(); return true; }
     if (over(L.clock))  { pop_open(POP_CLOCK); return true; }
     if (over(L.status)) { pop_open(POP_PANEL); return true; }
-    if (L.has_later && over(L.later)) { pop_open(POP_PANEL); return true; }
+    if (over(L.bell))   { pop_open(POP_NOTES); return true; }
+    if (L.has_later && over(L.later)) { pop_open(POP_NOTES); return true; }
     if (L.has_pip && over(L.pip)) { s_pip_len = 0; s_pip_q[0] = 0; s_pip_reply[0] = 0; pop_open(POP_PIP); return true; }
     if (L.has_focus && over(L.focus)) { wm_flow_set_focus(g_current_desktop, false); return true; }
     for (int i = 0; i < L.n; i++) {

@@ -355,6 +355,10 @@ C_SRC     := kernel/kernel.c       \
              apps/settings_index.c \
              apps/usearch.c        \
              gui/usearch_ui.c      \
+             apps/search_core.c    \
+             apps/notif_prefs.c    \
+             gui/search_glue.c     \
+             gui/notif_center.c    \
              apps/care_syntax.c    \
              apps/notes_md.c       \
              apps/store_model.c    \
@@ -775,6 +779,12 @@ $(HOST_TEST_DIR)/test_care_syntax: apps/care_syntax.h
 HOST_TESTS    += usearch
 HT_SRC_usearch := apps/usearch.c
 $(HOST_TEST_DIR)/test_usearch: apps/usearch.h
+HOST_TESTS    += search_core
+HT_SRC_search_core := apps/search_core.c apps/usearch.c apps/settings_index.c apps/cal_model.c
+$(HOST_TEST_DIR)/test_search_core: apps/search_core.h apps/usearch.h
+HOST_TESTS    += notif_prefs
+HT_SRC_notif_prefs := apps/notif_prefs.c
+$(HOST_TEST_DIR)/test_notif_prefs: apps/notif_prefs.h
 HT_SRC_settings_index := apps/settings_index.c
 $(HOST_TEST_DIR)/test_settings_index: apps/settings_index.h
 HT_SRC_term_cmds := apps/term_cmds.c
