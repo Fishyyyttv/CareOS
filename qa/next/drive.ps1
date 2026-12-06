@@ -88,6 +88,9 @@ foreach ($s in (($Steps -join ";") -split ";")) {
       Write-Output "wrote $OutDir\$Prefix-$v.png"
     }
     "key"   { Send-Keys ($v -split "\+") }
+    # Hold / let go of a key (e.g. kdown:alt;key:tab;key:tab;shot:x;kup:alt for the Alt+Tab switcher).
+    "kdown" { Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"' + $v + '"}}}]}}') | Out-Null; Start-Sleep -Milliseconds 120 }
+    "kup"   { Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":false,"key":{"type":"qcode","data":"' + $v + '"}}}]}}') | Out-Null; Start-Sleep -Milliseconds 120 }
     "type"  {
       foreach ($ch in $v.ToCharArray()) {
         $c = [string]$ch
