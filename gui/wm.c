@@ -36,6 +36,7 @@
 #include "inspect.h"
 #include "snapmath.h"
 #include "snap_assist.h"
+#include "hang.h"
 _Static_assert(SNAP_LEFT == SNAPM_LEFT && SNAP_BR == SNAPM_BR && SNAP_FULL == SNAPM_FULL, "snap ids");
 
 static window_t windows[MAX_WINDOWS];
@@ -400,6 +401,7 @@ static void wm_refocus_after(window_t *skip) {
 static void wm_finish_close(window_t *w) {
     if (w->win_buffer.pixels) { kfree(w->win_buffer.pixels); w->win_buffer.pixels = NULL; }
     if (w->wcache_px) { kfree(w->wcache_px); w->wcache_px = NULL; }
+    HANG_GUARD_BEGIN(w, true)         /* even a frozen app gets to save; if it hangs here too, the rest still goes */
     if (w->app == APP_TERMINAL) app_terminal_close(w);
     if (w->app == APP_FILES) app_files_close(w);
     if (w->app == APP_NOTES) app_notes_close(w);   /* saves before the state goes */
@@ -407,6 +409,8 @@ static void wm_finish_close(window_t *w) {
     if (w->app == APP_SCRIPT) app_script_close(w);
     if (w->app == APP_PHOTOS) app_photos_close(w);
     if (w->app == APP_PAINT) app_paint_close(w);
+    HANG_GUARD_END()
+    hang_forget(w);
     if (w->app_state) { kfree(w->app_state); w->app_state = NULL; }
     if (w->app == APP_BROWSER) {
         browser_fetch_cancel(w->instance_id);
@@ -1224,6 +1228,8 @@ static void draw_window(window_t *w) {
     inspect_container(wx, wy, wd, ht);
     inspect_container(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
+    if (hang_is_hung(w)) hang_draw(w, wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);   /* not responding */
+    else HANG_GUARD_BEGIN(w, false)
     switch (w->app) {
     case APP_TERMINAL: app_terminal_draw(w); break;
     case APP_NOTES:    app_notes_draw(w);    break;
@@ -1252,6 +1258,7 @@ static void draw_window(window_t *w) {
     case APP_HELP:     app_help_draw(w);     break;
     default: break;
     }
+    HANG_GUARD_END()
     gfx_clear_clip_base();
     }
 
@@ -1505,12 +1512,13 @@ void wm_handle_mouse(mouse_t *m) {
      *        apps read w->scroll as a line offset and clamp it in their own
      *        draw; the browser has a pixel scroller. Wheel up decreases the
      *        offset (moves toward the top). ------------------------------- */
-    if (hit && hit->focused && (m->x != s_hover_px || m->y != s_hover_py)) {
+    bool hit_hung = hit && hang_is_hung(hit);
+    if (hit && hit->focused && !hit_hung && (m->x != s_hover_px || m->y != s_hover_py)) {
         s_hover_px = m->x; s_hover_py = m->y;
         hit->wcache.valid = false;                 /* hover states live in app content */
         if (hit->app == APP_BROWSER && !hit->minimized) app_browser_hover(hit, m->x, m->y);
     }
-    if (m->scroll_delta != 0 && hit && !hit->minimized) {
+    if (m->scroll_delta != 0 && hit && !hit->minimized && !hit_hung) {
         rect_t scr = wm_client_rect(hit);
         if (rect_contains(scr, m->x, m->y)) {
             if (hit->app == APP_BROWSER) {
@@ -1529,7 +1537,7 @@ void wm_handle_mouse(mouse_t *m) {
     }
 
     /* -- 4. Continuous left-hold for paint-style apps --------------------- */
-    if (m->left && !m->left_clicked && hit && hit->focused) {
+    if (m->left && !m->left_clicked && hit && hit->focused && !hit_hung) {
         rect_t cr = wm_client_rect(hit);
         if (rect_contains(cr, m->x, m->y)) {
             if (hit->app == APP_PAINT) app_paint_click(hit, m->x, m->y, m);
@@ -1638,7 +1646,9 @@ void wm_handle_mouse(mouse_t *m) {
 
     /* -- 8. Client-area click — pass absolute screen coords to all handlers */
     rect_t cr = wm_client_rect(hit);
+    if (rect_contains(cr, m->x, m->y) && hang_click(hit, m->x, m->y)) return;   /* Wait / Close on a frozen app */
     if (rect_contains(cr, m->x, m->y)) {
+        HANG_GUARD_BEGIN(hit, false)
         switch (hit->app) {
         case APP_TERMINAL: app_terminal_click(hit, m->x, m->y);    break;
         case APP_FILES:    app_files_click(hit, m->x, m->y, m);    break;
@@ -1661,12 +1671,15 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_CAREFLOW: app_careflow_click(hit, m->x, m->y);    break;
         default: break;
         }
+        HANG_GUARD_END()
     }
 }
 
 /* -- Keyboard routing: ONLY to focused window ----------------------------- */
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
+    HANG_GUARD_BEGIN(w, false)        /* an app that stops answering is interrupted (gui/hang.c) */
+    hang_qa_key(w, c);
     if (!clip_app_key(w, c))          /* central Ctrl+C/X/V for registered apps */
     switch (w->app) {
     case APP_TERMINAL: app_terminal_key(w, c); break;
@@ -1692,6 +1705,7 @@ void wm_handle_key(char c, window_t *w) {
     case APP_CAREFLOW: app_careflow_key(w, c); break;
     default: break;
     }
+    HANG_GUARD_END()
 }
 
 void desktop_handle_mouse(mouse_t *m) {

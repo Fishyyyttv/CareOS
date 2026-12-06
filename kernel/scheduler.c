@@ -219,8 +219,10 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     switch_context(&cur->rsp, nxt->rsp, nxt->cr3, cur->sse_state, nxt->sse_state);
 }
 
+void hang_irq(registers_t *r);          /* gui/hang.c: interrupts an app call that stopped answering */
 void scheduler_tick(registers_t *r) {
     timer_tick_advance();
+    hang_irq(r);
     scheduler_run(r, true);
 }
 

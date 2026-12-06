@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "shellext.h"
 #include "session/session.h"
+void hang_pause(bool on);             /* gui/hang.c */
 
 static u32 s_dialog_ms = 0;
 u32 dialog_wait_ms_total(void) { return s_dialog_ms; }
@@ -22,6 +23,7 @@ typedef struct {
 static void backdrop_begin(backdrop_t *b) {
     b->w = (i32)SCREEN_W; b->h = (i32)SCREEN_H;
     b->t0 = timer_ms();
+    hang_pause(true);                     /* a dialog's own loop is not an app hanging */
     b->bg = (u32 *)kmalloc((size_t)b->w * (size_t)b->h * 4u);
     if (b->bg) {
         gfx_snapshot_rect(0, 0, b->w, b->h, b->bg);
@@ -37,6 +39,7 @@ static void backdrop_end(backdrop_t *b) {
     if (b->bg) kfree(b->bg);
     b->bg = NULL;
     s_dialog_ms += (u32)(timer_ms() - b->t0);
+    hang_pause(false);
     keyboard_flush();
 }
 
