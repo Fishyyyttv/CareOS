@@ -354,7 +354,9 @@ C_SRC     := kernel/kernel.c       \
              apps/settings_index.c \
              apps/usearch.c        \
              gui/usearch_ui.c      \
+             apps/search_core.c    \
              apps/notif_prefs.c    \
+             gui/search_glue.c     \
              gui/notif_center.c    \
              apps/care_syntax.c    \
              apps/notes_md.c       \

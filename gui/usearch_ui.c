@@ -26,6 +26,8 @@ bool usearch_open = false;
 
 extern app_id_t launcher_entry_app(const app_entry_t *e);       /* gui/launcher.c   */
 extern void     app_browser_open_url(window_t *w, const char *url);   /* apps/app_browser.c */
+void search_glue_register(void);                                    /* gui/search_glue.c */
+void search_glue_tick(void);
 
 /* ---- helpers ---------------------------------------------------------------- */
 static void to_clipboard(const char *s) {
@@ -44,15 +46,6 @@ static window_t *open_or_focus(app_id_t app, const char *title) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);
     return wm_open(app, title, (sw - ww) / 2, (sh - wh) / 2, ww, wh);
-}
-
-static void i64_str(i64 v, char *out, u32 cap) {
-    char tmp[24]; u32 n = 0; bool neg = v < 0; u64 u = neg ? (u64)(-v) : (u64)v;
-    do { tmp[n++] = (char)('0' + (u % 10)); u /= 10; } while (u && n < 22);
-    u32 o = 0;
-    if (neg && o + 1 < cap) out[o++] = '-';
-    while (n && o + 1 < cap) out[o++] = tmp[--n];
-    out[o] = '\0';
 }
 
 /* ---- provider: applications ---------------------------------------------------- */
@@ -92,74 +85,6 @@ static bool apps_activate(const us_result_t *r, u32 act, void *ctx) {
     char out[256];
     if (appdb_launch(e, out, sizeof out) != 0) { notify_push(e->name, "Failed to launch", COL_RED); return true; }
     notify_push(e->name, out[0] ? out : "Finished", COL_ACCENT);
-    return true;
-}
-
-/* ---- provider: settings ---------------------------------------------------------- */
-static void settings_search(const us_query_t *q, us_sink_t *out, void *ctx) {
-    (void)ctx;
-    if (!q->text[0] && !q->restricted) return;
-    for (u32 i = 0; i < SET_COUNT; i++) {
-        const settings_section_t *s = &SETTINGS_SECTIONS[i];
-        const char *t[] = { s->title, s->keywords, NULL };
-        i32 sc = q->text[0] ? us_match_any(q->text, t) : 50;
-        if (sc <= 0) continue;
-        us_result_t r; us_result_init(&r, US_K_SETTING);
-        us_set(r.title, sizeof r.title, s->title);
-        us_set(r.subtitle, sizeof r.subtitle, "Settings");
-        us_set(r.payload, sizeof r.payload, s->title);
-        r.id = i; r.score = sc;
-        us_emit(out, &r);
-    }
-}
-
-static bool settings_activate(const us_result_t *r, u32 act, void *ctx) {
-    (void)act; (void)ctx;
-    window_t *w = open_or_focus(APP_SETTINGS, "Settings");
-    if (!w) return false;
-    w->settings_tab = r->id;
-    w->scroll = 0;
-    w->input_buf[0] = '\0'; w->input_len = 0;     /* clear the sidebar filter */
-    return true;
-}
-
-/* ---- provider: system actions --------------------------------------------------- */
-typedef struct { const char *title, *keywords; u8 kind; } uaction_t;
-enum { UA_SHUTDOWN, UA_RESTART, UA_LOCK, UA_THEME };
-static const uaction_t UACTIONS[] = {
-    { "Shut Down",    "shutdown power off poweroff halt",   UA_SHUTDOWN },
-    { "Restart",      "restart reboot",                     UA_RESTART  },
-    { "Lock Screen",  "lock screen signout logout",         UA_LOCK     },
-    { "Toggle Theme", "theme dark light appearance mode",   UA_THEME    },
-};
-
-static void actions_search(const us_query_t *q, us_sink_t *out, void *ctx) {
-    (void)ctx;
-    if (!q->text[0]) return;
-    for (u32 i = 0; i < sizeof UACTIONS / sizeof UACTIONS[0]; i++) {
-        const char *t[] = { UACTIONS[i].title, UACTIONS[i].keywords, NULL };
-        i32 sc = us_match_any(q->text, t);
-        if (sc <= 0) continue;
-        us_result_t r; us_result_init(&r, US_K_ACTION);
-        us_set(r.title, sizeof r.title, UACTIONS[i].title);
-        us_set(r.subtitle, sizeof r.subtitle, "System action");
-        r.act[0] = "Run";
-        r.id = i; r.score = sc;
-        us_emit(out, &r);
-    }
-}
-
-static bool actions_activate(const us_result_t *r, u32 act, void *ctx) {
-    (void)act; (void)ctx;
-    switch (UACTIONS[r->id % (sizeof UACTIONS / sizeof UACTIONS[0])].kind) {
-    case UA_SHUTDOWN: usearch_open = false; power_shutdown(); break;
-    case UA_RESTART:  usearch_open = false; power_reboot(); break;
-    case UA_LOCK:     g_session_action = SESSION_ACT_LOCK; break;
-    case UA_THEME:
-        theme_switch(!g_theme->is_dark);
-        settings_set_theme(g_theme->is_dark ? 0u : 1u);
-        break;
-    }
     return true;
 }
 
@@ -235,26 +160,12 @@ static bool files_activate(const us_result_t *r, u32 act, void *ctx) {
     return true;
 }
 
-/* ---- provider: calculator and web fallback ----------------------------------------- */
-static void calc_search(const us_query_t *q, us_sink_t *out, void *ctx) {
-    (void)ctx;
-    i64 v;
-    if (!us_calc(q->raw, &v)) return;
-    us_result_t r; us_result_init(&r, US_K_CALC);
-    char num[24]; i64_str(v, num, sizeof num);
-    char t[40]; t[0] = '='; t[1] = ' '; kstrncpy(t + 2, num, 30); t[39] = '\0';
-    us_set(r.title, sizeof r.title, t);
-    us_set(r.subtitle, sizeof r.subtitle, q->raw);
-    us_set(r.payload, sizeof r.payload, num);
-    r.act[0] = "Copy Result";
-    r.score = 2000;
-    us_emit(out, &r);
-}
-static bool calc_activate(const us_result_t *r, u32 act, void *ctx) { (void)act; (void)ctx; to_clipboard(r->payload); return true; }
-
+/* ---- provider: web fallback (calculator, settings, commands: gui/search_glue.c) ---------- */
 static void web_search(const us_query_t *q, us_sink_t *out, void *ctx) {
     (void)ctx;
     if (!q->text[0] || q->text[0] == '/' ) return;
+    char ans[32];
+    if (us_calc_str(q->raw, ans, sizeof ans, false)) return;     /* "12.5*4" is a sum, not a website */
     bool dot = false, space = false;
     for (const char *p = q->text; *p; p++) { if (*p == '.') dot = true; if (*p == ' ') space = true; }
     us_result_t r; us_result_init(&r, US_K_WEB);
@@ -343,6 +254,7 @@ static void cr_step(u32 budget) {
 }
 
 void usearch_tick(void) {
+    search_glue_tick();
     u32 now = timer_ms();
     if (now - s_cr_day_ms > 5000u) { s_cr_day_ms = now; if (s_cr_sp < 0) cr_set_today(); }
     if (s_cr_sp >= 0) { cr_step(64); return; }
@@ -360,10 +272,8 @@ static bool s_registered = false;
 static void usearch_register_builtins(void) {
     if (s_registered) return;
     s_registered = true;
-    us_register_provider(&(us_provider_t){ "calc",     US_K_CALC,    0,   calc_search,      calc_activate,     NULL });
+    search_glue_register();       /* calc, commands, settings, calendar, recent files */
     us_register_provider(&(us_provider_t){ "apps",     US_K_APP,     120, apps_search,      apps_activate,     NULL });
-    us_register_provider(&(us_provider_t){ "actions",  US_K_ACTION,  60,  actions_search,   actions_activate,  NULL });
-    us_register_provider(&(us_provider_t){ "settings", US_K_SETTING, 40,  settings_search,  settings_activate, NULL });
     us_register_provider(&(us_provider_t){ "files",    US_K_FILE,    0,   files_search,     files_activate,    NULL });
     us_register_provider(&(us_provider_t){ "cmd-hist", US_K_COMMAND, 0,   cmd_ring_search,  cmd_activate,      NULL });
     us_register_provider(&(us_provider_t){ "cmd-table",US_K_COMMAND, 0,   cmd_table_search, cmd_activate,      NULL });
@@ -391,7 +301,7 @@ static u32         s_act;          /* selected action of the selected row */
 static bool        s_prev_open;
 static u32         s_open_ms;
 
-static const char *const KIND_NAME[US_K_COUNT] = { "App", "File", "Setting", "Command", "History", "Action", "Web", "Calc" };
+static const char *const KIND_NAME[US_K_COUNT] = { "App", "File", "Setting", "Command", "History", "Action", "Web", "Calc", "Event" };
 
 static void run_search(void) {
     usearch_register_builtins();

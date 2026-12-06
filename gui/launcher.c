@@ -24,6 +24,7 @@
 #include "fassoc.h"
 #include "spring.h"
 #include "../apps/usearch.h"
+#include "../apps/search_core.h"
 #include "damage.h"
 
 static rect_t s_field_dmg;                               /* search field, set as it is drawn */
@@ -35,6 +36,7 @@ const char *shell_app_name(app_id_t app);                /* gui/taskbar.c */
 
 #define HOME_ROW_H   44
 #define HOME_ROWS    8
+#define HOME_HEAD_H  28                                  /* a result group's header */
 #define HOME_CARD_H  (12 + 104 + 10 + 18 + 12)
 #define HOME_APP_W   86                                  /* .happ: 86 wide, 2 px grid gap */
 #define HOME_APP_GAP 2
@@ -115,6 +117,9 @@ static u32         s_qlen = 0;
 static us_result_t s_res[US_MAX_RESULTS];
 static u32         s_nres = 0;
 static int         s_sel = 0;
+static sc_group_t  s_grp[SC_GROUP_MAX];       /* the results under headers (apps/search_core.c) */
+static u32         s_ngrp = 0;
+static u32         s_shown = HOME_ROWS;       /* rows that fit, from the last draw */
 static bool        prev_open = false;
 static i32         s_app_scroll = 0;          /* rows scrolled in the Apps grid */
 
@@ -156,6 +161,7 @@ static void run_search(void) {
             s_nres++;
         }
     }
+    s_ngrp = sc_group(s_res, s_nres, s_grp, SC_GROUP_MAX);   /* Top hit, then by kind */
     if (s_sel >= (int)s_nres) s_sel = s_nres ? (int)s_nres - 1 : 0;
     if (s_sel < 0) s_sel = 0;
 }
@@ -221,7 +227,7 @@ static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) 
         us_set(r.title, sizeof r.title, t);
         us_set(r.subtitle, sizeof r.subtitle, "Flow");
         r.id = HA_FLOW0 + i; r.nact = 1; r.act[0] = "Switch";
-        r.score = us_match_any(q->raw, kw);
+        r.score = us_match_any(q->verb_open && q->text[0] ? q->text : q->raw, kw);   /* "open Study" */
         if (r.score) us_emit(out, &r);
     }
 }
@@ -336,6 +342,14 @@ void shell_recent_note(const char *path) {
     recents_save();
 }
 
+/* The recent paths, newest first, for Care Search's recent-files provider. */
+u32 shell_recent_paths(const char **out, u32 max) {
+    recents_load();
+    u32 n = s_nrecent < max ? s_nrecent : max;
+    for (u32 i = 0; i < n; i++) out[i] = s_recent[i].path;
+    return n;
+}
+
 /* ---- Launching --------------------------------------------------------------------------- */
 static void home_open_entry(const app_entry_t *entry) {
     if (!entry) return;
@@ -440,11 +454,12 @@ static ui_glyph_t kind_glyph(const us_result_t *r) {
     case US_K_HISTORY: return UI_GLYPH_CLOCK;
     case US_K_ACTION:  return UI_GLYPH_SPARK;
     case US_K_WEB:     return UI_GLYPH_GLOBE;
-    case US_K_CALC:    return UI_GLYPH_PLUS;
+    case US_K_CALC:    return UI_GLYPH_CALC;
+    case US_K_EVENT:   return UI_GLYPH_CALENDAR;
     default:           return UI_GLYPH_TILE;
     }
 }
-static const char *const KIND_NAME[US_K_COUNT] = { "App", "File", "Setting", "Command", "History", "Action", "Web", "Answer" };
+static const char *const KIND_NAME[US_K_COUNT] = { "App", "File", "Setting", "Command", "History", "Action", "Web", "Answer", "Event" };
 
 static void entry_icon(const app_entry_t *e, i32 x, i32 y, i32 size) {
     app_id_t app = launcher_app_id(e);
@@ -500,11 +515,31 @@ static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
         gfx_str_role((x + (w - tipw) / 2), y + 36 + lh(2) + 8, tip, g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         return;
     }
-    rect_t box = rect_make(x, y, w, 12 + (i32)shown * HOME_ROW_H);
-    list_frame(box);
+    /* Rows under group headers; drop rows from the end until it all fits above the Shelf. */
+    i32 room = (i32)SCREEN_H - TASKBAR_H - 40 - y;
+    for (;;) {
+        u32 heads = 0;
+        for (u32 g = 0; g < s_ngrp; g++) if (s_grp[g].first < shown) heads++;
+        if (shown <= 1 || 12 + (i32)shown * HOME_ROW_H + (i32)heads * HOME_HEAD_H <= room) {
+            rect_t box = rect_make(x, y, w, 12 + (i32)shown * HOME_ROW_H + (i32)heads * HOME_HEAD_H);
+            list_frame(box);
+            break;
+        }
+        shown--;
+    }
+    s_shown = shown;
+    if (s_sel >= (int)shown) s_sel = (int)shown - 1;
+    i32 ry = y + 6;
     for (u32 i = 0; i < shown; i++) {
         const us_result_t *r = &s_res[i];
-        rect_t row = rect_make(x + 6, y + 6 + (i32)i * HOME_ROW_H, w - 12, HOME_ROW_H);
+        for (u32 g = 0; g < s_ngrp; g++) {
+            if (s_grp[g].first != i) continue;
+            /* .grp head: 11.5 px semibold label in --tx3, 14 px in from the row edge */
+            ui_label(x + 6 + 10, gfx_role_label_y(ry, HOME_HEAD_H, FONT_ROLE_UI, 0, FONT_W_BOLD) + 2, s_grp[g].label);
+            ry += HOME_HEAD_H;
+        }
+        rect_t row = rect_make(x + 6, ry, w - 12, HOME_ROW_H);
+        ry += HOME_ROW_H;
         bool sel = (int)i == s_sel;
         if (sel || hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
         if (sel) {
@@ -515,7 +550,7 @@ static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
         if (e) entry_icon(e, ix, iy, 28);
         else {
             gfx_rect_rounded(ix, iy, 28, 28, TK_R_CONTROL, g_theme->card);
-            ui_glyph(kind_glyph(r), ix + 6, iy + 6, 16, g_theme->dim);
+            ui_glyph(r->glyph != US_GLYPH_NONE ? (ui_glyph_t)r->glyph : kind_glyph(r), ix + 6, iy + 6, 16, g_theme->dim);
         }
         const char *kind = r->kind < US_K_COUNT ? KIND_NAME[r->kind] : "";
         i32 kw = tw(kind, 0, FONT_W_REGULAR);
@@ -528,9 +563,10 @@ static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
         gfx_str_role(row.x + row.w - 10 - kw, gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), kind, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         hit(row, H_RESULT, i);
     }
-    const char *foot = "Enter opens the first result  -  Esc closes Home";
+    const char *foot = s_res[0].kind == US_K_CALC ? "Enter copies the answer  -  Up and Down move  -  Esc closes"
+                                                  : "Enter opens the selected result  -  Up and Down move  -  Esc closes";
     i32 fw = tw(foot, 0, FONT_W_REGULAR);
-    gfx_str_role(x + (w - fw) / 2, box.y + box.h + 12, foot, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_str_role(x + (w - fw) / 2, ry + 6 + 12, foot, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
 }
 
 /* A Flow card: a miniature of its windows (from their rectangles, not live
@@ -877,7 +913,8 @@ void launcher_handle_key(char c) {
     if (c == 27) { home_close(); return; }
     if (c == '\n' || c == 13) { if (s_qlen && s_nres) activate_result((u32)s_sel); return; }
     if (s_nres) {
-        int n = (int)(s_nres > HOME_ROWS ? HOME_ROWS : s_nres);
+        u32 lim = s_shown ? s_shown : HOME_ROWS;
+        int n = (int)(s_nres > lim ? lim : s_nres);
         if (c == '\t' || k == KEY_NAV_DOWN) { s_sel = (s_sel + 1) % n; return; }
         if (k == KEY_NAV_UP) { s_sel = (s_sel - 1 + n) % n; return; }
     }

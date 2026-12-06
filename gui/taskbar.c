@@ -30,6 +30,7 @@
 #include "nightlight.h"
 #include "../apps/clock_tools.h"
 #include "../apps/usearch.h"
+#include "../apps/search_core.h"
 
 void usearch_register(void);              /* gui/usearch_ui.c: the built-in search providers */
 
@@ -466,14 +467,15 @@ static void pip_run(const char *text) {
         us_result_t *r = &res[i];
         /* Not in Pip's action table: terminal commands, history, the web. */
         if (r->kind == US_K_COMMAND || r->kind == US_K_HISTORY || r->kind == US_K_WEB || r->kind == US_K_CALC) continue;
-        bool risky = r->kind == US_K_ACTION && (!kstrncmp(r->title, "Shut", 4) || !kstrncmp(r->title, "Restart", 7));
+        bool risky = sc_command_needs_confirm(r);     /* Restart, Shut down, Sign out */
         if (risky) {
             char ask[96];
             ksprintf(ask, "%s? Everything open will close.", r->title);
             if (dialog_confirm("Pip", ask, r->title, "Cancel") != DLG_YES) { kstrcpy(s_pip_reply, "Okay, I left it alone."); return; }
         }
         us_result_t pick = *r;
-        us_activate(&pick, 0);
+        if (risky) sc_command_run(&pick);            /* already asked: skip Search's own question */
+        else us_activate(&pick, 0);
         ksprintf(s_pip_reply, "Done: %s.", pick.title);
         return;
     }
