@@ -128,9 +128,12 @@ int main(void) {
         { "Turn Night light on", "Warmer colours", "night light on warm", 0, US_GLYPH_NONE, run_cmd, night_on_avail, NULL, 6 },
         { "Turn Night light off", "Normal colours", "night light off", 0, US_GLYPH_NONE, run_cmd, night_off_avail, NULL, 6 },
         { "New note", "Notes", "new note write", 0, US_GLYPH_NONE, run_cmd, NULL, NULL, 7 },
+        { "Turn on Do Not Disturb", "Keep notifications quiet", "do not disturb dnd quiet silence notifications mute", 0, US_GLYPH_NONE, run_cmd, NULL, NULL, 8 },
+        { "Notifications", "Open the Notification Center", "notifications notification center alerts bell messages", 0, US_GLYPH_NONE, run_cmd, NULL, NULL, 9 },
+        { "QA sample notifications", "QA build only", "qa sample notifications test", 0, US_GLYPH_NONE, run_cmd, NULL, NULL, 10 },
     };
     for (u32 i = 0; i < sizeof CMDS / sizeof CMDS[0]; i++) assert(search_register_command(&CMDS[i]) == (int)i);
-    assert(sc_command_count() == 9);
+    assert(sc_command_count() == 12);
     assert(search_register_command(&(sc_command_t){ NULL, NULL, NULL, 0, 0, run_cmd, NULL, NULL, 0 }) == -1);
     assert(search_register_command(&(sc_command_t){ "x", NULL, NULL, 0, 0, NULL, NULL, NULL, 0 }) == -1);
 
@@ -154,7 +157,16 @@ int main(void) {
     n = top("wifi");      assert(n && res[0].kind == US_K_SETTING && !strcmp(res[0].title, "Network"));
     n = top("network");   assert(n && res[0].kind == US_K_SETTING && !strcmp(res[0].title, "Network"));
     n = top("wallpaper"); assert(n && res[0].kind == US_K_SETTING && !strcmp(res[0].title, "Appearance"));
-    n = top("notifications"); assert(n && res[0].kind == US_K_SETTING && !strcmp(res[0].title, "Notifications"));
+    /* "notifications": the Center (a command) and the Settings page both show. */
+    n = top("notifications");
+    {
+        bool page = false, center = false;
+        for (u32 i = 0; i < n && i < 3; i++) {
+            if (res[i].kind == US_K_SETTING && !strcmp(res[i].title, "Notifications")) page = true;
+            if (res[i].kind == US_K_ACTION && !strcmp(res[i].title, "Notifications")) center = true;
+        }
+        assert(page && center);
+    }
     /* Apps still win their own names. */
     n = top("term");      assert(n && res[0].kind == US_K_APP && !strcmp(res[0].title, "Terminal"));
     n = top("calc");      assert(n && res[0].kind == US_K_APP && !strcmp(res[0].title, "Calculator"));
@@ -172,6 +184,15 @@ int main(void) {
     for (u32 i = 0; i < n; i++) assert(strcmp(res[i].title, "Turn Night light off"));   /* hidden while off */
     g_night_on = true;
     n = top("night light"); assert(n && !strcmp(res[0].title, "Turn Night light off"));
+    n = top("dnd");       assert(n && !strcmp(res[0].title, "Turn on Do Not Disturb"));
+    n = top("do not disturb"); assert(n && !strcmp(res[0].title, "Turn on Do Not Disturb"));
+    n = top("bell");      assert(n && !strcmp(res[0].title, "Notifications"));
+    n = top("qa sample"); assert(n && !strcmp(res[0].title, "QA sample notifications"));
+    /* Keyword lists match whole typed words only: "night" finds Display (night
+     * light), not pages whose keywords merely contain n..i..g..h..t. */
+    n = top("night");
+    for (u32 i = 0; i < n; i++)
+        if (res[i].kind == US_K_SETTING) assert(!strcmp(res[i].title, "Display"));
     /* "note" is a text-file filter in the grammar; the command still shows. */
     n = top("new note");  assert(n && !strcmp(res[0].title, "New note"));
     {

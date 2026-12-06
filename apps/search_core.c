@@ -35,6 +35,38 @@ static void c_norm(const char *raw, char *out, u32 cap) {
 }
 static bool c_eq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
+/* True when every word of q appears (case-insensitive) somewhere in s. */
+static bool words_in(const char *q, const char *s) {
+    u32 sn = c_len(s);
+    while (*q) {
+        while (*q == ' ') q++;
+        if (!*q) break;
+        u32 n = 0;
+        while (q[n] && q[n] != ' ') n++;
+        bool hit = false;
+        for (u32 i = 0; i + n <= sn && !hit; i++) {
+            u32 k = 0;
+            while (k < n && c_lc(s[i + k]) == c_lc(q[k])) k++;
+            hit = k == n;
+        }
+        if (!hit) return false;
+        q += n;
+    }
+    return true;
+}
+
+/* A title matches loosely (fuzzy, as apps do); a keyword list only when
+ * every typed word is really in it, so "night" does not pull in pages whose
+ * long keyword lines happen to contain n..i..g..h..t. */
+static i32 title_kw_score(const char *q, const char *title, const char *kw) {
+    i32 s = us_match(q, title);
+    if (kw && kw[0] && words_in(q, kw)) {
+        i32 k = us_match(q, kw) * 3 / 4;
+        if (k > s) s = k;
+    }
+    return s;
+}
+
 /* ---- commands ------------------------------------------------------------------------ */
 static sc_command_t s_cmd[SC_CMD_MAX];
 static bool         s_cmd_used[SC_CMD_MAX];
@@ -60,8 +92,7 @@ void sc_commands_search(const us_query_t *q, us_sink_t *out) {
         if (!s_cmd_used[i]) continue;
         const sc_command_t *c = &s_cmd[i];
         if (c->available && !c->available(c->id, c->ctx)) continue;
-        const char *t[] = { c->title, c->keywords ? c->keywords : "", NULL };
-        i32 sc = us_match_any(text, t);
+        i32 sc = title_kw_score(text, c->title, c->keywords);
         if (sc <= 0) continue;
         us_result_t r; us_result_init(&r, US_K_ACTION);
         us_set(r.title, sizeof r.title, c->title);
@@ -100,8 +131,7 @@ void sc_settings_search(const us_query_t *q, us_sink_t *out) {
     if (!q->text[0] && !q->restricted) return;
     for (u32 i = 0; i < SET_COUNT; i++) {
         const settings_section_t *s = &SETTINGS_SECTIONS[i];
-        const char *t[] = { s->title, s->keywords, NULL };
-        i32 sc = q->text[0] ? us_match_any(q->text, t) : 50;
+        i32 sc = q->text[0] ? title_kw_score(q->text, s->title, s->keywords) : 50;
         if (sc <= 0) continue;
         us_result_t r; us_result_init(&r, US_K_SETTING);
         us_set(r.title, sizeof r.title, s->title);
@@ -120,8 +150,7 @@ void sc_calc_search(const us_query_t *q, us_sink_t *out) {
     us_result_t r; us_result_init(&r, US_K_CALC);
     us_set(r.title, sizeof r.title, shown);
     char sub[US_SUB_MAX]; sub[0] = '\0';
-    c_cat(sub, sizeof sub, q->raw);
-    c_cat(sub, sizeof sub, "  =  Enter copies the answer");
+    c_cat(sub, sizeof sub, q->raw);                   /* the footer says Enter copies it */
     us_set(r.subtitle, sizeof r.subtitle, sub);
     us_set(r.payload, sizeof r.payload, plain);
     r.act[0] = "Copy";
