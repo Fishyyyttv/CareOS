@@ -165,6 +165,7 @@ bool gpu_init(u32 fb_addr, u32 w, u32 h, u32 pitch) {
 
     char b[12];
     serial_write("[gpu] vmsvga ok caps=0x"); kutoa(g_caps, b, 16); serial_write(b);
+    pci_claim(d, "VMware SVGA");
     serial_write(" vram="); kutoa(g_vram >> 10, b, 10); serial_write(b);
     serial_write("K fifo="); kutoa(fifo_size >> 10, b, 10); serial_write(b);
     serial_write("K min="); kutoa(min_bytes, b, 10); serial_write(b); serial_write("\n");

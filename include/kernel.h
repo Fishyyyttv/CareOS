@@ -614,6 +614,9 @@ u32           pci_device_count(void);
 pci_device_t *pci_device_get(u32 idx);
 const char   *pci_vendor_name(u16 vid);
 const char   *pci_device_name(u16 vid, u16 did);
+void          pci_claim(const pci_device_t *d, const char *driver);   /* drivers/pci_claim.c: which driver took it */
+const char   *pci_claimed_by(const pci_device_t *d);                  /* NULL if none */
+const char   *pci_class_label(u8 cls, u8 sub);                          /* "SATA controller", ... */
 
 /* -- ATA / Storage driver ------------------------------------------------- */
 void        ata_init(void);

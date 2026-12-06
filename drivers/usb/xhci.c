@@ -590,6 +590,7 @@ void usb_init(void) {
     u32 cmd = pci_read16(pd->bus, pd->device, pd->function, 0x04);
     pci_write32(pd->bus, pd->device, pd->function, 0x04, (cmd | 0x6) & 0xFFFF);   /* mem + bus master */
     paging_map_mmio((u32)base, 0x10000);
+    pci_claim(pd, "xHCI USB");
     cap = (volatile u8 *)(uintptr_t)base;
     u32 caplen = cap[0];
     u32 hcs1 = rd32(cap, 4), hcs2 = rd32(cap, 8), hcc = rd32(cap, 0x10);

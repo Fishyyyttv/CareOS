@@ -186,6 +186,7 @@ ASM_SRC   := boot/boot.asm
 
 C_SRC     := kernel/kernel.c       \
              kernel/klog.c         \
+             kernel/cpustat.c      \
              kernel/gdt_idt.c      \
              kernel/memory.c       \
              kernel/heap.c         \
@@ -236,6 +237,7 @@ C_SRC     := kernel/kernel.c       \
              drivers/keyboard.c    \
              drivers/rtc.c         \
              drivers/pci.c         \
+             drivers/pci_claim.c   \
              drivers/vesa.c        \
              drivers/svga_fifo.c   \
              drivers/svga_cmd.c    \

@@ -577,6 +577,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
         __asm__ volatile("cli");
         while (1) __asm__ volatile("hlt");
     }
+    { pci_device_t *dv = pci_find_class(0x03, 0x00); if (dv) pci_claim(dv, "Framebuffer"); }   /* Monitor > Devices; vmsvga renames it */
 
     if ((u32)fb_addr >= 0x100000u)
         paging_map_framebuffer((u32)fb_addr, fb_h * fb_pitch);

@@ -192,6 +192,7 @@ void ahci_init(void) {
         if (d->class_code == 0x01 && d->subclass == 0x06 && d->prog_if == 0x01) {
             blk_log("[ahci] controller found\n");
             ahci_probe_hba(d);
+            pci_claim(d, "AHCI storage");
         }
     }
 }

@@ -87,5 +87,6 @@ void virtio_blk_init(void) {
         serial_write("[vblk] ");
         serial_write(d.model);
         blk_log_u64(" sectors=", cap);
+        pci_claim(p, "virtio disk");
     }
 }

@@ -187,6 +187,7 @@ void nvme_init(void) {
         if (d->class_code == 0x01 && d->subclass == 0x08) {
             blk_log("[nvme] controller found\n");
             nvme_probe(d);
+            pci_claim(d, "NVMe storage");
             break;
         }
     }
