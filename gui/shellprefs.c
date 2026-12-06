@@ -4,6 +4,8 @@
  *   key lock l
  *   pin 0 3 7 2 9
  *   night 1 40 1          (Night light: on, strength 10..90, sunset to sunrise)
+ *   notif dnd 0           (Do Not Disturb; apps/notif_prefs.c)
+ *   notif mute Clock      (an app whose notifications stay quiet)
  *
  * A line that does not parse is skipped, so a damaged file costs one setting,
  * not all of them. App ids are the app_id_t numbers, as in ~/.session. */
@@ -12,11 +14,14 @@
 #include "flows.h"
 #include "shellprefs.h"
 #include "nightlight.h"
+#include "../apps/notif_prefs.h"
+
+notif_prefs_t *notify_prefs(void);                            /* gui/notify.c */
 
 void nightlight_load(bool on, u32 strength, bool scheduled);   /* gui/nightlight.c */
 
 #define SP_MAGIC "careos-shell 1"
-#define SP_FILE_MAX 1024
+#define SP_FILE_MAX 2048
 
 static const char KEY_DEF[KM_COUNT] = { 'l', 't', 'w', 'v' };
 static const char *const KEY_ID[KM_COUNT] = { "lock", "tile", "close", "clipboard" };
@@ -61,6 +66,7 @@ static void save(void) {
         ksprintf(buf + n, "night %u %u %u\n", nightlight_enabled() ? 1u : 0u, nightlight_strength(), nightlight_scheduled() ? 1u : 0u);
         n += (u32)kstrlen(buf + n);
     }
+    n += np_serialize(notify_prefs(), buf + n, SP_FILE_MAX - n);
     vfs_write(f, buf, n);
 }
 
@@ -70,7 +76,9 @@ static bool word_is(const char *p, const char *end, const char *w) {
 }
 
 static void parse_line(const char *p, const char *end) {
-    if (word_is(p, end, "key")) {
+    if (word_is(p, end, "notif")) {
+        np_parse_line(notify_prefs(), p, (u32)(end - p));
+    } else if (word_is(p, end, "key")) {
         p += 4;
         for (u32 i = 0; i < KM_COUNT; i++) {
             u32 l = (u32)kstrlen(KEY_ID[i]);
@@ -107,10 +115,12 @@ static void parse_line(const char *p, const char *end) {
 }
 
 void shellprefs_night_changed(void) { save(); }
+void shellprefs_notif_changed(void) { if (s_ready) save(); }
 
 void shellprefs_load(void) {
     defaults();
     nightlight_load(false, 40, true);
+    np_init(notify_prefs());
     fs_node_t *f = carehub_home_file(".shell", false);
     if (!f || !f->size || f->size >= SP_FILE_MAX) return;
     static char buf[SP_FILE_MAX];

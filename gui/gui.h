@@ -863,7 +863,16 @@ void notify_center_draw(i32 x, const mouse_t *m);   /* 360 px column at x */
 bool notify_center_click(i32 x, mouse_t *m);
 typedef struct { app_id_t app; char app_name[16]; char title[48]; char when[16]; } notify_preview_t;
 /* The Panel's list, and Later (notifications held for another Flow or by Focus). */
-typedef struct { u32 id; app_id_t app; u8 flow; bool held; char app_name[20]; char title[48]; char body[96]; char when[16]; } notify_item_t;
+typedef struct { u32 id; app_id_t app; u8 flow; bool held; char app_name[20]; char title[48]; char body[96]; char when[16];
+                 bool unread; u32 seq; char clock[12]; } notify_item_t;
+/* Notification Center (gui/notif_center.c) and its policy (apps/notif_prefs.h). */
+typedef struct { char name[20]; app_id_t app; } notify_sender_t;
+void notify_set_focus_hold(bool on);   /* Focus on the Flow in front: hold for Later */
+u32  notify_unread_count(void);
+void notify_mark_all_read(void);
+bool notify_app_muted(const char *app);
+bool notify_set_app_muted(const char *app, bool muted);   /* saved to ~/.shell */
+u32  notify_senders(notify_sender_t *out, u32 max);
 u32  notify_items(notify_item_t *out, u32 max);         /* newest first */
 void notify_dismiss(u32 id);
 u32  notify_later_count(void);

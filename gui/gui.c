@@ -329,7 +329,7 @@ static void enter_desktop(mouse_t *mouse) {
     {
         const careos_settings_t *cfg = settings_get();
         s_brightness = (int)cfg->brightness_pct;
-        notify_set_dnd(cfg->dnd != 0);
+        /* Do Not Disturb is per user now: ~/.shell, read by shellprefs_load(). */
         theme_set_glass(cfg->glass_alpha_pct, cfg->reduce_transparency != 0);
     }
     pip_session_start();

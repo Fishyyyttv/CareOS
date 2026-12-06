@@ -39,7 +39,8 @@ enum {
     A_TZ, A_FIELD, A_PW_APPLY, A_NAME_SAVE, A_AVATAR, A_DIAG, A_DHCP, A_FASTBOOT,
     A_ACCOUNT, A_PIP_ON, A_PIP_SHOW, A_PIP_ANIM, A_PIP_TIPS, A_PIP_RESET, A_PIP_HOME,
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
-    A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS
+    A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
+    A_NOTE_APP
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -557,17 +558,38 @@ static i32 sec_sound(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     return SR + 16 + SR;
 }
 
+/* Senders listed on the Notifications page (rebuilt each draw; A_NOTE_APP's arg indexes it). */
+static notify_sender_t s_nsend[24];
+static u32             s_nsend_n;
+
 static i32 sec_notify(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     card(p, x, y, cw, 2 * SR);
-    row_label(p, x + SP, y, cw - 120, "Do Not Disturb", "Keep notifications quiet; they still collect in the list");
+    row_label(p, x + SP, y, cw - 120, "Do Not Disturb", "No banners or sounds; notifications still collect in the bell");
     toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, notify_dnd(), A_DND, true);
     row_sep(p, x + 1, y + SR, cw - 2);
     u32 n = notify_count();
     char sub[48]; kutoa(n, sub, 10); kstrcat(sub, n == 1 ? " notification in the list" : " notifications in the list");
     row_label(p, x + SP, y + SR, cw - 160, "Notification list", sub);
     if (n) row_button(p, x, y + SR, cw, SR, "Clear all", false, A_CLEAR_NOTES, 0);
-    return 2 * SR;
+
+    /* Per app: on = banners and sound; off = muted (kept in the list quietly). */
+    i32 hy = y + 2 * SR + 24;
+    heading(p, x + 4, hy, "Apps");
+    hy += 22;
+    s_nsend_n = notify_senders(s_nsend, sizeof s_nsend / sizeof s_nsend[0]);
+    card(p, x, hy, cw, (i32)s_nsend_n * SR);
+    for (u32 i = 0; i < s_nsend_n; i++) {
+        i32 ry = hy + (i32)i * SR;
+        if (i) row_sep(p, x + 1, ry, cw - 2);
+        bool muted = notify_app_muted(s_nsend[i].name);
+        ui_app_icon(ui_icon_for_app(s_nsend[i].app), x + SP, ry + (SR - 24) / 2, 24);
+        row_label(p, x + SP + 24 + 12, ry, cw - 140, s_nsend[i].name,
+                  muted ? "Muted: kept in the list, no banner or sound" : "Banners and sound");
+        ui_toggle(x + cw - SP - UI_TOGGLE_W, ry + (SR - UI_TOGGLE_H) / 2, !muted, UI_NORMAL);
+        hit(rect_make(x + cw - SP - UI_TOGGLE_W - 4, ry + (SR - UI_TOGGLE_H) / 2 - 8, UI_TOGGLE_W + 8, UI_TOGGLE_H + 16), A_NOTE_APP, (i16)i, true);
+    }
+    return 2 * SR + 24 + 22 + (i32)s_nsend_n * SR;
 }
 
 static i32 sec_datetime(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
@@ -1342,6 +1364,10 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_SOUND:   speaker_set_muted(!speaker_muted()); break;
     case A_DND:     { bool on = !notify_dnd(); notify_set_dnd(on); settings_set_dnd(on); break; }
     case A_CLEAR_NOTES: notify_clear_all(); break;
+    case A_NOTE_APP:
+        if (h->arg >= 0 && (u32)h->arg < s_nsend_n)
+            notify_set_app_muted(s_nsend[h->arg].name, !notify_app_muted(s_nsend[h->arg].name));
+        break;
     case A_24H:     settings_set_clock_24h(!cfg->clock_24h); break;
     case A_TZ: {
         i32 cur = 0;
