@@ -33,6 +33,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "damage.h"
 #include "inspect.h"
 #include "nightlight.h"
+#include "alttab.h"
 #include "snap_assist.h"
 
 
@@ -415,6 +416,7 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     taskbar_draw();                     /* the Shelf stays put and crisp */
     notify_draw();                      /* toasts rise from the status corner */
     shelf_popovers_draw();              /* Flow menu, Panel */
+    alttab_draw();                      /* Alt+Tab switcher */
 
     clip_popup_draw(mouse);
     fassoc_ui_draw(mouse);
@@ -541,7 +543,8 @@ void gui_run(void) {
                     activity = true;
                     continue;
                 }
-                /* Snap Assist takes keys while it is open (daily/flows). */
+                /* Alt+Tab switcher and Snap Assist take keys while they are open (daily/flows). */
+                if (alttab_active() && !(keyboard_alt_held() && c == '\t')) { alttab_key(c); activity = true; continue; }
                 if (snap_assist_key(c)) { activity = true; continue; }
                 if (shelf_key(c)) { activity = true; continue; }          /* Esc closes the Flow menu / Panel */
 
@@ -554,7 +557,7 @@ void gui_run(void) {
                     activity = true;
                     continue;
                 }
-                if (keyboard_alt_held() && c == '\t') { wm_cycle_focus(1); continue; }
+                if (keyboard_alt_held() && c == '\t') { alttab_tab(keyboard_shift_held()); activity = true; continue; }
                 if (keyboard_alt_held() && c == 0x1B) { /* Alt+F4 (handled as ESC scan in some drivers) */
                      window_t *fw = wm_focused();
                      if (fw) wm_close(fw);
@@ -652,6 +655,7 @@ void gui_run(void) {
 
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
              * or Windows. Polled every frame (it is a modifier, not a char). */
+            if (alttab_poll()) activity = true;     /* Alt let go: switch */
             if (keyboard_super_tapped()) {
                 launcher_open = !launcher_open;
                 shelf_close_popovers();
@@ -871,7 +875,9 @@ void gui_run(void) {
              * refreshes anything time-based, such as a tooltip delay. */
             bool hover_on_shelf_now = false;
             g_cursor_shape = CURSOR_ARROW;
-            if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
+            if (alttab_mouse(&mouse)) {                     /* the Alt+Tab switcher, while it shows */
+                if (mouse_changed) needs_redraw = true;
+            } else if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
                 if (mouse_changed) needs_redraw = true;
             } else if (dnd_handle_mouse(&mouse)) {
                 if (mouse_changed) needs_redraw = true;

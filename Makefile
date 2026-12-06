@@ -307,7 +307,7 @@ C_SRC     := kernel/kernel.c       \
              gui/motion.c          \
              gui/desktops.c        \
              gui/flows.c           \
-             gui/snapmath.c gui/flowsave.c gui/wm_session.c gui/snap_assist.c \
+             gui/snapmath.c gui/flowsave.c gui/wm_session.c gui/snap_assist.c gui/alttab.c \
              gui/shellprefs.c      \
              gui/hue.c             \
              gui/overview_layout.c \
