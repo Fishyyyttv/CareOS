@@ -61,7 +61,7 @@ static void save(void) {
         ksprintf(buf + n, "night %u %u %u\n", nightlight_enabled() ? 1u : 0u, nightlight_strength(), nightlight_scheduled() ? 1u : 0u);
         n += (u32)kstrlen(buf + n);
     }
-    vfs_write(f, buf, n);
+    vfs_write_atomic(f, buf, n);
 }
 
 static bool word_is(const char *p, const char *end, const char *w) {

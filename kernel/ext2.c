@@ -1180,6 +1180,56 @@ int ext2_rename(u32 old_parent, const char *old_name, u32 new_parent, const char
     return r;
 }
 
+/* Atomic replace in one directory: `tmp_name` takes the place of `name`, and
+ * the inode `name` pointed at (if any) is freed. The dirent swap is one
+ * journal transaction, so after a crash the directory holds either the old
+ * file or the new one, never a half-written mix. File data was written
+ * before this call and is not journaled ("ordered" mode), so it is already on
+ * disk when the new name becomes visible. Regular files only. */
+int ext2_rename_replace(u32 parent, const char *tmp_name, const char *name) {
+    if (!ext2_ready || !tmp_name || !name || !name[0]) return -1;
+    u32 ino = ext2_lookup(parent, tmp_name);
+    if (ino == 0) return -2;
+    u32 old = ext2_lookup(parent, name);
+    ext2_inode_t oin;
+    bool free_old = false;
+    if (old) {
+        if (ext2_read_inode(old, &oin) != 0) return -4;
+        if ((oin.i_mode & 0xF000u) != EXT2_S_IFREG) return -5;
+    }
+    txn_begin();
+    int r = 0;
+    if (old) {
+        r = unlink_dirent_impl(parent, name, NULL);
+        if (r == 0) {
+            if (oin.i_links_count > 1) { oin.i_links_count--; write_inode(old, &oin); }
+            else { oin.i_links_count = 0; oin.i_dtime = EXT2_DTIME_DELETED; write_inode(old, &oin); free_old = true; }
+        }
+    }
+    if (r == 0) r = add_dirent(parent, ino, name, EXT2_FT_REG_FILE);
+    if (r == 0) r = unlink_dirent_impl(parent, tmp_name, NULL);
+    txn_end();
+    if (r != 0 || !free_old) return r;
+    txn_begin();
+    purge_inode(old, 0);     /* an interruption leaves a deleted inode fsck frees */
+    txn_end();
+    return 0;
+}
+
+/* Write a whole file atomically: <name>.tmp~ is written, then swapped in.
+ * Returns the new inode (0 on failure; the old file is then untouched). */
+u32 ext2_put_atomic(u32 parent, const char *name, const void *data, u32 len) {
+    if (!ext2_ready || !name || !name[0] || kstrlen(name) > 200) return 0;
+    char tmp[220];
+    kstrcpy(tmp, name); kstrcat(tmp, ".tmp~");
+    if (ext2_lookup(parent, tmp)) ext2_unlink(parent, tmp);
+    u32 ino = ext2_create_file(parent, tmp);
+    if (!ino) return 0;
+    if (len && ext2_write_data(ino, 0, data, len) != (int)len) { ext2_unlink(parent, tmp); return 0; }
+    if (ext2_rename_replace(parent, tmp, name) != 0) { ext2_unlink(parent, tmp); return 0; }
+    return ino;
+}
+
 /* Shrink a file. To zero length this frees all storage; to a smaller non-zero
  * size it only lowers i_size (the tail blocks stay allocated but unreachable,
  * which is consistent and harmless). Growing is a no-op. */

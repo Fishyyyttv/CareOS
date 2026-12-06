@@ -148,7 +148,7 @@ static void editor_save_to_path(window_t *w, const char *path) {
         target = vfs_mkfile(parent, name_p);
     }
     if (!target) { notify_push("CareStudio","Can't create a file there",g_theme->error); return; }
-    if (vfs_write(target, w->text_buf, w->text_len) < 0) { notify_push("CareStudio","Saving failed -- is the disk full?",g_theme->error); return; }
+    if (vfs_write_atomic(target, w->text_buf, w->text_len) < 0) { notify_push("CareStudio","Saving failed -- is the disk full?",g_theme->error); return; }
     kstrncpy(w->editor_path,sp,FS_PATH_MAX-1); w->editor_path[FS_PATH_MAX-1]='\0';
     w->editor_modified = false;
     w->tab = 0;

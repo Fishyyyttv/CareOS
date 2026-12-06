@@ -195,7 +195,7 @@ static void pinned_toggle(nstate_t *s, const char *path) {
 static void note_save(window_t *w, nstate_t *s) {
     if (!s->open[0] || !s->dirty) return;
     fs_node_t *f = vfs_resolve_path(s->open);
-    if (!f || vfs_write(f, w->text_buf, w->text_len) < 0) {
+    if (!f || vfs_write_atomic(f, w->text_buf, w->text_len) < 0) {
         notify_push("Notes", "Couldn't save the note -- is the disk full?", g_theme->error);
         return;
     }

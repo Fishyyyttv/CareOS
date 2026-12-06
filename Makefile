@@ -229,6 +229,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/timeline_core.c\
              kernel/kbd_layout.c   \
              kernel/carehub_cfg.c  \
+             kernel/vfs_atomic.c   \
              kernel/care_lang.c    \
              kernel/rc_care.c      \
              drivers/vga.c         \

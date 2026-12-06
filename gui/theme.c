@@ -276,7 +276,7 @@ void theme_custom_remember(const theme_pkg_t *t) {
     fs_node_t *f = carehub_home_file(".theme.ctheme", true);
     if (!f) return;
     char b[512]; u32 n = theme_pkg_serialize(t, b, sizeof b);
-    vfs_write(f, b, n);
+    vfs_write_atomic(f, b, n);
 }
 
 void theme_custom_restore(void) {

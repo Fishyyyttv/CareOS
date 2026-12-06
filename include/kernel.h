@@ -741,6 +741,9 @@ u32  kmem_free_bytes(void);
 int  vfs_copy(fs_node_t *src, fs_node_t *dst_dir, const char *new_name);
 int  vfs_rename(fs_node_t *node, const char *new_name);
 int  vfs_move(fs_node_t *node, fs_node_t *new_parent, const char *new_name);
+/* kernel/vfs_atomic.c: whole-file rewrite that a crash cannot tear (temp + swap). */
+int  vfs_write_atomic(fs_node_t *f, const char *data, u32 len);
+int  home_file_write_atomic(const char *name, const char *data, u32 len);   /* ~/<name> */
 u32  vfs_node_count(void);
 task_t *task_get(u32 id);
 u32     task_count_active(void);

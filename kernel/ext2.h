@@ -76,6 +76,8 @@ _Static_assert(sizeof(ext2_inode_t) == 128, "ext2 inode must be 128 bytes");
 /* fs-recovery additions (kernel/ext2.c) */
 int  ext2_link(u32 parent_ino, const char *name, u32 ino, u8 file_type);
 int  ext2_rename(u32 old_parent, const char *old_name, u32 new_parent, const char *new_name);
+int  ext2_rename_replace(u32 parent, const char *tmp_name, const char *name);   /* atomic swap */
+u32  ext2_put_atomic(u32 parent, const char *name, const void *data, u32 len); /* new inode or 0 */
 int  ext2_truncate(u32 ino, u32 new_size);
 void ext2_journal_init(void);           /* create/arm the metadata journal */
 bool ext2_journal_active(void);
