@@ -12,6 +12,7 @@
 #include "apps_common.h"
 #include "ui.h"
 #include "notes_md.h"
+#include "drafts.h"
 
 #define NOTES_MAX    64
 #define NFOLD_MAX    12
@@ -48,6 +49,8 @@ typedef struct {
     bool   follow_caret;
     nhit_t hits[NHITS]; u32 nhits;
     i32    line_y[256]; u32 line_off[256]; u32 nlines;   /* logical lines as drawn */
+    u32    restored_ms;    /* when a draft was put back ("Restored unsaved changes") */
+    bool   from_draft;     /* the open text came from a draft not yet saved */
 } nstate_t;
 
 static nstate_t *nst(window_t *w) {
@@ -200,6 +203,7 @@ static void note_save(window_t *w, nstate_t *s) {
         return;
     }
     s->dirty = false;
+    if (s->from_draft) { s->from_draft = false; draft_clear("notes"); }   /* the note itself holds it now */
     /* Keep the file named after the title, when that name is free. */
     char title[48], name[48];
     notes_title(w->text_buf, w->text_len, title, sizeof title);
@@ -443,7 +447,8 @@ static void notes_sbar(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y, 
     char wc[32]; ksprintf(wc, "%u %s", words, words == 1 ? "word" : "words");
     i32 ty = y + (h - lh(0)) / 2;
     gfx_str_role(x + 12, ty, wc, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-    const char *st = s->dirty ? "Editing" : "Saved";
+    bool restored = s->restored_ms && timer_ms() - s->restored_ms < 12000;
+    const char *st = restored ? "Restored unsaved changes" : s->dirty ? "Editing" : "Saved";
     i32 sw = gfx_str_role_width(st, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     i32 rx = x + wd - 12 - sw;
     gfx_str_role(rx, ty, st, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
@@ -579,6 +584,34 @@ void app_notes_init(window_t *w){
     if (!s) return;
     notes_scan(s);
     if (s->nnotes) note_open(w, s, s->notes[0].path);
+    /* Unsaved text kept when Notes last quit unexpectedly: put it back in its
+     * note, marked unsaved, so the next autosave writes it. */
+    draft_doc_t d[1]; char paths[1][DRAFT_PATH_MAX]; char *hold = NULL;
+    if (draft_read("notes", d, 1, paths, &hold) == 1) {
+        fs_node_t *f = d[0].path[0] ? vfs_resolve_path(d[0].path) : NULL;
+        if (f && f->type == FS_FILE && d[0].len + 1 <= WIN_TEXT_MAX && win_reserve(w, d[0].len + 1)) {
+            if (kstrcmp(s->open, d[0].path)) note_open(w, s, d[0].path);
+            kmemcpy(w->text_buf, d[0].text, d[0].len);
+            w->text_len = d[0].len; w->text_buf[w->text_len] = '\0';
+            w->cursor_pos = w->text_len;
+            s->dirty = true; s->dirty_ms = timer_ms();
+            s->from_draft = true; s->restored_ms = timer_ms();
+            s->follow_caret = true;
+        } else draft_clear("notes");          /* its note is gone: nothing to put it in */
+    }
+    if (hold) kfree(hold);
+}
+
+/* After a crash (gui/appguard.c): keep the open note's unsaved text. */
+bool app_notes_salvage(window_t *w) {
+    nstate_t *s = (nstate_t *)w->app_state;
+    if (!s || !s->dirty || !w->text_buf) return false;
+    char path[NPATH];
+    kmemcpy(path, s->open, NPATH); path[NPATH - 1] = '\0';
+    u32 len = w->text_len < w->text_cap ? w->text_len : 0;
+    if (!path[0] || !len) return false;
+    draft_doc_t d = { path, w->text_buf, len };
+    return draft_write("notes", &d, 1);
 }
 
 void app_notes_close(window_t *w) {

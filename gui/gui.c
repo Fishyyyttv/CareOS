@@ -33,6 +33,9 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "damage.h"
 #include "inspect.h"
 #include "nightlight.h"
+#include "appguard.h"       /* trust: crash dialog, panic note, QA fault keys */
+#include "userprefs.h"
+#include "a11y.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -332,6 +335,8 @@ static void enter_desktop(mouse_t *mouse) {
         notify_set_dnd(cfg->dnd != 0);
         theme_set_glass(cfg->glass_alpha_pct, cfg->reduce_transparency != 0);
     }
+    userprefs_login();                /* trust: ~/.prefs (accent, theme, accessibility) */
+    appguard_session_started();       /* the last-boot panic note may show now */
     pip_session_start();
 #ifdef CAREOS_QA_PIP_SHEET
     {   /* QA: all nine moods on the PetMoods background, then stop. */
@@ -480,6 +485,8 @@ void gui_run(void) {
 
     while (1) {
             klog_poll();
+            if (appguard_poll()) needs_redraw = true;   /* trust: "<App> quit unexpectedly" */
+            userprefs_tick();                            /* trust: keep ~/.prefs current */
             { extern void browser_cookies_tick(void); browser_cookies_tick(); }
             if (g_session_action != SESSION_ACT_NONE) {
                 session_action_t act = g_session_action;
@@ -626,6 +633,7 @@ void gui_run(void) {
                     continue;
                 }
 
+                if (appguard_qa_key(wm_focused(), c)) { activity = true; continue; }   /* QA builds only */
                 if (keyboard_alt_held() && keyboard_ctrl_held()) {
                     if (ck == 'h' || ck == 'a') { wm_snap_focused(SNAP_LEFT); continue; }
                     if (ck == 'l' || ck == 'd') { wm_snap_focused(SNAP_RIGHT); continue; }
@@ -947,8 +955,9 @@ void gui_run(void) {
                 }
                 if (!needs_redraw) {
                     if (!mouse_is_relative() && (mouse.x != cursor_lx || mouse.y != cursor_ly)) {
-                        gui_damage(cursor_lx - 4, cursor_ly - 4, 40, 40);
-                        gui_damage(mouse.x - 4, mouse.y - 4, 40, 40);
+                        i32 pe = a11y_pointer_extent();       /* trust: Bigger pointer needs a larger box */
+                        gui_damage(cursor_lx - 4, cursor_ly - 4, pe, pe);
+                        gui_damage(mouse.x - 4, mouse.y - 4, pe, pe);
                     }
                     if (perf_hud_enabled()) gui_damage((i32)SCREEN_W - 780, 0, 780, 96);
                     nbox = damage_boxes(&g_damage, (i32)SCREEN_W, (i32)SCREEN_H, 600, boxes, 4);

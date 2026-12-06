@@ -297,6 +297,7 @@ C_SRC     := kernel/kernel.c       \
              gui/fonts/font_bricolage_clock.c \
              gui/font_roles.c      \
              gui/prefs_codec.c gui/userprefs.c gui/a11y.c \
+             gui/appguard.c        \
              gui/ui.c              \
              gui/ui_glyph.c        \
              gui/ui_glyph_raster.c \
@@ -367,6 +368,7 @@ C_SRC     := kernel/kernel.c       \
              apps/app_timeline.c   \
              apps/app_themestudio.c\
              apps/app_notes.c      \
+             apps/draft_codec.c apps/drafts.c \
              apps/app_files.c      \
              apps/app_sysmon.c     \
              apps/app_calc.c       \
@@ -827,6 +829,9 @@ $(HOST_TEST_DIR)/test_trust_codec: kernel/trust_codec.h
 HOST_TESTS    += prefs_codec
 HT_SRC_prefs_codec := gui/prefs_codec.c
 $(HOST_TEST_DIR)/test_prefs_codec: gui/prefs_codec.h
+HOST_TESTS    += draft_codec
+HT_SRC_draft_codec := apps/draft_codec.c
+$(HOST_TEST_DIR)/test_draft_codec: apps/draft_codec.h
 HT_SRC_timeline_core := kernel/timeline_core.c
 HT_SRC_catalog := apps/catalog.c apps/store_model.c
 HT_SRC_theme_pkg := gui/theme_pkg.c apps/store_model.c

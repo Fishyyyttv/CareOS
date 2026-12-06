@@ -167,6 +167,9 @@ void isr_handler(registers_t *r) {
         if ((r->cs & 3) == 3) { klog_user_crash(r); crash_user_fault(r); }
         /* Ring-0 fault inside a user task's syscall: kill that task too. */
         crash_kernel_fault_try_recover(r);
+        /* trust: a fault inside a built-in app's callback unwinds to its guard
+         * point (gui/appguard.c) instead of halting the machine. */
+        { extern bool appguard_fault(registers_t *r); if (appguard_fault(r)) return; }
     }
     if (isr_handlers[r->int_no]) {
         isr_handlers[r->int_no](r);

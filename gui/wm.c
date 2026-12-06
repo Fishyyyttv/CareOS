@@ -34,6 +34,8 @@
 #include "tokens.h"
 #include "damage.h"
 #include "inspect.h"
+#include "appguard.h"      /* trust: a faulting app closes, the desktop stays */
+#include "../apps/drafts.h"
 
 static window_t windows[MAX_WINDOWS];
 static u32 next_window_instance_id;
@@ -397,6 +399,7 @@ static void wm_refocus_after(window_t *skip) {
 static void wm_finish_close(window_t *w) {
     if (w->win_buffer.pixels) { kfree(w->win_buffer.pixels); w->win_buffer.pixels = NULL; }
     if (w->wcache_px) { kfree(w->wcache_px); w->wcache_px = NULL; }
+    if (appguard_crashed(w)) goto app_gone;        /* trust: its state is suspect; the draft holds the text */
     if (w->app == APP_TERMINAL) app_terminal_close(w);
     if (w->app == APP_FILES) app_files_close(w);
     if (w->app == APP_NOTES) app_notes_close(w);   /* saves before the state goes */
@@ -404,6 +407,7 @@ static void wm_finish_close(window_t *w) {
     if (w->app == APP_SCRIPT) app_script_close(w);
     if (w->app == APP_PHOTOS) app_photos_close(w);
     if (w->app == APP_PAINT) app_paint_close(w);
+app_gone:
     if (w->app_state) { kfree(w->app_state); w->app_state = NULL; }
     if (w->app == APP_BROWSER) {
         browser_fetch_cancel(w->instance_id);
@@ -471,6 +475,7 @@ window_t *wm_open(app_id_t app, const char *title,
     s_force_new = false;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         if (force_new) break;
+        if (windows[i].anim_kind == WM_ANIM_CLOSE) continue;   /* trust: closing (e.g. after a crash): open afresh */
         if (windows[i].active && windows[i].app == app && app != APP_NONE && app != APP_SCRIPT) {   /* script apps run many at once */
             windows[i].desktop = g_current_desktop;
             if (windows[i].minimized) wm_start_restore(&windows[i]); /* grow from dock */
@@ -595,6 +600,7 @@ window_t *wm_open(app_id_t app, const char *title,
 void wm_close(window_t *w) {
     if (!w) return;
     if (w->anim_kind == WM_ANIM_CLOSE) return;  /* already closing */
+    if (!appguard_force_closing() && !app_close_query(w)) return;   /* trust: Save / Don't save / Cancel */
     if (w->app == APP_PIP) { pip_event(PE_CLOSE_HOME); pip_say("See you soon!", 1800); }   /* he waves goodbye */
 
     /* Start the close transition: shrink to ~95% about centre + fade out. The
@@ -1200,6 +1206,7 @@ static void draw_window(window_t *w) {
     inspect_container(wx, wy, wd, ht);
     inspect_container(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
+    APPGUARD_BEGIN(w)
     switch (w->app) {
     case APP_TERMINAL: app_terminal_draw(w); break;
     case APP_NOTES:    app_notes_draw(w);    break;
@@ -1228,6 +1235,7 @@ static void draw_window(window_t *w) {
     case APP_HELP:     app_help_draw(w);     break;
     default: break;
     }
+    APPGUARD_END();
     gfx_clear_clip_base();
     }
 
@@ -1587,6 +1595,7 @@ void wm_handle_mouse(mouse_t *m) {
     /* -- 8. Client-area click — pass absolute screen coords to all handlers */
     rect_t cr = wm_client_rect(hit);
     if (rect_contains(cr, m->x, m->y)) {
+        APPGUARD_BEGIN(hit)
         switch (hit->app) {
         case APP_TERMINAL: app_terminal_click(hit, m->x, m->y);    break;
         case APP_FILES:    app_files_click(hit, m->x, m->y, m);    break;
@@ -1609,6 +1618,7 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_CAREFLOW: app_careflow_click(hit, m->x, m->y);    break;
         default: break;
         }
+        APPGUARD_END();
     }
 }
 
@@ -1616,6 +1626,7 @@ void wm_handle_mouse(mouse_t *m) {
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
     if (clip_app_key(w, c)) return;   /* central Ctrl+C/X/V for registered apps */
+    APPGUARD_BEGIN(w)
     switch (w->app) {
     case APP_TERMINAL: app_terminal_key(w, c); break;
     case APP_NOTES:    app_notes_key(w, c);    break;
@@ -1640,6 +1651,7 @@ void wm_handle_key(char c, window_t *w) {
     case APP_CAREFLOW: app_careflow_key(w, c); break;
     default: break;
     }
+    APPGUARD_END();
 }
 
 void desktop_handle_mouse(mouse_t *m) {
