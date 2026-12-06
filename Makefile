@@ -787,7 +787,11 @@ HOST_TESTS    += desktops
 HT_SRC_desktops := gui/desktops.c
 HOST_TESTS    += hue
 HT_SRC_hue := gui/hue.c
-HOST_TESTS    += overview_layout
+HOST_TESTS    += overview_layout snapmath flowsave
+HT_SRC_snapmath := gui/snapmath.c
+HT_SRC_flowsave := gui/flowsave.c
+$(HOST_TEST_DIR)/test_snapmath: gui/snapmath.h
+$(HOST_TEST_DIR)/test_flowsave: gui/flowsave.h
 HT_SRC_overview_layout := gui/overview_layout.c
 $(HOST_TEST_DIR)/test_overview_layout: gui/overview_layout.h gui/desktops.h
 $(HOST_TEST_DIR)/test_hue: gui/hue.h
