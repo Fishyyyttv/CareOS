@@ -33,6 +33,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "damage.h"
 #include "inspect.h"
 #include "nightlight.h"
+#include "snap_assist.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -540,6 +541,8 @@ void gui_run(void) {
                     activity = true;
                     continue;
                 }
+                /* Snap Assist takes keys while it is open (daily/flows). */
+                if (snap_assist_key(c)) { activity = true; continue; }
                 if (shelf_key(c)) { activity = true; continue; }          /* Esc closes the Flow menu / Panel */
 
                 /* Global Hotkeys */
@@ -568,10 +571,11 @@ void gui_run(void) {
                     if (kl == keymap_get(KM_LOCK)) { g_session_action = SESSION_ACT_LOCK; continue; }
                     if (kl == keymap_get(KM_TILE)) { wm_tile_all(); activity = true; continue; }
                     if (kl == keymap_get(KM_CLOSE) && fw) { wm_close(fw); activity = true; continue; }
-                    if (c == (char)KEY_NAV_LEFT)  { wm_snap_focused(SNAP_LEFT);  activity = true; continue; }
-                    if (c == (char)KEY_NAV_RIGHT) { wm_snap_focused(SNAP_RIGHT); activity = true; continue; }
-                    if (c == (char)KEY_NAV_UP)    { wm_snap_focused(SNAP_FULL);  activity = true; continue; }
-                    if (c == (char)KEY_NAV_DOWN && fw) { wm_minimize(fw); activity = true; continue; }
+                    /* Arrows step between snap zones (halves, quarters, fill, minimize). */
+                    if (c == (char)KEY_NAV_LEFT)  { wm_snap_key(0); activity = true; continue; }
+                    if (c == (char)KEY_NAV_RIGHT) { wm_snap_key(1); activity = true; continue; }
+                    if (c == (char)KEY_NAV_UP)    { wm_snap_key(2); activity = true; continue; }
+                    if (c == (char)KEY_NAV_DOWN && fw) { wm_snap_key(3); activity = true; continue; }
                     if (c >= '1' && c <= '6' && (u32)(c - '1') < wm_desktop_count()) {
                         wm_switch_desktop((u32)(c - '1'));
                         activity = true;

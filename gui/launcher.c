@@ -161,7 +161,7 @@ static void run_search(void) {
 }
 
 /* ---- Actions that only Home knows: Flows and window arrangement ---------------------- */
-enum { HA_TILE = 1, HA_FOCUS, HA_NEW_FLOW, HA_NEW_FILES, HA_NEW_NOTES, HA_FLOW0 = 16 };
+enum { HA_TILE = 1, HA_FOCUS, HA_NEW_FLOW, HA_NEW_FILES, HA_NEW_NOTES, HA_LAYOUT_SAVE, HA_LAYOUT_RESTORE, HA_FLOW0 = 16 };
 void shell_launch_new(app_id_t app);                     /* gui/taskbar.c */
 
 static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) {
@@ -203,6 +203,27 @@ static void home_actions_search(const us_query_t *q, us_sink_t *out, void *ctx) 
         r.score = us_match_any(q->raw, kn);
         if (r.score) us_emit(out, &r);
     }
+    {   /* Flow layouts (daily/flows, gui/wm_session.c). */
+        static const char *const ks[] = { "save layout", "save flow layout remember windows workspace", NULL };
+        static const char *const kr[] = { "restore layout", "restore flow layout windows back workspace", NULL };
+        char sub[US_TITLE_MAX];
+        ksprintf(sub, "Remember where %s's windows are", wm_desktop_name(g_current_desktop));
+        us_result_init(&r, US_K_ACTION);
+        us_set(r.title, sizeof r.title, "Save this Flow's layout");
+        us_set(r.subtitle, sizeof r.subtitle, sub);
+        r.id = HA_LAYOUT_SAVE; r.nact = 1; r.act[0] = "Save";
+        r.score = us_match_any(q->raw, ks);
+        if (r.score) us_emit(out, &r);
+        if (wm_flow_layout_exists(g_current_desktop)) {
+            ksprintf(sub, "Put %s's windows back where they were saved", wm_desktop_name(g_current_desktop));
+            us_result_init(&r, US_K_ACTION);
+            us_set(r.title, sizeof r.title, "Restore saved layout");
+            us_set(r.subtitle, sizeof r.subtitle, sub);
+            r.id = HA_LAYOUT_RESTORE; r.nact = 1; r.act[0] = "Restore";
+            r.score = us_match_any(q->raw, kr);
+            if (r.score) us_emit(out, &r);
+        }
+    }
     if (wm_flow_can_add()) {
         static const char *const kw[] = { "new flow", "add flow workspace desktop", NULL };
         us_result_init(&r, US_K_ACTION);
@@ -233,6 +254,8 @@ static bool home_actions_activate(const us_result_t *r, u32 act, void *ctx) {
     else if (r->id == HA_NEW_FLOW) wm_desktop_new();
     else if (r->id == HA_NEW_FILES) shell_launch_new(APP_FILES);
     else if (r->id == HA_NEW_NOTES) shell_launch_new(APP_NOTES);
+    else if (r->id == HA_LAYOUT_SAVE) wm_flow_layout_cmd(g_current_desktop, true);
+    else if (r->id == HA_LAYOUT_RESTORE) wm_flow_layout_cmd(g_current_desktop, false);
     else if (r->id >= HA_FLOW0) wm_switch_desktop(r->id - HA_FLOW0);
     return true;
 }

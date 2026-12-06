@@ -34,6 +34,9 @@
 #include "tokens.h"
 #include "damage.h"
 #include "inspect.h"
+#include "snapmath.h"
+#include "snap_assist.h"
+_Static_assert(SNAP_LEFT == SNAPM_LEFT && SNAP_BR == SNAPM_BR && SNAP_FULL == SNAPM_FULL, "snap ids");
 
 static window_t windows[MAX_WINDOWS];
 static u32 next_window_instance_id;
@@ -684,11 +687,14 @@ void wm_maximize(window_t *w) {
         w->rect      = w->restore_rect;
         w->maximized = false;
     } else {
-        w->restore_rect = w->rect;
+        /* A snapped window keeps its floating rectangle to come back to. */
+        if (!w->snap) w->restore_rect = w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect;
         /* Fill the screen above the Shelf: a window never sits under it. */
         w->rect = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H - (i32)TASKBAR_H);
         w->maximized = true;
     }
+    w->snap = 0;
+    if (w->anim_kind == WM_ANIM_NONE) { w->target_rect = w->rect; w->animating = false; }
 }
 
 rect_t wm_client_rect(window_t *w) {
@@ -742,50 +748,66 @@ void wm_cycle_focus(int dir) {
     wm_focus(&windows[order[nxt]]);
 }
 
+/* Snap a window to a zone (gui/snapmath.h): halves, quarters, top/bottom
+ * halves; SNAP_FULL fills; SNAP_NONE floats it again at its old size. The
+ * floating rectangle stays in restore_rect while it is snapped, so dragging it
+ * away, Super+arrows and the session all get the old size back. */
+void wm_snap_window(window_t *w, int mode, bool animate) {
+    if (!w || w->fullscreen) return;
+    if (mode == SNAP_FULL) { if (!w->maximized) wm_maximize(w); return; }
+    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
+    rect_t from = w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect;
+    if (!w->snap && !w->maximized) w->restore_rect = from;       /* remember the floating size once */
+    if (w->maximized) { w->maximized = false; }
+    rect_t t;
+    if (mode == SNAP_NONE) {
+        t = w->restore_rect;
+        if (t.w < MIN_WIN_W || t.h < MIN_WIN_H) app_default_size(w->app, sw, (i32)SCREEN_H, &t.w, &t.h);
+        if (t.x + t.w > sw) t.x = sw - t.w;
+        if (t.y + t.h > uh) t.y = uh - t.h;
+        if (t.x < 0) t.x = 0;
+        if (t.y < 0) t.y = 0;
+    } else {
+        snap_rect_t z = snap_zone(mode, sw, uh);
+        t = rect_make(z.x, z.y + (i32)TOPBAR_H, z.w, z.h);
+        /* A zone smaller than the app's minimum grows to the minimum, staying on screen. */
+        i32 mnw, mnh; app_min_size(w->app, &mnw, &mnh);
+        if (t.w < mnw) { if (t.x + mnw > sw) t.x = sw - mnw; t.w = mnw; }
+        if (t.h < mnh) { if (t.y + mnh > uh) t.y = uh - mnh; t.h = mnh; }
+    }
+    w->snap = (u8)mode;
+    w->target_rect = t;
+    if (animate && w->anim_kind == WM_ANIM_NONE) { w->animating = true; w->anim_start_tick = timer_ms(); }
+    else if (w->anim_kind == WM_ANIM_NONE) { w->rect = t; w->animating = false; }
+    gui_damage_full();
+}
+
 void wm_snap_focused(int mode) {
     window_t *w = wm_focused();
     if (!w) return;
+    if (mode != SNAP_FULL) shell_sound(2 /* UI_SND_SNAP */);
+    wm_snap_window(w, mode, true);
+    if (mode != SNAP_FULL) snap_assist_offer(w);
+}
 
-    if (mode == SNAP_FULL) {
+/* Super+arrows step between zones the Windows way (snap_key). */
+void wm_snap_key(int dir) {
+    window_t *w = wm_focused();
+    if (!w || w->fullscreen) return;
+    int cur = w->maximized ? SNAP_FULL : w->snap;
+    int next = snap_key(cur, dir);
+    if (next == SNAPM_MINIMIZE) { wm_minimize(w); return; }
+    if (next == cur) return;
+    if (cur == SNAP_FULL && next == SNAP_NONE) {         /* out of a fill: glide back to the floating size */
+        rect_t back = w->restore_rect;
         wm_maximize(w);
+        w->rect = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H - (i32)TASKBAR_H);
+        w->target_rect = back;
+        w->animating = true; w->anim_start_tick = timer_ms();
+        gui_damage_full();
         return;
     }
-
-    shell_sound(2 /* UI_SND_SNAP */);
-    i32 sw  = (i32)SCREEN_W;
-    i32 top = (i32)TOPBAR_H;
-    i32 sh  = (i32)SCREEN_H - top - (i32)TASKBAR_H;             /* usable height       */
-
-    w->maximized = false;
-    w->animating = true;
-    w->anim_start_tick = timer_ms();
-    w->restore_rect = w->rect;
-
-    switch (mode) {
-    case SNAP_LEFT:
-        w->target_rect = rect_make(0, top, sw/2, sh); break;
-    case SNAP_RIGHT:
-        w->target_rect = rect_make(sw/2, top, sw-sw/2, sh); break;
-    case SNAP_TOP:
-        w->target_rect = rect_make(0, top, sw, sh/2); break;
-    case SNAP_BOTTOM:
-        w->target_rect = rect_make(0, top + sh/2, sw, sh-sh/2); break;
-    case SNAP_TL:
-        w->target_rect = rect_make(0, top, sw/2, sh/2); break;
-    case SNAP_TR:
-        w->target_rect = rect_make(sw/2, top, sw-sw/2, sh/2); break;
-    case SNAP_BL:
-        w->target_rect = rect_make(0, top + sh/2, sw/2, sh-sh/2); break;
-    case SNAP_BR:
-        w->target_rect = rect_make(sw/2, top + sh/2, sw-sw/2, sh-sh/2); break;
-    }
-    {   /* A snap zone smaller than the app's minimum grows to the minimum,
-         * staying on screen. */
-        i32 mnw, mnh; app_min_size(w->app, &mnw, &mnh);
-        rect_t *t = &w->target_rect;
-        if (t->w < mnw) { if (t->x + mnw > (i32)SCREEN_W) t->x = (i32)SCREEN_W - mnw; t->w = mnw; }
-        if (t->h < mnh) { if (t->y + mnh > (i32)SCREEN_H) t->y = (i32)SCREEN_H - mnh; t->h = mnh; }
-    }
+    wm_snap_focused(next);
 }
 
 /* Center: back to a floating window in the middle of the usable area. */
@@ -799,6 +821,7 @@ void wm_center(window_t *w) {
     if (r.h > uh - 16) r.h = uh - 16;
     r.x = (sw - r.w) / 2; r.y = (uh - r.h) / 2;
     if (w->maximized) { w->maximized = false; w->rect = rect_make(0, 0, sw, uh); }
+    w->snap = 0;
     w->restore_rect = r;
     w->target_rect = r;
     w->animating = true;
@@ -827,6 +850,7 @@ void wm_tile_all(void) {
         i32 cw = (sw - g * (in_row + 1)) / in_row;
         window_t *w = list[k];
         w->maximized = false;
+        w->snap = 0;
         w->restore_rect = w->rect;
         w->target_rect = rect_make(g + col * (cw + g), g + row * (ch + g), cw, ch);
         w->animating = true;
@@ -1255,6 +1279,28 @@ void wm_pointer(i32 *x, i32 *y) { *x = s_wm_mouse_x; *y = s_wm_mouse_y; }
 static struct { bool on; rect_t r; int mode; } s_ghost;
 static i32 s_hover_px, s_hover_py;
 
+/* A title-bar press on a filled or snapped window: it comes off at its floating
+ * size once the pointer moves 6 px, under the pointer at the same share of the
+ * title bar. */
+static struct { bool on; i32 px, py; } s_unsnap;
+static void wm_unsnap_for_drag(window_t *w) {
+    s_unsnap.on = false;
+    rect_t r = w->restore_rect;
+    if (r.w < MIN_WIN_W || r.h < MIN_WIN_H) app_default_size(w->app, (i32)SCREEN_W, (i32)SCREEN_H, &r.w, &r.h);
+    i32 share = w->rect.w > 0 ? (s_unsnap.px - w->rect.x) * 1000 / w->rect.w : 500;
+    r.x = s_unsnap.px - r.w * share / 1000;
+    if (r.x < 0) r.x = 0;
+    if (r.x + r.w > (i32)SCREEN_W) r.x = (i32)SCREEN_W - r.w;
+    r.y = w->maximized ? 0 : w->rect.y;
+    w->rect = w->target_rect = r;
+    if (w->anim_kind == WM_ANIM_NONE) w->animating = false;
+    w->maximized = false;
+    w->snap = 0;
+    w->drag_ox = s_unsnap.px - r.x;
+    w->drag_oy = s_unsnap.py - r.y;
+    gui_damage_full();
+}
+
 static void wm_draw_ghost(void) {
     if (!s_ghost.on) return;
     rect_t r = s_ghost.r;
@@ -1290,6 +1336,7 @@ void wm_draw_all(void) {
     for (int i = 0; i < cnt; i++)
         draw_window(&windows[order[i]]);
     wm_draw_ghost();
+    snap_assist_draw();
 }
 
 /* -- Mouse handling ------------------------------------------------------- */
@@ -1297,6 +1344,7 @@ void wm_draw_all(void) {
 void wm_handle_mouse(mouse_t *m) {
     s_wm_mouse_x = m->x; s_wm_mouse_y = m->y;
     /* launcher input is now pre-routed in gui.c */
+    if (snap_assist_mouse(m)) { g_cursor_shape = CURSOR_ARROW; return; }   /* the Snap Assist picker is open */
 
     /* -- 0. Pointer feedback: pick the cursor shape and the hovered edge for
      *       the highlight, up front so it is right even in the branches below
@@ -1377,6 +1425,10 @@ void wm_handle_mouse(mouse_t *m) {
         window_t *w = &windows[i];
         if (!w->active || !w->dragging) continue;
         if (m->left) {
+            if (s_unsnap.on) {
+                if (kabs(m->x - s_unsnap.px) < 6 && kabs(m->y - s_unsnap.py) < 6) return;   /* not a drag yet */
+                wm_unsnap_for_drag(w);
+            }
             rect_t was = w->rect;
             bool ghost_was = s_ghost.on; int ghost_mode = s_ghost.mode;
             wm_damage_window(w);                     /* where it was */
@@ -1400,14 +1452,17 @@ void wm_handle_mouse(mouse_t *m) {
                 w->rect.y = (i32)SCREEN_H - (i32)TASKBAR_H - TITLEBAR_H;
 
             /* Drag to an edge to snap: the top edge fills, the left and
-             * right edges take a half. The ghost shows where it will land. */
+             * right edges take a half, the corners a quarter (snapmath.c).
+             * The ghost shows where it will land, inset 6 px. */
             {
                 i32 uh = (i32)SCREEN_H - (i32)TASKBAR_H, sw = (i32)SCREEN_W;
-                s_ghost.on = true;
-                if (m->y < 4)            { s_ghost.mode = SNAP_FULL;  s_ghost.r = rect_make(6, 6, sw - 12, uh - 12); }
-                else if (m->x < 4)       { s_ghost.mode = SNAP_LEFT;  s_ghost.r = rect_make(6, 6, sw / 2 - 9, uh - 12); }
-                else if (m->x >= sw - 4) { s_ghost.mode = SNAP_RIGHT; s_ghost.r = rect_make(sw / 2 + 3, 6, sw - sw / 2 - 9, uh - 12); }
-                else s_ghost.on = false;
+                int mode = snap_mode_at(m->x, m->y, sw, uh, snap_corner_size(sw, uh));
+                s_ghost.on = mode != SNAP_NONE;
+                if (s_ghost.on) {
+                    snap_rect_t z = snap_zone(mode, sw, uh);
+                    s_ghost.mode = mode;
+                    s_ghost.r = rect_make(z.x + 6, z.y + 6, z.w - 12, z.h - 12);
+                }
             }
             wm_damage_window(w);                     /* where it is now */
             /* The snap ghost covers half the screen or more: when it appears,
@@ -1417,6 +1472,7 @@ void wm_handle_mouse(mouse_t *m) {
         } else {
             gui_damage_full();                       /* drop: focus, snap, cache refresh */
             w->dragging = false;
+            s_unsnap.on = false;
             if (s_ghost.on) {
                 s_ghost.on = false;
                 wm_focus(w);
@@ -1545,6 +1601,7 @@ void wm_handle_mouse(mouse_t *m) {
         u32 edge = detect_resize_edge(hit, m->x, m->y);
         if (edge != RESIZE_NONE) {
             hit->resizing     = true;
+            hit->snap         = 0;              /* resized by hand: floating at this size */
             hit->resize_edge  = edge;
             hit->drag_ox      = m->x;
             hit->drag_oy      = m->y;
@@ -1567,17 +1624,12 @@ void wm_handle_mouse(mouse_t *m) {
             return;
         }
         last_ms = now; last_id = hit->instance_id;
-        /* Drag away from a fill to get the old size back, under the pointer. */
-        if (hit->maximized) {
-            rect_t r = hit->restore_rect;
-            if (r.w < MIN_WIN_W || r.h < MIN_WIN_H) app_default_size(hit->app, (i32)SCREEN_W, (i32)SCREEN_H, &r.w, &r.h);
-            r.x = m->x - r.w / 2;
-            if (r.x < 0) r.x = 0;
-            if (r.x + r.w > (i32)SCREEN_W) r.x = (i32)SCREEN_W - r.w;
-            r.y = 0;
-            hit->rect = hit->target_rect = r;
-            hit->maximized = false;
-        }
+        /* Drag away from a fill or a snap to get the old size back, under the
+         * pointer (keeping the pointer's share of the title bar). */
+        /* That happens once the pointer has really moved (wm_unsnap_for_drag):
+         * a click on the title bar only focuses. */
+        s_unsnap.on = hit->maximized || hit->snap;
+        s_unsnap.px = m->x; s_unsnap.py = m->y;
         hit->dragging = true;
         hit->drag_ox  = m->x - hit->rect.x;
         hit->drag_oy  = m->y - hit->rect.y;
@@ -1615,7 +1667,7 @@ void wm_handle_mouse(mouse_t *m) {
 /* -- Keyboard routing: ONLY to focused window ----------------------------- */
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
-    if (clip_app_key(w, c)) return;   /* central Ctrl+C/X/V for registered apps */
+    if (!clip_app_key(w, c))          /* central Ctrl+C/X/V for registered apps */
     switch (w->app) {
     case APP_TERMINAL: app_terminal_key(w, c); break;
     case APP_NOTES:    app_notes_key(w, c);    break;
@@ -1726,7 +1778,9 @@ u32 wm_desktop_count(void) { return g_desks.count; }
 const char *wm_desktop_name(u32 d) { return desks_name(&g_desks, d); }
 
 void wm_desktop_rename(u32 d, const char *name) {
-    if (desks_rename(&g_desks, d, name)) desks_save();
+    char was[DESK_NAME_MAX];
+    kstrncpy(was, desks_name(&g_desks, d), DESK_NAME_MAX - 1); was[DESK_NAME_MAX - 1] = 0;
+    if (desks_rename(&g_desks, d, name)) { desks_save(); wm_flow_layout_renamed(was, desks_name(&g_desks, d)); }   /* its saved layout follows */
 }
 
 u32  wm_flow_accent(u32 d) { return d < g_desks.count ? g_flows.accent[d] : 0; }
@@ -1817,6 +1871,7 @@ void wm_switch_desktop(u32 d) {
         shell_sound(1 /* UI_SND_FLOW */);
     }
     g_current_desktop = d;
+    snap_assist_close();
     window_t *top = NULL; u32 bz = 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
@@ -1828,151 +1883,7 @@ void wm_switch_desktop(u32 d) {
     flow_apply();
 }
 
-/* ---- Session: what each Flow holds, across a log-out or a restart -------------
- * ~/.session lists the open windows: app, Flow, rectangle, state and title.
- * It is written when the Flow changes, before a lock, log-out, restart or
- * shut-down, and a few seconds after windows move. At sign-in the windows are
- * reopened through the normal wm_open path in their Flows. Open documents,
- * scroll positions and terminal scrollback are not saved in this version, so
- * apps come back empty. A missing or damaged file just means an empty session:
- * every line is checked and anything odd is skipped. */
-#define SESSION_MAGIC "careos-session 1"
-#define SESSION_MAX   (MAX_WINDOWS * (96 + FS_PATH_MAX) + 64)
-
-static bool session_app_ok(app_id_t a) {
-    return a > APP_NONE && a <= APP_CALENDAR && a != APP_SCRIPT && a != APP_DOOM;
-}
-
-bool app_editor_open_path(window_t *w, const char *path);        /* apps/app_editor.c */
-bool app_files_open_dir(window_t *w, const char *path);          /* apps/app_files.c  */
-void app_photos_doc(window_t *w, char *out, u32 cap);            /* apps/app_photos.c */
-bool app_photos_load(window_t *w, const char *path);
-
-/* What the window has open, so the session can put it back: the folder for
- * Files, the picture for Photos, the file for the editor. "" for the rest. */
-static void session_doc(window_t *w, char *out, u32 cap) {
-    out[0] = 0;
-    if (w->app == APP_FILES && w->fm_dir) { vfs_get_path(w->fm_dir, out, cap); if (!out[0]) kstrcpy(out, "/"); }
-    else if (w->app == APP_EDITOR) { kstrncpy(out, w->editor_path, cap - 1); out[cap - 1] = 0; }
-    else if (w->app == APP_PHOTOS) app_photos_doc(w, out, cap);
-    for (const char *c = out; *c; c++) if ((unsigned char)*c < 32) { out[0] = 0; break; }   /* keep the file one line each */
-}
-
-/* Changes whenever something the session file records changes. */
-u32 wm_session_signature(void) {
-    u32 k = 2166136261u ^ g_current_desktop;
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        window_t *w = &windows[i];
-        if (!w->active || !session_app_ok(w->app) || w->anim_kind == WM_ANIM_CLOSE) continue;
-        rect_t r = w->animating ? w->target_rect : w->rect;
-        u32 parts[8] = { (u32)w->app, w->desktop, (u32)r.x, (u32)r.y, (u32)r.w, (u32)r.h, w->minimized, w->maximized };
-        for (u32 p = 0; p < 8; p++) k = (k ^ parts[p]) * 16777619u;
-        char doc[FS_PATH_MAX]; session_doc(w, doc, sizeof doc);
-        for (const char *c = doc; *c; c++) k = (k ^ (u8)*c) * 16777619u;
-    }
-    return k;
-}
-
-void wm_session_save(void) {
-    fs_node_t *f = carehub_home_file(".session", true);
-    if (!f) return;                                   /* guests without a home keep nothing */
-    static char buf[SESSION_MAX];
-    ksprintf(buf, "%s %u\n", SESSION_MAGIC, g_current_desktop);
-    u32 n = (u32)kstrlen(buf);
-    for (int i = 0; i < MAX_WINDOWS && n + 96 + FS_PATH_MAX < SESSION_MAX; i++) {
-        window_t *w = &windows[i];
-        if (!w->active || !session_app_ok(w->app) || w->desktop == 0xFF || w->anim_kind == WM_ANIM_CLOSE) continue;
-        rect_t r = w->maximized ? w->restore_rect : (w->animating ? w->target_rect : w->rect);
-        u32 flags = (w->minimized || w->anim_kind == WM_ANIM_MINIMIZE ? 1u : 0u) | (w->maximized ? 2u : 0u);
-        /* The title, then a tab and what the window had open (when it has something). */
-        char doc[FS_PATH_MAX]; session_doc(w, doc, sizeof doc);
-        ksprintf(buf + n, "%u %u %d %d %d %d %u %s", (u32)w->app, w->desktop, r.x, r.y, r.w, r.h, flags, w->title);
-        n += (u32)kstrlen(buf + n);
-        if (doc[0]) { ksprintf(buf + n, "\t%s", doc); n += (u32)kstrlen(buf + n); }
-        buf[n++] = '\n'; buf[n] = 0;
-    }
-    vfs_write(f, buf, n);
-}
-
-/* Reads an integer and the space after it; false on anything else. */
-static bool session_int(const char **p, i32 *out) {
-    const char *s = *p;
-    bool neg = *s == '-';
-    if (neg) s++;
-    if (*s < '0' || *s > '9') return false;
-    i32 v = 0;
-    while (*s >= '0' && *s <= '9') { if (v > 100000) return false; v = v * 10 + (*s - '0'); s++; }
-    if (*s != ' ') return false;
-    *p = s + 1;
-    *out = neg ? -v : v;
-    return true;
-}
-
-/* Reopens last time's windows. Returns how many came back. */
-u32 wm_session_restore(void) {
-    for (int i = 0; i < MAX_WINDOWS; i++) if (windows[i].active) return 0;   /* a lock, not a sign-in */
-    fs_node_t *f = carehub_home_file(".session", false);
-    if (!f || !f->size || f->size >= SESSION_MAX) return 0;
-    static char buf[SESSION_MAX];
-    kmemcpy(buf, vfs_file_str(f), f->size);
-    buf[f->size] = 0;
-    u32 ml = (u32)kstrlen(SESSION_MAGIC);
-    if (kstrncmp(buf, SESSION_MAGIC, ml) != 0 || buf[ml] != ' ') return 0;
-    const char *p = buf + ml + 1;
-    i32 cur = 0;
-    while (*p >= '0' && *p <= '9') { cur = cur * 10 + (*p - '0'); p++; if (cur > 64) return 0; }
-    if (*p != '\n') return 0;
-    p++;
-    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
-    u32 opened = 0;
-    while (*p && opened < MAX_WINDOWS) {
-        const char *eol = p;
-        while (*eol && *eol != '\n') eol++;
-        i32 app, flow, x, y, w, h, flags;
-        const char *q = p;
-        bool ok = session_int(&q, &app) && session_int(&q, &flow) && session_int(&q, &x) && session_int(&q, &y) &&
-                  session_int(&q, &w) && session_int(&q, &h) && session_int(&q, &flags);
-        ok = ok && session_app_ok((app_id_t)app) && flow >= 0 && (u32)flow < g_desks.count &&
-             w >= 120 && h >= 80 && w <= 8192 && h <= 8192 && q < eol;
-        if (ok) {
-            char title[32]; u32 tl = 0;
-            for (; q < eol && *q != '\t' && tl < sizeof title - 1; q++) if ((unsigned char)*q >= 32) title[tl++] = *q;
-            title[tl] = 0;
-            char doc[FS_PATH_MAX]; u32 dl = 0;
-            while (q < eol && *q != '\t') q++;
-            if (q < eol) for (q++; q < eol && dl < sizeof doc - 1; q++) doc[dl++] = *q;
-            doc[dl] = 0;
-            g_current_desktop = (u32)flow;
-            window_t *win = wm_app_multi((app_id_t)app) ? wm_open_new((app_id_t)app, title, x, y, w, h)
-                                                        : wm_open((app_id_t)app, title, x, y, w, h);
-            if (win && win->desktop == (u32)flow) {
-                rect_t r = win->rect;                     /* wm_open applied the app's minimum size */
-                r.x = x; r.y = y;
-                if (r.w > sw) r.w = sw;
-                if (r.h > uh) r.h = uh;
-                if (r.x + r.w > sw) r.x = sw - r.w;
-                if (r.y + r.h > uh) r.y = uh - r.h;
-                if (r.x < 0) r.x = 0;
-                if (r.y < 0) r.y = 0;
-                win->rect = win->restore_rect = win->target_rect = r;
-                win->animating = false; win->anim_kind = WM_ANIM_NONE; win->opacity = 255;   /* no 20 windows opening at once */
-                win->focused = false;
-                if (doc[0]) {                             /* a folder or file that has gone is simply not reopened */
-                    if (app == APP_FILES) app_files_open_dir(win, doc);
-                    else if (app == APP_EDITOR) app_editor_open_path(win, doc);
-                    else if (app == APP_PHOTOS) app_photos_load(win, doc);
-                }
-                if (flags & 2) wm_maximize(win);
-                if (flags & 1) win->minimized = true;
-                opened++;
-            }
-        }
-        p = *eol ? eol + 1 : eol;
-    }
-    g_current_desktop = (u32)cur < g_desks.count ? (u32)cur : 0;
-    wm_switch_desktop(g_current_desktop);                /* focus the top window of the Flow in front */
-    return opened;
-}
+/* The session (~/.session) and saved Flow layouts live in gui/wm_session.c. */
 
 /* Instant part of the desktop layer's look: shortcut hover and whether the
  * hero shows (a maximized window hides it). */
@@ -1992,7 +1903,7 @@ bool wm_busy(void) {
         const window_t *w = &windows[i];
         if (w->active && (w->dragging || w->resizing || w->showing_snap_layouts)) return true;
     }
-    return false;
+    return snap_assist_active();
 }
 
 bool wm_pointer_owner(i32 x, i32 y) {

@@ -506,20 +506,24 @@ static void pippop_click(void) {
 #define FM_ROW    42
 #define FM_HEAD   30
 
-typedef struct { rect_t panel, flows[TK_FLOW_MAX], focus, add; u32 n; bool can_add; } flowmenu_t;
+typedef struct { rect_t panel, flows[TK_FLOW_MAX], focus, add, lsave, lrestore; u32 n; bool can_add, has_layout; } flowmenu_t;
 
 static void flowmenu_layout(flowmenu_t *F) {
     kmemset(F, 0, sizeof *F);
     F->n = wm_desktop_count();
     if (F->n > TK_FLOW_MAX) F->n = TK_FLOW_MAX;
     F->can_add = wm_flow_can_add();
+    F->has_layout = wm_flow_layout_exists(g_current_desktop);       /* daily/flows: saved layouts */
     i32 h = FM_PAD + FM_HEAD + (i32)F->n * FM_ROW + 11 + TK_ROW_H + (F->can_add ? TK_ROW_H : 0) + FM_PAD;
+    h += TK_ROW_H + (F->has_layout ? TK_ROW_H : 0);
     i32 x = SH_PAD + 2 * (SH_HOME + SH_GAP), y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();   /* left: 100px, over the pill */
     F->panel = rect_make(x, y, FM_W, h);
     i32 ry = y + FM_PAD + FM_HEAD;
     for (u32 i = 0; i < F->n; i++) { F->flows[i] = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, FM_ROW); ry += FM_ROW; }
     ry += 11;
     F->focus = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H); ry += TK_ROW_H;
+    F->lsave = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H); ry += TK_ROW_H;
+    if (F->has_layout) { F->lrestore = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H); ry += TK_ROW_H; }
     if (F->can_add) F->add = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H);
 }
 
@@ -573,6 +577,8 @@ static void flowmenu_draw(void) {
                          over(r) ? g_theme->ink : g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         ui_toggle(r.x + r.w - 10 - UI_TOGGLE_W, r.y + (r.h - UI_TOGGLE_H) / 2, wm_flow_focus(g_current_desktop), UI_NORMAL);
     }
+    ui_row(F.lsave, UI_GLYPH_LAYERS, "Save this layout", over(F.lsave), false, pop);
+    if (F.has_layout) ui_row(F.lrestore, UI_GLYPH_UNDO, "Restore saved layout", over(F.lrestore), false, pop);
     if (F.can_add) ui_row(F.add, UI_GLYPH_PLUS, "New Flow", over(F.add), false, pop);
 }
 
@@ -582,6 +588,8 @@ static void flowmenu_click(void) {
     for (u32 i = 0; i < F.n; i++)
         if (over(F.flows[i])) { wm_switch_desktop(i); s_pop = POP_NONE; return; }
     if (over(F.focus)) { wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop)); return; }
+    if (over(F.lsave)) { wm_flow_layout_cmd(g_current_desktop, true); s_pop = POP_NONE; return; }
+    if (F.has_layout && over(F.lrestore)) { wm_flow_layout_cmd(g_current_desktop, false); s_pop = POP_NONE; return; }
     if (F.can_add && over(F.add)) { wm_desktop_new(); s_pop = POP_NONE; return; }
 }
 

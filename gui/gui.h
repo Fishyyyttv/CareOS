@@ -444,6 +444,7 @@ typedef struct window {
     bool   maximized;
     bool   fullscreen;      /* borderless, covers the whole screen (games) */
     rect_t restore_rect;
+    u8     snap;            /* SNAP_* zone it is snapped to (0 floating); restore_rect is the floating rect */
 
     /* Animation state */
     bool   animating;
@@ -704,6 +705,14 @@ window_t *wm_focused(void);
 window_t *wm_find_app(app_id_t app);
 void      wm_cycle_focus(int dir);
 void      wm_snap_focused(int mode);
+/* Snapping and Flow layouts (daily/flows; gui/snapmath.h, gui/wm_session.c). */
+void      wm_snap_window(window_t *w, int mode, bool animate);   /* SNAP_*; SNAP_NONE floats it again */
+void      wm_snap_key(int dir);            /* Super+arrow on the focused window: 0 left 1 right 2 up 3 down */
+bool      wm_flow_layout_save(u32 d);      /* "Save this Flow's layout" (~/.layouts, by Flow name) */
+u32       wm_flow_layout_restore(u32 d);   /* puts the saved layout back; windows placed or opened */
+bool      wm_flow_layout_exists(u32 d);
+void      wm_flow_layout_renamed(const char *from, const char *to);
+void      wm_flow_layout_cmd(u32 d, bool save);   /* save / restore and say what happened (toast) */
 void      wm_minimize_all(void);
 void      wm_minimize(window_t *w);
 void      wm_close_all(void);
