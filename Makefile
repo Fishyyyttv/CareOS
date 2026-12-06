@@ -230,6 +230,8 @@ C_SRC     := kernel/kernel.c       \
              kernel/kbd_layout.c   \
              kernel/carehub_cfg.c  \
              kernel/vfs_atomic.c   \
+             kernel/trust_codec.c  \
+             kernel/trustlog.c     \
              kernel/care_lang.c    \
              kernel/rc_care.c      \
              drivers/vga.c         \
@@ -816,6 +818,9 @@ $(HOST_TEST_DIR)/test_%: tests/host/test_%.c $$(HT_SRC_$$*) include/pure.h
 
 # -- CareHub / Timeline / Theme Studio (carehub-timeline-studio) --
 HOST_TESTS    += timeline_core catalog theme_pkg kbd_layout
+HOST_TESTS    += trust_codec
+HT_SRC_trust_codec := kernel/trust_codec.c
+$(HOST_TEST_DIR)/test_trust_codec: kernel/trust_codec.h
 HT_SRC_timeline_core := kernel/timeline_core.c
 HT_SRC_catalog := apps/catalog.c apps/store_model.c
 HT_SRC_theme_pkg := gui/theme_pkg.c apps/store_model.c
@@ -824,6 +829,10 @@ $(HOST_TEST_DIR)/test_timeline_core: kernel/timeline_core.h
 $(HOST_TEST_DIR)/test_catalog: apps/catalog.h apps/store_model.h
 $(HOST_TEST_DIR)/test_theme_pkg: gui/theme_pkg.h apps/store_model.h
 $(HOST_TEST_DIR)/test_kbd_layout: kernel/kbd_layout.h
+# The update history names each kernel by its build stamp (__DATE__ __TIME__
+# in kernel/trustlog.c), so that file is rebuilt on every make.
+kernel/trustlog.o: .trust-force
+.PHONY: .trust-force
 .PHONY: host-test
 host-test: $(addprefix $(HOST_TEST_DIR)/test_,$(HOST_TESTS))
 	@set -e; for t in $^; do echo "  HOST  $$t"; ./$$t; done
