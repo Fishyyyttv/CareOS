@@ -23,12 +23,32 @@ u32 font_role_px(u32 role, u32 slot) {
 
 u32 font_role_fallback_size(u32 role, u32 slot) { return nearest_legacy(font_role_px(role, slot)); }
 
+/* Settings > Accessibility > Text size. UI text has its own generated faces at
+ * 115 % and 130 % (gui/fonts/font_onest*_s115/_s130.c, qa/next/gen-onest-scaled.sh),
+ * so it stays crisp; headings take the nearest larger cut. Display (large
+ * numerals, the clock) and Mono (terminal and code grids) keep their sizes. */
+static const u8 UI_SCALED[3][5] = { {11,13,15,17,20}, {13,15,17,20,23}, {14,17,20,22,26} };
+u32 font_scale_index(u32 pct) { return pct >= 130 ? 2u : pct >= 115 ? 1u : 0u; }
+u32 font_scale_snap(u32 pct)  { static const u8 P[3] = { 100, 115, 130 }; return P[font_scale_index(pct)]; }
+u32 font_role_px_scaled(u32 role, u32 slot, u32 pct) {
+    if (role != 0) return font_role_px(role, slot);
+    if (slot > 4) slot = 4;
+    return UI_SCALED[font_scale_index(pct)][slot];
+}
+u32 font_head_px_scaled(u32 px, u32 pct) { return px * font_scale_snap(pct) / 100u; }
+
+static u32 s_text_pct = 100;
+void font_roles_set_scale(u32 pct) { s_text_pct = font_scale_snap(pct); }
+u32  font_roles_scale(void) { return s_text_pct; }
+
 #ifndef HOST_TEST
 #include "gui.h"
 #include "font.h"
 
 extern const font_family_t font_onest, font_onest_bold;        /* UI: Onest 500 / 700 */
 extern const font_family_t font_onest_semibold;                /* UI strong: Onest 600 */
+extern const font_family_t font_onest_s115, font_onest_semibold_s115, font_onest_bold_s115;
+extern const font_family_t font_onest_s130, font_onest_semibold_s130, font_onest_bold_s130;
 extern const font_family_t font_bricolage_bold, font_bricolage_xbold;
 extern const font_family_t font_jetbrains_mono, font_jetbrains_mono_bold;
 extern const font_family_t font_bricolage_clock;     /* digits, ':' and AM/PM only */
@@ -63,7 +83,7 @@ static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight
     if (slot > 4) slot = 4;
     u32 reg = font_active_index();
     if (reg != 0 && role != FONT_ROLE_MONO) {
-        u32 px = font_role_px((u32)role, slot);
+        u32 px = font_role_px_scaled((u32)role, slot, s_text_pct);
         if (role == FONT_ROLE_UI || px <= 28) {
             const font_face_t *f = alt_face(reg, w, px);
             if (f) return f;
@@ -78,6 +98,15 @@ static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight
     default:
         /* CareOS Next type: Body 500, Strong 600, Label 11 / 700 caps. So bold
          * UI text is Onest 600, except the 11 px slot, which is the caps label. */
+        switch (font_scale_index(s_text_pct)) {
+        case 1:
+            if (w != FONT_W_BOLD) return &font_onest_s115.faces[slot];
+            return &(slot == 0 ? &font_onest_bold_s115 : &font_onest_semibold_s115)->faces[slot];
+        case 2:
+            if (w != FONT_W_BOLD) return &font_onest_s130.faces[slot];
+            return &(slot == 0 ? &font_onest_bold_s130 : &font_onest_semibold_s130)->faces[slot];
+        default: break;
+        }
         if (w != FONT_W_BOLD) return &font_onest.faces[slot];
         return &(slot == 0 ? &font_onest_bold : &font_onest_semibold)->faces[slot];
     }
@@ -176,6 +205,7 @@ i32 gfx_role_baseline(font_role_t role, u32 slot, font_weight_t w) {
 extern const font_family_t font_bricolage_head;
 static const font_face_t *head_face(u32 px) {
     static const u8 H[5] = { 24, 26, 30, 34, 36 };
+    px = font_head_px_scaled(px, s_text_pct);
     u32 best = 0, bd = 0xFFFFFFFFu;
     for (u32 i = 0; i < 5; i++) {
         u32 d = px > H[i] ? px - H[i] : H[i] - px;

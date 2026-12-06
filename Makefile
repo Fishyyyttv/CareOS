@@ -289,6 +289,8 @@ C_SRC     := kernel/kernel.c       \
              gui/fonts/font_onest.c \
              gui/fonts/font_onest_bold.c \
              gui/fonts/font_onest_semibold.c \
+             gui/fonts/font_onest_s115.c gui/fonts/font_onest_semibold_s115.c gui/fonts/font_onest_bold_s115.c \
+             gui/fonts/font_onest_s130.c gui/fonts/font_onest_semibold_s130.c gui/fonts/font_onest_bold_s130.c \
              gui/fonts/font_bricolage_head.c \
              gui/fonts/font_bricolage_bold.c \
              gui/fonts/font_bricolage_xbold.c \
