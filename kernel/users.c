@@ -426,15 +426,46 @@ static void rebuild_passwd_file(void) {
     vfs_write(pf, out, (u32)kstrlen(out));
 }
 
+/* The account database is 8 raw sectors, rewritten in place, so a crash in
+ * the middle of a save tears it and the checksum fails -- which used to mean
+ * every account was gone. Each save now writes a whole copy to the ext2
+ * volume first (atomically: temp file + journaled swap), and a primary that
+ * does not check out is read back from that copy. */
+#define USERDB_BACKUP ".careos-userdb"
+static bool userdb_backup_read(void) {
+    u32 ino = ext2_lookup(EXT2_ROOT_INODE, USERDB_BACKUP);
+    ext2_inode_t in;
+    if (!ino || ext2_read_inode(ino, &in) != 0 || in.i_size != sizeof(userdb_io)) return false;
+    return ext2_read_data(&in, 0, userdb_io, sizeof(userdb_io)) == (int)sizeof(userdb_io);
+}
+static void userdb_backup_write(void) {
+    u64 tot, fr;
+    if (!ext2_space(&tot, &fr)) return;
+    if (!ext2_put_atomic(EXT2_ROOT_INODE, USERDB_BACKUP, userdb_io, sizeof(userdb_io)))
+        serial_write("[users] WARNING: could not write the account backup\n");
+}
+
+static bool users_parse_io(void);
 static bool users_persist_load(void) {
     if (!users_persist_available()) return false;
 
     u32 lba = users_db_lba();
+    bool read_ok = true;
     for (u32 i = 0; i < USERDB_SECTORS; i++) {
-        if (ata_read_sectors(lba + i, 1, userdb_io + i * USERDB_SECTOR_SIZE) != 0)
-            return false;
+        if (ata_read_sectors(lba + i, 1, userdb_io + i * USERDB_SECTOR_SIZE) != 0) { read_ok = false; break; }
     }
+    if (read_ok && users_parse_io()) return true;
+    bool blank = read_ok && ((userdb_hdr_t*)userdb_io)->magic != USERDB_MAGIC;
+    if (userdb_backup_read() && users_parse_io()) {
+        serial_write(blank ? "[users] account database missing; restored from the backup copy\n"
+                           : "[users] account database damaged; restored from the backup copy\n");
+        return true;
+    }
+    if (!blank) serial_write("[users] account database damaged and no usable backup\n");
+    return false;
+}
 
+static bool users_parse_io(void) {
     userdb_hdr_t *hdr = (userdb_hdr_t*)userdb_io;
     if (hdr->magic != USERDB_MAGIC) return false;
     if (hdr->count > MAX_USERS) return false;
@@ -774,6 +805,7 @@ static void users_persist_save(void) {
     u32 payload_len = hdr->count * (u32)sizeof(userdb_entry_v7_t);
     hdr->checksum = userdb_checksum((u8*)ext, payload_len);
 
+    userdb_backup_write();             /* the copy first: see userdb_backup_read */
     u32 lba = users_db_lba();
     for (u32 i = 0; i < USERDB_SECTORS; i++) {
         ata_write_sectors(lba + i, 1, userdb_io + i * USERDB_SECTOR_SIZE);

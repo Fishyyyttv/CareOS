@@ -67,7 +67,7 @@ static void save(void) {
         n += (u32)kstrlen(buf + n);
     }
     n += np_serialize(notify_prefs(), buf + n, SP_FILE_MAX - n);
-    vfs_write(f, buf, n);
+    vfs_write_atomic(f, buf, n);
 }
 
 static bool word_is(const char *p, const char *end, const char *w) {

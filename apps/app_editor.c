@@ -12,6 +12,8 @@
 #include "ui.h"
 #include "care_syntax.h"
 #include "pip/pip.h"
+#include "drafts.h"
+#include "shellext.h"
 
 #define ETABS  4
 #define EHITS  96
@@ -54,6 +56,8 @@ typedef struct {
     bool   term_focus;            /* keys go to the active terminal */
     bool   split_drag;
     rect_t pane_body;             /* terminal body as last drawn (wheel hit test) */
+    u32    draft_due;             /* when to refresh ~/.drafts/editor.draft (0: nothing pending) */
+    u32    restored_ms;           /* "Restored unsaved changes" shows for a while after this */
 } estate_t;
 
 static estate_t *est(window_t *w) {
@@ -148,13 +152,14 @@ static void editor_save_to_path(window_t *w, const char *path) {
         target = vfs_mkfile(parent, name_p);
     }
     if (!target) { notify_push("CareStudio","Can't create a file there",g_theme->error); return; }
-    if (vfs_write(target, w->text_buf, w->text_len) < 0) { notify_push("CareStudio","Saving failed -- is the disk full?",g_theme->error); return; }
+    if (vfs_write_atomic(target, w->text_buf, w->text_len) < 0) { notify_push("CareStudio","Saving failed -- is the disk full?",g_theme->error); return; }
     kstrncpy(w->editor_path,sp,FS_PATH_MAX-1); w->editor_path[FS_PATH_MAX-1]='\0';
     w->editor_modified = false;
     w->tab = 0;
     if (s) { kstrcpy(s->tabs[s->cur].path, w->editor_path); s->tabs[s->cur].modified = false; set_explorer_dir(s, w->editor_path); }
     timeline_note(TL_FILE, "CareStudio", w->editor_path);
     notify_push("CareStudio","Saved",g_theme->success);
+    if (s) s->draft_due = timer_ms();      /* the draft no longer needs this file */
 }
 
 /* Load a whole file into the active text. Files too big to hold entirely
@@ -226,6 +231,7 @@ static void tab_close(window_t *w, estate_t *s, u32 i) {
         return;
     }
     s->close_armed = false;
+    s->draft_due = timer_ms();                  /* a discarded tab leaves the draft too */
     if (s->tabs[i].buf) kfree(s->tabs[i].buf);
     for (u32 k = i; k + 1 < s->ntabs; k++) s->tabs[k] = s->tabs[k + 1];
     if (s->ntabs > 1) {
@@ -404,6 +410,89 @@ static void ed_erase(window_t *w, u32 at, u32 n) {
     w->editor_modified = true;
 }
 
+/* -- Drafts: unsaved tabs survive a crash or a closed window ------------------------------ */
+/* Write every tab with unsaved changes to ~/.drafts/editor.draft (or remove
+ * the draft when none has any). Called a moment after typing stops, after a
+ * save, and by gui/appguard.c when the editor faults. */
+bool app_editor_write_draft(window_t *w) {
+    estate_t *s = (estate_t *)w->app_state;
+    if (!s || s->ntabs > ETABS || s->cur >= ETABS) return false;
+    draft_doc_t d[DRAFT_DOCS_MAX]; u32 n = 0;
+    for (u32 i = 0; i < s->ntabs && n < DRAFT_DOCS_MAX; i++) {
+        etab_t *t = &s->tabs[i];
+        bool cur = i == s->cur;
+        bool mod = cur ? w->editor_modified : t->modified;
+        if (!mod) continue;
+        t->path[FS_PATH_MAX - 1] = '\0';
+        d[n].path = cur ? w->editor_path : t->path;
+        d[n].text = cur ? w->text_buf : t->buf;
+        d[n].len = cur ? (w->text_len < w->text_cap ? w->text_len : 0) : t->len;
+        if (!d[n].text) continue;
+        if (kstrlen(d[n].path) >= DRAFT_PATH_MAX) continue;
+        n++;
+    }
+    return draft_write("editor", d, n);
+}
+
+static void editor_restore_draft(window_t *w, estate_t *s) {
+    draft_doc_t d[DRAFT_DOCS_MAX]; char paths[DRAFT_DOCS_MAX][DRAFT_PATH_MAX]; char *hold = NULL;
+    int n = draft_read("editor", d, DRAFT_DOCS_MAX, paths, &hold);
+    u32 put = 0;
+    for (int i = 0; i < n; i++) {
+        if (d[i].len + 1 > WIN_TEXT_MAX) continue;
+        fs_node_t *f = d[i].path[0] ? vfs_resolve_path(d[i].path) : NULL;
+        if (f && f->type == FS_FILE) tab_open_file(w, s, f);
+        else if (put || w->editor_modified || s->tabs[s->cur].path[0]) {   /* untitled: a fresh tab */
+            if (s->ntabs >= ETABS) continue;
+            tab_park(w, s); s->cur = s->ntabs++; kmemset(&s->tabs[s->cur], 0, sizeof(etab_t));
+            win_clear(w); w->editor_path[0] = '\0';
+        }
+        if (!win_reserve(w, d[i].len + 1)) continue;
+        kmemcpy(w->text_buf, d[i].text, d[i].len);
+        w->text_len = d[i].len; w->text_buf[w->text_len] = '\0';
+        w->cursor_pos = 0; w->scroll = 0;
+        w->editor_modified = true;
+        s->tabs[s->cur].modified = true;
+        put++;
+    }
+    if (hold) kfree(hold);
+    if (put) {
+        s->restored_ms = timer_ms();
+        notify_push("CareStudio", "Restored unsaved changes", g_theme->info);
+    }
+}
+
+/* Closing the window: Save / Don't save / Cancel when a tab is unsaved. */
+bool app_editor_close_query(window_t *w) {
+    estate_t *s = (estate_t *)w->app_state;
+    if (!s) return true;
+    u32 nmod = 0, first = 0;
+    for (u32 i = 0; i < s->ntabs; i++) {
+        bool mod = i == s->cur ? w->editor_modified : s->tabs[i].modified;
+        if (mod) { if (!nmod) first = i; nmod++; }
+    }
+    if (!nmod) return true;
+    char msg[160];
+    if (nmod == 1) ksprintf(msg, "%s has changes that are not saved yet.", tab_name(&s->tabs[first]));
+    else ksprintf(msg, "%u files have changes that are not saved yet.", nmod);
+    int r = dialog_choice("Save your changes?", msg, "Cancel", "Don't save", "Save", 2);
+    if (r == 0) return false;                       /* Cancel (or Esc) */
+    if (r == 1) { draft_clear("editor"); return true; }
+    for (u32 i = 0; i < s->ntabs; i++) {
+        if (i != s->cur) { if (!s->tabs[i].modified) continue; tab_switch(w, s, i); }
+        else if (!w->editor_modified) continue;
+        if (w->editor_path[0]) editor_save_to_path(w, w->editor_path);
+        else {
+            char home[64], out[FS_PATH_MAX]; app_home_path(home);
+            if (!dialog_file_save("Save as", home, "untitled.cl", out, sizeof out)) return false;
+            editor_save_to_path(w, out);
+        }
+        if (w->editor_modified) return false;         /* the save failed: keep the window */
+    }
+    draft_clear("editor");
+    return true;
+}
+
 /* -- Init ----------------------------------------------------------------------------- */
 void app_editor_init(window_t *w){
     win_clear(w);
@@ -435,6 +524,7 @@ void app_editor_init(window_t *w){
     char lpath[96]; kstrcpy(lpath, "/apps/carestudio/lessons/"); kstrcat(lpath, first);
     fs_node_t *lesson = vfs_resolve_path(lpath);
     if (s && lesson && lesson->type == FS_FILE) tab_open_file(w, s, lesson);
+    if (s) editor_restore_draft(w, s);
 }
 
 void app_editor_close(window_t *w) {
@@ -793,6 +883,7 @@ void app_editor_draw(window_t *w){
         if (w->editor_path[0]) set_explorer_dir(s, w->editor_path);
     }
     s->tabs[s->cur].modified = w->editor_modified;
+    if (s->draft_due && (i32)(timer_ms() - s->draft_due) >= 0) { s->draft_due = 0; app_editor_write_draft(w); }
 
     i32 sb_h = TK_SBAR_H;
     i32 exw = cr.w >= 900 ? 200 : 0;
@@ -871,7 +962,8 @@ void app_editor_draw(window_t *w){
     kstrcpy(pos, "Ln "); kutoa(line_of(w, caret) + 1, n, 10); kstrcat(pos, n);
     kstrcat(pos, ", Col "); kutoa(caret - line_start(w, caret) + 1, n, 10); kstrcat(pos, n);
     kstrcat(pos, "  -  Spaces 4  -  ");
-    kstrcat(pos, w->editor_modified ? "Unsaved" : "Saved");
+    kstrcat(pos, s->restored_ms && timer_ms() - s->restored_ms < 12000 ? "Restored unsaved changes"
+                 : w->editor_modified ? "Unsaved" : "Saved");
     i32 pw = gfx_str_role_width(pos, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_str_role(cr.x + cr.w - 12 - pw, ty, pos, p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     ui_dot(cr.x + cr.w - 12 - pw - 10, sy + sb_h / 2, 3, w->editor_modified ? g_theme->warning : g_theme->success);
@@ -945,7 +1037,19 @@ static void follow_caret(window_t *w, estate_t *s) {
     else if (cl >= w->scroll + vis) w->scroll = cl - vis + 1;
 }
 
+static void editor_key(window_t *w, char c);
+/* Every key that changes a file schedules a draft refresh 1.5 s later; more
+ * typing pushes it back, so drafts are written when typing pauses. */
 void app_editor_key(window_t *w, char c){
+    bool was = w->editor_modified;
+    u32 len0 = w->text_len;
+    editor_key(w, c);
+    estate_t *s = (estate_t *)w->app_state;
+    if (s && (w->editor_modified != was || (w->editor_modified && w->text_len != len0) || (w->editor_modified && c >= 32)))
+        s->draft_due = timer_ms() + 1500;
+}
+
+static void editor_key(window_t *w, char c){
     estate_t *s = est(w);
     u8 k = (u8)c;
     if (s && s->term_focus && pane_term_active(s)) {

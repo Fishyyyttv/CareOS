@@ -29,6 +29,8 @@
 #include "../kernel/ext2.h"
 #include "../kernel/account_rules.h"
 #include "../kernel/recovery.h"
+#include "../gui/a11y.h"         /* trust: high contrast, text size, bigger pointer */
+#include "../gui/userprefs.h"
 
 extern void term_ip_to_str(u32 ip, char *out);
 
@@ -40,7 +42,8 @@ enum {
     A_ACCOUNT, A_PIP_ON, A_PIP_SHOW, A_PIP_ANIM, A_PIP_TIPS, A_PIP_RESET, A_PIP_HOME,
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
-    A_NOTE_APP
+    A_NOTE_APP,
+    A_CONTRAST, A_TEXTSIZE, A_BIGPTR
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -1111,13 +1114,26 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 static i32 sec_access(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     const careos_settings_t *cfg = settings_get();
-    card(p, x, y, cw, 2 * SR);
-    row_label(p, x + SP, y, cw - 120, "Reduce motion", "Windows, menus and Flows appear in place instead of moving");
-    toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, wm_pref_reduce_motion(), A_MOTION, true);
+    /* trust: Seeing (kept per user in ~/.prefs, gui/userprefs.c). */
+    static const char *const TS[3] = { "Default", "Large", "Larger" };
+    u32 ts = a11y_text_scale(), tsel = ts >= 130 ? 2u : ts >= 115 ? 1u : 0u;
+    i32 segw = seg_w(TS, 3);
+    card(p, x, y, cw, 5 * SR);
+    row_label(p, x + SP, y, cw - 120, "High contrast", "Stronger text, lines and focus edges");
+    toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, theme_high_contrast(), A_CONTRAST, true);
     row_sep(p, x + 1, y + SR, cw - 2);
-    row_label(p, x + SP, y + SR, cw - 120, "Reduce transparency", "Home and dialogs dim the desktop without blurring it");
-    toggle(x + cw - SP - UI_TOGGLE_W, y + SR + (SR - UI_TOGGLE_H) / 2, cfg->reduce_transparency != 0, A_REDUCE, true);
-    return 2 * SR;
+    row_label(p, x + SP, y + SR, cw - segw - 60, "Text size", ts >= 130 ? "130 %" : ts >= 115 ? "115 %" : "100 %");
+    segmented(p, x + cw - SP - segw, y + SR + (SR - 44) / 2, TS, 3, tsel, A_TEXTSIZE, true);
+    row_sep(p, x + 1, y + 2 * SR, cw - 2);
+    row_label(p, x + SP, y + 2 * SR, cw - 120, "Bigger pointer", "The arrow drawn at twice the size");
+    toggle(x + cw - SP - UI_TOGGLE_W, y + 2 * SR + (SR - UI_TOGGLE_H) / 2, a11y_big_pointer(), A_BIGPTR, true);
+    row_sep(p, x + 1, y + 3 * SR, cw - 2);
+    row_label(p, x + SP, y + 3 * SR, cw - 120, "Reduce motion", "Windows, menus and Flows appear in place instead of moving");
+    toggle(x + cw - SP - UI_TOGGLE_W, y + 3 * SR + (SR - UI_TOGGLE_H) / 2, wm_pref_reduce_motion(), A_MOTION, true);
+    row_sep(p, x + 1, y + 4 * SR, cw - 2);
+    row_label(p, x + SP, y + 4 * SR, cw - 120, "Reduce transparency", "Home and dialogs dim the desktop without blurring it");
+    toggle(x + cw - SP - UI_TOGGLE_W, y + 4 * SR + (SR - UI_TOGGLE_H) / 2, cfg->reduce_transparency != 0, A_REDUCE, true);
+    return 5 * SR;
 }
 
 typedef i32 (*sec_fn)(window_t *, const spal_t *, i32, i32, i32);
@@ -1325,6 +1341,9 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
         break;
     case A_FOLLOW:  wm_flow_set_follow(!wm_flow_follow()); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); break;
     case A_MOTION:  wm_pref_set_reduce_motion(!wm_pref_reduce_motion()); break;
+    case A_CONTRAST: theme_set_high_contrast(!theme_high_contrast()); break;
+    case A_TEXTSIZE: { static const u32 PCT[3] = { 100, 115, 130 }; a11y_set_text_scale(PCT[h->arg > 2 ? 2 : h->arg]); } break;
+    case A_BIGPTR:   a11y_set_big_pointer(!a11y_big_pointer()); break;
     case A_UISOUND: wm_pref_set_ui_sounds(!wm_pref_ui_sounds()); break;
     case A_NIGHT:       nightlight_set(!nightlight_enabled(), nightlight_strength(), nightlight_scheduled()); break;
     case A_NIGHT_LEVEL: { static const u32 LV[3] = { 25, 45, 70 }; nightlight_set(true, LV[h->arg > 2 ? 2 : h->arg], nightlight_scheduled()); } break;
@@ -1439,6 +1458,7 @@ void app_settings_click(window_t *w, i32 x, i32 y, mouse_t *m) {
         if (!rect_contains(h->r, x, y)) continue;
         if (h->content && !rect_contains(s_view, x, y)) continue;
         do_action(w, h, x);
+        userprefs_save();          /* trust: ~/.prefs, written only when a kept value changed */
         return;
     }
 }

@@ -38,6 +38,13 @@
 #include "snap_assist.h"
 #include "hang.h"
 _Static_assert(SNAP_LEFT == SNAPM_LEFT && SNAP_BR == SNAPM_BR && SNAP_FULL == SNAPM_FULL, "snap ids");
+#include "appguard.h"      /* trust: a faulting app closes, the desktop stays */
+#include "../apps/drafts.h"
+/* merge: an app call is guarded against hangs (outer, gui/hang.c) and faults
+ * (inner, gui/appguard.c). A hang unwinds past the appguard frame, so the
+ * appguard depth is restored after the hang guard closes. */
+#define APP_GUARD_BEGIN(w, force) { int _agd = appguard_depth(); HANG_GUARD_BEGIN(w, force) APPGUARD_BEGIN(w)
+#define APP_GUARD_END()           APPGUARD_END() HANG_GUARD_END() appguard_pop(_agd); }
 
 static window_t windows[MAX_WINDOWS];
 static u32 next_window_instance_id;
@@ -401,6 +408,7 @@ static void wm_refocus_after(window_t *skip) {
 static void wm_finish_close(window_t *w) {
     if (w->win_buffer.pixels) { kfree(w->win_buffer.pixels); w->win_buffer.pixels = NULL; }
     if (w->wcache_px) { kfree(w->wcache_px); w->wcache_px = NULL; }
+    if (appguard_crashed(w)) goto app_gone;        /* trust: its state is suspect; the draft holds the text */
     HANG_GUARD_BEGIN(w, true)         /* even a frozen app gets to save; if it hangs here too, the rest still goes */
     if (w->app == APP_TERMINAL) app_terminal_close(w);
     if (w->app == APP_FILES) app_files_close(w);
@@ -410,6 +418,7 @@ static void wm_finish_close(window_t *w) {
     if (w->app == APP_PHOTOS) app_photos_close(w);
     if (w->app == APP_PAINT) app_paint_close(w);
     HANG_GUARD_END()
+app_gone:
     hang_forget(w);
     if (w->app_state) { kfree(w->app_state); w->app_state = NULL; }
     if (w->app == APP_BROWSER) {
@@ -478,6 +487,7 @@ window_t *wm_open(app_id_t app, const char *title,
     s_force_new = false;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         if (force_new) break;
+        if (windows[i].anim_kind == WM_ANIM_CLOSE) continue;   /* trust: closing (e.g. after a crash): open afresh */
         if (windows[i].active && windows[i].app == app && app != APP_NONE && app != APP_SCRIPT) {   /* script apps run many at once */
             windows[i].desktop = g_current_desktop;
             if (windows[i].minimized) wm_start_restore(&windows[i]); /* grow from dock */
@@ -602,6 +612,7 @@ window_t *wm_open(app_id_t app, const char *title,
 void wm_close(window_t *w) {
     if (!w) return;
     if (w->anim_kind == WM_ANIM_CLOSE) return;  /* already closing */
+    if (!appguard_force_closing() && !app_close_query(w)) return;   /* trust: Save / Don't save / Cancel */
     if (w->app == APP_PIP) { pip_event(PE_CLOSE_HOME); pip_say("See you soon!", 1800); }   /* he waves goodbye */
 
     /* Start the close transition: shrink to ~95% about centre + fade out. The
@@ -1229,7 +1240,7 @@ static void draw_window(window_t *w) {
     inspect_container(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     if (hang_is_hung(w)) hang_draw(w, wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);   /* not responding */
-    else HANG_GUARD_BEGIN(w, false)
+    else APP_GUARD_BEGIN(w, false)
     switch (w->app) {
     case APP_TERMINAL: app_terminal_draw(w); break;
     case APP_NOTES:    app_notes_draw(w);    break;
@@ -1258,7 +1269,7 @@ static void draw_window(window_t *w) {
     case APP_HELP:     app_help_draw(w);     break;
     default: break;
     }
-    HANG_GUARD_END()
+    APP_GUARD_END()
     gfx_clear_clip_base();
     }
 
@@ -1655,7 +1666,7 @@ void wm_handle_mouse(mouse_t *m) {
     rect_t cr = wm_client_rect(hit);
     if (rect_contains(cr, m->x, m->y) && hang_click(hit, m->x, m->y)) return;   /* Wait / Close on a frozen app */
     if (rect_contains(cr, m->x, m->y)) {
-        HANG_GUARD_BEGIN(hit, false)
+        APP_GUARD_BEGIN(hit, false)
         switch (hit->app) {
         case APP_TERMINAL: app_terminal_click(hit, m->x, m->y);    break;
         case APP_FILES:    app_files_click(hit, m->x, m->y, m);    break;
@@ -1678,16 +1689,16 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_CAREFLOW: app_careflow_click(hit, m->x, m->y);    break;
         default: break;
         }
-        HANG_GUARD_END()
+        APP_GUARD_END()
     }
 }
 
 /* -- Keyboard routing: ONLY to focused window ----------------------------- */
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
-    HANG_GUARD_BEGIN(w, false)        /* an app that stops answering is interrupted (gui/hang.c) */
+    if (clip_app_key(w, c)) return;   /* central Ctrl+C/X/V for registered apps */
+    APP_GUARD_BEGIN(w, false)         /* hangs are interrupted (gui/hang.c), faults close the app (gui/appguard.c) */
     hang_qa_key(w, c);
-    if (!clip_app_key(w, c))          /* central Ctrl+C/X/V for registered apps */
     switch (w->app) {
     case APP_TERMINAL: app_terminal_key(w, c); break;
     case APP_NOTES:    app_notes_key(w, c);    break;
@@ -1712,7 +1723,7 @@ void wm_handle_key(char c, window_t *w) {
     case APP_CAREFLOW: app_careflow_key(w, c); break;
     default: break;
     }
-    HANG_GUARD_END()
+    APP_GUARD_END()
 }
 
 void desktop_handle_mouse(mouse_t *m) {

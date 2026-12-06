@@ -17,6 +17,7 @@
 #include "native.h"
 #include "gui.h"
 #include "font.h"
+#include "trustlog.h"
 
 /* -- small formatting helpers ------------------------------------------------ */
 static void hex64(char *out, u64 v) {           /* writes 16 hex digits + NUL */
@@ -254,5 +255,8 @@ void crash_panic(u32 code, const char *msg, const registers_t *r, u64 caller) {
         n = cat(l, 0, "user crashes so far: "); n = cat(l, n, nb); l[n] = 0; pline(l);
     }
     pline("System halted.");
+    /* Leave a note for the next boot (raw sector, PIO): it is shown once after sign-in. */
+    trustlog_panic_write(code, msg, r ? (u32)r->int_no : 0xFFu, r ? r->rip : caller,
+                         (r && r->int_no == 14) ? read_cr2() : 0, t ? t->name : "");
     for (;;) __asm__ volatile ("hlt");
 }

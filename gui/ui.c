@@ -95,8 +95,10 @@ static void label_centered(rect_t r, const char *s, u32 fg, font_weight_t w) {
     gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, w), s, fg, FONT_ROLE_UI, 1, w);
 }
 
-/* Focus shows a 2 px ring in the Flow accent, 2 px out. Never a glow. */
+/* Focus shows a 2 px ring in the Flow accent, 2 px out. Never a glow. A 1 px
+ * window-colour hairline sits between, so the ring reads on accent buttons. */
 void ui_focus_ring(rect_t r, i32 radius) {
+    gfx_rect_rounded_outline(r.x - 1, r.y - 1, r.w + 2, r.h + 2, radius + 1, g_theme->surface);
     gfx_rect_rounded_outline(r.x - 2, r.y - 2, r.w + 4, r.h + 4, radius + 2, g_theme->ac);
     gfx_rect_rounded_outline(r.x - 3, r.y - 3, r.w + 6, r.h + 6, radius + 3, g_theme->ac);
 }

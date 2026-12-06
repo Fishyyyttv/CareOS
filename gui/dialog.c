@@ -10,6 +10,7 @@
 #include "shellext.h"
 #include "session/session.h"
 void hang_pause(bool on);             /* gui/hang.c */
+#include "a11y.h"
 
 static u32 s_dialog_ms = 0;
 u32 dialog_wait_ms_total(void) { return s_dialog_ms; }
@@ -119,12 +120,21 @@ static int simple_dialog(const char *title, const char *msg, const char *const *
     kmemset(&m, 0, sizeof m);
     m.x = (i32)SCREEN_W / 2; m.y = (i32)SCREEN_H / 2;
     int result = 0;                       /* Esc = the first (cancel / No / OK) button */
+    /* Keyboard: Tab / Shift+Tab move the focus ring between the buttons, Space
+     * or Enter presses the focused one. Focus starts on the primary button,
+     * so Enter keeps meaning "the main choice". */
+    u32 focus = primary < nbtn ? primary : 0;
+    bool ring = false;                    /* drawn once the keyboard is used */
     for (;;) {
         bool done = false;
         while (keyboard_haschar()) {
             char c = gui_read_key();
             if (c == 27) { result = 0; done = true; }
-            else if (is_enter(c)) { result = (int)primary; done = true; }
+            else if (c == '\t') { focus = (u32)a11y_focus_step((i32)focus, nbtn, keyboard_shift_held()); ring = true; }
+            else if ((u8)c == KEY_NAV_RIGHT || (u8)c == KEY_NAV_LEFT) {
+                focus = (u32)a11y_focus_step((i32)focus, nbtn, (u8)c == KEY_NAV_LEFT); ring = true;
+            }
+            else if (is_enter(c) || c == ' ') { result = (int)focus; done = true; }
         }
         mouse_update(&m);
         if (m.left_clicked)
@@ -143,6 +153,7 @@ static int simple_dialog(const char *title, const char *msg, const char *const *
         for (u32 i = 0; i < nbtn; i++)
             ui_button(br[i], labels[i], i == primary ? UI_BTN_PRIMARY : UI_BTN_SECONDARY,
                       ui_state_for(br[i], &m, false, false));
+        if (ring && focus < nbtn) ui_focus_ring(br[focus], TK_R_BUTTON);
         session_frame_end(&m);
     }
     backdrop_end(&bd);
@@ -152,6 +163,18 @@ static int simple_dialog(const char *title, const char *msg, const char *const *
 void dialog_message(const char *title, const char *msg) {
     static const char *const L[1] = { "OK" };
     simple_dialog(title, msg, L, 1, 0, UI_GLYPH_BELL);
+}
+
+/* Three buttons, left to right a, b, c (a is what Esc picks). Returns 0, 1 or 2. */
+int dialog_choice(const char *title, const char *msg, const char *a, const char *b, const char *c, u32 primary) {
+    const char *L[3] = { a, b, c };
+    return simple_dialog(title, msg, L, 3, primary > 2 ? 2 : primary, UI_GLYPH_NONE);
+}
+
+/* An app quit unexpectedly (gui/appguard.c): calm, with the warning glyph. */
+int dialog_choice_warn(const char *title, const char *msg, const char *a, const char *b, u32 primary) {
+    const char *L[2] = { a, b };
+    return simple_dialog(title, msg, L, 2, primary > 1 ? 1 : primary, UI_GLYPH_WARN);
 }
 
 int dialog_confirm(const char *title, const char *msg, const char *yes, const char *no) {
@@ -335,7 +358,7 @@ static bool picker(const char *title, const char *start_dir, const char *default
                         if (save) {                                            /* file: fill the name field */
                             u32 k = 0;
                             while (nd->name[k] && k < TEXTINPUT_MAX - 1) { ti.buf[k] = nd->name[k]; k++; }
-                            ti.buf[k] = ' '; ti.len = k; ti.cursor = k;
+                            ti.buf[k] = '\0'; ti.len = k; ti.cursor = k;
                         }
                         if (dbl) accept = true;
                     }

@@ -128,6 +128,9 @@ typedef struct __attribute__((packed)) {
 
 static careos_settings_t g_settings;
 static u8 settings_io[CAREOS_DISK_SETTINGS_SECTORS * 512u];
+#define SETTINGS_SEC_PRIMARY 0u
+#define SETTINGS_SEC_MIRROR  1u
+_Static_assert(sizeof(settings_blob_v7_t) <= 512, "settings blob must fit one sector");
 
 static u32 settings_lba(void) {
     u32 sectors = ata_get_sectors();
@@ -243,9 +246,24 @@ static void settings_save(void) {
     b->checksum = 0;
     b->checksum = fnv1a32((const u8*)b7, sizeof(*b7));
 
+    /* The blob fits one sector. Mirror first, then the primary: a crash in
+     * either write leaves the other copy whole (settings_init falls back to
+     * the mirror when the primary does not check out). Sectors 2 and 3 of the
+     * region belong to the update history and the panic note. */
     u32 lba = settings_lba();
-    for (u32 i = 0; i < CAREOS_DISK_SETTINGS_SECTORS; i++)
-        ata_write_sectors(lba + i, 1, settings_io + i * 512u);
+    ata_write_sectors(lba + SETTINGS_SEC_MIRROR, 1, settings_io);
+    ata_write_sectors(lba + SETTINGS_SEC_PRIMARY, 1, settings_io);
+}
+
+/* One raw 512-byte record in the settings region (2 = update history,
+ * 3 = panic note). Used by kernel/trustlog.c; works without a file system. */
+int settings_raw_read(u32 sector, void *buf512) {
+    if (sector < 2 || sector >= CAREOS_DISK_SETTINGS_SECTORS || !settings_available()) return -1;
+    return ata_read_sectors(settings_lba() + sector, 1, buf512) == 0 ? 0 : -1;
+}
+int settings_raw_write(u32 sector, const void *buf512) {
+    if (sector < 2 || sector >= CAREOS_DISK_SETTINGS_SECTORS || !settings_available()) return -1;
+    return ata_write_sectors(settings_lba() + sector, 1, buf512) == 0 ? 0 : -1;
 }
 
 static bool settings_load_v2(const settings_blob_v2_t *b) {
@@ -390,6 +408,54 @@ static bool settings_load_v1(const settings_blob_v1_t *b) {
     return true;
 }
 
+/* Decode the blob in settings_io. 0: no blob (no magic), -1: a blob that does
+ * not check out, 1: current version loaded, 2: an older version migrated
+ * (the caller saves). */
+static int settings_decode(void) {
+    u32 magic = *(u32*)settings_io;
+    u32 version = *((u32*)settings_io + 1);
+    if (magic != SETTINGS_MAGIC) return 0;
+
+    if (version == SETTINGS_VERSION && settings_load_v7((const settings_blob_v7_t*)settings_io))
+        return 1;
+    if (version == 6u && settings_load_v5((const settings_blob_v5_t*)settings_io)) {
+        settings_v7_defaults();
+        return 2;
+    }
+    if (version == 5u && settings_load_v5((const settings_blob_v5_t*)settings_io)) {
+        g_settings.accent = accent_from_v5(((const settings_blob_v5_t*)settings_io)->accent);
+        /* Still on the shipped default photo: move to the v10 default. */
+        if (g_settings.wallpaper == 0u) g_settings.wallpaper = WALLPAPER_CARE_INDEX;
+        settings_v7_defaults();
+        return 2;
+    }
+    if (version == 4u && settings_load_v4((const settings_blob_v4_t*)settings_io)) {
+        g_settings.accent = 0u;   /* default to Care */
+        settings_v7_defaults();
+        return 2;
+    }
+    if (version == 3u && settings_load_v3((const settings_blob_v3_t*)settings_io)) {
+        g_settings.font_family = 0u;   /* default to JetBrains Mono */
+        g_settings.accent = 0u;
+        settings_v7_defaults();
+        return 2;
+    }
+    if (version == 2u && settings_load_v2((const settings_blob_v2_t*)settings_io)) {
+        g_settings.font_family = 0u;
+        g_settings.accent = 0u;
+        settings_v7_defaults();
+        return 2;
+    }
+    if (version == 1u && settings_load_v1((const settings_blob_v1_t*)settings_io)) {
+        g_settings.font_family = 0u;
+        g_settings.accent = 0u;
+        settings_v7_defaults();
+        return 2;
+    }
+    settings_defaults();          /* a failed loader may have copied some fields */
+    return -1;
+}
+
 void settings_init(void) {
     settings_defaults();
 
@@ -400,92 +466,33 @@ void settings_init(void) {
     }
 
     u32 lba = settings_lba();
-    for (u32 i = 0; i < CAREOS_DISK_SETTINGS_SECTORS; i++) {
-        if (ata_read_sectors(lba + i, 1, settings_io + i * 512u) != 0) {
-            serial_write("[settings] read failed, using defaults\n");
-            settings_save();
-            theme_set_accent(g_settings.accent);
-            return;
+    int got = -1;
+    bool primary_read = ata_read_sectors(lba + SETTINGS_SEC_PRIMARY, 1, settings_io) == 0;
+    if (primary_read) got = settings_decode();
+    if (got <= 0) {
+        /* The primary is missing, unreadable or torn: try the mirror, which
+         * settings_save writes first. Older builds wrote zeros there, so a
+         * blank mirror just means "no copy". */
+        int prim = got;
+        int mir = ata_read_sectors(lba + SETTINGS_SEC_MIRROR, 1, settings_io) == 0 ? settings_decode() : -1;
+        if (mir > 0) {
+            serial_write("[settings] primary copy damaged, loaded the mirror\n");
+            got = 2;                          /* rewrite the primary */
+        } else if (prim == 0 && mir == 0) {
+            serial_write("[settings] no prior settings, writing defaults\n");
+            got = 0;
+        } else {
+            serial_write("[settings] settings damaged (checksum mismatch), using defaults\n");
+            got = 0;
         }
+    } else {
+        serial_write(got == 1 ? "[settings] loaded v7 settings from disk\n"
+                              : "[settings] migrated older settings to v7\n");
     }
-
-    u32 magic = *(u32*)settings_io;
-    u32 version = *((u32*)settings_io + 1);
-
-    if (magic != SETTINGS_MAGIC) {
-        serial_write("[settings] no prior settings, writing defaults\n");
+    if (got != 1) {
+        if (got <= 0) settings_defaults();
         settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
     }
-
-    if (version == SETTINGS_VERSION && settings_load_v7((const settings_blob_v7_t*)settings_io)) {
-        serial_write("[settings] loaded v7 settings from disk\n");
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    if (version == 6u && settings_load_v5((const settings_blob_v5_t*)settings_io)) {
-        settings_v7_defaults();
-        serial_write("[settings] migrated v6 settings to v7\n");
-        settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    if (version == 5u && settings_load_v5((const settings_blob_v5_t*)settings_io)) {
-        g_settings.accent = accent_from_v5(((const settings_blob_v5_t*)settings_io)->accent);
-        /* Still on the shipped default photo: move to the v10 default. */
-        if (g_settings.wallpaper == 0u) g_settings.wallpaper = WALLPAPER_CARE_INDEX;
-        settings_v7_defaults();
-        serial_write("[settings] migrated v5 settings to v7\n");
-        settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    if (version == 4u && settings_load_v4((const settings_blob_v4_t*)settings_io)) {
-        g_settings.accent = 0u;   /* default to Care */
-        settings_v7_defaults();
-        serial_write("[settings] migrated v4 settings to v7\n");
-        settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    if (version == 3u && settings_load_v3((const settings_blob_v3_t*)settings_io)) {
-        g_settings.font_family = 0u;   /* default to JetBrains Mono */
-        g_settings.accent = 0u;
-        settings_v7_defaults();
-        serial_write("[settings] migrated v3 settings to v7\n");
-        settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    if (version == 2u && settings_load_v2((const settings_blob_v2_t*)settings_io)) {
-        g_settings.font_family = 0u;
-        g_settings.accent = 0u;
-        settings_v7_defaults();
-        serial_write("[settings] migrated v2 settings to v7\n");
-        settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    if (version == 1u && settings_load_v1((const settings_blob_v1_t*)settings_io)) {
-        g_settings.font_family = 0u;
-        g_settings.accent = 0u;
-        settings_v7_defaults();
-        serial_write("[settings] migrated v1 settings to v7\n");
-        settings_save();
-        theme_set_accent(g_settings.accent);
-        return;
-    }
-
-    serial_write("[settings] checksum mismatch, using defaults\n");
-    settings_defaults();
-    settings_save();
     theme_set_accent(g_settings.accent);
 }
 

@@ -664,7 +664,7 @@ int vfs_move(fs_node_t *node, fs_node_t *new_parent, const char *new_name) {
         }
     }
     kstrncpy(node->name, new_name, FS_NAME_MAX - 1);
-    node->name[FS_NAME_MAX - 1] = ' ';
+    node->name[FS_NAME_MAX - 1] = '\0';
     add_child(new_parent, node);
     if (was_home || node_is_home_related(node)) homefs_maybe_save(node);
     return 0;

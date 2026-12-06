@@ -22,7 +22,7 @@ void carehub_cfg_save(void) {
     if (!f) return;
     char b[48];
     ksprintf(b, "kbd=%u\nsetup=%u\n", (unsigned)keyboard_get_layout(), (unsigned)g_setup_flags);
-    vfs_write(f, b, (u32)kstrlen(b));
+    vfs_write_atomic(f, b, (u32)kstrlen(b));
 }
 
 void carehub_cfg_load(void) {

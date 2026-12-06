@@ -297,6 +297,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     }
 
     settings_init();     slog_ok("Settings");
+    { extern void trustlog_boot(void); trustlog_boot(); }   /* update history, last panic note */
     recovery_boot_late();                /* before /home is mounted */
     vfs_storage_online();slog_ok("Home persistence");
     klog_boot_online();  slog_ok("Persistent log (/var/log)");
