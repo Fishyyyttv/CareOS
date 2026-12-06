@@ -28,7 +28,7 @@ for f in quickjs.c libregexp.c libunicode.c dtoa.c; do
   if [ ! -f "$o" ] || [ "$ROOT/third_party/quickjs/$f" -nt "$o" ]; then gcc $QF -c "$ROOT/third_party/quickjs/$f" -o "$o"; fi
 done
 
-EF="-O2 -g $EXTRA_CFLAGS -I$ROOT/third_party -DLEXBOR_STATIC -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-unused-function"
+EF="-O2 -g $EXTRA_CFLAGS -I$ROOT/third_party -DLEXBOR_STATIC -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-unused-function -Wno-format-truncation"
 for f in "$ROOT"/engine/*.c; do
   case "$f" in */math.c) continue;; esac   # CareOS-only libm subset
   gcc $EF -c "$f" -o "$OUT/engine/$(basename $f .c).o"

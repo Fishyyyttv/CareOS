@@ -75,6 +75,12 @@ typedef struct {
      * valid until the next call; NULL if none. The engine paints it in the
      * element's box, under whatever the page draws on top (its controls). */
     const uint32_t *(*video_frame)(void *ctx, int want_w, int want_h, int *w, int *h);
+    /* Optional: start fetching url in the background as fetch() would (a cacheable GET with the
+     * browser's own headers); the answer comes through net_poll / net_cancel. 0 if it cannot.
+     * The engine fetches the modules a module imports this way, several at once. */
+    int  (*fetch_start)(void *ctx, const char *url);
+    /* Optional: let other tasks run for a moment (the engine is waiting on a background fetch). */
+    void (*wait)(void *ctx);
 } web_platform_t;
 
 enum { WEB_MEDIA_PAUSE = 1, WEB_MEDIA_SEEK, WEB_MEDIA_VOLUME, WEB_MEDIA_MUTE, WEB_MEDIA_STOP };
@@ -159,6 +165,8 @@ bool web_page_has_scripts(web_page_t *pg);
  * pending. Safe to call from a background task while the UI thread paints, as
  * long as the UI thread calls web_page_relayout_if_needed() before painting. */
 int  web_page_load_images(web_page_t *pg, int max_images);
+/* Images not fetched yet (scripts add them after load: YouTube's thumbnails). */
+int  web_page_images_pending(web_page_t *pg);
 
 /* Re-run layout if the viewport changed or images arrived. Returns true if the
  * layout changed. */
@@ -224,6 +232,11 @@ int  web_page_anchor_y(web_page_t *pg, const char *id);
  * scroll, into px (stride pixels a row, px pointing at the rectangle's corner):
  * a video's new picture without repainting the page. */
 void web_page_paint_region(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int rx, int ry, int scroll);
+/* A mouse-wheel turn at document point (x, y), dy pixels (down > 0): 1 if the page scrolled one of its
+   own scroll boxes or a script took it, 0 if the browser should scroll the page itself. */
+int  web_page_wheel(web_page_t *pg, int x, int y, int dy);
+/* The pointer is over document point (x, y): :hover and mouse over/out/enter/leave/move. 1: repaint. */
+int  web_page_hover(web_page_t *pg, int x, int y);
 /* The page asked for full screen (element.requestFullscreen()) and has not left it. */
 bool web_page_fullscreen(web_page_t *pg);
 /* Leave it (Esc): the page hears fullscreenchange. */

@@ -25,7 +25,8 @@
 #define BF_RESP_SZ 131072u
 #define BF_URL_MAX 1024u
 #define BF_DOC_MAX (4u << 20)     /* main document cap */
-#define BF_SUB_MAX (3u << 20)     /* stylesheets / images */
+#define BF_SUB_MAX (4u << 20)     /* scripts / stylesheets / images, as sent */
+#define BF_PLAIN_MAX (32u << 20)  /* a compressed answer, opened up (app bundles of ~10 MB) */
 #define BF_TIMESLICE_MS 5u        /* short slices: frames keep flowing during a load */
 
 static char s_resp[BF_RESP_SZ];
@@ -49,6 +50,7 @@ void free(void *p);                            /* the engine's allocator (kernel
 static web_page_t *volatile s_page;            /* built, not yet taken */
 static web_page_t *volatile s_img_page;        /* taken page whose images we load */
 static volatile bool s_img_busy;               /* worker is inside an image load */
+static web_page_t *volatile s_img_cur;         /* ... of this page (s_img_page may move on meanwhile) */
 static web_page_t *volatile s_free_after;      /* released while busy: worker frees */
 static web_page_t *volatile s_update;          /* scripted rebuild of the taken page */
 static fetch_token_t s_update_tok;
@@ -584,8 +586,16 @@ static unsigned char *fetch_core_ex(const char *method, const char *url, const c
         for (u32 i = 0; i < blen; i++) raw[i] = raw[off + i];   /* dst < src: forward copy */
         raw[blen] = '\0';
         if (gz && blen) {                                  /* sent compressed: open it up */
-            char *plain = (char *)kmalloc(cap);
-            int pn = plain ? web_gunzip((const unsigned char *)raw, blen, (unsigned char *)plain, cap - 1) : -1;
+            /* room for what the gzip trailer says it holds: a big script (YouTube's
+             * app is 9.7 MB, 2.4 MB sent) opens up well past the wire cap */
+            u32 pcap = cap;
+            if (blen >= 18) {
+                const u8 *t = (const u8 *)raw + blen - 4;
+                u32 isize = (u32)t[0] | (u32)t[1] << 8 | (u32)t[2] << 16 | (u32)t[3] << 24;
+                if (isize >= cap && isize < BF_PLAIN_MAX) pcap = isize + 1;
+            }
+            char *plain = (char *)kmalloc(pcap);
+            int pn = plain ? web_gunzip((const unsigned char *)raw, blen, (unsigned char *)plain, pcap - 1) : -1;
             kfree(raw);
             if (pn < 0) { if (plain) kfree(plain); return NULL; }
             raw = plain; blen = (u32)pn;
@@ -682,6 +692,7 @@ static bool web_media_state_cb(void *ctx, double *pos, double *dur, int *paused)
 typedef struct {
     volatile int state;                 /* 0 free, 1 queued, 2 running, 3 done, 4 dropped while running */
     int handle;
+    bool cacheable;                     /* a subresource fetched ahead (fetch_start): as web_fetch_cb would */
     char method[12];
     char *url, *headers, *ctype, *referer;
     u8 *body; u32 body_len;
@@ -723,7 +734,8 @@ static void net_worker(void) {
         if (hdrs) hdrs[0] = 0;
         size_t len = 0;
         char final_url[BF_URL_MAX];
-        unsigned char *body = fetch_core_ex(q->method, q->url, q->ctype, q->body, q->body_len, q->referer, NET_MAX, false,
+        unsigned char *body = fetch_core_ex(q->method, q->url, q->ctype, q->body, q->body_len, q->referer,
+                                            q->cacheable ? BF_SUB_MAX : NET_MAX, false,   /* the response cache belongs to the page task */
                                             &len, final_url, sizeof final_url, &ex);
         if (!body || ex.status >= 400) {   /* a script request that failed: what, and how (serial) */
             char lg[200]; char u[120]; kstrncpy(u, q->url, sizeof u - 1); u[sizeof u - 1] = 0;
@@ -755,9 +767,9 @@ static void net_worker(void) {
 /* The script's headers, less Content-Type (fetch_core_ex sends that from ctype). */
 static void split_ctype(const char *in, char **headers, char **ctype) {
     *headers = NULL; *ctype = NULL;
-    if (!in || !in[0]) { *headers = net_dup("Accept-Encoding: gzip\r\n"); return; }
+    if (!in || !in[0]) { *headers = net_dup("Accept: */*\r\nAccept-Encoding: gzip\r\n"); return; }
     u32 n = (u32)kstrlen(in);
-    char *h = (char *)kmalloc(n + 32);
+    char *h = (char *)kmalloc(n + 64);
     if (!h) return;
     u32 o = 0;
     for (const char *p = in; *p; ) {
@@ -778,7 +790,10 @@ static void split_ctype(const char *in, char **headers, char **ctype) {
     /* a ranged request gets the bytes as they are; anything else may come compressed */
     bool ranged = false;
     for (const char *p = h; *p; p++) if ((p == h || p[-1] == '\n') && (p[0] == 'R' || p[0] == 'r') && !kstrncmp(p + 1, "ange:", 5)) ranged = true;
-    if (!ranged && o + 26 < n + 32) kstrcat(h, "Accept-Encoding: gzip\r\n");
+    bool accept = false;   /* fetch() and XHR send "Accept: any type" unless the script set one, as browsers do */
+    for (const char *p = h; *p; p++) if ((p == h || p[-1] == '\n') && (p[0] == 'A' || p[0] == 'a') && !kstrncmp(p + 1, "ccept:", 6)) accept = true;
+    if (!accept) kstrcat(h, "Accept: */*\r\n");
+    if (!ranged) kstrcat(h, "Accept-Encoding: gzip\r\n");
     *headers = h;
 }
 
@@ -797,7 +812,7 @@ static int web_net_start_cb(void *ctx, const web_req_t *rq) {
     for (int i = 0; i < NET_SLOTS; i++) if (!s_net[i].state) { q = &s_net[i]; break; }
     int h = 0;
     if (q) {
-        q->state = 1; h = q->handle = s_net_next++;
+        q->state = 1; h = q->handle = s_net_next++; q->cacheable = false;
         if (s_net_next > 0x3FFFFFFF) s_net_next = 1;
         kstrncpy(q->method, rq->method && rq->method[0] ? rq->method : "GET", sizeof q->method - 1);
         q->url = url; q->referer = ref; q->headers = headers; q->ctype = ctype;
@@ -810,6 +825,19 @@ static int web_net_start_cb(void *ctx, const web_req_t *rq) {
     for (int w = 0; w < NET_WORKERS; w++) if (s_net_task[w] >= 0) task_wake(s_net_task[w]);
     return h;
 }
+
+/* A module (or other subresource) fetched ahead: a cacheable GET, like web_fetch_cb, in the background. */
+static int web_fetch_start_cb(void *ctx, const char *url) {
+    web_req_t rq; kmemset(&rq, 0, sizeof rq);
+    rq.method = "GET"; rq.url = url;           /* no headers: "Accept: any type" and gzip, as split_ctype gives */
+    int h = web_net_start_cb(ctx, &rq);
+    if (h <= 0) return h;
+    u64 f = irq_off();
+    for (int i = 0; i < NET_SLOTS; i++) if (s_net[i].state && s_net[i].handle == h) { s_net[i].cacheable = true; break; }
+    irq_on(f);
+    return h;
+}
+static void web_wait_cb(void *ctx) { (void)ctx; task_block_timed((u32)timer_ms() + 2); }
 
 static int web_net_poll_cb(void *ctx, int h, web_resp_t *out) {
     (void)ctx;
@@ -972,6 +1000,10 @@ void browser_engine_init(void) {
     p.media_info = web_media_info_cb;
     p.net_start = web_net_start_cb;
     p.net_poll = web_net_poll_cb;
+    /* p.fetch_start (module prefetch) stays off: several requests at once stalled the network stack
+       (shared state across net_wait_relax); p.wait is harmless */
+    p.wait = web_wait_cb;
+    (void)web_fetch_start_cb;
     p.net_cancel = web_net_cancel_cb;
     p.video_frame = web_video_frame_cb;
     p.font_data = web_font_cb;
@@ -979,6 +1011,20 @@ void browser_engine_init(void) {
     p.log = web_log_cb;
     web_init(&p);
     done = true;
+}
+
+/* Images a page's scripts added after load (the loader stops once a page has
+ * none left): hand the page back to the worker. GUI task. */
+void browser_fetch_more_images(web_page_t *pg) {
+    if (!pg || s_task < 0) return;
+    u64 f = irq_off();
+    bool idle = !s_img_page && !s_pending;
+    if (idle) s_img_page = pg;
+    /* Queued for this page but the worker is not at it: a wake that came before it went to sleep
+       is lost (it sleeps on s_pending only), and the page's later images never came. Wake it again. */
+    bool stuck = !idle && s_img_page == pg && !s_img_busy && !s_pending;
+    irq_on(f);
+    if (idle || stuck) task_wake(s_task);
 }
 
 /* ── Worker ──────────────────────────────────────────────────────── */
@@ -990,11 +1036,11 @@ static void load_images(void) {
         u64 f = irq_off();
         web_page_t *pg = s_img_page;
         if (!pg || s_pending) { irq_on(f); return; }
-        s_img_busy = true;
+        s_img_busy = true; s_img_cur = pg;
         irq_on(f);
         int left = web_page_load_images(pg, 1);
         f = irq_off();
-        s_img_busy = false;
+        s_img_busy = false; s_img_cur = NULL;
         web_page_t *dead = s_free_after;
         s_free_after = NULL;
         if (left == 0 && s_img_page == pg) s_img_page = NULL;
@@ -1195,10 +1241,10 @@ void browser_fetch_release_page(web_page_t *pg) {
     if (!pg) return;
     u64 f = irq_off();
     bool defer = false;
-    if (s_img_page == pg) {
-        s_img_page = NULL;
-        if (s_img_busy) { s_free_after = pg; defer = true; }
-    }
+    if (s_img_page == pg) s_img_page = NULL;
+    /* The worker may be loading this page's images although s_img_page already
+     * points at its successor (browser_fetch_take_update): it frees it after. */
+    if (s_img_busy && s_img_cur == pg) { s_free_after = pg; defer = true; }
     irq_on(f);
     if (!defer) browser_js_call(free_page_cb, pg);   /* frees a JS runtime: big stack */
 }

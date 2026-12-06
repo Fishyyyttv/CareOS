@@ -43,14 +43,14 @@ int main(void) {
      * and the glow: ground + white 3.5 %. */
     near_rgb(buf[390 * w + 760], 0x17, 0x1B, 0x25, 2);
     /* Glow core (centre 1300,20): ground + 10 % of the accent. */
-    near_rgb(buf[20 * w + 1300], 0x27, 0x1E, 0x24, 3);
+    near_rgb(buf[20 * w + 1300], 0x43, 0x2C, 0x2C, 3);
     dump("next-dusk-arc.ppm", w, h);
 
     /* The glow takes the Flow accent and nothing else moves. */
     u32 ground_before = buf[0], disc_before = buf[700 * w + 100];
     care_wallpaper_render(buf, w, h, w, true, indigo, CARE_WALL_ARC);
     assert(buf[0] == ground_before && buf[700 * w + 100] == disc_before);
-    near_rgb(buf[20 * w + 1300], 0x1B, 0x21, 0x34, 3);
+    near_rgb(buf[20 * w + 1300], 0x2A, 0x30, 0x4E, 3);
 
     /* Daylight, Arc: ground DDE2EC, disc D2D9E7. */
     care_wallpaper_render(buf, w, h, w, false, 0xC8461F, CARE_WALL_ARC);

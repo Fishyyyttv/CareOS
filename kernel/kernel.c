@@ -4,6 +4,7 @@
  * Copyright (C) 2026 [Your Name]
  * ============================================================================= */
 #include "kernel.h"
+#include "version.h"
 #include "ext2.h"
 #include "recovery.h"
 #include "smp.h"
@@ -144,6 +145,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     terminal_init(); slog_ok("VGA terminal");
     serial_write("[boot] calling serial_init...\n");
     serial_init();   slog_ok("Serial (COM1)");
+    serial_write("[boot] " CAREOS_NAME " (" CAREOS_VERSION ", " CAREOS_CODENAME ") " CAREOS_ARCH "\n");
     serial_write("[boot] calling idt_init...\n");
     idt_init();      slog_ok("IDT");
 
@@ -179,7 +181,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
         if (sys) {
             fs_node_t *ver = vfs_mkfile(sys, "version");
             if (ver) {
-                const char *s = "CareOS v9\nBuild: 2026\nKernel: 9.0.0\nArch: x86-64\n";
+                const char *s = CAREOS_NAME "\nVersion: " CAREOS_VERSION "\nCodename: " CAREOS_CODENAME "\nArch: " CAREOS_ARCH "\n";
                 vfs_write(ver, s, (u32)kstrlen(s));
             }
             fs_node_t *inf = vfs_mkfile(sys, "info");

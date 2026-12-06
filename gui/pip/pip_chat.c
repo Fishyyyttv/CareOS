@@ -2,6 +2,7 @@
  * Every reply states only what actually happened or what CareOS really has. */
 #include "pip.h"
 #include "pip_chat.h"
+#include "version.h"
 #include "pip_assist.h"
 #include "pip_actions_builtin.h"
 #include "../../apps/apps_common.h"
@@ -178,7 +179,7 @@ static void do_info(u32 which, char *r) {
         if (!pip_saved()) kstrcat(r, " This is a guest session, so nothing is saved.");
         break;
     case PINF_SYSTEM: {
-        kstrcpy(r, "CareOS v9.0 with the v10 shell, x86-64. Screen ");
+        kstrcpy(r, CAREOS_NAME " (" CAREOS_CODENAME "), " CAREOS_ARCH ". Screen ");
         cat_u(r, SCREEN_W); kstrcat(r, "x"); cat_u(r, SCREEN_H); kstrcat(r, ". ");
         if (pmm_ram_mib()) { cat_u(r, pmm_ram_mib()); kstrcat(r, " MiB of RAM. "); }
         kstrcat(r, "Network link "); kstrcat(r, net_is_up() ? "up. " : "down. ");

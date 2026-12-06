@@ -267,6 +267,161 @@ lxb_dom_document_stylesheet_attach(lxb_dom_document_t *document,
     return lxb_dom_document_stylesheet_apply(document, sst);
 }
 
+/* CareOS: rules are matched only against the elements that carry their key (an id or class of the
+ * rightmost compound), found in an index of the document built once per sheet. A sheet of thousands of
+ * one-class rules (StyleX, Tailwind) then costs one tree walk instead of one walk per rule. Rules
+ * without such a key still walk the tree. Keys compare ASCII case-insensitively, so the candidates are
+ * a superset; lxb_selectors_match_node makes the exact decision. */
+typedef struct { lxb_dom_node_t *node; size_t next; } cx_ent_t;
+typedef struct { const lxb_char_t *k; size_t n; uint32_t h; uint8_t kind; size_t head; } cx_slot_t;
+typedef struct { lxb_dom_node_t *node; uint32_t gen; } cx_seen_t;
+typedef struct {
+    cx_slot_t *slots; size_t cap;
+    cx_ent_t *ents; size_t nents, ents_cap;
+    cx_seen_t *seen; size_t seen_cap; uint32_t gen;
+} cx_index_t;
+
+#define CX_NONE ((size_t) -1)
+
+static uint32_t cx_hash(const lxb_char_t *s, size_t n, uint8_t kind) {
+    uint32_t h = 2166136261u ^ kind;
+    for (size_t i = 0; i < n; i++) {
+        lxb_char_t c = s[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+static bool cx_eq(const lxb_char_t *a, const lxb_char_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        lxb_char_t x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return false;
+    }
+    return true;
+}
+
+static cx_slot_t *cx_slot(cx_index_t *ix, const lxb_char_t *k, size_t n, uint8_t kind, bool add) {
+    uint32_t h = cx_hash(k, n, kind);
+    for (size_t i = h & (ix->cap - 1);; i = (i + 1) & (ix->cap - 1)) {
+        cx_slot_t *s = &ix->slots[i];
+        if (s->k == NULL) {
+            if (!add) return NULL;
+            s->k = k; s->n = n; s->h = h; s->kind = kind; s->head = CX_NONE;
+            return s;
+        }
+        if (s->h == h && s->n == n && s->kind == kind && cx_eq(s->k, k, n)) return s;
+    }
+}
+
+static bool cx_ws(lxb_char_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+
+/* Calls fn for each whitespace-separated token of v (n bytes). */
+static void cx_tokens(cx_index_t *ix, const lxb_char_t *v, size_t n, uint8_t kind, lxb_dom_node_t *node, bool add) {
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && cx_ws(v[i])) i++;
+        size_t s = i;
+        while (i < n && !cx_ws(v[i])) i++;
+        if (i == s) break;
+        if (!add) { ix->ents_cap++; continue; }
+        cx_slot_t *sl = cx_slot(ix, v + s, i - s, kind, true);
+        if (sl->head != CX_NONE && ix->ents[sl->head].node == node) continue;   /* class="a a" */
+        if (ix->nents >= ix->ents_cap) continue;
+        ix->ents[ix->nents].node = node;
+        ix->ents[ix->nents].next = sl->head;
+        sl->head = ix->nents++;
+    }
+}
+
+static void cx_walk(cx_index_t *ix, lxb_dom_node_t *root, bool add) {
+    lxb_dom_node_t *node = root->first_child;
+    while (node != NULL) {
+        if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            lxb_dom_element_t *el = lxb_dom_interface_element(node);
+            size_t n = 0;
+            const lxb_char_t *v = lxb_dom_element_get_attribute(el, (const lxb_char_t *) "id", 2, &n);
+            if (v != NULL && n) cx_tokens(ix, v, n, 1, node, add);
+            n = 0;
+            v = lxb_dom_element_get_attribute(el, (const lxb_char_t *) "class", 5, &n);
+            if (v != NULL && n) cx_tokens(ix, v, n, 2, node, add);
+            if (node->first_child != NULL) { node = node->first_child; continue; }
+        }
+        while (node != root && node->next == NULL) node = node->parent;
+        if (node == root) break;
+        node = node->next;
+    }
+}
+
+static bool cx_build(cx_index_t *ix, lxb_dom_document_t *document) {
+    memset(ix, 0, sizeof *ix);
+    lxb_dom_node_t *root = lxb_dom_interface_node(document);
+    cx_walk(ix, root, false);                       /* count the tokens */
+    size_t cap = 64;
+    while (cap < ix->ents_cap * 2 + 16) cap <<= 1;
+    ix->cap = cap;
+    ix->slots = lexbor_calloc(cap, sizeof(cx_slot_t));
+    ix->ents = lexbor_malloc((ix->ents_cap ? ix->ents_cap : 1) * sizeof(cx_ent_t));
+    ix->seen_cap = cap;
+    ix->seen = lexbor_calloc(cap, sizeof(cx_seen_t));
+    if (ix->slots == NULL || ix->ents == NULL || ix->seen == NULL) return false;
+    cx_walk(ix, root, true);
+    return true;
+}
+
+static void cx_free(cx_index_t *ix) {
+    if (ix->slots) lexbor_free(ix->slots);
+    if (ix->ents) lexbor_free(ix->ents);
+    if (ix->seen) lexbor_free(ix->seen);
+}
+
+/* The id or class of the rightmost compound of one complex selector (an id preferred), or NULL. */
+static const lxb_css_selector_t *cx_key(const lxb_css_selector_list_t *list) {
+    const lxb_css_selector_t *best = NULL;
+    for (const lxb_css_selector_t *s = list->last; s != NULL; s = s->prev) {
+        if (s->name.length) {
+            if (s->type == LXB_CSS_SELECTOR_TYPE_ID) return s;
+            if (s->type == LXB_CSS_SELECTOR_TYPE_CLASS && best == NULL) best = s;
+        }
+        if (s->combinator != LXB_CSS_SELECTOR_COMBINATOR_CLOSE) break;
+    }
+    return best;
+}
+
+/* true the first time node is seen for the current rule */
+static bool cx_first_sight(cx_index_t *ix, lxb_dom_node_t *node) {
+    size_t h = ((uintptr_t) node >> 4) * 2654435761u;
+    for (size_t i = h & (ix->seen_cap - 1);; i = (i + 1) & (ix->seen_cap - 1)) {
+        cx_seen_t *s = &ix->seen[i];
+        if (s->gen != ix->gen) { s->gen = ix->gen; s->node = node; return true; }
+        if (s->node == node) return false;
+    }
+}
+
+static lxb_status_t cx_style_attach(lxb_dom_document_t *document, cx_index_t *ix, lxb_css_rule_style_t *style) {
+    if (ix == NULL || style->selector == NULL) return lxb_dom_document_style_attach(document, style);
+    int nl = 0;
+    for (const lxb_css_selector_list_t *l = style->selector; l != NULL; l = l->next) {
+        if (cx_key(l) == NULL) return lxb_dom_document_style_attach(document, style);
+        nl++;
+    }
+    lxb_selectors_t *sel = document->css->selectors;
+    if (nl > 1 && ++ix->gen == 0) { memset(ix->seen, 0, ix->seen_cap * sizeof(cx_seen_t)); ix->gen = 1; }
+    for (const lxb_css_selector_list_t *l = style->selector; l != NULL; l = l->next) {
+        const lxb_css_selector_t *k = cx_key(l);
+        cx_slot_t *s = cx_slot(ix, k->name.data, k->name.length, k->type == LXB_CSS_SELECTOR_TYPE_ID ? 1 : 2, false);
+        if (s == NULL) continue;
+        for (size_t i = s->head; i != CX_NONE; i = ix->ents[i].next) {
+            lxb_dom_node_t *node = ix->ents[i].node;
+            if (nl > 1 && !cx_first_sight(ix, node)) continue;
+            lxb_selectors_match_node(sel, node, style->selector, lxb_dom_document_style_attach_cb, style);
+        }
+    }
+    return LXB_STATUS_OK;
+}
+
 lxb_status_t
 lxb_dom_document_stylesheet_apply(lxb_dom_document_t *document,
                                   lxb_css_stylesheet_t *sst)
@@ -274,6 +429,7 @@ lxb_dom_document_stylesheet_apply(lxb_dom_document_t *document,
     lxb_status_t status = LXB_STATUS_OK;
     lxb_css_rule_t *rule;
     lxb_css_rule_list_t *list;
+    cx_index_t index, *ix = NULL;
 
     rule = sst->root;
 
@@ -283,12 +439,13 @@ lxb_dom_document_stylesheet_apply(lxb_dom_document_t *document,
 
     list = lxb_css_rule_list(rule);
     rule = list->first;
+    if (cx_build(&index, document)) ix = &index;
 
     while (rule != NULL) {
         switch (rule->type) {
             case LXB_CSS_RULE_STYLE:
-                status = lxb_dom_document_style_attach(document,
-                                                       lxb_css_rule_style(rule));
+                status = cx_style_attach(document, ix,
+                                         lxb_css_rule_style(rule));
                 break;
 
             default:
@@ -302,6 +459,7 @@ lxb_dom_document_stylesheet_apply(lxb_dom_document_t *document,
         rule = rule->next;
     }
 
+    cx_free(&index);
     return LXB_STATUS_OK;
 }
 

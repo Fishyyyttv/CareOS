@@ -93,7 +93,9 @@ static void raster_def(const u16 *def, bool fill, u32 size, u8 *mask) {
                 }
                 /* (HALF_W - d) in Q8 units -> pixels, centred on a 1 px ramp */
                 i64 d = (i64)isqrt64(best);
-                i64 c = 128 + ((HALF_W - d) * S) / 24;
+                /* NxGlyph stroke: 2.4 at 14 px and under, 2 at 16-24, 1.7 at 28 and up */
+                i64 hw = S <= 14 ? 307 : S >= 28 ? 218 : HALF_W;
+                i64 c = 128 + ((hw - d) * S) / 24;
                 cov = c <= 0 ? 0u : c >= 255 ? 255u : (u32)c;
             }
             mask[y * size + x] = (u8)cov;

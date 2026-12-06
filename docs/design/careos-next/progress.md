@@ -172,3 +172,105 @@ The user asked for YouTube, Netflix and Twitch, more formats, real full screen a
 - CareOS in QEMU, YouTube: the scripted page did not finish building within 16 minutes under TCG even with `QA_SLOWJS` (QEMU without acceleration is ~30-50x slower than a PC); not seen at real speed (WHPX stops in a timer wait at the e1000 reset; headless VirtualBox ignored injected keys).
 
 **Not done / unverified:** YouTube playing on CareOS (not seen end to end); Netflix and other DRM sites (out of scope); Twitch (not tried; its player is built on WebAssembly, which the engine does not have); AV1 (needs dav1d); native shadow-DOM painting; canvas; HLS / DASH without a page player; subtitles (not asked). Speed on real hardware is unknown.
+
+## Eleventh pass: YouTube plays, ChatGPT draws, system sounds (2026-11-17)
+
+The user asked for YouTube, ChatGPT and Claude in the browser, native engine only ("Native only, all three"), and replaced the synthesized system sounds with their own recordings.
+
+**Added / fixed**
+- Clicks send what a mouse sends: pointerdown, mousedown, pointerup, mouseup, click, each with clientX/Y, pageX/Y, offsetX/Y, buttons, pointerType (`js_dispatch_mouse`, forms.c). MouseEvent / PointerEvent / WheelEvent are a real hierarchy with browser defaults. mousedown/pointerdown/up count as user activation. YouTube's play button listens for these; before, a click on it did nothing.
+- `document.elementFromPoint` / `elementsFromPoint` (`W.hitTest`, the click hit test).
+- A `<link rel=stylesheet>` a script adds always fires load/error, in its own timer, even if applying the sheet throws or uses up the task's time. YouTube waits for that event (its 560 KB player CSS) before moving the player out of its placeholder; on a slow run it never came and the player stayed 427x240 in `#player-api`.
+- Text directly inside a flex or grid container is drawn. Its anonymous wrapper never got `has_inline_kids`, so `<button style="display:flex"><svg/>Continue</button>` showed an empty button (box.c). Visible on ChatGPT, YouTube's sidebar, most Tailwind sites.
+- `fetch('data:...')` decodes in the prelude (fetchText returned null for data: URLs).
+- Script heap 224 -> 384 MB (ChatGPT holds ~250 MB at its login page; at 224 MB React ran out of memory and drew nothing). Kernel heap 448 -> 768 MB; boots to the login screen in QEMU with 2 GB.
+- System sounds: the user's MP3s in `assets/sounds/`, converted by `tools/gen-sounds.sh` to committed 48 kHz stereo PCM, linked in (startup, notification, error notification, screenshot, volume tick; low battery is linked but nothing reads a battery).
+- Host tools: `WEB_ACTIONS` step `js:NAME` runs `$WEB_JS_NAME` mid-run; debug builds (`-DWEAVE_DEBUG_THROW`) run `$WEB_BOOT_EVAL` before the page's scripts.
+
+**Seen (host renderer)**
+- YouTube watch page: the player is adopted into `ytd-player` at full size (3 of 3 sequential runs, 2 of 2 with the slower debug build); a click on the big play button starts YouTube's own player: Media Source session with 640x360 VP9 0-49 s and Opus 0-60 s buffered, duration 213 s. The host does not decode, so the player then stalls and resets; on CareOS av_play takes the session.
+- YouTube search results: titles, channels, view counts, sidebar labels; thumbnails come from script-set image sources after load.
+- ChatGPT: the login page draws (Continue with Google / Apple / phone, email field, Continue). Button borders and the Google logo (an SVG gradient) are missing.
+
+**Not done / unverified**
+- YouTube playing on CareOS itself (no fast test VM: see tenth pass). Ads: YouTube may play a pre-roll first.
+- ChatGPT past the email step (needs the user's account); sending a message (its own bot checks run in its scripts; streamed answers arrive as one chunk because `Response.body` is a single chunk).
+- Claude.ai: Cloudflare's "Performing security verification" page. Downloading the challenge page to study it was refused by the tool's safety classifier as bot-check circumvention; not pursued.
+- Running three host renders in parallel: only one finished within the timeout.
+
+## Twelfth pass: YouTube plays on CareOS; speed, network and crash fixes (2026-11-17/18)
+
+The user reported ChatGPT "keeps loading every 2 seconds and doesn't let me type" and YouTube still not working, and asked for the VirtualBox VM to be set up (it was; the VM "CareOS" now points at `D:\careos_work\CareOS-Next-2026-11-18.iso`).
+
+**Real-speed test harness (new):** `make QA_AUTOLOGIN=1 QA_WEB=1` with `apps/qa_web_cfg.h` from `qa/next/web-cfg.sh <url> [selector] [text]` (`|` in text = Enter). The build opens the browser at the URL, closes Home, logs page state, media state, HTTP exchanges (`[qa-net]`) and navigations to serial, clicks the selector (again every 8 s while a page video stays paused) and types. `qa/next/vbox-drive.ps1 -Iso ... -Steps "sleep:N;shot:x"` runs it in the VM "CareOS-gpu-test" (now with NAT networking, 4 CPUs). QA_WEB builds also turn on `CAREOS_HEAPCHECK`.
+
+**Fixed (found with it)**
+- `Date.now()` read the CMOS RTC on every call: whole seconds, and slow port I/O. Now the RTC once plus `timer_ms()` (`kernel/quickjs_platform.c`). Scripts measured 2x slower than they were; YouTube's scheduler ran on a 1 s clock.
+- Kernel heap: first-fit walk over every block, interrupts off, on each kmalloc. Now segregated size-class bins with a bitmap (`kernel/heap.c`, links in the 48-byte header, `include/heap_types.h`). Allocation-heavy script code now runs faster than glibc on the host.
+- Quarantine: a freed block waits behind 2048 others before reuse. `CAREOS_HEAPCHECK` fills freed blocks with 0xDB, checks on release and prints `[heap] USE AFTER FREE ... (freed by <rip>)` with the bytes written.
+- TCP: advertised 64 KB window even when full (data dropped, 10-40 s retransmit stalls); now the real room, with a window update once reading frees 16 KB. Sends were one segment of any size and `ip_send` copied into a 2048-byte frame without a check (POST bodies and TLS records over 1460 bytes were lost, over ~2 KB overran static memory): now 1460-byte segments and a size check. Receive buffer shift is a memmove, not a byte loop. base.js 270 KB/s -> 6-8 MB/s, YouTube's 9.5 MB app 28 s -> 0.9 s.
+- Network lock: held for a whole HTTP exchange, so one slow answer timed out every other request. Socket waits now hand it over (`net_wait_relax`, owner-aware).
+- Browser fetch worker freed a page while still loading its images (`browser_fetch_take_update` moves `s_img_page` first): now `s_img_cur` defers the free. This was the YouTube kernel panic after play (found by the heap checker: poison in `web_page_load_images`).
+- `pointer-events: none` (inherited) in CSS and the hit test: YouTube's caption layer covered the play button and took the click.
+- localStorage / sessionStorage kept per origin by the engine (`W.storeGet/storePut`), not lost at each page load. ChatGPT's lightweight client writes "reloaded once" to sessionStorage before its startup-recovery reload; without it, it reloaded forever (the "loading every 2 seconds").
+- `link.sheet` for the document's own stylesheet links (was null; ChatGPT treats that as a failed sheet).
+- Focus: `document.activeElement`, focus/blur/focusin/focusout when the engine's text focus moves, and `el.focus()/blur()` move it (`js_focus_changed`, `web_page_focus_el`).
+- Script navigations are logged with a short stack (`js: nav reload ... <- ...`); script downloads over 1 s or 512 KB are logged with their speed.
+
+**Seen in VirtualBox (real speed)**
+- YouTube watch page: built in ~30 s from boot of the page, player adopted at 1430x804, click on the play button -> `play() allowed`, video plays in the page (0:27 / 3:33 screenshot, position advancing, brief buffering), no panic and no use-after-free reports in a 4-minute run.
+- ChatGPT: one startup-recovery reload, then the page stays; clicking the box and typing works (text shows, activeElement is the textarea).
+
+**Not done**
+- ChatGPT does not send: its lightweight ("unauth-mweb", "octane") client never finishes starting (no send button appears, Enter inserts a newline); no script errors are logged. Next step: find the browser feature it waits for.
+- Claude.ai: Cloudflare check, unchanged.
+- Sound of YouTube not checked (the test VM's audio output is off).
+
+## Thirteenth pass: "make the browser actually work" (2026-11-28)
+
+User: "fully focus on the browser ... I want to be able to use YouTube and use ChatGPT ... any other site ... react/vite/nextjs ... all work." (Another agent works on audio; this pass does not touch audio.)
+
+**Test harness (D:\careos_work\cmp, D:\careos_work\gpt)**
+- `cmp/ref.js` (Chromium screenshots of `cmp/sites.txt`), `cmp/ours.sh` (webrender), `cmp/sbs.js` (side by side). `cmp/headed.js` / `headed-send.js` / `headed-mods.js`: real headed Chromium reference for ChatGPT (headless gets a Cloudflare check).
+- `gpt/fx/css.html` + `gpt/probe.js`: 60 CSS feature rows, green = works (Chromium 60/60; ours 56/60: transforms, inset box-shadow, nth-child(of) left).
+- `gpt/run5.sh` (debug webrender on chatgpt.com; env EVF=file of WEB_EVALn / WEB_BOOT_EVAL, ACTS, OUTN, NOBUILD=1), `gpt/patch.js` (CRLF-safe exact-replace patcher used for every edit), `gpt/intl_test.js` (our Intl vs Node: 519/519).
+- Host renderer now: cookie jar shared by all curl calls + document.cookie (`/tmp/webrender_jar_<pid>.txt`), browser Accept headers, WEB_NETDUMP=substr (keeps bodies in /tmp/netdump_N), WEB_NETDELAY=substr:ms.
+
+**Fixed / added**
+- Requests: navigations send a browser Accept (ChatGPT picks its guest client by it — host curl lacked it, CareOS had it); fetch/XHR send `Accept: */*` unless the script sets one (net/tls.c `hdr_has`, apps/browser_fetch.c). UA is Chrome/142 everywhere (kernel.h CAREOS_HTTP_UA and navigator.userAgent now identical) + navigator.userAgentData, vendor, platform.
+- DOM: per-type prototypes (HTMLInputElement.prototype etc.; C keeps `tag_proto[]`, `W.setTagProto`); value/defaultValue/checked/defaultChecked/selected/text/index/label on their own types; form.elements (HTMLFormControlsCollection, namedItem), select.options/selectedIndex; form.submit/requestSubmit/reset (W.submitForm -> forms.c `web_form_submit`, method=dialog); <dialog> show/showModal/close/requestClose/returnValue (+ `weave-modal`, UA styles); Popover API (showPopover/hidePopover/togglePopover, popovertarget) and invoker commands (button command/commandfor); namespaceURI from lexbor (SVG/MathML), createElementNS, SVG tagName case.
+- Events: capture/target/bubble phases, eventPhase, composedPath, listener options capture/once/passive/signal, CommandEvent/ToggleEvent/ClipboardEvent/DragEvent/CompositionEvent.
+- Intl (en-US, real): NumberFormat (grouping, currency, percent, unit, compact, significant digits, signDisplay, formatToParts), DateTimeFormat (options, dateStyle/timeStyle, timeZone UTC/offsets, formatToParts/Range), RelativeTimeFormat, PluralRules, ListFormat, Collator, DisplayNames; Date/Number toLocale* use them; all callable without new.
+- CSS: @layer ordering (rank per declaration, `--x-prop:SEQ/LAYER`), empty custom properties (`--x: ;`), `initial` custom property = guaranteed-invalid, @property initial-value, top-level @container (judged against the viewport), :modal/:popover-open/:open, background/padding/margin/... `inherit`, custom properties referencing other custom properties of the same element (inline --a feeding a class's --b: ChatGPT's whole StyleX layout).
+- Web Workers: real, each a realm (JSContext) of its own in the page runtime (`W.workerCreate/workerEval`), module workers, importScripts, blob:/data: workers, realm-correct structured clone, SharedWorker; module loading from data: and blob: URLs.
+- fetch: Response/Request from a ReadableStream body, clone() of streamed bodies, FormData keeps files and goes out as multipart/form-data.
+- Script budget: 15 s per event (was 2.5 s and killed ChatGPT's reply mid-promise); module download+compile time no longer counts.
+
+**ChatGPT status (host renderer)**: guest page renders close to Chrome (sidebar, composer); typing + Enter runs sentinel prepare/finalize, creates the conversation (/uc/<id>), and the NDJSON reply stream arrives with the answer ("Hi there! Hope you're doing great!" in its DIL payload). The answer is NOT drawn yet: the turn waits for ChatGPT's "Valdi"/DIL renderer, which never creates its worker (conversation-source-dil.worker); the client then times out ("did not finish after the stream ended") and shows "Unable to connect". Not a timing issue (WEB_NETDELAY 3 s changes nothing). Next: find what the Valdi web renderer waits for (search dil.js for where ValdiWebRenderer is initialized).
+
+**Thirteenth pass, part 2 (same day)**
+- Paint/layout: CSS transforms (translate/translateX/Y/3d, `translate:`, scale incl. scale(0) = hidden, matrix translation; applied as box offsets after abs layout, so % works), multiple box-shadows with spread and inset (Tailwind rings), nowrap between inline-blocks.
+- Scroll containers: every overflow box keeps a scroll offset per element (page_t.scrolls, survives restyles); paint/hit-test/getBoundingClientRect apply it; scrollWidth/Height computed after layout (`scroll_boxes`); JS scrollTop/Left, scrollTo/By, scrollIntoView, client/scroll sizes, `scroll`/`scrollend` events; wheel goes to the innermost scrollable box first (`web_page_wheel`, CareOS `app_browser_wheel` from wm.c), wheel events reach scripts (preventDefault works). window.scrollY/pageYOffset are live and the page gets `scroll` when the browser scrolls.
+- :hover / :focus / :focus-visible / :focus-within / :active / :checked now apply (rewritten to engine attributes `weave-hover` etc.; focus kept by the prelude, hover by `web_page_hover`, CareOS `app_browser_hover` ~12/s); mouseover/out/enter/leave/move + pointer* events.
+- Next.js App Router pages: up to 3000 scripts (was 160 — the RSC data stream was cut: "Connection closed", React #412). Vercel, Tailwind now render.
+- FileList + input.files; TextDecoder stream/fatal/BOM.
+- Host renderer actions: `wheel:x,y,dy`, `hover:x,y`. Fixtures: gpt/fx/{scroll,hover,worker,streams,abs,cv,ns}.html.
+
+**Thirteenth pass, part 3: ChatGPT answers (2026-11-28 night)**
+- Root cause of the missing reply: the JS timer table held 256 timers and silently dropped new ones when full; ChatGPT's Octane scheduler (MessageChannel/setTimeout yields, a-BbD0NHQE.js) lost callbacks, so its time-slicing gate (a-CzjwsWhV.js) never reopened and every async signal (theme, isMobile -> DIL renderer) waited forever. JS_MAX_TIMERS 256 -> 4096 (logs once if ever full).
+- Typing into a field a script focused (autofocus / a click on its wrapper): `focus()` always hands the field to the engine, fireLoad re-applies an early focus, and web_page_key / key_unfocused adopt `document.activeElement` (W.activeEl, js_active_element) when the engine has no text focus.
+- Also: getComputedStyle reports background, margins, paddings, borders, overflow, z-index, flex, fonts, transform, insets.
+- Seen in VirtualBox (D:\careos_work\gpt-1128d.iso): ChatGPT guest chat sends and shows the answer. Still open: an extra "Unable to connect" recovery box appears under the answer (likely ChatGPT's 10 s finish timer on the slow VM), the address bar does not follow pushState, answers arrive whole (no streaming).
+- Debug tooling: host WEB_OVERRIDE / WEB_OVERRIDE2 / WEB_OVERRIDE3=substring=localfile serve patched copies of a site's scripts (gpt/js/*_dbg.js).
+
+**Thirteenth pass, part 4: ChatGPT fast and complete, YouTube images (2026-11-29)**
+- Measured with real VirtualBox keystrokes (not the QA driver, whose 3 s probes had hidden the slowness): before, a reply took 60-90 s and the composer vanished after it. Now: page usable ~10 s after opening, reply on screen within 10 s of Enter, follow-ups work, no "Unable to connect" box.
+- CSS matching: lexbor's stylesheet apply walked the whole tree once per rule (StyleX: thousands of one-class rules -> ~1 s per restyle, ~1 s per keystroke). `lxb_dom_document_stylesheet_apply` (third_party/lexbor/style/dom/interfaces/document.c, `cx_*`) now indexes the document's ids/classes once per sheet and matches each keyed rule only against its candidates (`lxb_selectors_match_node`); keyless rules still walk. ChatGPT restyle 1030 ms -> 42 ms. Renders pixel-identical on all fixtures + hn/wikipedia.
+- Declarative partial updates (ChatGPT streams `<template for="name">` patches applied at `<?marker name=...>` comment markers; the "complete" control comes that way): real `Range` (boundary points, extract/clone/delete/insert/surround, compareBoundaryPoints, toString), CharacterData methods (splitText, insertData...), correct `compareDocumentPosition`, deep clone of `<template>` copies its content (was empty -> DPU applied nothing), `setHTMLUnsafe`/`getHTML`/`moveBefore`, Node/NodeFilter constants (PROCESSING_INSTRUCTION...).
+- MessageChannel ports are real `MessagePort`s (structured clone passes them; queued until started) -> ChatGPT's DIL renderer worker no longer fails with DataCloneError / "Too many workers".
+- Inline style object is a proper CSSStyleDeclaration: iterable, length/item/[i], priorities, `;` inside url(), custom-property case, `'prop' in style`.
+- CSS `env()`: safe-area/keyboard/titlebar insets = 0px, others take their fallback (ChatGPT's fixed composer footer used `bottom: var(--x)` = env(keyboard-inset-height) -> was auto, pushed off screen).
+- Images: no `image/avif` in Accept (cannot decode AV1); AVIF from i.ytimg.com is refetched without its sqp query (JPEG). CareOS image task lost wakeups (`browser_fetch_more_images`: woken before it slept -> script-added images never loaded: YouTube icons/thumbnails/poster missing in the VM) -> re-woken when queued and idle.
+- YouTube in VM (real-al7.iso): icons, thumbnails, poster render; clicking the player plays the video with YouTube's own controls. While it decodes the GUI starves ("behind: skipping frames") — media pipeline perf, open.
+- Module prefetch (engine `pf_*`, web_platform_t `fetch_start`/`wait`): scans static imports and fetches them ahead in the background. Works on the host (`WEB_PREFETCH=1`); OFF in CareOS: with several requests in flight the network stack stalled (shared state across net_wait_relax / kept connections). Turn on once net/tls.c is safe for concurrent requests (ChatGPT: 303 modules, ~7 s of serial fetches in the VM).
+- Tools: gpt/tsend.sh (timed host ChatGPT send, EV= eval), gpt/fxrun.sh / bfx.sh (fixtures: range, dpu, style, env, frag, fstream, tw, cm), gpt/ytw.sh / ytp.sh (YouTube host probes), qa/next/vbox-drive.ps1 keys `ctrll`, `kk`; QA_PROBE_MS in apps/qa_web_cfg.h sets the QA probe interval.

@@ -3,6 +3,9 @@
  * ============================================================================= */
 #include "pip/pip.h"
 #include "../apps/media_play.h"
+#ifdef CAREOS_QA_WEB
+#include "../apps/qa_web_cfg.h"
+#endif
 
 i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in apps */
 #include "pip/pip.h"
@@ -15,6 +18,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "kernel.h"
 #include "../kernel/recovery.h"
 #include "gui.h"
+#include "../apps/clock_tools.h"
 #include "audio_mixer.h"
 #include "ui.h"
 #include "session/session.h"
@@ -26,6 +30,9 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "keychord.h"
 #include "desktops.h"
 #include "shellprefs.h"
+#include "damage.h"
+#include "inspect.h"
+#include "nightlight.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -182,26 +189,38 @@ static void run_matrix_screensaver(mouse_t *mouse) {
  * One desktop's content: wallpaper, sidebar and widgets (cached) with its
  * windows on top. The dock, top bar and overlays are drawn by the caller, so a
  * desktop switch can slide just the scene while the chrome stays put. */
-static void render_scene(mouse_t *mouse, u32 now) {
-    /* The desktop backdrop (wallpaper + frosted sidebar + widget panels) is
-     * expensive to composite -- a per-frame blur and soft shadow. It only
-     * changes when the chrome does: the clock/meters tick (~2 Hz here), the
-     * pointer hovers the sidebar or widgets, or the theme changes. Cache the
-     * composited backdrop and blit it (one memcpy) on every other frame;
-     * windows/taskbar/cursor still draw on top at full rate. This is what makes
-     * dragging and typing smooth instead of paying ~700 Mcyc of blur each frame. */
-    static u32 last_backdrop_ms = 0;
-    /* Rebuild only when the layer would look different: at once for hover, hero
-     * visibility, theme or a widget drag; at most once a second for the clock and
-     * meters. A timer-driven rebuild every 500 ms used to put a slow frame into
-     * every half second. */
-    static u32 last_instant = 0xFFFFFFFFu, last_slow = 0xFFFFFFFFu;
+/* The desktop backdrop (wallpaper + frosted sidebar + widget panels) is
+ * expensive to composite -- a per-frame blur and soft shadow. It only
+ * changes when the chrome does: the clock/meters tick (~2 Hz here), the
+ * pointer hovers the sidebar or widgets, or the theme changes. Cache the
+ * composited backdrop and blit it (one memcpy) on every other frame;
+ * windows/taskbar/cursor still draw on top at full rate. This is what makes
+ * dragging and typing smooth instead of paying ~700 Mcyc of blur each frame.
+ * Rebuild only when the layer would look different: at once for hover, hero
+ * visibility, theme or a widget drag; at most once a second for the clock and
+ * meters. A timer-driven rebuild every 500 ms used to put a slow frame into
+ * every half second. */
+static bool s_hover_on_shelf = false;     /* the pointer was over the Shelf last pass */
+static u32 s_bd_last_ms = 0, s_bd_instant = 0xFFFFFFFFu, s_bd_slow = 0xFFFFFFFFu;
+
+/* Would the backdrop be rebuilt this frame? A rebuild has to be a whole frame:
+ * the cache is captured from it (v0.10 partial frames ask before composing). */
+static bool backdrop_rebuild_due(u32 now) {
+    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
+    return widgets_dragging() || instant != s_bd_instant ||
+           (widgets_layer_key() != s_bd_slow && now - s_bd_last_ms >= 1000);
+}
+
+/* The backdrop alone (kept cached). Overview covers the windows with its
+ * thumbnails, so while it is up only this layer is needed underneath. */
+static void render_backdrop(mouse_t *mouse, u32 now) {
     u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
     u32 slow = widgets_layer_key();
-    bool rebuild = widgets_dragging() || instant != last_instant ||
-                   (slow != last_slow && now - last_backdrop_ms >= 1000);
-    last_instant = instant;
-    if (rebuild) last_slow = slow;
+    /* A partial pass never rebuilds (the frame decision upgrades to a whole
+     * frame when a rebuild is due), and leaves the keys for that frame. */
+    bool rebuild = !gfx_frame_partial() && backdrop_rebuild_due(now);
+    if (!gfx_frame_partial()) s_bd_instant = instant;
+    if (rebuild) s_bd_slow = slow;
 
     if (rebuild || !gfx_desktop_cache_blit()) {
         if (!gfx_wallpaper_cache_blit()) {
@@ -211,16 +230,25 @@ static void render_scene(mouse_t *mouse, u32 now) {
         desktop_draw();
         widgets_draw(mouse);
         gfx_desktop_cache_capture();
-        last_backdrop_ms = now;
+        s_bd_last_ms = now;
     }
+}
+
+static void render_scene(mouse_t *mouse, u32 now) {
+    render_backdrop(mouse, now);
     wm_draw_all();
 }
 
 /* -- Desktop slide -------------------------------------------------------------
  * Switching desktops renders the old and the new scene into two snapshots, then
- * slides them sideways on a critically damped spring (no overshoot: a slide that
- * overshoots would uncover the edge). The snapshots live only for the slide. */
-static struct { bool active; spring_t sp; u32 *from, *to; i32 dir; u32 last_ms; } s_slide;
+ * slides them sideways on a timed ease (motion_ease, SLIDE_MS). The clock starts
+ * after the snapshots and each frame advances it by at most MOTION_STEP_MAX_MS,
+ * so the expensive first frame never makes the slide jump, and the frame-pressure
+ * governor is not used here: it played slow-looking slides faster, i.e. in fewer
+ * frames, which read as ~5 fps. With Overview open the slide is skipped (Overview
+ * crossfades its own content). The snapshots live only for the slide. */
+#define SLIDE_MS 340u
+static struct { bool active; u32 *from, *to; i32 dir; u32 t, last_ms; } s_slide;
 
 static void slide_end(void) {
     if (s_slide.from) kfree(s_slide.from);
@@ -242,6 +270,11 @@ static void scene_slide_begin(mouse_t *mouse, u32 now) {
     u32 from, to = g_current_desktop;
     if (!wm_desktop_switch_pending(&from)) return;
     if (s_slide.active) slide_end();
+    if (overview_open() || motion_reduced()) {      /* no slide: just the new desktop's backdrop */
+        gfx_wallpaper_cache_invalidate();
+        gfx_desktop_cache_invalidate();
+        return;
+    }
     g_current_desktop = from;                       /* old scene, from its still-valid caches */
     u32 *a = scene_snapshot(mouse, now);
     g_current_desktop = to;
@@ -251,27 +284,26 @@ static void scene_slide_begin(mouse_t *mouse, u32 now) {
     if (!a || !b) { if (a) kfree(a); if (b) kfree(b); return; }   /* no memory: switch without sliding */
     s_slide.from = a; s_slide.to = b;
     s_slide.dir = to > from ? 1 : -1;
-    s_slide.last_ms = now;
-    motion_init(&s_slide.sp, 0, MOTION_SLIDE);
-    spring_set_target(&s_slide.sp, SPRING_ONE);
+    s_slide.t = 0;
+    s_slide.last_ms = timer_ms();                   /* after the snapshots: they are not motion time */
     s_slide.active = true;
+    (void)now;
 }
 
 static bool scene_slide_active(void) { return s_slide.active; }
 
 static void scene_slide_draw(void) {
     u32 now = timer_ms();
-    u32 dt = now - s_slide.last_ms;
+    s_slide.t += motion_step_dt(now - s_slide.last_ms);
     s_slide.last_ms = now;
-    spring_step(&s_slide.sp, motion_scale(dt));
-    i32 p = s_slide.sp.pos < 0 ? 0 : s_slide.sp.pos > SPRING_ONE ? SPRING_ONE : s_slide.sp.pos;
+    i32 p = motion_ease(s_slide.t, SLIDE_MS);
     i32 w = (i32)SCREEN_W, h = (i32)SCREEN_H;
     i32 off = (i32)(((i64)w * p) / SPRING_ONE);
     i32 ax = s_slide.dir > 0 ? -off : off;
     i32 bx = s_slide.dir > 0 ? w - off : off - w;
     gfx_blit_argb(ax, 0, s_slide.from, w, h, 0, 0, w, h);
     gfx_blit_argb(bx, 0, s_slide.to, w, h, 0, 0, w, h);
-    if (spring_settled(&s_slide.sp)) slide_end();
+    if (p >= SPRING_ONE) slide_end();
 }
 
 /* Post-login desktop setup, shared between the initial boot-to-desktop path
@@ -285,6 +317,7 @@ static void enter_desktop(mouse_t *mouse) {
     theme_custom_restore();           /* an applied custom theme package */
     wm_desktops_load();               /* and their Flows: names, accents, Focus */
     shellprefs_load();                /* this user's shortcut letters and Shelf pins */
+    { extern void calendar_load(void); calendar_load(); }   /* their events and alarms (~/.calendar) */
     { extern void browser_cookies_load(void); browser_cookies_load(); }   /* and their browser cookies */
     {
         u32 back = wm_session_restore();   /* the windows each Flow held last time */
@@ -361,11 +394,44 @@ static void enter_desktop(mouse_t *mouse) {
 #endif
     notify_push("CareOS", "Desktop ready.", COL_PRIMARY);
     recovery_post_boot_notice();
-    audio_startup_chime(); /* HDA/AC97 chime; PC-speaker melody if no audio device */
+    audio_startup_chime(); /* careos_startup from AUDIOS; silent without an audio device */
     desktop_fade_in(mouse);
     /* Home opens once after login: a greeting, your Flows as you left them,
      * what is open, every app. */
     launcher_open = true;
+}
+
+/* Compose one frame, or one partial-frame pass (the frame clip is set), into
+ * the back buffer, bottom layer first. */
+static void compose_frame(mouse_t *mouse, u32 now, bool full) {
+    if (full) inspect_frame_begin();
+    scene_slide_begin(mouse, now);                       /* a desktop switch starts its slide here */
+    if (scene_slide_active()) scene_slide_draw();
+    else if (overview_covers_scene()) render_backdrop(mouse, now);   /* windows are thumbnails there */
+    else render_scene(mouse, now);
+    overview_draw(mouse);               /* above the scene, below Home and the Shelf */
+    launcher_draw(mouse);               /* Home: dims and blurs what is above; also plays its exit */
+    taskbar_draw();                     /* the Shelf stays put and crisp */
+    notify_draw();                      /* toasts rise from the status corner */
+    shelf_popovers_draw();              /* Flow menu, Panel */
+
+    clip_popup_draw(mouse);
+    fassoc_ui_draw(mouse);
+    dnd_draw(mouse);                    /* the drag ghost rides above the overlays */
+    shell_ext_draw(mouse);              /* screenshot overlay, Sound popover, recording badge */
+
+    if (s_brightness < 100) {
+        /* 10 % brightness = a 60 % black overlay (spec §12). */
+        u8 dim = (u8)((100 - s_brightness) * 153 / 90);
+        gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, COL_BLACK, dim);
+    }
+
+    if (full) shell_ext_post_frame();   /* screenshots read the finished scene (full frames only) */
+    gfx_ripples_draw();
+    inspect_draw(mouse);                /* Care+Shift+G: grid, boxes, the box under the pointer */
+    perf_hud_draw();
+    if (!mouse_is_relative()) mouse_draw_cursor(mouse->x, mouse->y);
+    if (nightlight_active_now()) gfx_nightlight_pass(nightlight_strength());   /* last: over everything */
 }
 
 void gui_run(void) {
@@ -395,12 +461,19 @@ void gui_run(void) {
 
     widgets_init();
     perf_init();
+#ifdef CAREOS_PERF_HUD_AT_BOOT
+    perf_hud_set(true);                     /* make PERF_HUD=1: HUD + 1 Hz serial frame log */
+#endif
 
     mouse.x = (i32)SCREEN_W / 2;
     mouse.y = (i32)SCREEN_H / 2;
 
     u32 last_sysmon = 0, last_netmon = 0, last_notify = 0, last_slow = 0;
-    bool needs_redraw = true;
+    bool needs_redraw = true;      /* compose the whole screen */
+    bool partial_req = false;      /* only damage-aware sources changed: compose g_damage's box */
+    u32 g_redraw_why = 0;          /* which sources asked for this frame (PERF_HUD serial log) */
+    i32 cursor_lx = -1000, cursor_ly = -1000;   /* where the cursor was last drawn */
+    damage_reset(&g_damage);
     u32 lx = 0, ly = 0;
     bool lb = false;
 
@@ -447,9 +520,11 @@ void gui_run(void) {
             }
 
             bool activity = false;
+            bool mouse_changed = false;    /* pointer moved, a button or the wheel changed */
+            bool hover_motion = false;     /* only the pointer moved: the router decides how much to redraw */
 
             while (keyboard_haschar()) {
-                activity = true;
+                activity = true; g_redraw_why |= 1u << 16;
                 char c = gui_read_key();
                 char kl = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
                 
@@ -468,6 +543,14 @@ void gui_run(void) {
                 if (shelf_key(c)) { activity = true; continue; }          /* Esc closes the Flow menu / Panel */
 
                 /* Global Hotkeys */
+                /* Pixel inspector: Care+Shift+G, or Ctrl+Alt+I where the host keeps
+                 * Super. Ctrl+I arrives as Tab, so this sits before Alt+Tab. */
+                if ((keyboard_alt_held() && keyboard_ctrl_held() && key_chord_letter(c) == 'i') ||
+                    (keyboard_super_held() && keyboard_shift_held() && (c == 'g' || c == 'G'))) {
+                    inspect_toggle();
+                    activity = true;
+                    continue;
+                }
                 if (keyboard_alt_held() && c == '\t') { wm_cycle_focus(1); continue; }
                 if (keyboard_alt_held() && c == 0x1B) { /* Alt+F4 (handled as ESC scan in some drivers) */
                      window_t *fw = wm_focused();
@@ -534,7 +617,10 @@ void gui_run(void) {
                 /* Ctrl+<letter> arrives as a control code (Ctrl+M = 0x0D), so
                  * chords compare the normalised letter, not kl -- with kl
                  * none of these shortcuts could ever fire. */
-                char ck = key_chord_letter(c);                if (keyboard_alt_held() && keyboard_ctrl_held() && ck == 'p') {
+                char ck = key_chord_letter(c);
+                /* Frame HUD: Care+Shift+P (Ctrl+Alt+P where the host keeps Super). */
+                if ((keyboard_alt_held() && keyboard_ctrl_held() && ck == 'p') ||
+                    (keyboard_super_held() && keyboard_shift_held() && (c == 'p' || c == 'P'))) {
                     perf_hud_set(!perf_hud_enabled());
                     activity = true;
                     continue;
@@ -573,7 +659,17 @@ void gui_run(void) {
             mouse_update(&mouse);
             { extern i32 g_pointer_x, g_pointer_y; g_pointer_x = mouse.x; g_pointer_y = mouse.y; }
             if (mouse.x != lx || mouse.y != ly || mouse.left != lb || mouse.left_clicked || mouse.right_clicked || mouse.scroll_delta != 0) {
-                activity = true; lx = mouse.x; ly = mouse.y; lb = mouse.left;
+                /* Pure motion while a window is dragged: the window manager
+                 * damages the window's old and new place, so only that box
+                 * is composed (v0.10). Buttons, clicks and wheel stay full. */
+                mouse_changed = true;
+                bool drag_motion = wm_drag_active() && mouse.left == lb && mouse.left && !mouse.left_clicked &&
+                                   !mouse.right_clicked && mouse.scroll_delta == 0;
+                bool pure = mouse.left == lb && !mouse.left_clicked && !mouse.right_clicked && mouse.scroll_delta == 0;
+                if (drag_motion) { partial_req = true; g_redraw_why |= 1u << 19; }
+                else if (pure && !mouse.left) hover_motion = true;
+                else activity = true;
+                lx = mouse.x; ly = mouse.y; lb = mouse.left;
                 g_last_activity_tick = timer_ms();
             }
             /* A left click ripples out from the cursor, everywhere. */
@@ -612,14 +708,15 @@ void gui_run(void) {
             /* Step window open/close/minimise animations every frame so they
              * read as smooth motion instead of the 5 Hz steps the old 200 ms
              * gate produced. */
-            if (wm_animate_all()) activity = true;
-            if (launcher_animating()) activity = true;
+            if (wm_animate_all()) { activity = true; g_redraw_why |= 1u << 1; }
+            if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
+            if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
-            if (notify_toast_animating()) activity = true;
-            if (scene_slide_active()) activity = true;
-            if (overview_animating()) activity = true;
-            if (taskbar_animate(&mouse)) activity = true;
-            if (app_doom_new_frame()) activity = true;
+            if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
+            if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }
+            if (overview_animating()) { activity = true; g_redraw_why |= 1u << 5; }
+            if (taskbar_animate(&mouse)) { activity = true; g_redraw_why |= 1u << 6; }
+            if (app_doom_new_frame()) { activity = true; g_redraw_why |= 1u << 7; }
 
             /* Theme mode "auto": light 07:00-19:00, dark otherwise (checked
              * every 30 s; a minute boundary is the finest it can change on). */
@@ -637,7 +734,8 @@ void gui_run(void) {
 
             /* Keep relative times and toast expiry moving while either shows. */
             timeline_tick();
-            if (notify_active() || shell_ext_active()) activity = true;
+            { extern void clock_tools_tick(void); clock_tools_tick(); }   /* focus timer, alarms, event reminders */
+            if (notify_active() || shell_ext_active()) { activity = true; g_redraw_why |= 1u << 8; }
 
             if (now - last_sysmon >= 200) {
                 window_t *sm = wm_find_app(APP_SYSMON);
@@ -645,7 +743,7 @@ void gui_run(void) {
                 if (sm) app_sysmon_tick(sm);
                 if (nm) app_netmon_tick(nm);
                 last_sysmon = now;
-                if (sm || nm) activity = true;   /* live graphs, only while a monitor is open */
+                if (sm || nm) { activity = true; g_redraw_why |= 1u << 12; }   /* live graphs, only while a monitor is open */
             }
             /* The browser fetch worker owns the NIC while it runs (it polls it
              * itself); poll here only when the network is free. */
@@ -655,8 +753,8 @@ void gui_run(void) {
                 window_t *bw = wm_get_window(bi);
                 if (bw && bw->active && bw->app == APP_BROWSER) {
                     app_browser_tick(bw);
-                    if (bw->browser_loading) activity = true; /* spinner + result */
-                    else if (media_video_due()) activity = true; /* a video's next picture */
+                    if (bw->browser_loading) { activity = true; g_redraw_why |= 1u << 13; } /* spinner + result */
+                    else if (media_video_due()) { activity = true; g_redraw_why |= 1u << 14; } /* a video's next picture */
                     else if (now - last_media >= 500) {         /* the player's clock */
                         media_status_t ms; media_status(&ms);
                         if (ms.active || ms.loading || ms.error[0]) { activity = true; last_media = now; }
@@ -668,7 +766,20 @@ void gui_run(void) {
             /* Low-rate heartbeat: keeps on-screen clocks/meters ticking without
              * recompositing the whole glass desktop at 100 Hz while idle. Input
              * and animations (above) still drive full-rate redraws when needed. */
-            if (now - last_slow >= 250) { last_slow = now; activity = true; }
+            if (now - last_slow >= 250) {
+                last_slow = now; g_redraw_why |= 1u << 11;
+                /* The heartbeat keeps the Shelf clock and status current. With
+                 * nothing above the Shelf that could change, only the bar is
+                 * composed; a glance/meter change upgrades to a whole frame
+                 * below (backdrop_rebuild_due). */
+                /* Every fourth beat (1 Hz) stays whole: apps whose content changes
+                 * without asking (Terminal output, downloads) still show it. */
+                static u32 s_beat;
+                rect_t bar;
+                if ((++s_beat & 3u) != 0 && !launcher_open && !shelf_popover_open() && !overview_visible() && shelf_bar_rect(&bar)) {
+                    gui_damage(bar.x, bar.y, bar.w, bar.h); partial_req = true;
+                } else activity = true;
+            }
             {   /* Save the session 5 s after the last window change. */
                 static u32 seen_sig = 0, saved_sig = 0, changed_ms = 0;
                 u32 sig = wm_session_signature();
@@ -679,9 +790,26 @@ void gui_run(void) {
             {
                 static u32 last_clock = 0;
                 window_t *ck = wm_find_app(APP_CLOCK);
-                if (ck && !ck->minimized && now - last_clock >= 40) { last_clock = now; activity = true; }
+                if (ck && !ck->minimized && clock_tools_live() && now - last_clock >= 40) { last_clock = now; activity = true; g_redraw_why |= 1u << 15; }
             }
 
+            #ifdef CAREOS_QA_WEB
+            {   /* QA build only (make QA_WEB=1, qa/next/vbox-web.sh): open the
+                 * browser at QA_WEB_URL once the desktop is up; apps/qa_web.inc
+                 * drives it from there. */
+                extern void app_browser_open_url(window_t *w, const char *url);
+                static u32 qa_t0; static bool qa_opened;
+                if (!qa_t0) qa_t0 = timer_ms();
+                if (!qa_opened && (u32)(timer_ms() - qa_t0) > 4000u) {
+                    qa_opened = true;
+                    window_t *bw = wm_open(APP_BROWSER, "Browser", (i32)SIDEBAR_W + 20, (i32)TOPBAR_H + 20,
+                                           (i32)SCREEN_W - (i32)SIDEBAR_W - 40, (i32)SCREEN_H - (i32)TOPBAR_H - (i32)TASKBAR_H - 40);
+                    serial_write(bw ? "[qa-web] browser opened\n" : "[qa-web] could not open the browser\n");
+                    if (bw) app_browser_open_url(bw, QA_WEB_URL);
+                    launcher_open = false;               /* Home off, so screenshots show the browser */
+                }
+            }
+            #endif
             #ifdef CAREOS_QA_LAYOUT
             {   /* QA build only (make QA_LAYOUT=1): every app at its minimum
                  * size, four at a time, 6 s per group, with a serial marker so
@@ -722,31 +850,51 @@ void gui_run(void) {
                 }
             }
             #endif
-            if (perf_bench_active()) { perf_bench_step(); activity = true; }
+            if (g_inspect_on) activity = true;       /* the inspector needs whole frames */
+            if (perf_bench_active()) {
+                bool sampling = perf_bench_sampling();
+                perf_bench_step();
+                /* While sampling, the bench only moves one window and damages it. */
+                if (sampling) partial_req = true; else activity = true;
+                g_redraw_why |= 1u << 10;
+            }
 
             /* Route mouse input before drawing its result in this iteration. */
+            /* Handlers run every iteration (they track hover state), but only a
+             * changed mouse can change what they draw: redrawing on every pass
+             * kept the screen at 60 fps whenever the pointer rested on the Shelf
+             * or Home was open (v0.10 Phase 0). The 250 ms heartbeat still
+             * refreshes anything time-based, such as a tooltip delay. */
+            bool hover_on_shelf_now = false;
             g_cursor_shape = CURSOR_ARROW;
             if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else if (dnd_handle_mouse(&mouse)) {
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else if (clip_popup_handle_mouse(&mouse)) {
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else if (fassoc_ui_handle_mouse(&mouse)) {
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else if (overview_visible() && overview_handle_mouse(&mouse)) {
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else if (shelf_handle_mouse(&mouse)) {        /* the Shelf, or an open Flow menu / Panel */
                 desktop_clear_hover();
-                needs_redraw = true;
+                /* Hovering along the Shelf changes only the bar and the tooltip
+                 * above it (v0.10). Entering it may clear hover elsewhere: whole. */
+                rect_t bar;
+                if (hover_motion && s_hover_on_shelf && !shelf_popover_open() && !launcher_open && shelf_bar_rect(&bar)) {
+                    gui_damage(bar.x, bar.y - 40, bar.w, bar.h + 40); partial_req = true; hover_motion = false;
+                    g_redraw_why |= 1u << 20;
+                } else if (mouse_changed) needs_redraw = true;
+                hover_on_shelf_now = true;
             } else if (notify_handle_mouse(&mouse)) {       /* toasts sit above Home and the windows */
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else if (launcher_open) {
                 launcher_handle_mouse(&mouse);
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;   /* was every iteration: an idle Home ran at 60 fps */
             } else if (widgets_dragging()) {
                 widgets_handle_mouse(&mouse);
-                needs_redraw = true;
+                if (mouse_changed) needs_redraw = true;
             } else {
                 /* One owner per event, topmost first: a live window drag,
                  * a window under the pointer, then the desktop layer (the
@@ -757,59 +905,80 @@ void gui_run(void) {
                     desktop_clear_hover();
                     wm_handle_mouse(&mouse);
                 } else if (widgets_handle_mouse(&mouse)) {
-                    needs_redraw = true;
+                    if (mouse_changed) needs_redraw = true;
                 } else {
                     desktop_handle_mouse(&mouse);
                     wm_handle_mouse(&mouse);
                 }
             }
-            if (dnd_active() || clip_popup_visible() || fassoc_ui_visible()) activity = true;
+            s_hover_on_shelf = hover_on_shelf_now;
+            if (hover_motion) activity = true;          /* motion nobody drew partially: whole frame */
+            if (dnd_active() || clip_popup_visible() || fassoc_ui_visible()) { activity = true; g_redraw_why |= 1u << 9; }
             if (activity) needs_redraw = true;
             careflow_tick();
             pip_tick(mouse.x, mouse.y, (u32)(timer_ms() - g_last_activity_tick));
             {   /* Pip animates at 12 fps */
                 static u32 s_pip_frame;
                 u32 fm = pip_desktop_frame_ms();
-                if (fm && !pip_desktop_hidden() && timer_ms() - s_pip_frame >= fm) { s_pip_frame = timer_ms(); needs_redraw = true; }
+                if (fm && !pip_desktop_hidden() && timer_ms() - s_pip_frame >= fm) { s_pip_frame = timer_ms(); g_redraw_why |= 1u << 18;
+                    rect_t pr;   /* Pip lives in the Shelf: only its square changes */
+                    if (shelf_pip_rect(&pr)) { gui_damage(pr.x, pr.y, pr.w, pr.h); partial_req = true; }
+                }
             }
 
             static u32 s_last_frame_start = 0;
             u32 frame_now = timer_ms();
-            if (needs_redraw && (u32)(frame_now - s_last_frame_start) >= GUI_FRAME_MIN_MS) {
+            if ((needs_redraw || partial_req) && (u32)(frame_now - s_last_frame_start) >= GUI_FRAME_MIN_MS) {
                 /* Count rendering toward the interval, avoiding an extra delay
                  * after frames that already take longer than the budget. */
                 s_last_frame_start = frame_now;
+                /* v0.10 partial frames: when only damage-aware sources asked
+                 * (Pip, the Home caret, a window drag, the bench window), add
+                 * the cursor (if it moved) and the HUD, then compose and present
+                 * just those boxes, each one bottom-up in its own clipped pass.
+                 * Any other reason, or too much area: the whole screen. */
+                damage_rect_t boxes[4];
+                u32 nbox = 0;
+                if (!needs_redraw && backdrop_rebuild_due(now)) needs_redraw = true;   /* caches are captured from whole frames */
+                {   /* Night light switching on or off (or its strength) changes every pixel. */
+                    static u32 s_nl_key = 0xFFFFFFFFu;
+                    u32 k = nightlight_active_now() ? 1000u + nightlight_strength() : 0u;
+                    if (k != s_nl_key) { s_nl_key = k; needs_redraw = true; }
+                }
+                if (!needs_redraw) {
+                    if (!mouse_is_relative() && (mouse.x != cursor_lx || mouse.y != cursor_ly)) {
+                        gui_damage(cursor_lx - 4, cursor_ly - 4, 40, 40);
+                        gui_damage(mouse.x - 4, mouse.y - 4, 40, 40);
+                    }
+                    if (perf_hud_enabled()) gui_damage((i32)SCREEN_W - 780, 0, 780, 96);
+                    nbox = damage_boxes(&g_damage, (i32)SCREEN_W, (i32)SCREEN_H, 600, boxes, 4);
+#ifdef CAREOS_NO_PARTIAL_FRAMES
+                    nbox = 0;                        /* make NO_PARTIAL=1: always whole frames (A/B, kill switch) */
+#endif
+                }
                 perf_frame_begin();
                 ui_frame_begin();
-                scene_slide_begin(&mouse, now);                      /* a desktop switch starts its slide here */
-                if (scene_slide_active()) scene_slide_draw();
-                else render_scene(&mouse, now);
-                overview_draw(&mouse);              /* above the scene, below Home and the Shelf */
-                launcher_draw(&mouse);              /* Home: dims and blurs what is above; also plays its exit */
-                taskbar_draw();                     /* the Shelf stays put and crisp */
-                notify_draw();                      /* toasts rise from the status corner */
-                shelf_popovers_draw();              /* Flow menu, Panel */
-
-                clip_popup_draw(&mouse);
-                fassoc_ui_draw(&mouse);
-                dnd_draw(&mouse);                   /* the drag ghost rides above the overlays */
-                shell_ext_draw(&mouse);             /* screenshot overlay, Sound popover, recording badge */
-
-                if (s_brightness < 100) {
-                    /* 10 % brightness = a 60 % black overlay (spec §12). */
-                    u8 dim = (u8)((100 - s_brightness) * 153 / 90);
-                    gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, COL_BLACK, dim);
+                if (!nbox) {
+                    compose_frame(&mouse, now, true);
+                } else {
+                    for (u32 bi = 0; bi < nbox; bi++) {
+                        gfx_frame_clip_set(boxes[bi].x, boxes[bi].y, boxes[bi].w, boxes[bi].h);
+                        compose_frame(&mouse, now, false);
+                        gfx_frame_clip_end_pass();
+                    }
                 }
-
-                shell_ext_post_frame();
-                gfx_ripples_draw();
-                perf_hud_draw();
-                if (!mouse_is_relative()) mouse_draw_cursor(mouse.x, mouse.y);
+                if (!mouse_is_relative()) { cursor_lx = mouse.x; cursor_ly = mouse.y; }
+                perf_compose_end();
+                perf_note_redraw_why(g_redraw_why | (needs_redraw && !activity ? 1u << 17 : 0u) | (nbox ? 1u : 0u));
+                g_redraw_why = 0;
                 gfx_flip();
+                gfx_frame_clip_clear();
+                damage_reset(&g_damage);
                 perf_frame_end();
                 ui_frame_end((u32)(timer_ms() - frame_now));
                 motion_pressure_note((u32)(timer_ms() - frame_now));
                 needs_redraw = false;
+                partial_req = false;
             }
 
             if (sched_other_ready()) {

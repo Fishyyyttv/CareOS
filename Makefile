@@ -48,6 +48,10 @@ endif
 ifeq ($(QA_SCRIPTAPP),1)
 BUILD_DEFS += -DCAREOS_QA_SCRIPTAPP
 endif
+QA_WEB ?= 0
+ifeq ($(QA_WEB),1)
+BUILD_DEFS += -DCAREOS_QA_WEB -DCAREOS_HEAPCHECK
+endif
 ifeq ($(QA_AUTOLOGIN),1)
 BUILD_DEFS += -DCAREOS_QA_AUTOLOGIN
 endif
@@ -62,6 +66,14 @@ BUILD_DEFS += -DGMR_DIAG
 endif
 ifeq ($(PERF_BENCH),1)
 BUILD_DEFS += -DCAREOS_PERF_BENCH_AT_BOOT
+endif
+PERF_HUD ?= 0
+NO_PARTIAL ?= 0
+ifeq ($(NO_PARTIAL),1)
+BUILD_DEFS += -DCAREOS_NO_PARTIAL_FRAMES
+endif
+ifeq ($(PERF_HUD),1)
+BUILD_DEFS += -DCAREOS_PERF_HUD_AT_BOOT
 endif
 QA_PIP_SHEET ?= 0
 ifeq ($(QA_PIP_SHEET),1)
@@ -249,6 +261,10 @@ C_SRC     := kernel/kernel.c       \
              gui/blit.c            \
              gui/shadow.c          \
              gui/wcache.c          \
+             gui/damage.c          \
+             gui/aa.c              \
+             gui/inspect.c         \
+             gui/nightlight.c      \
              gui/textbuf.c         \
              gui/perf_stats.c      \
              gui/perf.c            \
@@ -269,6 +285,8 @@ C_SRC     := kernel/kernel.c       \
              gui/fonts/font_ibm_plex_sans_bold.c \
              gui/fonts/font_onest.c \
              gui/fonts/font_onest_bold.c \
+             gui/fonts/font_onest_semibold.c \
+             gui/fonts/font_bricolage_head.c \
              gui/fonts/font_bricolage_bold.c \
              gui/fonts/font_bricolage_xbold.c \
              gui/fonts/font_bricolage_clock.c \
@@ -277,6 +295,8 @@ C_SRC     := kernel/kernel.c       \
              gui/ui_glyph.c        \
              gui/ui_glyph_raster.c \
              gui/ui_icons.c        \
+             gui/nx_icons.c        \
+             gui/nx_icon_data.c    \
              gui/notify.c          \
              gui/mixer.c      \
              gui/dialog.c     \
@@ -345,6 +365,9 @@ C_SRC     := kernel/kernel.c       \
              apps/app_sysmon.c     \
              apps/app_calc.c       \
              apps/calc_engine.c    \
+             apps/cal_model.c      \
+             apps/clock_tools.c    \
+             apps/app_calendar.c   \
              apps/app_about.c      \
              apps/app_settings.c   \
              apps/app_browser.c    \
@@ -399,6 +422,13 @@ DOOM_OBJ  := $(DOOM_SRC:.c=.o)
 # on disk. gui/resource_boot.c publishes it into the VFS at gui_init().
 ICON_ARCHIVE := assets/careos-icons.cra
 
+# System sounds: the user's recordings (AUDIOS/*.mp3, copied to assets/sounds)
+# as raw 48 kHz stereo s16le PCM made by tools/gen-sounds.sh, committed, and
+# linked in as snd_<name>_start/_end. kernel/audio.c plays them; they are the
+# only sounds CareOS makes.
+SOUND_NAMES := startup notify error screenshot tick battery
+SOUND_OBJ   := $(patsubst %,assets/sounds/%.pcm.o,$(SOUND_NAMES))
+
 # The app store catalog: every .care file in store/, concatenated and linked in
 # (like DOOM1.WAD). kernel/store.c unpacks it to /system/store at boot.
 STORE_PKGS   := $(sort $(wildcard store/*.care))
@@ -420,7 +450,7 @@ web/third_party/ffmpeg_shim.o: CFLAGS += -fno-builtin
 web/engine/js.o: web/engine/js_prelude.h
 web/engine/js_prelude.h: web/engine/prelude.js web/host/gen_prelude.sh
 	bash web/host/gen_prelude.sh
-ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(FF_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o
+ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(FF_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o $(SOUND_OBJ)
 
 .PHONY: all run run-1080p run-kvm run-whpx run-nowindow debug clean clean-all help disk reset-disk test-elfs format-disk host-test
 
@@ -494,13 +524,23 @@ native-apps:
 	$(MAKE) -C sdk APP=wc
 	python3 tools/stage-native.py sdk/build/hello.elf sdk/build/wc.elf
 
-careos.iso: kernel/kernel.elf iso/boot/grub/grub.cfg native-apps
-	@echo "  ISO   building..."
+ISO_LABEL := $(shell sed -n 's/^\#define CAREOS_ISO_LABEL *"\(.*\)"/\1/p' include/version.h)
+
+careos.iso: kernel/kernel.elf iso/boot/grub/grub.cfg native-apps version-check
+	@echo "  ISO   building ($(ISO_LABEL))..."
 	@mkdir -p iso/boot/grub
 	@objcopy --strip-debug kernel/kernel.elf iso/boot/kernel.elf
 	@echo "  ELF   $$(du -h kernel/kernel.elf | cut -f1) -> $$(du -h iso/boot/kernel.elf | cut -f1) on the ISO (debug info kept in kernel/kernel.elf for gdb)"
-	@grub-mkrescue -o careos.iso iso/ 2>&1 | grep -v "^$$" || \
-	 grub2-mkrescue -o careos.iso iso/ 2>&1 | grep -v "^$$"
+	@grub-mkrescue -o careos.iso iso/ -- -volid $(ISO_LABEL) 2>&1 | grep -v "^$$" || \
+	 grub2-mkrescue -o careos.iso iso/ -- -volid $(ISO_LABEL) 2>&1 | grep -v "^$$"
+
+# No user-visible version string may bypass include/version.h. Comments
+# (the "CareOS v9 -- file.c" headers) are fine; quoted strings are not.
+.PHONY: version-check
+version-check:
+	@if grep -rnI --include='*.c' --include='*.h' -E '"[^"]*(CareOS 10|CareOS v9|v9\.0|Version 9\.0|Version 10 )[^"]*"' \
+	     apps gui kernel drivers net lib 2>/dev/null; then \
+	   echo "version-check: stale version strings above; use include/version.h"; exit 1; fi
 	@echo "  ISO: $$(du -h careos.iso | cut -f1)"
 
 run: $(DISK) careos.iso
@@ -643,6 +683,9 @@ icons:
 	@$(MAKE) --no-print-directory $(ICON_ARCHIVE).o
 
 # Embed DOOM1.WAD directly into the kernel binary
+assets/sounds/%.pcm.o: assets/sounds/%.pcm
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 	        --rename-section .data=.rodata,alloc,load,readonly,data,contents 	        --add-section .note.GNU-stack=/dev/null 	        --redefine-sym _binary_assets_sounds_$*_pcm_start=snd_$*_start 	        --redefine-sym _binary_assets_sounds_$*_pcm_end=snd_$*_end $< $@
+
 DOOM1.WAD.bin.o: DOOM1.WAD
 	@echo "  EMBED DOOM1.WAD ($$(du -h DOOM1.WAD | cut -f1))"
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 DOOM1.WAD DOOM1.WAD.bin.o
@@ -662,6 +705,10 @@ HT_SRC_calc_engine := apps/calc_engine.c
 HT_SRC_keychord :=
 HT_SRC_blit := gui/blit.c
 HT_SRC_wcache := gui/wcache.c
+HT_SRC_damage := gui/damage.c
+HT_SRC_aa := gui/aa.c
+HT_SRC_nightlight := gui/nightlight.c
+HT_SRC_cal_model := apps/cal_model.c
 HT_SRC_shadow := gui/shadow.c
 HT_SRC_heap := kernel/heap.c
 HT_SRC_textbuf := gui/textbuf.c
@@ -672,6 +719,7 @@ HT_SRC_fetch_token := apps/fetch_token.c
 HT_SRC_netrate :=
 HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap textbuf mb2mmap term_layout http_parse fetch_token netrate
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
+HOST_TESTS    += damage aa nightlight cal_model
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

@@ -210,9 +210,19 @@ char *web_take_post_body(char *referer, size_t cap) {
     return b;
 }
 
+static int submit_core(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submitter, char *url, size_t cap, bool fire);
 static int submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submitter, char *url, size_t cap) {
+    return submit_core(pg, form, submitter, url, cap, true);
+}
+
+/* A script's form.submit() / requestSubmit() (which fired "submit" itself): the URL to go to. */
+int web_form_submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submitter, char *url, size_t cap) {
+    return submit_core(pg, form, submitter, url, cap, false);
+}
+
+static int submit_core(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submitter, char *url, size_t cap, bool fire) {
     if (!form) return WEB_ACT_NONE;
-    if (pg->js) {
+    if (pg->js && fire) {
         bool prevented = js_dispatch(pg->js, lxb_dom_interface_node(form), "submit");
         if (pg->js_dirty) {
             pg->js_dirty = 0;
@@ -234,6 +244,11 @@ static int submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submit
     if (submitter) {
         size_t fl; const char *fm = attr(submitter, "formmethod", &fl);
         if (fm && fl) { method = fm; ml = fl; }
+    }
+    if (method && ml == 6 && strncasecmp(method, "dialog", 6) == 0) {   /* closes its <dialog>, goes nowhere */
+        lxb_dom_element_t *d = closest(form, LXB_TAG_DIALOG);
+        if (d) { del_attr(d, "open"); del_attr(d, "weave-modal"); pg->need_layout = 1; pg->generation++; }
+        return WEB_ACT_REPAINT;
     }
     if (method && ml == 4 && strncasecmp(method, "post", 4) == 0 && g_web.request) {
         /* POST: the fields travel in the body and the action keeps its own query. */
@@ -259,17 +274,36 @@ static int submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submit
 
 /* ---- focus ---- */
 
-static int focus_box(page_t *pg, box_t *b) {
-    if (pg->focus == b) return WEB_ACT_NONE;
+/* The text focus moves to b (NULL: none); scripts are told (js_focus_changed). */
+static void set_focus(page_t *pg, box_t *b) {
+    if (pg->focus == b) return;
+    lxb_dom_element_t *was = pg->focus ? pg->focus->el : NULL;
     pg->focus = b;
     pg->generation++;
+    if (pg->js && (b ? b->el : NULL) != was) js_focus_changed(pg->js, b && b->el ? lxb_dom_interface_node(b->el) : NULL);
+}
+
+static int focus_box(page_t *pg, box_t *b) {
+    if (pg->focus == b) return WEB_ACT_NONE;
+    set_focus(pg, b);
     return WEB_ACT_REPAINT;
+}
+
+/* A script called el.focus() / blur(): the engine's text focus follows when el is
+ * a field it can type into. */
+bool web_page_focus_el(page_t *pg, lxb_dom_element_t *el) {
+    if (!pg || !pg->root) return false;
+    if (!el) { if (pg->focus) { pg->focus = NULL; pg->generation++; } return true; }
+    box_t *b = box_for_el(pg->root, el, 0);
+    if (!b || b->kind != K_REPLACED || !is_text_input(el)) return false;
+    if (pg->focus != b) { pg->focus = b; pg->generation++; }
+    return true;
 }
 
 bool web_page_focused(web_page_t *pg) { return pg && pg->focus; }
 
 void web_page_blur(web_page_t *pg) {
-    if (pg && pg->focus) { pg->focus = NULL; pg->generation++; }
+    if (pg && pg->focus) set_focus(pg, NULL);
 }
 
 static void collect_text_boxes(box_t *b, box_t **out, int *n, int max, int depth) {
@@ -464,13 +498,20 @@ int web_page_click(web_page_t *pg, int x, int y, char *url, size_t cap) {
     if (!pg || !pg->root) return WEB_ACT_NONE;
     box_t *hit = page_hit_box(pg, (float)x, (float)y);
     int act = WEB_ACT_NONE;
-    if (pg->focus && hit != pg->focus) { pg->focus = NULL; pg->generation++; act = WEB_ACT_REPAINT; }
+    if (pg->focus && hit != pg->focus) { set_focus(pg, NULL); act = WEB_ACT_REPAINT; }
     box_t *b = hit;
     while (b && !b->el) b = b->parent;
     if (!b) return act;
     lxb_dom_element_t *target_el = b->el;
     if (pg->js && target_el) {
-        bool prevent = js_dispatch(pg->js, lxb_dom_interface_node(target_el), "click");
+        /* What a mouse press sends, in order: players and menus listen for the
+         * down/up halves (YouTube's play button), links and buttons for click. */
+        lxb_dom_node_t *tn = lxb_dom_interface_node(target_el);
+        js_dispatch_mouse(pg->js, tn, "pointerdown", x, y);
+        js_dispatch_mouse(pg->js, tn, "mousedown", x, y);
+        js_dispatch_mouse(pg->js, tn, "pointerup", x, y);
+        js_dispatch_mouse(pg->js, tn, "mouseup", x, y);
+        bool prevent = js_dispatch_mouse(pg->js, tn, "click", x, y);
         if (js_take_navigation(pg->js, url, cap)) return WEB_ACT_NAVIGATE;
         if (pg->js_dirty) {
             pg->js_dirty = 0;
@@ -609,6 +650,9 @@ static size_t utf8_back(const char *s, size_t n) {
  * still use it (scrolling). */
 int web_page_key_unfocused(web_page_t *pg, uint32_t key, char *url, size_t cap) {
     if (!pg || !pg->js || !pg->doc) return WEB_ACT_NONE;
+    /* a field a script focused (autofocus, a click on its wrapper) takes the typing */
+    { lxb_dom_element_t *ae = js_active_element(pg->js);
+      if (ae && is_text_input(ae) && web_page_focus_el(pg, ae)) return web_page_key(pg, key, url, cap); }
     lxb_dom_node_t *target = pg->doc->body ? lxb_dom_interface_node(pg->doc->body) : lxb_dom_interface_node(pg->doc);
     bool taken = js_dispatch_key(pg->js, target, "keydown", key);
     js_dispatch_key(pg->js, target, "keyup", key);
@@ -620,6 +664,10 @@ int web_page_key_unfocused(web_page_t *pg, uint32_t key, char *url, size_t cap) 
 }
 
 int web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap) {
+    if (pg && !pg->focus && pg->js) {
+        lxb_dom_element_t *ae = js_active_element(pg->js);
+        if (ae && is_text_input(ae)) web_page_focus_el(pg, ae);
+    }
     if (!pg || !pg->focus || !pg->focus->el) return WEB_ACT_NONE;
     box_t *f = pg->focus;
     lxb_dom_element_t *el = f->el;
@@ -638,7 +686,7 @@ int web_page_key(web_page_t *pg, uint32_t key, char *url, size_t cap) {
         collect_text_boxes(pg->root, list, &n, 256, 0);
         int at = 0;
         for (int i = 0; i < n; i++) if (list[i] == f) at = i;
-        if (n) { pg->focus = list[(at + 1) % n]; pg->generation++; }
+        if (n) set_focus(pg, list[(at + 1) % n]);
         return WEB_ACT_REPAINT;
     }
     if (key == WEB_KEY_ENTER && !area)

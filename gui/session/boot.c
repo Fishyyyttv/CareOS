@@ -8,6 +8,7 @@
 #include "session/session.h"
 #include "glass.h"
 #include "spring.h"
+#include "version.h"
 
 #define BOOT_BG  0x07090Fu
 #define BOOT_INK 0xE8EAF1u
@@ -26,19 +27,29 @@ static void frame(u32 done, u32 steps, const char *status) {
     gfx_clear(BOOT_BG);
 
     i32 logo = 72, gap = 22;
-    i32 title_h = gfx_role_line_h(FONT_ROLE_DISPLAY, 2);
+    i32 title_h = gfx_head_line_h(34);
     i32 total = logo + gap + title_h + gap + 3;
     i32 y = (sh - total) / 2;
 
     /* The mark beats about its centre. */
     i32 size = logo + (i32)(beat(timer_ms()) * 5u / 256u);
-    i32 lx = sw / 2 - size / 2, ly = y + logo / 2 - size / 2, r = size / 2, hs = size * 13 / 20;
-    gfx_circle_fill(lx + r, ly + r, r, BOOT_AC);
+    /* The canvas's mark: a disc of r = 10.5 in a 24 px box, so 63 px of 72. */
+    i32 lx = sw / 2 - size / 2, ly = y + logo / 2 - size / 2, r = size * 21 / 48, hs = size * 13 / 20;
+    gfx_circle_fill(lx + size / 2, ly + size / 2, r, BOOT_AC);
     ui_glyph(UI_GLYPH_HEART, lx + (size - hs) / 2, ly + (size - hs) / 2 + 1, hs, BOOT_AC_INK);
     y += logo + gap;
 
-    i32 tw = gfx_str_role_width("CareOS", FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
-    gfx_str_role(sw / 2 - tw / 2, y, "CareOS", BOOT_INK, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    /* "CareOS" (Display 800) and, 10 px after it on the same baseline, the
+     * version in JetBrains Mono 14 px --tx3. */
+    char ver[16];
+    if (CAREOS_VERSION_PATCH) ksprintf(ver, "v%u.%u.%u", (u32)CAREOS_VERSION_MAJOR, (u32)CAREOS_VERSION_MINOR, (u32)CAREOS_VERSION_PATCH);
+    else ksprintf(ver, "v%u.%u", (u32)CAREOS_VERSION_MAJOR, (u32)CAREOS_VERSION_MINOR);
+    i32 tw = gfx_str_head_width("CareOS", 34);
+    i32 vw = gfx_str_role_width(ver, FONT_ROLE_MONO, 2, FONT_W_REGULAR);
+    i32 tx = sw / 2 - (tw + 10 + vw) / 2;
+    gfx_str_head(tx, y, "CareOS", BOOT_INK, 34);
+    i32 base = y + gfx_head_baseline(34) - gfx_role_baseline(FONT_ROLE_MONO, 2, FONT_W_REGULAR);
+    gfx_str_role(tx + tw + 10, base, ver, 0x838AA0u, FONT_ROLE_MONO, 2, FONT_W_REGULAR);
     y += title_h + gap;
 
     /* One progress line. It follows the real start-up work. */

@@ -157,8 +157,8 @@ void dnd_draw(const mouse_t *m) {
     u32 tint = s_pl.type == DND_FILE ? COL_ORANGE : s_pl.type == DND_IMAGE ? COL_PURPLE : COL_PRIMARY;
     gfx_rect_rounded(gx + 5, gy + 5, 46, gh - 10, 8, tint);
     gfx_str_role(gx + 5 + (46 - gfx_str_role_width(tag, FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
-                 gy + (gh - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, tag, COL_WHITE, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role_fit(gx + 58, gy + (gh - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, tw, s_pl.label,
+                 gfx_role_label_y(gy, gh, FONT_ROLE_UI, 0, FONT_W_REGULAR), tag, COL_WHITE, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role_fit(gx + 58, gfx_role_label_y(gy, gh, FONT_ROLE_UI, 1, FONT_W_REGULAR), tw, s_pl.label,
                      COL_TEXT, FONT_ROLE_UI, 1, FONT_W_REGULAR);
 
     /* Accept / reject badge on the pointer. */

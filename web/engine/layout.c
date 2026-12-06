@@ -461,6 +461,8 @@ static void collect_items(ictx_t *ic, box_t *b, float shift, int depth) {
         layout_atomic(ic->pg, c, ic->avail);
         item_t *x = it_push(&ic->it); if (!x) return;
         x->type = IT_ATOMIC; x->box = c;
+        /* the parent's white-space decides whether a line may break beside an inline-block / image */
+        x->nowrap = c->parent && (c->parent->st->white_space == WS_NOWRAP || c->parent->st->white_space == WS_PRE);
         x->w = c->w + c->m[1] + c->m[3];
         float bl = c->baseline > 0 ? c->baseline : c->h;
         x->asc = c->m[0] + bl;
@@ -519,7 +521,7 @@ static void add_frag(box_t *owner, frag_t *f) {
 
 static void add_deco(box_t *owner, box_t *ib, float x0, float x1, float base, bool first, bool last) {
     const style_t *st = ib->st;
-    bool visible = (st->bg_color >> 24) || ib->b[0] > 0 || ib->b[2] > 0 || ib->b[1] > 0 || ib->b[3] > 0 || st->bg_image || st->bg_grad || st->shadow_color;
+    bool visible = (st->bg_color >> 24) || ib->b[0] > 0 || ib->b[2] > 0 || ib->b[1] > 0 || ib->b[3] > 0 || st->bg_image || st->bg_grad || st->nshadow;
     if (!visible) return;
     font_t *f = style_font(st);
     float top = base - font_ascent(f) - ib->p[0] - ib->b[0];
@@ -609,11 +611,11 @@ static float layout_inline(page_t *pg, box_t *b, float cx, float cy, float cw, b
                 }
                 if (last_break > start) { i = last_break; w = w_at_break; break; }
                 /* no break opportunity: allow break between start/atomic items */
-                if (it[i - 1].type == IT_SPACE || x->type == IT_ATOMIC || it[i - 1].type == IT_ATOMIC) break;
                 if (x->nowrap) { w += xw; i++; continue; }
+                if (it[i - 1].type == IT_SPACE || x->type == IT_ATOMIC || it[i - 1].type == IT_ATOMIC) break;
                 break;
             }
-            if (x->type == IT_ATOMIC && i > start && it[i - 1].type != IT_SPACE && it[i - 1].type != IT_START) {
+            if (x->type == IT_ATOMIC && !x->nowrap && i > start && it[i - 1].type != IT_SPACE && it[i - 1].type != IT_START) {
                 last_break = i; w_at_break = w;
             }
             w += xw; i++;
@@ -1072,6 +1074,11 @@ static void rel_offsets(box_t *b, float cbw, float cbh, int depth) {
                 else if (st->inset[2].u != L_AUTO) c->rel_y = -len_px(st->inset[2], cbh, 0);
             } else c->rel_x = 0;
         }
+        if (c->st->has_tf && !(c->kind == K_ELEM && c->outer_inline && c->st->display == D_INLINE)) {
+            /* a transform's translation moves the box and everything in it, without moving anything else */
+            c->rel_x += c->st->tx + c->st->tx_pct * c->w / 100.0f;
+            c->rel_y += c->st->ty + c->st->ty_pct * c->h / 100.0f;
+        }
         rel_offsets(c, c->w, c->h, depth + 1);
     }
 }
@@ -1100,6 +1107,75 @@ static void extent(box_t *b, float ax, float ay, float *maxy, float *maxx, int d
     }
 }
 
+/* ---- scroll containers ----
+ * A box whose overflow is not visible keeps a scroll offset (sx, sy). Layout never sees it: painting,
+ * hit testing and getBoundingClientRect move the box's content by it. The offset is stored per element
+ * in the page, so a restyle (which rebuilds boxes) keeps it. */
+void page_scroll_get(page_t *pg, lxb_dom_element_t *el, float *x, float *y) {
+    *x = *y = 0;
+    for (int i = 0; i < pg->nscrolls; i++) if (pg->scrolls[i].el == el) { *x = pg->scrolls[i].x; *y = pg->scrolls[i].y; return; }
+}
+static void scroll_store(page_t *pg, lxb_dom_element_t *el, float x, float y) {
+    for (int i = 0; i < pg->nscrolls; i++) if (pg->scrolls[i].el == el) {
+        if (x == 0 && y == 0) { pg->scrolls[i] = pg->scrolls[--pg->nscrolls]; return; }
+        pg->scrolls[i].x = x; pg->scrolls[i].y = y; return;
+    }
+    if (x == 0 && y == 0) return;
+    if (pg->nscrolls >= 512) return;
+    pg->scrolls[pg->nscrolls].el = el; pg->scrolls[pg->nscrolls].x = x; pg->scrolls[pg->nscrolls].y = y; pg->nscrolls++;
+}
+static box_t *find_el_box(box_t *b, lxb_dom_element_t *el, int depth) {
+    if (!b || depth > 500) return NULL;
+    if (b->el == el && b->kind != K_TEXT) return b;
+    for (box_t *c = b->first; c; c = c->next) { box_t *r = find_el_box(c, el, depth + 1); if (r) return r; }
+    return NULL;
+}
+box_t *page_box_of(page_t *pg, lxb_dom_element_t *el) { return pg->root ? find_el_box(pg->root, el, 0) : NULL; }
+static void extent(box_t *b, float ax, float ay, float *maxy, float *maxx, int depth);
+static void clamp_scroll(box_t *b) {
+    float cw = b->w - b->b[1] - b->b[3], ch = b->h - b->b[0] - b->b[2];
+    float mx = b->sw - cw, my = b->sh - ch;
+    if (mx < 0) mx = 0;
+    if (my < 0) my = 0;
+    if (b->sx > mx) b->sx = mx;
+    if (b->sy > my) b->sy = my;
+    if (b->sx < 0) b->sx = 0;
+    if (b->sy < 0) b->sy = 0;
+}
+bool page_scroll_set(page_t *pg, lxb_dom_element_t *el, float x, float y) {
+    box_t *b = page_box_of(pg, el);
+    float ox, oy; page_scroll_get(pg, el, &ox, &oy);
+    if (b) { b->sx = x; b->sy = y; clamp_scroll(b); x = b->sx; y = b->sy; }
+    else { if (x < 0) x = 0; if (y < 0) y = 0; }
+    scroll_store(pg, el, x, y);
+    if (x != ox || y != oy) { pg->generation++; return true; }
+    return false;
+}
+/* scrollWidth / scrollHeight of every scroll container, and its stored offset (clamped) */
+static void scroll_boxes(page_t *pg, box_t *b, int depth) {
+    if (depth > 500) return;
+    if (b->kind == K_ELEM && b->st->overflow != OV_VISIBLE) {
+        float my = 0, mx = 0;
+        for (u32 i = 0; i < b->nfrag; i++) {
+            frag_t *f = &b->frags[i];
+            if (f->y + f->h > my) my = f->y + f->h;
+            if (f->x + f->w > mx) mx = f->x + f->w;
+        }
+        for (box_t *c = b->first; c; c = c->next) {
+            if (c->kind == K_TEXT || c->kind == K_BR || c->kind == K_MARKER || c->is_fixed) continue;
+            if (c->kind == K_ELEM && c->outer_inline && c->st->display == D_INLINE) continue;   /* drawn through fragments */
+            extent(c, c->x + c->rel_x, c->y + c->rel_y, &my, &mx, depth + 1);
+        }
+        float cw = b->w - b->b[1] - b->b[3], ch = b->h - b->b[0] - b->b[2];
+        b->sw = mx - b->b[3] + b->p[1]; b->sh = my - b->b[0] + b->p[2];
+        if (b->sw < cw) b->sw = cw;
+        if (b->sh < ch) b->sh = ch;
+        b->sx = b->sy = 0;
+        if (b->el) { page_scroll_get(pg, b->el, &b->sx, &b->sy); clamp_scroll(b); }
+    }
+    for (box_t *c = b->first; c; c = c->next) scroll_boxes(pg, c, depth + 1);
+}
+
 static void clear_intrinsic(box_t *b, int depth) {
     if (depth > 500) return;
     b->intr_ok = 0;
@@ -1124,6 +1200,8 @@ void layout_document(page_t *pg) {
     collect_abs(root, &abs_, 0);
     for (int i = 0; i < abs_.n; i++) layout_abs_box(pg, abs_.v[i]);
     free(abs_.v);
+    rel_offsets(root, root->w, root->h, 0);   /* again: translate(%) of absolutely placed boxes needs their size */
+    scroll_boxes(pg, root, 0);
     float maxy = 0, maxx = 0;
     extent(root, root->x, root->y, &maxy, &maxx, 0);
     pg->doc_h = maxy + root->m[2];

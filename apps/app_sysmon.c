@@ -134,7 +134,7 @@ static void tasks(rect_t a) {
         txt(a.x + a.w - 14 - 190, ry + (34 - lh(1)) / 2, t->state <= TASK_DEAD ? ST[t->state] : "?",
             run ? g_theme->success : g_theme->ink2, 1, run);
         char n[8]; kutoa(t->id, n, 10);
-        gfx_str_role(a.x + a.w - 14 - 60, ry + (34 - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2, n, g_theme->ink2,
+        gfx_str_role(a.x + a.w - 14 - 60, gfx_role_label_y(ry, 34, FONT_ROLE_MONO, 1, FONT_W_REGULAR), n, g_theme->ink2,
                      FONT_ROLE_MONO, 1, FONT_W_REGULAR);
         ry += 34;
     }
@@ -176,7 +176,7 @@ static void hardware(rect_t a) {
         ksprintf(where, "%u:%u", (u32)pd->bus, (u32)pd->device);
         gfx_str_role_fit(d.x + 14, ry + (34 - lh(1)) / 2, d.w - 28 - 60, name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         gfx_str_role(d.x + d.w - 14 - gfx_str_role_width(where, FONT_ROLE_MONO, 0, FONT_W_REGULAR),
-                     ry + (34 - gfx_role_line_h(FONT_ROLE_MONO, 0)) / 2, where, g_theme->tx3, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
+                     gfx_role_label_y(ry, 34, FONT_ROLE_MONO, 0, FONT_W_REGULAR), where, g_theme->tx3, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
         ry += 34;
     }
 }

@@ -1,5 +1,6 @@
 /* CareOS v9 - net/net.c - TCP/IP networking stack */
 #include "kernel.h"
+void *memmove(void *dest, const void *src, size_t n);   /* kernel/libc_shim.c */
 
 /* Protocol numbers */
 #define IP_PROTO_ICMP 1
@@ -208,9 +209,25 @@ void net_poll(void){ if (nic_up) e1000_poll(); }
  * whole request; GUI-thread callers use net_trylock() and back off rather
  * than block the desktop. */
 static volatile int s_net_lock = 0;
-bool net_trylock(void) { return __sync_lock_test_and_set(&s_net_lock, 1) == 0; }
-void net_lock(void)    { while (__sync_lock_test_and_set(&s_net_lock, 1)) task_yield(); }
-void net_unlock(void)  { __sync_lock_release(&s_net_lock); }
+static task_t *volatile s_net_owner;
+bool net_trylock(void) {
+    if (__sync_lock_test_and_set(&s_net_lock, 1)) return false;
+    s_net_owner = task_current();
+    return true;
+}
+void net_lock(void)    { while (__sync_lock_test_and_set(&s_net_lock, 1)) task_yield(); s_net_owner = task_current(); }
+void net_unlock(void)  { s_net_owner = NULL; __sync_lock_release(&s_net_lock); }
+
+/* Inside a socket wait: if this task holds the lock, let others use the network
+ * until it is our turn again (their packets for our socket are still filed by
+ * whoever polls the NIC). Requests used to queue behind the whole of the one in
+ * front, so one slow answer (a video stream, a server taking its time) made
+ * every other request on the page time out. Callers keep no state across a
+ * wait that another request could change. */
+static void net_wait_relax(void) {
+    if (s_net_lock && s_net_owner == task_current()) { net_unlock(); task_yield(); net_lock(); }
+    else __asm__ volatile ("pause");
+}
 
 /* ARP */
 u8 *arp_lookup(u32 ip){
@@ -308,6 +325,10 @@ void ip_send(u32 dst, u8 proto, const u8 *data, u32 dlen){
         }
     }
 
+    if (34 + dlen > sizeof tx_frame || 20 + dlen > 1500) {   /* bigger than one Ethernet frame */
+        serial_write("[net] ip_send: packet too big, dropped\n");
+        return;
+    }
     u8 *f = tx_frame;
     kmemcpy(f, dst_mac, 6);
     kmemcpy(f + 6, nic_mac, 6);
@@ -366,6 +387,8 @@ static void udp_send(u32 dst, u16 sp, u16 dp, const u8 *data, u32 dlen){
     kfree(buf);
 }
 
+#define TCP_MSS 1460u
+
 /* TCP helpers */
 static void tcp_flags(socket_t *s, u8 flags, const u8 *data, u32 dlen){
     u32 tot = 20 + dlen;
@@ -379,7 +402,12 @@ static void tcp_flags(socket_t *s, u8 flags, const u8 *data, u32 dlen){
     t->ack = htonl32(s->ack);
     t->data_offset = (u8)((20/4) << 4);
     t->flags = flags;
-    t->window = htons16(65535);
+    {   /* the room really left: a full buffer must stop the sender, not drop its data */
+        u32 room = s->type == SOCK_TCP ? NET_BUF_SIZE - s->rx_len : NET_BUF_SIZE;
+        if (room > 65535) room = 65535;
+        t->window = htons16((u16)room);
+        s->adv_win = room;
+    }
     t->checksum = 0;
     t->urgent = 0;
     if (dlen) kmemcpy(buf + 20, data, dlen);
@@ -445,7 +473,7 @@ int sock_connect(int fd, u32 dip, u16 dp){
             tcp_flags(s, 0x02, NULL, 0);
             last = now;
         }
-        timer_wait(5);
+        net_wait_relax();
     }
 
     serial_write("[TCP] connect timeout\n");
@@ -459,7 +487,14 @@ int sock_send(int fd, const u8 *data, u32 len){
 
     if (s->type == SOCK_TCP) {
         if (s->state != SOCK_ESTABLISHED) return -1;
-        tcp_flags(s, 0x18, data, len);
+        /* One segment per Ethernet frame (1500 - IP 20 - TCP 20 = 1460 bytes).
+         * It used to go out as a single segment of any size: past 1460 bytes
+         * the frame could not be sent, and past ~2 KB it overran tx_frame.
+         * TLS records (up to 8 KB) and POST bodies are bigger than that. */
+        for (u32 o = 0; o < len; o += TCP_MSS) {
+            u32 n = len - o > TCP_MSS ? TCP_MSS : len - o;
+            tcp_flags(s, o + n >= len ? 0x18 : 0x10, data + o, n);   /* PSH on the last */
+        }
         return (int)len;
     }
 
@@ -488,14 +523,21 @@ int sock_recv(int fd, u8 *buf, u32 maxlen){
             kmemcpy(buf, s->rx_buf, n);
             if (n < s->rx_len) {
                 u32 remain = s->rx_len - n;
-                for (u32 i = 0; i < remain; i++) s->rx_buf[i] = s->rx_buf[n + i];
+                memmove(s->rx_buf, s->rx_buf + n, remain);
                 s->rx_len = remain;
             } else {
                 s->rx_len = 0;
             }
+            /* Reading made room the sender has not been told about: say so, or a
+             * sender stopped by a closed window waits on its persist timer while
+             * we time out waiting for it. */
+            if (s->type == SOCK_TCP && s->state == SOCK_ESTABLISHED) {
+                u32 room = NET_BUF_SIZE - s->rx_len; if (room > 65535) room = 65535;
+                if (room >= s->adv_win + NET_BUF_SIZE / 4) tcp_flags(s, 0x10, NULL, 0);
+            }
             return (int)n;
         }
-        __asm__ volatile ("pause");
+        net_wait_relax();
     }
     return 0;
 }
@@ -518,7 +560,7 @@ int sock_wait(int fd, u32 ms){
         if (s->rx_len > 0) return 1;
         if (s->peer_closed || s->state != SOCK_ESTABLISHED) return -1;
         if (timer_ms() - start >= ms) return 0;
-        __asm__ volatile ("pause");
+        net_wait_relax();
     }
 }
 

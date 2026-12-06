@@ -21,6 +21,8 @@
 
 enum { T_LOCK, T_LOGOUT, T_RESTART, T_SHUTDOWN, T_COUNT };
 
+const char *shell_app_name(app_id_t app);    /* gui/taskbar.c */
+
 typedef struct {
     rect_t card, group, tiles[T_COUNT], cancel;
     u8     kind[T_COUNT];
@@ -34,15 +36,15 @@ static void playout(playout_t *P, bool from_login) {
     if (from_login) { P->kind[0] = T_RESTART; P->kind[1] = T_SHUTDOWN; P->ntiles = 2; }
     else { P->kind[0] = T_LOCK; P->kind[1] = T_LOGOUT; P->kind[2] = T_RESTART; P->kind[3] = T_SHUTDOWN; P->ntiles = 4; }
     P->nflows = from_login ? 0 : wm_desktop_count();
-    i32 title_h = gfx_role_line_h(FONT_ROLE_DISPLAY, 2), sub_h = gfx_role_line_h(FONT_ROLE_UI, 1);
-    i32 h = PW_PAD + title_h + 4 + 2 * sub_h + PW_GAP
+    i32 title_h = gfx_head_line_h(26), sub_h = gfx_role_line_h(FONT_ROLE_UI, 1);
+    i32 h = PW_PAD + title_h + 4 + sub_h + PW_GAP
           + (P->nflows ? (i32)P->nflows * PW_ROW + PW_GAP : 0)
           + PW_TILE + PW_GAP + TK_BTN_H + PW_PAD;
     i32 x = (sw - PW_W) / 2, y = (sh - h) / 2;
     P->card = rect_make(x, y, PW_W, h);
     P->title_y = y + PW_PAD;
     P->sub_y = P->title_y + title_h + 4;
-    i32 cy = P->sub_y + 2 * sub_h + PW_GAP, inner = PW_W - 2 * PW_PAD;
+    i32 cy = P->sub_y + sub_h + PW_GAP, inner = PW_W - 2 * PW_PAD;
     if (P->nflows) { P->group = rect_make(x + PW_PAD, cy, inner, (i32)P->nflows * PW_ROW); cy += P->group.h + PW_GAP; }
     i32 tw = (inner - (i32)(P->ntiles - 1) * 8) / (i32)P->ntiles;
     for (u32 i = 0; i < P->ntiles; i++) P->tiles[i] = rect_make(x + PW_PAD + (i32)i * (tw + 8), cy, tw, PW_TILE);
@@ -66,15 +68,12 @@ power_choice_t session_power_menu(mouse_t *m, bool from_login) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     u32 n = (u32)sw * (u32)sh;
     u32 *bg = (u32 *)kmalloc((size_t)n * 4u);
-    u32 *scratch = ui_reduce_transparency() ? NULL : (u32 *)kmalloc((size_t)glass_scratch_words((u32)sw, (u32)sh) * 4u);
     if (bg && g_target && g_target->pixels) {
         u32 st = g_target->pitch / 4u;
-        /* The scrim over the screen blurred 10 px (unblurred with Reduce transparency). */
-        if (scratch) glass_blur(g_target->pixels, st, (u32)sw, (u32)sh, 10, bg, scratch);
-        else for (i32 y = 0; y < sh; y++) kmemcpy(bg + (u32)y * (u32)sw, g_target->pixels + (u32)y * st, (size_t)sw * 4u);
-        for (u32 i = 0; i < n; i++) bg[i] = ui_mix(bg[i], g_theme->scrim, g_theme->scrim_alpha);
+        /* The canvas: color-mix(--bg 80 %, transparent) over the screen, no blur. */
+        for (i32 y = 0; y < sh; y++) kmemcpy(bg + (u32)y * (u32)sw, g_target->pixels + (u32)y * st, (size_t)sw * 4u);
+        for (u32 i = 0; i < n; i++) bg[i] = ui_mix(bg[i], g_theme->ground, 204);
     }
-    if (scratch) kfree(scratch);
 
     playout_t P;
     playout(&P, from_login);
@@ -108,14 +107,12 @@ power_choice_t session_power_menu(mouse_t *m, bool from_login) {
         gfx_rect_rounded_outline(P.card.x, P.card.y, P.card.w, P.card.h, TK_R_DIALOG, tk_hair2(g_theme->pop));
 
         i32 x = P.card.x + PW_PAD, sub_h = gfx_role_line_h(FONT_ROLE_UI, 1);
-        gfx_str_role(x, P.title_y, "Done for now?", g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
-        if (from_login) {
-            gfx_str_role(x, P.sub_y, "Nobody is signed in, so nothing is open.", g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        } else {
-            gfx_str_role(x, P.sub_y, "Your Flows are saved: the same windows open next time.", g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-            gfx_str_role(x, P.sub_y + sub_h, "Unsaved text inside an app is not part of that yet.", g_theme->dim,
-                         FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        }
+        (void)sub_h;
+        /* Display 700, 26 px in the canvas. */
+        gfx_str_head(x, P.title_y, "Done for now?", g_theme->ink, 26);
+        gfx_str_role(x, P.sub_y, from_login ? "Nobody is signed in, so nothing is open."
+                                            : "Your Flows are saved. They will be here when you come back.",
+                     g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
 
         if (P.nflows) {
             ui_group(P.group, g_theme->pop);
@@ -123,13 +120,28 @@ power_choice_t session_power_menu(mouse_t *m, bool from_login) {
                 i32 ry = P.group.y + (i32)i * PW_ROW;
                 if (i) gfx_hline(P.group.x + 1, ry, P.group.w - 2, tk_hair(g_theme->pop));
                 ui_dot(P.group.x + 14 + 4, ry + PW_ROW / 2, 4, theme_accent_color(wm_flow_accent(i), g_theme->is_dark));
-                char meta[24];
-                u32 wc = wm_flow_window_count(i);
-                if (wc == 0) kstrcpy(meta, "Empty"); else ksprintf(meta, "%u %s", wc, wc == 1 ? "window" : "windows");
+                /* "Editor, Terminal" (or "Nothing open") in 12.5 px --tx2, then a
+                 * 15 px check in --ok: this Flow is saved. */
+                char meta[80];
+                meta[0] = 0;
+                const char *seen[MAX_WINDOWS]; u32 ns = 0;
+                for (int k = 0; k < MAX_WINDOWS && ns < 4; k++) {
+                    window_t *w = wm_get_window(k);
+                    if (!w || !w->active || w->desktop != i) continue;
+                    const char *nm = shell_app_name(w->app);
+                    bool dup = false;
+                    for (u32 q = 0; q < ns; q++) if (!kstrcmp(seen[q], nm)) dup = true;
+                    if (dup) continue;
+                    seen[ns++] = nm;
+                    ksprintf(meta + kstrlen(meta), "%s%s", ns > 1 ? ", " : "", nm);
+                }
+                if (!meta[0]) kstrcpy(meta, "Nothing open");
                 i32 mw = gfx_str_role_width(meta, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-                gfx_str_role_fit(P.group.x + 14 + 9 + 14, ry + (PW_ROW - sub_h) / 2, P.group.w - 51 - mw - 14,
-                                 wm_desktop_name(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-                gfx_str_role(P.group.x + P.group.w - 14 - mw, ry + (PW_ROW - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, meta,
+                i32 rx = P.group.x + P.group.w - 14 - 15;
+                ui_glyph(UI_GLYPH_CHECK, rx, ry + (PW_ROW - 15) / 2, 15, g_theme->success);
+                gfx_str_role_fit(P.group.x + 14 + 9 + 14, gfx_role_label_y(ry, PW_ROW, FONT_ROLE_UI, 1, FONT_W_REGULAR),
+                                 rx - 14 - mw - (P.group.x + 37), wm_desktop_name(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+                gfx_str_role(rx - 14 - mw, gfx_role_label_y(ry, PW_ROW, FONT_ROLE_UI, 0, FONT_W_REGULAR), meta,
                              g_theme->dim, FONT_ROLE_UI, 0, FONT_W_REGULAR);
             }
         }

@@ -280,16 +280,42 @@ typedef struct {
     sbuf_t out;
     int    depth;
     const char *base_url;
+    u32    layer;                 /* cascade layer rank of the rules being written, 0 = not in a layer */
 } rw_t;
+
+/* The rank of cascade layer "name" (dotted path) for this page, registering it on first sight. */
+static u32 layer_rank(page_t *pg, const char *s, const char *e) {
+    while (s < e && (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')) s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n' || e[-1] == '\r')) e--;
+    char nm[40];
+    size_t n = (size_t)(e - s);
+    if (n == 0) snprintf(nm, sizeof nm, "#anon%d", pg->nlayers);   /* @layer { } : a layer of its own */
+    else { if (n > sizeof nm - 1) n = sizeof nm - 1; memcpy(nm, s, n); nm[n] = 0; }
+    for (int i = 0; i < pg->nlayers; i++) if (!strcmp(pg->layer_names[i], nm)) return (u32)i + 1;
+    if (pg->nlayers >= 96) return (u32)pg->nlayers;
+    snprintf(pg->layer_names[pg->nlayers], sizeof pg->layer_names[0], "%s", nm);
+    return (u32)++pg->nlayers;
+}
+
+static bool container_matches(const char *s, const char *e, const media_env_t *env);
+
+/* "@layer a, b;" names layers (in this order) without rules. */
+static void layer_statement(page_t *pg, const char *s, const char *e) {
+    while (s < e) {
+        const char *c = s; while (c < e && *c != ',') c++;
+        layer_rank(pg, s, c);
+        s = c < e ? c + 1 : e;
+    }
+}
 
 static bool selector_part_ok(const char *s, const char *e) {
     size_t n = (size_t)(e - s);
     static const char *bad[] = {
-        "::", ":before", ":after", ":first-line", ":first-letter", ":hover",
-        ":focus", ":active", ":visited", ":target", ":checked", ":placeholder",
+        "::", ":before", ":after", ":first-line", ":first-letter",
+        ":visited", ":target", ":placeholder",
         ":-webkit", ":-moz", ":-ms-", ":selection", ":marker", ":backdrop",
-        ":autofill", ":invalid", ":valid", ":user-", ":indeterminate", ":open",
-        ":popover", ":modal", ":fullscreen", ":picture-in-picture", ":playing",
+        ":autofill", ":invalid", ":valid", ":user-", ":indeterminate",
+        ":fullscreen", ":picture-in-picture", ":playing",
         ":paused", ":defined", ":state(", "&", NULL };
     for (int i = 0; bad[i]; i++) if (w_istr(s, n, bad[i])) return false;
     return n > 0;
@@ -312,7 +338,22 @@ static size_t clean_selector(const char *s, const char *e, char *out, size_t cap
                 memcpy(out + o, ":root", 5); o += 5; s += 5; continue;   /* no shadow DOM: :host is the root */
             }
         }
-        if (*s == ':') {
+        if (*s == ':') {   /* states the engine keeps as attributes: an open popover, a modal dialog */
+            /* and the pointer / focus states, which the engine sets as the user moves and types */
+            static const char *as_attr[][2] = { { ":popover-open", "[weave-popover-open]" }, { ":modal", "[weave-modal]" },
+                                                { ":open", "[open]" }, { ":hover", "[weave-hover]" },
+                                                { ":focus-visible", "[weave-focus-visible]" }, { ":focus-within", "[weave-focus-within]" },
+                                                { ":focus", "[weave-focus]" }, { ":active", "[weave-active]" },
+                                                { ":-webkit-any-link", ":any-link" }, { NULL, NULL } };
+            for (int i = 0; as_attr[i][0]; i++) {
+                size_t l = strlen(as_attr[i][0]), al = strlen(as_attr[i][1]);
+                char nx = (size_t)(e - s) > l ? s[l] : 0;
+                if ((size_t)(e - s) >= l && w_ieqn(s, l, as_attr[i][0]) && !((nx >= 'a' && nx <= 'z') || nx == '-')) {
+                    if (o + al + 1 >= cap) return 0;
+                    memcpy(out + o, as_attr[i][1], al); o += al; s += l; skipped = true; break;
+                }
+            }
+            if (skipped) continue;
             for (int i = 0; always[i]; i++) {
                 size_t l = strlen(always[i]);
                 if ((size_t)(e - s) >= l && w_ieqn(s, l, always[i])) {
@@ -451,6 +492,36 @@ void css_note_script_names(page_t *pg, const char *s, size_t n) {
 }
 
 /* Rewrite a declaration block body (between braces) into rw->out. */
+/* A declaration value with env(name[, fallback]) replaced: on a desktop with no notch, no on-screen keyboard
+ * and no window-controls overlay every safe-area / keyboard / titlebar inset is 0px; another name takes its
+ * fallback (0px without one). */
+static void put_value_env(sbuf_t *out, const char *s, const char *e, int depth) {
+    while (s < e) {
+        const char *k = s;
+        bool hit = false;
+        while (k + 4 <= e) {
+            if ((k[0] == 'e' || k[0] == 'E') && (k[1] == 'n' || k[1] == 'N') && (k[2] == 'v' || k[2] == 'V') && k[3] == '(' &&
+                (k == s || !((k[-1] >= 'a' && k[-1] <= 'z') || (k[-1] >= 'A' && k[-1] <= 'Z') || (k[-1] >= '0' && k[-1] <= '9') || k[-1] == '-' || k[-1] == '_'))) { hit = true; break; }
+            if (*k == '"' || *k == '\'') { k = skip_string(k, e); continue; }
+            k++;
+        }
+        if (!hit || depth > 4) { sb_put(out, s, (size_t)(e - s)); return; }
+        sb_put(out, s, (size_t)(k - s));
+        const char *a = k + 4, *close = find_top(a, e, ")");
+        if (close >= e) { sb_put(out, k, (size_t)(e - k)); return; }
+        const char *comma = find_top(a, close, ",");
+        const char *ns = a, *ne = comma < close ? comma : close; trim(&ns, &ne);
+        size_t nl = (size_t)(ne - ns);
+        bool known = (nl > 15 && !strncmp(ns, "safe-area-inset", 15)) || (nl > 19 && !strncmp(ns, "safe-area-max-inset", 19)) ||
+                     (nl > 14 && !strncmp(ns, "keyboard-inset", 14)) || (nl > 14 && !strncmp(ns, "titlebar-area-", 14));
+        if (!known && comma < close) {
+            const char *fs = comma + 1, *fe = close; trim(&fs, &fe);
+            put_value_env(out, fs, fe, depth + 1);
+        } else sb_puts(out, "0px");
+        s = close + 1;
+    }
+}
+
 static void rewrite_decls(rw_t *rw, const char *p, const char *e, u32 *seq, char kind) {
     while (p < e) {
         p = skip_ws_comments(p, e);
@@ -467,14 +538,15 @@ static void rewrite_decls(rw_t *rw, const char *p, const char *e, u32 *seq, char
             bool imp = false;
             const char *bang = find_top(vs, ve, "!");
             if (bang < ve && w_istr(bang, (size_t)(ve - bang), "important")) { imp = true; ve = bang; trim(&vs, &ve); }
-            if (ne > ns && ve > vs && (size_t)(ne - ns) < 160) {
+            bool custom_prop = (ne - ns) > 2 && ns[0] == '-' && ns[1] == '-';   /* case-sensitive */
+            if (ne > ns && (ve > vs || custom_prop) && (size_t)(ne - ns) < 160) {   /* "--x: ;" is a value (empty) */
                 char hdr[200];
-                int hl = snprintf(hdr, sizeof hdr, "--%c-%.*s:%u ", kind, (int)(ne - ns), ns, (*seq)++);
-                bool custom_prop = (ne - ns) > 2 && ns[0] == '-' && ns[1] == '-';   /* case-sensitive */
+                int hl = rw->layer ? snprintf(hdr, sizeof hdr, "--%c-%.*s:%u/%u ", kind, (int)(ne - ns), ns, (*seq)++, rw->layer)
+                                   : snprintf(hdr, sizeof hdr, "--%c-%.*s:%u ", kind, (int)(ne - ns), ns, (*seq)++);
                 for (int i = 4; !custom_prop && i < hl && hdr[i] != ':'; i++)
                     if (hdr[i] >= 'A' && hdr[i] <= 'Z') hdr[i] = (char)(hdr[i] + 32);
                 sb_put(&rw->out, hdr, (size_t)hl);
-                sb_put(&rw->out, vs, (size_t)(ve - vs));
+                put_value_env(&rw->out, vs, ve, 0);
                 if (imp) sb_puts(&rw->out, " !important");
                 sb_puts(&rw->out, ";");
             }
@@ -604,8 +676,11 @@ static void emit_rule(rw_t *rw, const char *sels, const char *sele,
             bool ok = w_ieqn(kw, kn, "layer") || w_ieqn(kw, kn, "scope")
                    || (w_ieqn(kw, kn, "media") && media_matches(k, stop, &rw->env))
                    || (w_ieqn(kw, kn, "supports") && supports_matches(k, stop))
-                   || w_ieqn(kw, kn, "container");
+                   || (w_ieqn(kw, kn, "container") && container_matches(k, stop, &rw->env));
+            u32 was = rw->layer;
+            if (ok && w_ieqn(kw, kn, "layer")) rw->layer = layer_rank(rw->pg, k, stop);
             if (ok) emit_rule(rw, sels, sele, bi, bie, depth + 1);
+            rw->layer = was;
             p = bend;
             continue;
         }
@@ -646,6 +721,31 @@ static void emit_rule(rw_t *rw, const char *sels, const char *sele,
     }
 }
 
+/* @container: without per-container sizes, the condition is judged against the viewport
+   (most containers are a large part of it); "name (cond)" drops the name. */
+static bool container_matches(const char *s, const char *e, const media_env_t *env) {
+    while (s < e && (*s == ' ' || *s == '\n' || *s == '\t')) s++;
+    if (s < e && *s != '(' && !w_ieqn(s, (size_t)(e - s) < 3 ? (size_t)(e - s) : 3, "not")) {
+        while (s < e && *s != ' ' && *s != '(') s++;      /* the container's name */
+    }
+    return media_matches(s, e, env);
+}
+
+/* @property --name { initial-value: v } : the value every element has until set (on :root, UA order). */
+static void property_rule(rw_t *rw, const char *k, const char *stop, const char *in, const char *ine) {
+    const char *ns = k, *ne = stop; trim(&ns, &ne);
+    if (ne - ns < 3 || ns[0] != '-' || ns[1] != '-' || ne - ns > 120) return;
+    const char *iv = w_istr(in, (size_t)(ine - in), "initial-value");
+    if (!iv) return;
+    const char *c = iv + 13; while (c < ine && *c != ':') c++;
+    if (c >= ine) return;
+    const char *vs = c + 1, *ve = find_top(vs, ine, ";"); trim(&vs, &ve);
+    if (ve <= vs || ve - vs > 400) return;
+    char buf[640];
+    int n = snprintf(buf, sizeof buf, ":root{--x-%.*s:7 %.*s;}\n", (int)(ne - ns), ns, (int)(ve - vs), vs);
+    if (n > 0 && n < (int)sizeof buf) sb_put(&rw->out, buf, (size_t)n);
+}
+
 static void rewrite_sheet(rw_t *rw, const char *p, const char *e) {
     while (p < e) {
         p = skip_ws_comments(p, e);
@@ -659,6 +759,7 @@ static void rewrite_sheet(rw_t *rw, const char *p, const char *e) {
             if (stop >= e) return;
             if (*stop == ';') {
                 if (w_ieqn(kw, kn, "import")) do_import(rw, k, stop);
+                else if (w_ieqn(kw, kn, "layer")) layer_statement(rw->pg, k, stop);
                 p = stop + 1;
                 continue;
             }
@@ -668,8 +769,16 @@ static void rewrite_sheet(rw_t *rw, const char *p, const char *e) {
                 if (media_matches(k, stop, &rw->env)) rewrite_sheet(rw, inner, inner_e);
             } else if (w_ieqn(kw, kn, "supports")) {
                 if (supports_matches(k, stop)) rewrite_sheet(rw, inner, inner_e);
-            } else if (w_ieqn(kw, kn, "layer") || w_ieqn(kw, kn, "document") ||
-                       w_ieqn(kw, kn, "-moz-document") || w_ieqn(kw, kn, "scope")) {
+            } else if (w_ieqn(kw, kn, "layer")) {
+                u32 was = rw->layer;
+                rw->layer = layer_rank(rw->pg, k, stop);
+                rewrite_sheet(rw, inner, inner_e);
+                rw->layer = was;
+            } else if (w_ieqn(kw, kn, "container")) {
+                if (container_matches(k, stop, &rw->env)) rewrite_sheet(rw, inner, inner_e);
+            } else if (w_ieqn(kw, kn, "property")) {
+                property_rule(rw, k, stop, inner, inner_e);
+            } else if (w_ieqn(kw, kn, "document") || w_ieqn(kw, kn, "-moz-document") || w_ieqn(kw, kn, "scope")) {
                 rewrite_sheet(rw, inner, inner_e);
             }
             /* font-face, keyframes, page, property, counter-style, ... dropped */
@@ -784,11 +893,34 @@ void css_load_document_styles(page_t *pg) {
     seq = AUTHOR_SEQ;
     int budget = 48;
     collect_sheets(pg, lxb_dom_interface_node(pg->doc), &seq, &budget);
+    pg->css_seq = seq;
     uint64_t ti = ms_now();
     apply_inline_styles(pg, lxb_dom_interface_node(pg->doc), &seq);
     web_log("css: fetch %ums rewrite %ums parse %ums attach %ums inline %ums", (unsigned)t_fetch,
             (unsigned)(t_rewrite - t_fetch > t_rewrite ? 0 : t_rewrite), (unsigned)t_parse, (unsigned)t_attach, (unsigned)(ms_now() - ti));
     t_fetch = t_rewrite = t_attach = t_parse = 0;
+}
+
+/* A <style> or <link rel=stylesheet> a script put in the document after load:
+ * its sheet (re)placed in that element's slot, after the others (css NULL:
+ * the element's sheet taken out). The caller restyles the page. */
+bool css_set_element_sheet(page_t *pg, lxb_dom_element_t *owner, const char *css, size_t len, const char *base) {
+    if (!pg || !pg->css_parser || !owner) return false;
+    for (int i = 0; i < pg->nsheets; i++) {
+        if (pg->sheet_owner[i] != owner) continue;
+        if (pg->ndead >= (int)(sizeof pg->dead_sheets / sizeof pg->dead_sheets[0])) css_restyle(pg);   /* frees them */
+        pg->dead_sheets[pg->ndead++] = pg->sheets[i];
+        memmove(&pg->sheets[i], &pg->sheets[i + 1], (size_t)(pg->nsheets - i - 1) * sizeof pg->sheets[0]);
+        memmove(&pg->sheet_owner[i], &pg->sheet_owner[i + 1], (size_t)(pg->nsheets - i - 1) * sizeof pg->sheet_owner[0]);
+        pg->nsheets--;
+        break;
+    }
+    if (!css) return true;
+    int before = pg->nsheets;
+    attach_sheet_text(pg, css, len, base ? base : pg->url, &pg->css_seq);
+    if (pg->nsheets == before) return false;
+    pg->sheet_owner[pg->nsheets - 1] = owner;
+    return true;
 }
 
 bool css_media_matches(page_t *pg, const char *s) {
@@ -819,6 +951,8 @@ void css_restyle(page_t *pg) {
     for (int i = 0; i < pg->nsheets; i++) {
         lxb_html_document_stylesheet_attach(pg->doc, pg->sheets[i]);
     }
+    for (int i = 0; i < pg->ndead; i++) lxb_css_stylesheet_destroy(pg->dead_sheets[i], true);   /* no longer attached */
+    pg->ndead = 0;
     u32 seq = AUTHOR_SEQ + 100000;
     apply_inline_styles(pg, lxb_dom_interface_node(pg->doc), &seq);
 }
@@ -1351,6 +1485,10 @@ static char *expand_vars(const cprops_t *blob, const char *s, size_t n, int dept
         const char *comma = find_top(a, close, ",");
         const char *ns = a, *ne = comma; trim(&ns, &ne);
         const char *val = custom_lookup(blob, ns, (size_t)(ne - ns));
+        if (val) {   /* "initial" makes a custom property guaranteed-invalid: the fallback applies */
+            const char *a2 = val, *b2 = val + strlen(val); trim(&a2, &b2);
+            if (b2 - a2 == 7 && w_ieqn(a2, 7, "initial")) val = NULL;
+        }
         const char *rep; size_t rl;
         if (val) { rep = val; rl = strlen(val); }
         else if (comma < close) { rep = comma + 1; rl = (size_t)(close - comma - 1); }
@@ -1726,21 +1864,87 @@ static void parse_grid_line(const char *s, const char *e, i32 *start, i32 *span)
 
 static void apply_box_shadow(cctx_t *c, const char *s, const char *e) {
     style_t *st = c->st;
-    st->shadow_color = 0;
+    st->shadow_color = 0; st->nshadow = 0;
     if (tok_is(s, e, "none")) return;
-    const char *first_end = find_top(s, e, ",");
-    const char *p = s, *ts, *te;
-    float nums[4]; int nn = 0; u32 col = 0x40000000u; bool inset = false;
-    while (next_tok(&p, first_end, &ts, &te)) {
-        u32 cc; float v;
-        if (tok_is(ts, te, "inset")) { inset = true; continue; }
-        if (css_parse_color(ts, (size_t)(te - ts), &cc, st->color)) { col = cc; continue; }
-        if (nn < 4 && parse_px(c, ts, te, &v)) nums[nn++] = v;
+    while (s < e && st->nshadow < 4) {
+        const char *se = find_top(s, e, ",");
+        const char *p = s, *ts, *te;
+        float nums[4]; int nn = 0; u32 col = st->color; bool inset = false, have_col = false;
+        while (next_tok(&p, se, &ts, &te)) {
+            u32 cc; float v;
+            if (tok_is(ts, te, "inset")) { inset = true; continue; }
+            if (nn < 4 && parse_px(c, ts, te, &v)) { nums[nn++] = v; continue; }
+            if (css_parse_color(ts, (size_t)(te - ts), &cc, st->color)) { col = cc; have_col = true; continue; }
+        }
+        (void)have_col;
+        if (nn >= 2 && (col >> 24)) {   /* transparent shadows ("0 0 #0000", Tailwind's ring slots) draw nothing */
+            int k = st->nshadow++;
+            st->shadows[k].x = nums[0]; st->shadows[k].y = nums[1];
+            st->shadows[k].blur = nn > 2 ? nums[2] : 0; st->shadows[k].spread = nn > 3 ? nums[3] : 0;
+            st->shadows[k].color = col; st->shadows[k].inset = inset;
+        }
+        s = se < e ? se + 1 : e;
     }
-    if (inset || nn < 2) return;
-    st->shadow_x = nums[0]; st->shadow_y = nums[1];
-    st->shadow_blur = nn > 2 ? nums[2] : 0;
-    st->shadow_color = col;
+}
+
+/* transform: translate / scale / matrix (rotation and skew are not drawn); translate: and scale: too. */
+static void tf_len(cctx_t *c, const char *s, const char *e, float *px, float *pct) {
+    len_t l; *px = 0; *pct = 0;
+    if (!parse_len(c, s, e, &l)) return;
+    if (l.u == L_PX) *px = l.v;
+    else if (l.u == L_PCT) { *pct = l.v; *px = l.pc_px; }
+}
+static void apply_transform(cctx_t *c, const char *s, const char *e, int which) {
+    style_t *st = c->st;
+    if (which == 0) { st->tx = st->ty = st->tx_pct = st->ty_pct = 0; st->tscale = 1; st->has_tf = 0; }
+    if (tok_is(s, e, "none")) { if (which == 2) st->tscale = 1; return; }
+    if (which == 1 || which == 2) {    /* translate: x [y]  /  scale: s [s2] */
+        const char *p = s, *ts, *te; int k = 0;
+        while (next_tok(&p, e, &ts, &te) && k < 2) {
+            if (which == 1) { float px, pct; tf_len(c, ts, te, &px, &pct); if (k == 0) { st->tx += px; st->tx_pct += pct; } else { st->ty += px; st->ty_pct += pct; } }
+            else if (k == 0) { char *end; float v = strtof(ts, &end); if (end > ts) { if (end < te && *end == '%') v /= 100; st->tscale *= v; } }
+            k++;
+        }
+        st->has_tf = 1;
+        return;
+    }
+    const char *p = s;
+    while (p < e) {
+        while (p < e && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
+        const char *nm = p; while (p < e && *p != '(') p++;
+        if (p >= e) break;
+        size_t nl = (size_t)(p - nm);
+        const char *a = p + 1, *ae = find_top(a, e, ")");
+        const char *arg[16]; const char *arge[16]; int na = 0;
+        for (const char *q = a; q < ae && na < 16; ) {
+            while (q < ae && (*q == ' ' || *q == ',')) q++;
+            if (q >= ae) break;
+            const char *t0 = q; int d = 0;
+            while (q < ae && (d || (*q != ',' && *q != ' '))) { if (*q == '(') d++; else if (*q == ')') d--; q++; }
+            arg[na] = t0; arge[na] = q; na++;
+        }
+        float px, pct;
+        if (w_ieqn(nm, nl, "translate") || w_ieqn(nm, nl, "translate3d")) {
+            if (na > 0) { tf_len(c, arg[0], arge[0], &px, &pct); st->tx += px * st->tscale; st->tx_pct += pct * st->tscale; }
+            if (na > 1) { tf_len(c, arg[1], arge[1], &px, &pct); st->ty += px * st->tscale; st->ty_pct += pct * st->tscale; }
+        } else if (w_ieqn(nm, nl, "translateX")) { if (na) { tf_len(c, arg[0], arge[0], &px, &pct); st->tx += px * st->tscale; st->tx_pct += pct * st->tscale; } }
+        else if (w_ieqn(nm, nl, "translateY")) { if (na) { tf_len(c, arg[0], arge[0], &px, &pct); st->ty += px * st->tscale; st->ty_pct += pct * st->tscale; } }
+        else if (w_ieqn(nm, nl, "scale") || w_ieqn(nm, nl, "scale3d") || w_ieqn(nm, nl, "scaleX") || w_ieqn(nm, nl, "scaleY")) {
+            if (na) { char *end; float v = strtof(arg[0], &end); if (end < arge[0] && *end == '%') v /= 100;
+                if (na > 1 && !w_ieqn(nm, nl, "scaleX")) { float v2 = strtof(arg[1], NULL); if (v2 < v) v = v2; }
+                if (w_ieqn(nm, nl, "scaleY") || w_ieqn(nm, nl, "scaleX")) { if (v == 0) st->tscale = 0; }
+                else st->tscale *= v; }
+        } else if (w_ieqn(nm, nl, "matrix") && na == 6) {
+            float m[6]; for (int i = 0; i < 6; i++) m[i] = strtof(arg[i], NULL);
+            st->tx += m[4]; st->ty += m[5];
+            if (m[1] == 0 && m[2] == 0) { float sc = m[0] < m[3] ? m[0] : m[3]; st->tscale *= sc; }
+        } else if (w_ieqn(nm, nl, "matrix3d") && na == 16) {
+            st->tx += strtof(arg[12], NULL); st->ty += strtof(arg[13], NULL);
+            float sx = strtof(arg[0], NULL); if (sx == 0) st->tscale = 0;
+        }
+        st->has_tf = 1;
+        p = ae < e ? ae + 1 : e;
+    }
 }
 
 static void apply_flex(cctx_t *c, const char *s, const char *e) {
@@ -1785,6 +1989,32 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
         else if (w_ieqn(name, nl, "vertical-align")) st->vertical_align = ps->vertical_align;
         else if (w_ieqn(name, nl, "border-color")) for (int i = 0; i < 4; i++) st->border_color[i] = ps->border_color[i];
         else if (w_ieqn(name, nl, "overflow")) st->overflow = ps->overflow;
+        else if (w_ieqn(name, nl, "visibility")) st->visibility = ps->visibility;   /* YouTube: hidden until loaded, then inherit */
+        else if (w_ieqn(name, nl, "pointer-events")) st->no_pointer = ps->no_pointer;
+        else if (w_ieqn(name, nl, "opacity")) st->opacity = ps->opacity;
+        else if (w_ieqn(name, nl, "font-weight")) st->font_weight = ps->font_weight;
+        else if (w_ieqn(name, nl, "text-align")) st->text_align = ps->text_align;
+        else if (w_ieqn(name, nl, "white-space")) st->white_space = ps->white_space;
+        else if (w_ieqn(name, nl, "background")) { st->bg_color = ps->bg_color; st->bg_image = ps->bg_image; st->bg_grad = ps->bg_grad;
+            st->grad_from = ps->grad_from; st->grad_to = ps->grad_to; st->grad_dir = ps->grad_dir; }
+        else if (w_ieqn(name, nl, "background-image")) { st->bg_image = ps->bg_image; st->bg_grad = ps->bg_grad; st->grad_from = ps->grad_from; st->grad_to = ps->grad_to; st->grad_dir = ps->grad_dir; }
+        else if (w_ieqn(name, nl, "font-family")) st->font_family = ps->font_family;
+        else if (w_ieqn(name, nl, "font-style")) st->italic = ps->italic;
+        else if (w_ieqn(name, nl, "line-height")) { st->line_height = ps->line_height; st->lh_factor = ps->lh_factor; }
+        else if (w_ieqn(name, nl, "letter-spacing")) st->letter_spacing = ps->letter_spacing;
+        else if (w_ieqn(name, nl, "text-transform")) st->text_transform = ps->text_transform;
+        else if (w_ieqn(name, nl, "border-radius")) for (int i = 0; i < 4; i++) st->radius[i] = ps->radius[i];
+        else if (w_ieqn(name, nl, "padding")) for (int i = 0; i < 4; i++) st->padding[i] = ps->padding[i];
+        else if (w_ieqn(name, nl, "margin")) for (int i = 0; i < 4; i++) st->margin[i] = ps->margin[i];
+        else if (w_ieqn(name, nl, "box-sizing")) st->box_sizing = ps->box_sizing;
+        else if (w_ieqn(name, nl, "cursor")) st->cursor_pointer = ps->cursor_pointer;
+        else if (w_ieqn(name, nl, "min-height")) st->min_h = ps->min_h;
+        else if (w_ieqn(name, nl, "max-height")) st->max_h = ps->max_h;
+        else if (w_ieqn(name, nl, "min-width")) st->min_w = ps->min_w;
+        else if (w_ieqn(name, nl, "max-width")) st->max_w = ps->max_w;
+        else if (w_ieqn(name, nl, "position")) st->position = ps->position;
+        else if (w_ieqn(name, nl, "flex-direction")) st->flex_dir = ps->flex_dir;
+        else if (w_ieqn(name, nl, "gap")) { st->row_gap = ps->row_gap; st->col_gap = ps->col_gap; }
         return;
     }
     if (w_ieqn(s, n, "initial") || w_ieqn(s, n, "unset") || w_ieqn(s, n, "revert") || w_ieqn(s, n, "revert-layer")) {
@@ -1799,6 +2029,10 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
         else if (w_ieqn(name, nl, "border")) for (int i = 0; i < 4; i++) st->border_style[i] = BS_NONE;
         else if (w_ieqn(name, nl, "position")) st->position = POS_STATIC;
         else if (w_ieqn(name, nl, "float")) st->float_ = FL_NONE;
+        else if (w_ieqn(name, nl, "visibility"))      /* inherited: unset takes the parent's */
+            st->visibility = (w_ieqn(s, n, "initial") || !ps) ? 0 : ps->visibility;
+        else if (w_ieqn(name, nl, "opacity")) st->opacity = 1.0f;
+        else if (w_ieqn(name, nl, "pointer-events")) st->no_pointer = (w_ieqn(s, n, "initial") || !ps) ? 0 : ps->no_pointer;
         return;
     }
     u32 col; len_t l; float f;
@@ -2067,7 +2301,8 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
         else if (IS("object-fit")) st->object_fit = tok_is(s, e, "cover") ? 1 : tok_is(s, e, "contain") ? 2 : 0;
         break;
     case 'p':
-        if (IS("padding")) apply_len4(c, s, e, st->padding);
+        if (IS("pointer-events")) st->no_pointer = tok_is(s, e, "none");
+        else if (IS("padding")) apply_len4(c, s, e, st->padding);
         else if (IS("padding-top") || IS("padding-block-start")) parse_len(c, s, e, &st->padding[0]);
         else if (IS("padding-right") || IS("padding-inline-end")) parse_len(c, s, e, &st->padding[1]);
         else if (IS("padding-bottom") || IS("padding-block-end")) parse_len(c, s, e, &st->padding[2]);
@@ -2082,6 +2317,9 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
     case 'r':
         if (IS("right")) parse_len(c, s, e, &st->inset[1]);
         else if (IS("row-gap")) { if (parse_len(c, s, e, &l)) st->row_gap = l.u == L_PX ? l.v : 0; }
+        break;
+    case 's':
+        if (IS("scale")) { st->tscale = 1; apply_transform(c, s, e, 2); }
         break;
     case 't':
         if (IS("top")) parse_len(c, s, e, &st->inset[0]);
@@ -2098,6 +2336,8 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
             st->deco_owner = 1;
         }
         else if (IS("text-decoration-color")) { if (css_parse_color(s, n, &col, CUR_COLOR)) st->deco_color = col; }
+        else if (IS("transform")) apply_transform(c, s, e, 0);
+        else if (IS("translate")) { st->tx = st->ty = st->tx_pct = st->ty_pct = 0; apply_transform(c, s, e, 1); }
         else if (IS("text-transform")) st->text_transform = tok_is(s, e, "uppercase") ? TT_UPPER : tok_is(s, e, "lowercase") ? TT_LOWER : tok_is(s, e, "capitalize") ? TT_CAP : TT_NONE;
         else if (IS("text-indent")) { if (parse_len(c, s, e, &l)) st->text_indent = l.u == L_PX ? l.v : 0; }
         else if (IS("text-overflow")) st->nowrap_ellipsis = tok_is(s, e, "ellipsis");
@@ -2135,7 +2375,7 @@ static void apply_prop(cctx_t *c, const char *name, size_t nl, const char *s, co
 typedef struct {
     const char *name; size_t nl;
     const char *val;  size_t vl;
-    u32 sp; u32 seq;
+    u32 sp; u32 seq; u32 layer;   /* layer: rank + 1 in the page's layer order, 0 = not in a layer */
 } decl_t;
 
 typedef struct {
@@ -2157,6 +2397,8 @@ static lxb_status_t walk_cb(lxb_dom_element_t *el, const lxb_css_rule_declaratio
     char *endp;
     unsigned long seq = strtoul(v, &endp, 10);
     if (endp == v) return LXB_STATUS_OK;
+    unsigned long layer = 0;
+    if (*endp == '/') layer = strtoul(endp + 1, &endp, 10);
     v = endp;
     if (dl->n == dl->cap) {
         int nc = dl->cap ? dl->cap * 2 : 32;
@@ -2167,7 +2409,7 @@ static lxb_status_t walk_cb(lxb_dom_element_t *el, const lxb_css_rule_declaratio
     decl_t *d = &dl->d[dl->n++];
     d->name = (const char *)nm->data + 4; d->nl = nm->length - 4;
     d->val = v; d->vl = (size_t)(ve - v);
-    d->sp = spec; d->seq = (u32)seq;
+    d->sp = spec; d->seq = (u32)seq; d->layer = (u32)layer;
     return LXB_STATUS_OK;
 }
 
@@ -2178,6 +2420,11 @@ static int decl_cmp(const void *a, const void *b) {
     if (xi != yi) return xi < yi ? -1 : 1;
     u32 xo = x->seq >= AUTHOR_SEQ, yo = y->seq >= AUTHOR_SEQ;
     if (xo != yo) return xo < yo ? -1 : 1;
+    if (x->layer != y->layer) {   /* cascade layers: later layers win, unlayered most; reversed for !important */
+        u32 xl = x->layer ? x->layer : 0x10000u, yl = y->layer ? y->layer : 0x10000u;
+        if (xi) return xl > yl ? -1 : 1;
+        return xl < yl ? -1 : 1;
+    }
     u32 xs = x->sp & 0x0FFFFFFFu, ys = y->sp & 0x0FFFFFFFu;
     if (xs != ys) return xs < ys ? -1 : 1;
     if (x->seq != y->seq) return x->seq < y->seq ? -1 : 1;
@@ -2194,7 +2441,7 @@ static void inherit(style_t *st, const style_t *ps) {
     st->letter_spacing = ps->letter_spacing; st->word_spacing = ps->word_spacing;
     st->text_align = ps->text_align; st->text_transform = ps->text_transform;
     st->text_indent = ps->text_indent; st->white_space = ps->white_space;
-    st->visibility = ps->visibility; st->list_style = ps->list_style;
+    st->visibility = ps->visibility; st->list_style = ps->list_style; st->no_pointer = ps->no_pointer;
     st->list_inside = ps->list_inside; st->cursor_pointer = ps->cursor_pointer;
     st->border_collapse = ps->border_collapse; st->border_spacing = ps->border_spacing;
     st->break_word = ps->break_word;
@@ -2206,7 +2453,7 @@ static void inherit(style_t *st, const style_t *ps) {
 
 static void set_initial(style_t *st) {
     st->display = D_INLINE;
-    st->opacity = 1; st->z_auto = true;
+    st->opacity = 1; st->z_auto = true; st->tscale = 1;
     st->shrink = 1; st->basis.u = L_AUTO;
     st->max_w.u = L_NONE; st->max_h.u = L_NONE;
     st->align_items = JC_STRETCH; st->align_self = 255; st->align_content = JC_STRETCH;
@@ -2362,16 +2609,24 @@ static const cprops_t *build_customs(page_t *pg, const cprops_t *parent, decl_t 
         for (; tab[k].h; k = (k + 1) & cp->mask)
             if (tab[k].h == h && tab[k].nl == d[i].nl && memcmp(tab[k].name, d[i].name, d[i].nl) == 0) { dup = true; break; }
         if (dup) continue;
-        /* values may reference other vars: resolve against the parent scope */
-        char *exp = expand_vars(parent, d[i].val, d[i].vl, 0);
-        const char *vv = exp ? exp : d[i].val;
-        size_t vl = exp ? strlen(exp) : d[i].vl;
+        const char *vv = d[i].val; size_t vl = d[i].vl;
         while (vl && *vv == ' ') { vv++; vl--; }
         char *val = (char *)pg_alloc(pg, vl + 1);
         if (val) memcpy(val, vv, vl);
-        free(exp);
         tab[k].h = h; tab[k].name = d[i].name; tab[k].nl = (u32)d[i].nl;
         tab[k].val = val ? val : "";
+    }
+    /* values may reference other vars, the element's own (an inline --a feeding a class's --b) or
+       inherited ones: resolve once all of this element's are in */
+    for (u32 k = 0; k <= cp->mask; k++) {
+        if (!tab[k].h || !strstr(tab[k].val, "var(")) continue;
+        char *exp = expand_vars(cp, tab[k].val, strlen(tab[k].val), 0);
+        if (!exp) continue;
+        const char *vv = exp; size_t vl = strlen(exp);
+        while (vl && *vv == ' ') { vv++; vl--; }
+        char *val = (char *)pg_alloc(pg, vl + 1);
+        if (val) { memcpy(val, vv, vl); tab[k].val = val; }
+        free(exp);
     }
     return cp;
 }

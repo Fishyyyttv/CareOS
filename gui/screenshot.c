@@ -11,6 +11,7 @@
 #include "gui.h"
 #include "ui.h"
 #include "shellext.h"
+#include "audio_mixer.h"
 
 #define REC_MAX_FRAMES  30
 #define REC_PERIOD_MS   250
@@ -103,6 +104,9 @@ bool screenshot_save_rect(const rect_t *rect, char *path_out, u32 cap) {
     u32 *px = (u32 *)kmalloc((size_t)r.w * (size_t)r.h * 4u);
     if (!px) return false;
     gfx_snapshot_rect(r.x, r.y, r.w, r.h, px);
+    /* The shutter sounds the moment the pixels are taken, not after the
+     * encode + save (a full-screen BMP took 1-2 s). */
+    if (wm_pref_ui_sounds()) audio_sound(SND_SCREENSHOT);
     u32 size = 0;
     u8 *bmp = bmp_encode(px, r.w, r.h, 1, &size);
     kfree(px);
@@ -251,7 +255,7 @@ static void hint(const char *text) {
     i32 tw = gfx_str_role_width(text, FONT_ROLE_UI, 2, FONT_W_BOLD);
     i32 w = tw + 40, h = 40, x = ((i32)SCREEN_W - w) / 2, y = TOPBAR_H + 16;
     ui_panel(rect_make(x, y, w, h), 20, g_theme->is_dark ? 0x151B2Eu : g_theme->surface, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_M);
-    gfx_str_role(x + 20, y + (h - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, text, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+    gfx_str_role(x + 20, gfx_role_label_y(y, h, FONT_ROLE_UI, 2, FONT_W_REGULAR), text, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
 }
 
 /* Dim everything except `keep`, outline it. */
@@ -278,7 +282,7 @@ void screenshot_draw(const mouse_t *m) {
         i32 tw = gfx_str_role_width(dim, FONT_ROLE_UI, 1, FONT_W_BOLD);
         i32 ly = r.y > 30 ? r.y - 26 : r.y + r.h + 6;
         gfx_rect_rounded(r.x, ly, tw + 16, 22, 11, g_theme->care);
-        gfx_str_role(r.x + 8, ly + (22 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, dim, g_theme->on_care, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(r.x + 8, gfx_role_label_y(ly, 22, FONT_ROLE_UI, 1, FONT_W_REGULAR), dim, g_theme->on_care, FONT_ROLE_UI, 1, FONT_W_BOLD);
     } else if (s_st == ST_WINDOW_PICK) {
         if (s_hover_win) dim_around(s_hover_win->rect);
         else gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, COL_BLACK, 70);
@@ -291,7 +295,7 @@ void screenshot_draw(const mouse_t *m) {
         i32 w = tw + 38, x = ((i32)SCREEN_W - w) / 2, y = 6;
         gfx_rect_rounded(x, y, w, 28, 14, 0xD93025);
         gfx_circle_fill(x + 16, y + 14, 5, 0xFFFFFF);
-        gfx_str_role(x + 28, y + (28 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, b, 0xFFFFFF, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(x + 28, gfx_role_label_y(y, 28, FONT_ROLE_UI, 1, FONT_W_REGULAR), b, 0xFFFFFF, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
 }
 

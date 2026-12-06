@@ -61,7 +61,7 @@
 #define TK_SHELF_ICON  30
 #define TK_HOME_W      920    /* Home content column                     */
 #define TK_FIND_H      54
-#define TK_PANEL_W     348
+#define TK_PANEL_W     352
 #define TK_TOAST_W     340
 #define TK_FLOW_MAX    6      /* "Three ship by default; make up to six" */
 

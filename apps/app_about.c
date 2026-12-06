@@ -5,6 +5,7 @@
  * the network link, the sound device and how long the machine has been up.
  * Nothing here is a fixed string about hardware the kernel did not detect. */
 #include "apps_common.h"
+#include "version.h"
 #include "ui.h"
 #include "tokens.h"
 #include "mixer.h"
@@ -25,7 +26,7 @@ void app_about_draw(window_t *w) {
     ui_care_logo(x, y, 52);
     gfx_str_role(x + 52 + 14, y + 2, "CareOS", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     gfx_str_role_fit(x + 52 + 14, y + 2 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2, cw - 66,
-                     "Version 10 \"Next\", x86_64", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+                     "Version " CAREOS_VERSION " \"" CAREOS_CODENAME "\", " CAREOS_ARCH, g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     y += 52 + 18;
 
     /* Facts, all read live. */

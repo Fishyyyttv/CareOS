@@ -12,6 +12,8 @@
 
 typedef enum { LS_LOCKFACE, LS_SIGNIN, LS_OTHER, LS_CHANGE } lstate_t;
 
+const char *shell_app_name(app_id_t app);    /* gui/taskbar.c */
+
 #define MAX_PILLS 7
 
 typedef struct {
@@ -38,7 +40,7 @@ typedef struct {
     i32    name_y;
     rect_t field, submit, field2;    /* field2: second field (other user / confirm) */
     rect_t forgot;
-    i32    msg_y;
+    i32    msg_y, chip_y;
     rect_t pills[MAX_PILLS + 3];     /* accounts, then Other, Guest, New account */
     char   pill_name[MAX_PILLS][32];
     u32    pill_count;               /* account pills */
@@ -71,36 +73,46 @@ static i32 sy(i32 v) { return v * (i32)SCREEN_H / 900; }
  * name and the password field with its arrow button. Accounts, Guest and New
  * account run along the bottom left; Shut down sits at the bottom right. The
  * lock screen is the same column with the Flow that is waiting named under it. */
-#define LG_FIELD_W 280
+#define LG_FIELD_W 250
 #define LG_FIELD_H 42
 #define LG_AVATAR  52
 #define LG_PILL_H  40
 
+/* The canvas: a column 110 px from the left, centred vertically, three blocks
+ * 30 px apart -- date (18 px) over the clock (132 px, line-height .95), the
+ * avatar row, the "<Flow> is waiting" chip. */
+static i32 chip_h(void) { return 12 + gfx_role_line_h(FONT_ROLE_UI, 1) + 12; }
+
 static void layout(const login_t *L, llayout_t *o) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     kmemset(o, 0, sizeof(*o));
-    i32 lx = 110 * sw / 1440;
+    i32 lx = 110;
     bool two = L->st == LS_OTHER || L->st == LS_CHANGE;
-    i32 date_h = gfx_role_line_h(FONT_ROLE_UI, 4), clock_h = gfx_clock_cap_h(2);
-    i32 name_h = gfx_role_line_h(FONT_ROLE_UI, 3);
+    i32 date_h = gfx_role_line_h(FONT_ROLE_UI, 3), clock_h = gfx_clock_cap_h(2);
+    i32 name_h = gfx_role_line_h(FONT_ROLE_UI, 3), msg_h = gfx_role_line_h(FONT_ROLE_UI, 1);
     i32 block = name_h + 8 + (two ? LG_FIELD_H + 8 : 0) + LG_FIELD_H;
-    i32 total = date_h + 10 + clock_h + 34 + block + 10 + gfx_role_line_h(FONT_ROLE_UI, 1) + 8 + 30 + 60;
+    bool msg = L->msg[0] != 0, forgot = (L->st == LS_SIGNIN || L->st == LS_OTHER) && L->fails > 0;
+    i32 extra = (msg ? 8 + msg_h : 0) + (forgot ? 4 + 30 : 0);
+    i32 clock_pad = 16;                                   /* (132 * .95 - cap height) / 2 */
+    i32 total = date_h + clock_pad + clock_h + clock_pad + 30 + block + extra + 30 + chip_h();
     i32 y = (sh - total) / 2;
     if (y < 40) y = 40;
-    o->date_y = y;                     y += date_h + 10;
+    o->date_y = y;                     y += date_h + clock_pad;
     o->clock_y = y - gfx_clock_cap_top(2);
-    y += clock_h + 34;
+    y += clock_h + clock_pad + 30;
     o->avatar = rect_make(lx, y + (block - LG_AVATAR) / 2, LG_AVATAR, LG_AVATAR);
     i32 fx = lx + LG_AVATAR + 14;
     o->name_y = y;                     y += name_h + 8;
     if (two) { o->field2 = rect_make(fx, y, LG_FIELD_W, LG_FIELD_H); y += LG_FIELD_H + 8; }
     o->field = rect_make(fx, y, LG_FIELD_W, LG_FIELD_H);
     o->submit = rect_make(fx + LG_FIELD_W + 8, y, 46, LG_FIELD_H);
-    y += LG_FIELD_H + 10;
-    o->msg_y = y;
-    y += gfx_role_line_h(FONT_ROLE_UI, 1) + 8;
+    y += LG_FIELD_H;
+    o->msg_y = y + 8;
+    if (msg) y += 8 + msg_h;
     i32 fw = gfx_str_role_width("Forgot password?", FONT_ROLE_UI, 1, FONT_W_BOLD);
-    o->forgot = rect_make(fx - 8, y, fw + 16, 30);
+    o->forgot = forgot ? rect_make(fx - 8, y + 4, fw + 16, 30) : rect_make(-100, -100, 0, 0);
+    if (forgot) y += 4 + 30;
+    o->chip_y = y + 30;
 
     i32 pw = 14 + 16 + 8 + gfx_str_role_width("Shut down", FONT_ROLE_UI, 1, FONT_W_BOLD) + 14;
     o->power = rect_make(sw - 28 - pw, sh - 24 - TK_BTN_H, pw, TK_BTN_H);
@@ -139,7 +151,7 @@ static void pill(rect_t r, const char *label, bool selected, bool hover, bool da
     else if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_TILE, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
     gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_TILE,
                              selected ? g_theme->ac : tk_hair2(dashed ? g_theme->ground : bg));
-    gfx_str_role(r.x + 6 + 28 + 8, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, label,
+    gfx_str_role(r.x + 6 + 28 + 8, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), label,
                  selected || hover ? g_theme->ink : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
@@ -147,7 +159,7 @@ static void pill(rect_t r, const char *label, bool selected, bool hover, bool da
 static void round_button(rect_t r, ui_glyph_t g, bool hover) {
     if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_BUTTON, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
     ui_glyph(g, r.x + 14, r.y + (r.h - 16) / 2, 16, g_theme->ink);
-    gfx_str_role(r.x + 14 + 16 + 8, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, "Shut down", g_theme->ink,
+    gfx_str_role(r.x + 14 + 16 + 8, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Shut down", g_theme->ink,
                  FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
@@ -156,8 +168,10 @@ static void round_button(rect_t r, ui_glyph_t g, bool hover) {
 static void glass_field(rect_t r, const sfield_t *f, const char *placeholder, bool focused,
                         ui_glyph_t lead, bool with_submit, const mouse_t *m) {
     (void)lead;
-    ui_field_frame(r, TK_R_BUTTON, focused);
-    i32 tx = r.x + 12, ty = r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2;
+    /* The canvas shows the lone password field at rest (no focus ring) until
+     * something is typed; the caret still blinks. */
+    ui_field_frame(r, TK_R_BUTTON, focused && (!with_submit || f->len > 0));
+    i32 tx = r.x + 12, ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     i32 maxx = r.x + r.w - 12;
     if (f->len == 0) {
         gfx_str_role(tx, ty, placeholder, g_theme->tx3, FONT_ROLE_UI, 2, FONT_W_REGULAR);
@@ -193,8 +207,8 @@ static void draw_clock(const llayout_t *o, u32 slot, i32 top_override) {
     char t[16], d[40];
     session_time_line(t);
     session_date_line(d, true);
-    i32 lx = 110 * (i32)SCREEN_W / 1440;
-    gfx_str_role(lx, o->date_y, d, g_theme->ink2, FONT_ROLE_UI, 4, FONT_W_REGULAR);
+    i32 lx = 110;
+    gfx_str_role(lx, o->date_y, d, g_theme->ink2, FONT_ROLE_UI, 3, FONT_W_REGULAR);   /* 18 px 500 --tx2 */
     gfx_str_clock(lx - 4, o->clock_y, t, g_theme->ink, slot);
 }
 
@@ -202,8 +216,17 @@ static void draw_clock(const llayout_t *o, u32 slot, i32 top_override) {
 static void draw_column(login_t *L, const llayout_t *o, const mouse_t *m) {
     rect_t a = o->avatar;
     bool other = L->st == LS_OTHER;
-    session_avatar(a.x + a.w / 2, a.y + a.h / 2, a.w / 2, L->has_prof ? L->prof.avatar_color : 0,
-                   other ? (L->uname.len ? L->uname.buf : "?") : L->user, false);
+    /* The canvas's avatar: a 52 px disc in the accent with the initial in
+     * Display 800 (22 px) in the accent's ink. */
+    {
+        const char *who = other ? (L->uname.len ? L->uname.buf : "?") : L->user;
+        char ini[2] = { who[0] ? who[0] : '?', 0 };
+        if (ini[0] >= 'a' && ini[0] <= 'z') ini[0] = (char)(ini[0] - 32);
+        gfx_circle_fill(a.x + a.w / 2, a.y + a.h / 2, a.w / 2, g_theme->ac);
+        i32 iw = gfx_str_role_width(ini, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+        gfx_str_role(a.x + (a.w - iw) / 2, gfx_role_label_y(a.y, a.h, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD), ini,
+                     g_theme->ac_ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    }
 
     const char *title = other ? "Sign in" : (L->has_prof && L->prof.display_name[0] ? L->prof.display_name : L->user);
     if (L->st == LS_CHANGE) title = "Choose a new password";
@@ -231,9 +254,9 @@ static void draw_signin(login_t *L, const llayout_t *o, const mouse_t *m) {
     draw_clock(o, 2, -1);
     draw_column(L, o, m);
 
-    if (L->st == LS_SIGNIN || L->st == LS_OTHER) {
+    if ((L->st == LS_SIGNIN || L->st == LS_OTHER) && o->forgot.w) {      /* only after a miss */
         bool hv = m && rect_contains(o->forgot, m->x, m->y);
-        gfx_str_role(o->forgot.x + 8, o->forgot.y + (30 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
+        gfx_str_role(o->forgot.x + 8, gfx_role_label_y(o->forgot.y, 30, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                      "Forgot password?", hv ? g_theme->ink : g_theme->ac_tx, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
     if (L->forgot_open) {
@@ -241,23 +264,39 @@ static void draw_signin(login_t *L, const llayout_t *o, const mouse_t *m) {
         i32 w = gfx_str_role_width(t, FONT_ROLE_UI, 1, FONT_W_REGULAR) + 28;
         rect_t sh = rect_make(o->forgot.x + 8, o->forgot.y + 36, w, 40);
         ui_pop(sh);
-        gfx_str_role(sh.x + 14, sh.y + (40 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, t, g_theme->ink2,
+        gfx_str_role(sh.x + 14, gfx_role_label_y(sh.y, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), t, g_theme->ink2,
                      FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
-    /* While locked, the card names the Flow that is waiting. */
-    if (L->lock_mode && L->st == LS_SIGNIN && !L->forgot_open) {
+    /* The chip names the Flow that is waiting: "Develop is waiting: Editor and
+     * Terminal." at sign-in, "Develop is paused. Everything is where you left
+     * it." while locked. */
+    if (L->st == LS_SIGNIN && !L->forgot_open) {
         const char *flow = wm_desktop_name(g_current_desktop);
-        u32 wc = wm_flow_window_count(g_current_desktop);
-        char note[48];
-        if (wc) ksprintf(note, "is waiting, %u %s as you left %s", wc, wc == 1 ? "window" : "windows", wc == 1 ? "it" : "them");
-        else kstrcpy(note, "is waiting");
+        char note[112];
+        if (L->lock_mode) kstrcpy(note, "is paused. Everything is where you left it.");
+        else {
+            const char *names[MAX_WINDOWS]; u32 n = 0;
+            for (int i = 0; i < MAX_WINDOWS && n < 4; i++) {
+                window_t *w = wm_get_window(i);
+                if (!w || !w->active || w->desktop != g_current_desktop) continue;
+                const char *nm = shell_app_name(w->app);
+                bool dup = false;
+                for (u32 k = 0; k < n; k++) if (!kstrcmp(names[k], nm)) dup = true;
+                if (!dup) names[n++] = nm;
+            }
+            kstrcpy(note, "is waiting: ");
+            if (!n) kstrcpy(note + kstrlen(note), "nothing open");
+            for (u32 k = 0; k < n; k++)
+                ksprintf(note + kstrlen(note), "%s%s", k == 0 ? "" : k == n - 1 ? " and " : ", ", names[k]);
+            kstrcpy(note + kstrlen(note), ".");
+        }
         i32 fw = gfx_str_role_width(flow, FONT_ROLE_UI, 1, FONT_W_BOLD), nw = gfx_str_role_width(note, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        rect_t c = rect_make(o->avatar.x, o->forgot.y + 8, 14 + 9 + 10 + fw + 5 + nw + 14, 42);
+        rect_t c = rect_make(o->avatar.x, o->chip_y, 14 + 9 + 10 + fw + 5 + nw + 14, chip_h());
         ui_shadow(c, TK_R_WINDOW, false);
         gfx_rect_rounded(c.x, c.y, c.w, c.h, TK_R_WINDOW, g_theme->surface);
         gfx_rect_rounded_outline(c.x, c.y, c.w, c.h, TK_R_WINDOW, g_theme->line);
         ui_dot(c.x + 14 + 4, c.y + c.h / 2, 4, g_theme->ac);
-        i32 ty = c.y + (c.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2;
+        i32 ty = gfx_role_label_y(c.y, c.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         gfx_str_role(c.x + 33, ty, flow, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role(c.x + 33 + fw + 5, ty, note, g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
@@ -296,7 +335,7 @@ static void draw_lockface(login_t *L, const llayout_t *o, const mouse_t *m) {
     i32 lx = o->avatar.x, y = o->avatar.y;
 
     ui_glyph(UI_GLYPH_LOCK, lx, y + 2, 18, g_theme->ink);
-    gfx_str_role(lx + 26, y + (22 - gfx_role_line_h(FONT_ROLE_UI, 3)) / 2, "Locked", g_theme->ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
+    gfx_str_role(lx + 26, gfx_role_label_y(y, 22, FONT_ROLE_UI, 3, FONT_W_REGULAR), "Locked", g_theme->ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
     y += 22 + 6;
     gfx_str_role(lx, y, "Press any key or click to unlock", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     y += gfx_role_line_h(FONT_ROLE_UI, 1) + 20;
@@ -425,7 +464,7 @@ bool session_login(mouse_t *m, bool lock_mode, bool *created) {
 
     if (lock_mode) {
         select_user(&L, user_current_name());
-        L.st = LS_LOCKFACE;
+        L.st = LS_SIGNIN;                /* the canvas locks straight to the password; Esc shows the clock face */
         build_lockbg(&L);
     } else {
         if (user_enum_count() == 0) {

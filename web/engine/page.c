@@ -151,6 +151,64 @@ bool web_page_step(web_page_t *pg) {
     return ran > 0;
 }
 
+/* A wheel turn at document point (x, y), dy pixels (down > 0). 1 if the page used it (a script took the
+   event, or a scroll container under the pointer scrolled), 0 if the browser should scroll the page. */
+int web_page_wheel(web_page_t *pg, int x, int y, int dy) {
+    if (!pg || !pg->root || !dy) return 0;
+    box_t *hb = page_hit_box(pg, (float)x, (float)y);
+    box_t *eb = hb; while (eb && !eb->el) eb = eb->parent;
+    if (pg->js && eb && eb->el) {
+        bool prevented = js_dispatch_wheel(pg->js, lxb_dom_interface_node(eb->el), dy, x, y);
+        if (pg->js_dirty) { pg->js_dirty = 0; web_page_restyle_and_relayout(pg); hb = page_hit_box(pg, (float)x, (float)y); }
+        if (prevented) return 1;
+    }
+    for (box_t *b = hb; b; b = b->parent) {
+        if (b->kind != K_ELEM || !b->el || !b->parent || b->st->overflow != OV_SCROLL) continue;
+        uintptr_t tag = lxb_dom_element_tag_id(b->el);
+        if (tag == LXB_TAG_BODY || tag == LXB_TAG_HTML) continue;
+        float ch = b->h - b->b[0] - b->b[2], max = b->sh - ch;
+        if ((dy > 0 && b->sy < max - 0.5f) || (dy < 0 && b->sy > 0.5f)) {
+            page_scroll_set(pg, b->el, b->sx, b->sy + (float)dy);
+            if (pg->js) js_dispatch(pg->js, lxb_dom_interface_node(b->el), "scroll");
+            if (pg->js_dirty) { pg->js_dirty = 0; web_page_restyle_and_relayout(pg); }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The pointer is at document point (x, y): :hover follows it, and scripts get mouseover / mouseout /
+   mouseenter / mouseleave (and pointer*) when the element under it changes, mousemove otherwise.
+   1 if the page may look different. */
+int web_page_hover(web_page_t *pg, int x, int y) {
+    if (!pg || !pg->root) return 0;
+    box_t *hb = page_hit_box(pg, (float)x, (float)y);
+    while (hb && !hb->el) hb = hb->parent;
+    lxb_dom_element_t *to = hb ? hb->el : NULL;
+    lxb_dom_element_t *from = pg->nhover ? pg->hover_chain[0] : NULL;
+    if (to == from) {
+        if (pg->js && to) js_hover(pg->js, lxb_dom_interface_node(to), NULL, x, y, true);
+        if (pg->js_dirty) { pg->js_dirty = 0; web_page_restyle_and_relayout(pg); return 1; }
+        return 0;
+    }
+    lxb_dom_element_t *chain[64]; int n = 0;
+    for (lxb_dom_node_t *p = to ? lxb_dom_interface_node(to) : NULL; p && n < 64; p = p->parent)
+        if (p->type == LXB_DOM_NODE_TYPE_ELEMENT) chain[n++] = lxb_dom_interface_element(p);
+    bool from_alive = from && page_box_of(pg, from);
+    /* old chain: only elements still laid out are touched (a removed one may be gone) */
+    for (int i = 0; i < pg->nhover; i++) {
+        lxb_dom_element_t *e = pg->hover_chain[i]; bool keep = false;
+        for (int k = 0; k < n; k++) if (chain[k] == e) { keep = true; break; }
+        if (!keep && page_box_of(pg, e)) lxb_dom_element_remove_attribute(e, (const lxb_char_t *)"weave-hover", 11);
+    }
+    for (int k = 0; k < n; k++) lxb_dom_element_set_attribute(chain[k], (const lxb_char_t *)"weave-hover", 11, (const lxb_char_t *)"", 0);
+    memcpy(pg->hover_chain, chain, sizeof(chain[0]) * (size_t)n); pg->nhover = n;
+    if (pg->js) js_hover(pg->js, to ? lxb_dom_interface_node(to) : NULL, from_alive ? lxb_dom_interface_node(from) : NULL, x, y, false);
+    pg->js_dirty = 0;
+    web_page_restyle_and_relayout(pg);
+    return 1;
+}
+
 int web_page_take_scroll(web_page_t *pg) {
     return pg && pg->js ? js_take_scroll(pg->js) : -1;
 }
@@ -158,6 +216,12 @@ int web_page_take_scroll(web_page_t *pg) {
 bool web_page_take_navigation(web_page_t *pg, char *url, size_t cap) {
     if (!pg || !pg->js) return false;
     return js_take_navigation(pg->js, url, cap);
+}
+
+int web_page_images_pending(web_page_t *pg) {
+    int n = 0;
+    if (pg) for (web_img_t *im = pg->imgs; im; im = im->next) if (im->state == 0) n++;
+    return n;
 }
 
 int web_page_load_images(web_page_t *pg, int max_images) {
@@ -218,8 +282,12 @@ static bool inside(float px, float py, float x, float y, float w, float h) {
 
 static void hit_box(box_t *b, float x, float y, hit_t *h, int depth) {
     if (depth > 400) return;
-    if (b->st->visibility == 0 && inside(h->x, h->y, x, y, b->w, b->h) && b->kind != K_TEXT) h->hit = b;
-    if (b->st->overflow != OV_VISIBLE && b->parent && !inside(h->x, h->y, x, y, b->w, b->h)) return;
+    if (b->st->has_tf && b->st->tscale <= 0.001f) return;
+    /* pointer-events: none boxes are looked through (their children may take clicks again) */
+    if (b->st->visibility == 0 && !b->st->no_pointer && inside(h->x, h->y, x, y, b->w, b->h) && b->kind != K_TEXT) h->hit = b;
+    bool root_like = b->el && (lxb_dom_element_tag_id(b->el) == LXB_TAG_BODY || lxb_dom_element_tag_id(b->el) == LXB_TAG_HTML);   /* their overflow is the viewport's */
+    if (b->st->overflow != OV_VISIBLE && b->parent && !root_like && !inside(h->x, h->y, x, y, b->w, b->h)) return;
+    if (b->st->overflow != OV_VISIBLE && b->parent && !root_like) { x -= b->sx; y -= b->sy; }   /* scrolled content */
     for (box_t *c = b->first; c; c = c->next) {
         if (c->kind == K_TEXT || c->kind == K_BR || c->kind == K_MARKER) continue;
         if (b->has_inline_kids && c->outer_inline) continue;
@@ -234,7 +302,7 @@ static void hit_box(box_t *b, float x, float y, hit_t *h, int depth) {
     for (u32 i = 0; i < b->nfrag; i++) {
         frag_t *f = &b->frags[i];
         if (f->atomic) { hit_box(f->box, x + f->box->x + f->box->rel_x, y + f->box->y + f->box->rel_y, h, depth + 1); continue; }
-        if (inside(h->x, h->y, x + f->x, y + f->y, f->w + 1, f->h)) h->hit = f->box;
+        if (!f->box->st->no_pointer && inside(h->x, h->y, x + f->x, y + f->y, f->w + 1, f->h)) h->hit = f->box;
     }
 }
 
@@ -316,6 +384,7 @@ void web_page_free(web_page_t *pg) {
     img_free_all(pg);
     free(pg->sel_set);
     for (int i = 0; i < pg->nsheets; i++) lxb_css_stylesheet_destroy(pg->sheets[i], true);
+    for (int i = 0; i < pg->ndead; i++) lxb_css_stylesheet_destroy(pg->dead_sheets[i], true);
     if (pg->doc) { lxb_html_document_css_destroy(pg->doc); lxb_html_document_destroy(pg->doc); }
     if (pg->css_parser) lxb_css_parser_destroy(pg->css_parser, true);
     for (size_t i = 0; i < pg->nblocks; i++) free(pg->blocks[i]);

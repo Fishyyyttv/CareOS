@@ -134,7 +134,7 @@ static void draw_bubble(const char *t, i32 x, i32 y) {
     if (by < 48) by = 48;
     gfx_shadow_soft(bx, by, w, h, 18);
     gfx_rect_rounded(bx, by, w, h, 18, rgb(0xFF, 0xFF, 0xFF));
-    gfx_str_role(bx + 14, by + (h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, t, rgb(0x1A, 0x16, 0x30), FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(bx + 14, gfx_role_label_y(by, h, FONT_ROLE_UI, 1, FONT_W_REGULAR), t, rgb(0x1A, 0x16, 0x30), FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
 static const char *status_text(void) {
@@ -197,7 +197,7 @@ void pip_desktop_draw(void) {
         for (u32 i = 0; i < MENU_N; i++) {
             rect_t r = menu_item(i);
             const char *l = (i == 3 && pip_brain()->mode == PIP_ROAM) ? "Come back" : MENU_L[i];
-            gfx_str_role(r.x + 16, r.y + (38 - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, l, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+            gfx_str_role(r.x + 16, gfx_role_label_y(r.y, 38, FONT_ROLE_UI, 2, FONT_W_REGULAR), l, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         }
         ui_damage(rect_make(g_menu_x - 20, g_menu_y - 20, 280, mh + 40));
     }

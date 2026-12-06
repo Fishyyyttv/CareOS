@@ -204,20 +204,22 @@ static void paint_box_decor(page_t *pg, canvas_t *c, box_t *b, float x, float y)
     float r[4]; radii(b, r);
     float w = b->w, h = b->h;
     if (w <= 0 || h <= 0) return;
-    /* shadow */
-    if (st->shadow_color >> 24) {
-        float blur = st->shadow_blur;
+    /* outer shadows, the last listed lowest */
+    for (int si = st->nshadow - 1; si >= 0; si--) {
+        if (st->shadows[si].inset) continue;
+        u32 col = st->shadows[si].color; float blur = st->shadows[si].blur, sp = st->shadows[si].spread;
+        float sx = x + st->shadows[si].x - sp, sy = y + st->shadows[si].y - sp, sw = w + 2 * sp, sh = h + 2 * sp;
+        if (sw <= 0 || sh <= 0) continue;
+        float sr[4]; for (int k = 0; k < 4; k++) { sr[k] = r[k] > 0 ? r[k] + sp : 0; if (sr[k] < 0) sr[k] = 0; }
         int steps = blur > 8 ? 8 : (int)blur;
-        u32 base_a = st->shadow_color >> 24;
-        if (steps <= 0) {
-            cv_fill_rrect(c, x + st->shadow_x, y + st->shadow_y, w, h, r, st->shadow_color);
-        } else {
+        u32 base_a = col >> 24;
+        if (steps <= 0) cv_fill_rrect(c, sx, sy, sw, sh, sr, col);
+        else {
             for (int i = steps; i >= 1; i--) {
                 float grow = blur * i / steps / 2;
                 u32 a = base_a / (u32)(steps + 1);
-                float rr[4]; for (int k = 0; k < 4; k++) rr[k] = r[k] + grow;
-                cv_fill_rrect(c, x + st->shadow_x - grow, y + st->shadow_y - grow, w + 2 * grow, h + 2 * grow, rr,
-                              (st->shadow_color & 0xFFFFFF) | (a << 24));
+                float rr[4]; for (int k = 0; k < 4; k++) rr[k] = sr[k] + grow;
+                cv_fill_rrect(c, sx - grow, sy - grow, sw + 2 * grow, sh + 2 * grow, rr, (col & 0xFFFFFF) | (a << 24));
             }
         }
     }
@@ -241,6 +243,24 @@ static void paint_box_decor(page_t *pg, canvas_t *c, box_t *b, float x, float y)
         }
     }
     if (st->bg_image) paint_bg_image(pg, c, st, x, y, w, h);
+    /* inset shadows: a band inside the padding box (offset moves it, spread thickens it, blur fades it) */
+    for (int si = st->nshadow - 1; si >= 0; si--) {
+        if (!st->shadows[si].inset) continue;
+        u32 col = st->shadows[si].color; float blur = st->shadows[si].blur, sp = st->shadows[si].spread;
+        float ox = st->shadows[si].x, oy = st->shadows[si].y;
+        float px = x + b->b[3], py = y + b->b[0], pw = w - b->b[1] - b->b[3], ph = h - b->b[0] - b->b[2];
+        if (pw <= 0 || ph <= 0) continue;
+        float pr[4]; for (int k = 0; k < 4; k++) { pr[k] = r[k] - (k == 0 || k == 3 ? b->b[3] : b->b[1]); if (pr[k] < 0) pr[k] = 0; }
+        int steps = blur > 6 ? 6 : (int)blur;
+        for (int i = 0; i <= steps; i++) {
+            float extra = steps ? blur * i / steps / 2 : 0;
+            float t[4] = { sp + oy + extra, sp - ox + extra, sp - oy + extra, sp + ox + extra };   /* top right bottom left */
+            for (int k = 0; k < 4; k++) { if (t[k] < 0) t[k] = 0; }
+            if (t[0] + t[1] + t[2] + t[3] <= 0) continue;
+            u32 a = steps ? (col >> 24) / (u32)(steps + 1) : (col >> 24);
+            cv_ring(c, px, py, pw, ph, pr, t, (col & 0xFFFFFF) | (a << 24));
+        }
+    }
     /* borders */
     float bw[4] = { b->b[0], b->b[1], b->b[2], b->b[3] };
     if (bw[0] + bw[1] + bw[2] + bw[3] <= 0) return;
@@ -517,13 +537,16 @@ static void paint_children(page_t *pg, canvas_t *c, box_t *b, float x, float y, 
 
 static void paint_box(page_t *pg, canvas_t *c, box_t *b, float x, float y, stack_list_t *sl, int depth) {
     if (depth > 400) return;
+    if (b->st->has_tf && b->st->tscale <= 0.001f) return;     /* scale(0): collapsed to nothing */
     float saved_alpha = c->alpha;
     if (b->st->opacity < 1) c->alpha *= b->st->opacity;
     if (c->alpha <= 0.01f) { c->alpha = saved_alpha; return; }
     if (b->kind == K_ELEM || b->kind == K_REPLACED) paint_box_decor(pg, c, b, x, y);
     if (b->kind == K_REPLACED) { paint_replaced(pg, c, b, x, y); c->alpha = saved_alpha; return; }
     int saved_clip[4];
-    bool clipped = b->st->overflow != OV_VISIBLE && b->parent;
+    /* overflow on <html> and <body> belongs to the viewport (CSS 2.1 11.1.1): it never clips their boxes.
+     * (YouTube's app is all absolutely placed; a zero-height body clipped it away entirely.) */
+    bool clipped = b->st->overflow != OV_VISIBLE && b->parent && !(b->el && (lxb_dom_element_tag_id(b->el) == LXB_TAG_BODY || lxb_dom_element_tag_id(b->el) == LXB_TAG_HTML));
     if (clipped) {
         memcpy(saved_clip, c->clip, sizeof saved_clip);
         int r[4]; canvas_clip_rect(c, x + b->b[3], y + b->b[0], b->w - b->b[1] - b->b[3], b->h - b->b[0] - b->b[2], r);
@@ -533,7 +556,7 @@ static void paint_box(page_t *pg, canvas_t *c, box_t *b, float x, float y, stack
         if (r[3] < c->clip[3]) c->clip[3] = r[3];
     }
     if (c->clip[0] < c->clip[2] && c->clip[1] < c->clip[3])
-        paint_children(pg, c, b, x, y, sl, depth);
+        paint_children(pg, c, b, clipped ? x - b->sx : x, clipped ? y - b->sy : y, sl, depth);
     if (clipped) memcpy(c->clip, saved_clip, sizeof saved_clip);
     c->alpha = saved_alpha;
 }

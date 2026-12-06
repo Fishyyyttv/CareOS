@@ -39,4 +39,12 @@ void motion_pressure_reset(void);
 void motion_pressure_note(u32 frame_ms);
 u32  motion_scale(u32 dt_ms);
 
+/* Timed transitions (Flow slide, Overview crossfade). Progress is advanced by the frame's
+ * real dt but at most MOTION_STEP_MAX_MS per frame, so a slow frame (a snapshot, a
+ * thumbnail capture) delays the motion instead of making it jump. ease() maps elapsed /
+ * duration to cubic-bezier(0.4, 0, 0.2, 1) in Q16 (0..SPRING_ONE). */
+#define MOTION_STEP_MAX_MS 34u
+u32  motion_step_dt(u32 dt_ms);
+i32  motion_ease(u32 elapsed_ms, u32 duration_ms);
+
 #endif

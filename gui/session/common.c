@@ -136,7 +136,7 @@ void session_field(rect_t r, const sfield_t *f, const char *placeholder, bool fo
     if (focused) gfx_rect_rounded_blend(r.x - 4, r.y - 4, r.w + 8, r.h + 8, rad + 4, g_theme->calm, 36);
     gfx_rect_rounded(r.x, r.y, r.w, r.h, rad, focused ? g_theme->calm : border);
     gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, rad - 2, fill);
-    i32 ty = r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2;
+    i32 ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     if (f->len == 0) {
         if (placeholder) gfx_str_role(r.x + 14, ty, placeholder, muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
     } else if (f->secret && !f->reveal) {

@@ -357,7 +357,7 @@ void clip_popup_draw(const mouse_t *m) {
     rect_t cr = clr_rect(p);
     gfx_rect_rounded(cr.x, cr.y, cr.w, cr.h, 10, COL_SURFACE3);
     gfx_str_role(cr.x + (cr.w - gfx_str_role_width("Clear all", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
-                 cr.y + (cr.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, "Clear all", COL_DIM,
+                 gfx_role_label_y(cr.y, cr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), "Clear all", COL_DIM,
                  FONT_ROLE_UI, 0, FONT_W_BOLD);
 
     if (!n) {
@@ -389,7 +389,7 @@ void clip_popup_draw(const mouse_t *m) {
             gfx_rect_rounded(th.x, th.y, th.w, th.h, 8, tint);
             const char *tag = it->kind == CLIP_FILE ? "FILE" : "TXT";
             gfx_str_role(th.x + (th.w - gfx_str_role_width(tag, FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
-                         th.y + (th.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, tag, COL_WHITE,
+                         gfx_role_label_y(th.y, th.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), tag, COL_WHITE,
                          FONT_ROLE_UI, 0, FONT_W_BOLD);
         }
 
@@ -414,11 +414,11 @@ void clip_popup_draw(const mouse_t *m) {
         rect_t pr = pin_rect(r), dr = del_rect(r);
         gfx_rect_rounded(pr.x, pr.y, pr.w, pr.h, 8, it->pinned ? COL_ACCENT : COL_SURFACE3);
         gfx_str_role(pr.x + (pr.w - gfx_str_role_width("P", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
-                     pr.y + (pr.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, "P",
+                     gfx_role_label_y(pr.y, pr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), "P",
                      it->pinned ? COL_WHITE : COL_DIM, FONT_ROLE_UI, 0, FONT_W_BOLD);
         gfx_rect_rounded(dr.x, dr.y, dr.w, dr.h, 8, COL_SURFACE3);
         gfx_str_role(dr.x + (dr.w - gfx_str_role_width("x", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
-                     dr.y + (dr.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, "x", COL_RED,
+                     gfx_role_label_y(dr.y, dr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), "x", COL_RED,
                      FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
     gfx_str_role(p.x + 20, p.y + p.h - POP_FOOT_H + 8,

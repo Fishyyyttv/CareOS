@@ -7,7 +7,7 @@
 #include "ui.h"
 #include "ui_glyph_raster.h"
 
-_Static_assert(UI_GLYPH_COUNT == 65, "ui_glyph_t must match tools/gen-ui-glyphs.py");
+_Static_assert(UI_GLYPH_COUNT == 85, "ui_glyph_t must match tools/gen-ui-glyphs.py");
 _Static_assert(UI_ICON_COUNT == 23, "ui_icon_t must match ICONS in tools/gen-ui-glyphs.py");
 
 #define GLYPH_CACHE 128

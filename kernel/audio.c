@@ -1,22 +1,31 @@
 /* =============================================================================
  * CareOS - kernel/audio.c
  * Software mixer, PCM streams, system sounds.  Hardware lives in
- * drivers/audio_hw.c.  The mixer is pumped from the 1 kHz timer tick and keeps
- * the hardware DMA ring ~AUDIO_TARGET_FRAMES ahead of the play cursor.
+ * drivers/audio_hw.c.  The mixer is pumped from the timer tick (250 Hz) and keeps
+ * the hardware DMA ring ~TARGET_FRAMES ahead of the play cursor.
  * Integer math only (kernel is built without SSE).
+ *
+ * Smoothness rules (2026-11-28):
+ *  - ~150 ms of lead, so a slow GUI frame never starves the DMA engine.
+ *  - Ring frames are zeroed as soon as they have played, so if the pump ever
+ *    does fall behind the hardware plays silence, never a replay of old audio.
+ *  - Gains glide (no zipper noise on sliders); every stream fades in over a
+ *    few ms and is faded out, not chopped, when stopped or replaced.
+ *  - The master bus has a soft limiter instead of a hard clip.
+ *  - System sounds share one voice: they replace each other instead of
+ *    stacking up, so two cues at once can never get louder than one.
  * ============================================================================= */
 #include "kernel.h"
 #include "audio_mixer.h"
 
-void speaker_beep(u32 freq, u32 ms);
-void speaker_startup(void);
-void speaker_error(void);
-
 #define STREAM_FRAMES   8192u           /* per-stream ring, 48k stereo frames */
 #define STREAM_MASK     (STREAM_FRAMES - 1)
 #define HW_MASK         (AUDIO_RING_FRAMES - 1)
-#define TARGET_FRAMES   4096u            /* ~85 ms of lead */
-#define MAX_PUMP_FRAMES 2048u
+#define TARGET_FRAMES   7200u           /* ~150 ms of lead */
+#define MAX_PUMP_FRAMES 4096u
+#define FADE_FRAMES     240u            /* 5 ms fade in / out */
+#define GAIN_ONE        65536           /* Q16 unity */
+#define GAIN_SLEW       (GAIN_ONE / 480) /* full-scale gain change takes 10 ms */
 
 typedef struct {
     bool  used, closing, muted;
@@ -25,6 +34,8 @@ typedef struct {
     u32   rate;
     char  name[AUDIO_NAME_MAX];
     volatile u32 rd, wr;                 /* monotonic frame counters */
+    u32   fade_from;                     /* frames [fade_from, +FADE) ramp in */
+    i32   g_cur;                         /* gliding gain, Q16 */
     /* resampler state (16.16 phase, previous source frame) */
     u32   step, frac; bool have_prev; i32 pl, pr;
     /* async source buffer (play_buffer / wav) */
@@ -39,8 +50,16 @@ static bool g_ok;
 static u8   g_master = 70;
 static bool g_master_muted;
 static u8   g_master_level;
+static i32  g_master_cur = -1;           /* gliding master gain, Q16 (-1: unset) */
 static u32  g_play_abs, g_last_pos, g_wr_abs;
 static bool g_primed;
+/* Fast start: the ~150 ms of lead is there to ride out a slow frame, but a
+ * new sound would wait behind it. When a sound starts, nothing else is
+ * playing and everything queued ahead is silence, the next pump drops that
+ * silence and mixes from KICK_FRAMES ahead of the play cursor instead. */
+#define KICK_FRAMES 720u                 /* 15 ms: past what the card has already fetched */
+static volatile bool g_kick;
+static u32  g_loud_until;                /* abs frame just after the last non-silent one written */
 
 static inline u64 irq_save(void) {
     u64 f; __asm__ volatile ("pushfq; cli; pop %0" : "=r"(f) :: "memory"); return f;
@@ -49,7 +68,13 @@ static inline void irq_restore(u64 f) {
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
 
-static u32 vol_gain(u8 pct) { if (pct > 100) pct = 100; return ((u32)pct * pct * 256u) / 10000u; }
+/* perceptual (square-law) volume -> Q16 gain */
+static i32 vol_gain(u8 pct) { if (pct > 100) pct = 100; return (i32)(((u32)pct * pct * (u32)GAIN_ONE) / 10000u); }
+static inline i32 glide(i32 cur, i32 target) {
+    if (cur < target) { cur += GAIN_SLEW; if (cur > target) cur = target; }
+    else if (cur > target) { cur -= GAIN_SLEW; if (cur < target) cur = target; }
+    return cur;
+}
 
 /* ── format conversion: source bytes -> stream ring (48k stereo s16) ───────── */
 static inline u32 ring_room(const stream_t *s) { return STREAM_FRAMES - (s->wr - s->rd); }
@@ -84,6 +109,23 @@ static u32 conv_push(stream_t *s, const u8 *d, u32 len) {
     return used;
 }
 
+/* Cut a stream without a click: keep only the next FADE_FRAMES of what is
+ * queued, faded to zero, drop the rest and the unconverted source, and make
+ * whatever is written next fade in. Call with interrupts off. */
+static void fade_cut(stream_t *s) {
+    u32 avail = s->wr - s->rd, k = avail < FADE_FRAMES ? avail : FADE_FRAMES;
+    for (u32 i = 0; i < k; i++) {
+        u32 r = (s->rd + i) & STREAM_MASK;
+        i32 g = (i32)(k - i);
+        s->ring[r * 2]     = (i16)((s->ring[r * 2]     * g) / (i32)k);
+        s->ring[r * 2 + 1] = (i16)((s->ring[r * 2 + 1] * g) / (i32)k);
+    }
+    s->wr = s->rd + k;
+    s->feed_pos = s->feed_len;
+    s->have_prev = false;
+    s->fade_from = s->wr;
+}
+
 /* ── stream management ─────────────────────────────────────────────────────── */
 static stream_t *get(u32 id) { return (id < AUDIO_MAX_STREAMS && g_st[id].used) ? &g_st[id] : NULL; }
 
@@ -97,6 +139,7 @@ int audio_stream_open(const char *name, u32 rate, u8 channels, u8 bits, u8 kind,
         if (s->used) continue;
         s->used = true; s->closing = false; s->muted = false;     /* claim slot first */
         s->rd = s->wr = 0; s->kind = kind; s->volume = 100; s->level = 0;
+        s->fade_from = 0; s->g_cur = vol_gain(100);
         s->ch = channels; s->bits = bits; s->rate = rate; s->owner = owner_tid;
         s->step = (u32)(((u64)rate << 16) / AUDIO_RATE);
         if (!s->step) s->step = 1;
@@ -114,7 +157,10 @@ int audio_stream_open(const char *name, u32 rate, u8 channels, u8 bits, u8 kind,
 int audio_stream_write(u32 id, const void *pcm, u32 len) {
     stream_t *s = get(id);
     if (!s || s->closing || s->feed) return -9;
-    return (int)conv_push(s, (const u8 *)pcm, len);
+    bool first = s->wr == 0;
+    u32 n = conv_push(s, (const u8 *)pcm, len);
+    if (first && s->wr) g_kick = true;
+    return (int)n;
 }
 
 int audio_stream_write_all(u32 id, const void *pcm, u32 len, u32 timeout_ms) {
@@ -150,8 +196,8 @@ static void stream_free(stream_t *s) {
 int audio_stream_close(u32 id, bool drain) {
     stream_t *s = get(id); if (!s) return -9;
     u64 f = irq_save();
-    if (drain && !audio_stream_drained(id)) s->closing = true;
-    else stream_free(s);
+    if (drain || audio_stream_drained(id)) s->closing = true;   /* pump frees it when empty */
+    else { fade_cut(s); s->closing = true; }                    /* fade out, then free */
     irq_restore(f);
     return 0;
 }
@@ -159,7 +205,7 @@ int audio_stream_close(u32 id, bool drain) {
 void audio_stream_stop(u32 id) {
     stream_t *s = get(id); if (!s) return;
     u64 f = irq_save();
-    s->rd = s->wr; s->feed_pos = s->feed_len;
+    fade_cut(s);
     irq_restore(f);
 }
 
@@ -175,6 +221,7 @@ int audio_play_buffer(const char *name, const void *pcm, u32 len, u32 rate, u8 c
     u64 f = irq_save();
     s->feed = (const u8 *)pcm; s->feed_len = len; s->feed_pos = 0;
     s->closing = true;                                      /* auto-free when drained */
+    g_kick = true;
     irq_restore(f);
     return id;
 }
@@ -217,6 +264,16 @@ const char *audio_backend_name(void) {
     }
 }
 
+/* Soft limiter: unity below -2.5 dBFS, then a smooth knee that approaches but
+ * never reaches full scale, so overloads round off instead of crackling. */
+#define LIM_T 24576
+#define LIM_K (32767 - LIM_T)
+static inline i32 soft_limit(i32 x) {
+    if (x > LIM_T)  { i32 e = x - LIM_T;  return LIM_T + (i32)(((i64)e * LIM_K) / (e + LIM_K)); }
+    if (x < -LIM_T) { i32 e = -x - LIM_T; return -LIM_T - (i32)(((i64)e * LIM_K) / (e + LIM_K)); }
+    return x;
+}
+
 /* ── the pump ──────────────────────────────────────────────────────────────── */
 void audio_pump(void) {
     static volatile bool busy;
@@ -224,11 +281,30 @@ void audio_pump(void) {
     busy = true;
 
     u32 pos = audio_hw_position() & HW_MASK;
-    g_play_abs += (pos - g_last_pos) & HW_MASK;
+    u32 played = (pos - g_last_pos) & HW_MASK;
+    /* Silence what has just played: if the pump is ever late, the DMA engine
+     * runs into zeros rather than replaying a stale piece of the last sound. */
+    for (u32 i = 0; i < played; i++) {
+        u32 w = (g_last_pos + i) & HW_MASK;
+        g_hw_ring[w * 2] = 0; g_hw_ring[w * 2 + 1] = 0;
+    }
+    g_play_abs += played;
     g_last_pos = pos;
     if (!g_primed) { g_wr_abs = g_play_abs + 256; g_primed = true; }
     i32 queued = (i32)(g_wr_abs - g_play_abs);
     if (queued < 0) { g_wr_abs = g_play_abs + 256; queued = 256; }   /* underrun: resync */
+    if (g_kick) {
+        g_kick = false;
+        /* a stream already under way (rd > 0, not finished) keeps its timing */
+        bool others = false;
+        for (u32 k = 0; k < AUDIO_MAX_STREAMS; k++)
+            if (g_st[k].used && g_st[k].rd > 0 && !audio_stream_drained(k)) others = true;
+        u32 start = g_play_abs + KICK_FRAMES;
+        if (!others && queued > (i32)KICK_FRAMES && (i32)(g_loud_until - start) <= 0) {
+            g_wr_abs = start;              /* the frames from here on are silence: overwrite them */
+            queued = (i32)KICK_FRAMES;
+        }
+    }
     i32 want = (i32)TARGET_FRAMES - queued;
     if (want <= 0) { busy = false; return; }
     u32 n = (u32)want > MAX_PUMP_FRAMES ? MAX_PUMP_FRAMES : (u32)want;
@@ -241,17 +317,23 @@ void audio_pump(void) {
         if (s->feed && s->feed_pos < s->feed_len)
             s->feed_pos += conv_push(s, s->feed + s->feed_pos, s->feed_len - s->feed_pos);
         u32 avail = s->wr - s->rd; if (avail > n) avail = n;
-        u32 gain = s->muted ? 0 : vol_gain(s->volume);
+        i32 target = s->muted ? 0 : vol_gain(s->volume);
+        i32 g = s->g_cur;
         i32 peak = 0;
         for (u32 i = 0; i < avail; i++) {
-            u32 r = (s->rd + i) & STREAM_MASK;
+            u32 abs = s->rd + i, r = abs & STREAM_MASK;
             i32 l = s->ring[r * 2], rr = s->ring[r * 2 + 1];
             i32 al = l < 0 ? -l : l, ar = rr < 0 ? -rr : rr;
             if (al > peak) peak = al;
             if (ar > peak) peak = ar;
-            g_mix[i * 2]     += (l  * (i32)gain) >> 8;
-            g_mix[i * 2 + 1] += (rr * (i32)gain) >> 8;
+            g = glide(g, target);
+            i32 ge = g;
+            u32 since = abs - s->fade_from;
+            if (since < FADE_FRAMES) ge = (i32)(((i64)g * (i32)since) / (i32)FADE_FRAMES);
+            g_mix[i * 2]     += (i32)(((i64)l  * ge) >> 16);
+            g_mix[i * 2 + 1] += (i32)(((i64)rr * ge) >> 16);
         }
+        s->g_cur = avail ? g : target;
         s->rd += avail;
         u32 lv = (u32)peak * 100 / 32768 * (s->muted ? 0 : 1);
         s->level = lv >= s->level ? (u8)lv : (u8)(s->level - (s->level > 2 ? 2 : s->level));
@@ -259,18 +341,22 @@ void audio_pump(void) {
             stream_free(s);
     }
 
-    u32 mg = g_master_muted ? 0 : vol_gain(g_master);
+    i32 mtarget = g_master_muted ? 0 : vol_gain(g_master);
+    if (g_master_cur < 0) g_master_cur = mtarget;
+    i32 mg = g_master_cur;
     i32 peak = 0;
     for (u32 i = 0; i < n; i++) {
-        i32 l = (g_mix[i * 2] * (i32)mg) >> 8, r = (g_mix[i * 2 + 1] * (i32)mg) >> 8;
-        if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
-        if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+        mg = glide(mg, mtarget);
+        i32 l = soft_limit((i32)(((i64)g_mix[i * 2] * mg) >> 16));
+        i32 r = soft_limit((i32)(((i64)g_mix[i * 2 + 1] * mg) >> 16));
         i32 al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
         if (al > peak) peak = al;
         if (ar > peak) peak = ar;
         u32 w = (g_wr_abs + i) & HW_MASK;
         g_hw_ring[w * 2] = (i16)l; g_hw_ring[w * 2 + 1] = (i16)r;
+        if (l | r) g_loud_until = g_wr_abs + i + 1;
     }
+    g_master_cur = mg;
     g_wr_abs += n;
     u32 lv = (u32)peak * 100 / 32768;
     g_master_level = lv >= g_master_level ? (u8)lv : (u8)(g_master_level - (g_master_level > 2 ? 2 : g_master_level));
@@ -286,7 +372,7 @@ void audio_init(void) {
         { extern void audio_selftest(void); audio_selftest(); }
 #endif
     } else {
-        serial_write("[audio] no supported device (PC speaker fallback)\n");
+        serial_write("[audio] no supported device (system sounds off)\n");
     }
 }
 
@@ -336,92 +422,56 @@ int audio_play_wav_file(const char *path) {
     stream_t *s = &g_st[id];
     u64 f = irq_save();
     s->feed = copy; s->feed_owned = copy; s->feed_len = w.len; s->feed_pos = 0; s->closing = true;
+    g_kick = true;
     irq_restore(f);
     return id;
 }
 
-/* ── system sounds: synthesised once, 48 kHz mono s16 ─────────────────────── */
-static i32 isin(u32 phase16) {                              /* Q15 sine, phase 0..65535 */
-    u32 t = phase16 & 0x7FFF;
-    u64 w = (u64)t * (32768 - t);
-    i32 v = (i32)(((16 * w) << 15) / ((5ull << 30) - 4 * w));
-    return (phase16 & 0x8000) ? -v : v;
-}
-static void note(i16 *buf, u32 total, u32 start, u32 len, u32 hz, i32 amp) {
-    u32 ph = 0, inc = (u32)(((u64)hz << 16) / AUDIO_RATE);
-    for (u32 i = 0; i < len && start + i < total; i++, ph += inc) {
-        i32 rem = (i32)(len - i);
-        i32 env = (i32)(((i64)rem * rem * 32767) / ((i64)len * len));
-        u32 att = AUDIO_RATE / 200; if (i < att) env = env * (i32)i / (i32)att;
-        i32 v = (isin(ph) + isin(ph * 2) / 4) * 4 / 5;      /* a little 2nd harmonic */
-        i32 o = buf[start + i] + (i32)(((i64)v * env >> 15) * amp >> 15);
-        buf[start + i] = (i16)(o > 32767 ? 32767 : (o < -32768 ? -32768 : o));
-    }
-}
-#define N_START  (AUDIO_RATE * 9 / 10)
-#define N_NOTIFY (AUDIO_RATE * 3 / 10)
-#define N_ERROR  (AUDIO_RATE * 4 / 10)
-static i16 snd_start[N_START], snd_notify[N_NOTIFY], snd_error[N_ERROR];
-static bool snd_ready;
-static void synth_sounds(void) {
-    if (snd_ready) return;
-    u32 d = AUDIO_RATE / 1000;
-    note(snd_start, N_START, 0 * d, 330 * d, 523, 14000);
-    note(snd_start, N_START, 110 * d, 330 * d, 659, 14000);
-    note(snd_start, N_START, 220 * d, 330 * d, 784, 14000);
-    note(snd_start, N_START, 330 * d, 560 * d, 1047, 14000);
-    note(snd_notify, N_NOTIFY, 0, 130 * d, 880, 16000);
-    note(snd_notify, N_NOTIFY, 90 * d, 210 * d, 1319, 16000);
-    note(snd_error, N_ERROR, 0, 170 * d, 311, 18000);
-    note(snd_error, N_ERROR, 190 * d, 210 * d, 233, 18000);
-    snd_ready = true;
-}
+/* ── system sounds ─────────────────────────────────────────────────────────
+ * Only the recorded sounds from AUDIOS/ (assets/sounds/*.pcm: 48 kHz stereo
+ * s16, loudness-matched by tools/gen-sounds.sh, linked in by the Makefile).
+ * There is no synthesised or PC-speaker fallback: with no audio device the
+ * system is silent.
+ *
+ * They share one voice. A new sound replaces the one playing (with a short
+ * fade) unless the one playing matters more: a notification never talks over
+ * the startup sound, an error or a screenshot. */
+extern const u8 snd_startup_start[], snd_startup_end[], snd_notify_start[], snd_notify_end[];
+extern const u8 snd_error_start[], snd_error_end[], snd_screenshot_start[], snd_screenshot_end[];
+extern const u8 snd_tick_start[], snd_tick_end[], snd_battery_start[], snd_battery_end[];
 
-static int g_start_stream = -1;
+static const struct { const char *nm; const u8 *a, *b; u8 prio; } SYS[SND_COUNT] = {
+    [SND_STARTUP]     = { "startup",    snd_startup_start,    snd_startup_end,    3 },
+    [SND_NOTIFY]      = { "notify",     snd_notify_start,     snd_notify_end,     1 },
+    [SND_ERROR]       = { "error",      snd_error_start,      snd_error_end,      2 },
+    [SND_SCREENSHOT]  = { "screenshot", snd_screenshot_start, snd_screenshot_end, 2 },
+    [SND_TICK]        = { "tick",       snd_tick_start,       snd_tick_end,       0 },
+    /* Ready for a battery driver: CareOS has no ACPI AML interpreter, so it
+     * cannot read _BST yet and nothing plays this outside "play --battery". */
+    [SND_LOW_BATTERY] = { "battery",    snd_battery_start,    snd_battery_end,    2 },
+};
+
+static int g_sys_id = -1, g_sys_which = -1;
+static u32 g_sys_started;
+
 void audio_sound(int which) {
-    if (!g_ok) {
-        if (which == SND_STARTUP) speaker_startup();
-        else if (which == SND_ERROR) speaker_error();
-        else speaker_beep(880, 60);
-        return;
+    if (!g_ok || which < 0 || which >= SND_COUNT) return;
+    u32 now = timer_ms();
+    u64 f = irq_save();
+    stream_t *cur = (g_sys_id >= 0 && g_st[g_sys_id].used && g_st[g_sys_id].kind == AUDIO_KIND_SYSTEM &&
+                     !audio_stream_drained((u32)g_sys_id)) ? &g_st[g_sys_id] : NULL;
+    if (cur) {
+        if (SYS[which].prio < SYS[g_sys_which].prio) { irq_restore(f); return; }
+        /* the same cue again within 120 ms (a burst of notifications): one is enough */
+        if (which == g_sys_which && which != SND_TICK && (u32)(now - g_sys_started) < 120) { irq_restore(f); return; }
+        fade_cut(cur);
     }
-    synth_sounds();
-    if (which == SND_NOTIFY && g_start_stream >= 0) {      /* don't talk over the chime */
-        audio_stream_info_t si;
-        if (audio_stream_info((u32)g_start_stream, &si) && si.active && si.kind == AUDIO_KIND_SYSTEM &&
-            !kstrcmp(si.name, "startup")) return;
-    }
-    const i16 *b = which == SND_STARTUP ? snd_start : which == SND_NOTIFY ? snd_notify : snd_error;
-    u32 n = which == SND_STARTUP ? N_START : which == SND_NOTIFY ? N_NOTIFY : N_ERROR;
-    const char *nm = which == SND_STARTUP ? "startup" : which == SND_NOTIFY ? "notify" : "error";
-    int id = audio_play_buffer(nm, b, n * 2, AUDIO_RATE, 1, 16, AUDIO_KIND_SYSTEM);
-    if (which == SND_STARTUP) g_start_stream = id;
+    irq_restore(f);
+    u32 len = (u32)(SYS[which].b - SYS[which].a) & ~3u;     /* whole stereo frames */
+    int id = audio_play_buffer(SYS[which].nm, SYS[which].a, len, AUDIO_RATE, 2, 16, AUDIO_KIND_SYSTEM);
+    if (id >= 0) { g_sys_id = id; g_sys_which = which; g_sys_started = now; }
 }
 void audio_startup_chime(void) { audio_sound(SND_STARTUP); }
-
-/* ── interface sounds (CareOS Next) ────────────────────────────────────────
- * Short, quiet cues for Home, a Flow switch, a snap and the Trash. They need a
- * real audio device: with only the PC speaker they stay silent rather than
- * beep, so the design never promises a sound the machine cannot make. */
-#define N_UI (AUDIO_RATE * 16 / 100)
-static i16 snd_ui[UI_SND_COUNT][N_UI];
-static bool snd_ui_ready;
-bool audio_ui_sound(int which) {
-    if (!g_ok || which < 0 || which >= UI_SND_COUNT) return false;
-    if (!snd_ui_ready) {
-        u32 d = AUDIO_RATE / 1000;
-        note(snd_ui[UI_SND_HOME],  N_UI, 0, 120 * d, 660, 6000);     /* one soft rising pair */
-        note(snd_ui[UI_SND_HOME],  N_UI, 40 * d, 110 * d, 990, 5000);
-        note(snd_ui[UI_SND_FLOW],  N_UI, 0, 90 * d, 523, 6000);      /* a step sideways */
-        note(snd_ui[UI_SND_FLOW],  N_UI, 60 * d, 100 * d, 784, 6000);
-        note(snd_ui[UI_SND_SNAP],  N_UI, 0, 60 * d, 440, 7000);      /* a short tick */
-        note(snd_ui[UI_SND_TRASH], N_UI, 0, 90 * d, 392, 6500);      /* a falling pair */
-        note(snd_ui[UI_SND_TRASH], N_UI, 55 * d, 100 * d, 262, 6500);
-        snd_ui_ready = true;
-    }
-    static const char *const NM[UI_SND_COUNT] = { "home", "flow", "snap", "trash" };
-    return audio_play_buffer(NM[which], snd_ui[which], N_UI * 2, AUDIO_RATE, 1, 16, AUDIO_KIND_SYSTEM) >= 0;
-}
 void audio_notify_beep(void)   { audio_sound(SND_NOTIFY); }
 
 /* ── boot self-test (build with -DAUDIO_SELFTEST; used by qa/) ─────────────── */
@@ -462,7 +512,7 @@ void audio_selftest(void) {
     timer_wait(1500);
     audio_master_set(100);
     audio_sound(SND_STARTUP);
-    serial_write("[audio-test] startup chime at t=4.5s\n");
+    serial_write("[audio-test] startup sound at t=4.5s\n");
     (void)b;
 }
 #endif

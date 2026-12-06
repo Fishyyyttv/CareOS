@@ -74,6 +74,7 @@ static const char *app_label_id(app_id_t app) {
     case APP_SETTINGS: return "Settings";  case APP_PKGMGR:   return "CareHub";
     case APP_EDITOR:   return "CareStudio";    case APP_PAINT:    return "Paint";
     case APP_CLOCK:    return "Clock";     case APP_NETMON:   return "NetMon";
+    case APP_CALENDAR: return "Calendar";
     case APP_USERS:    return "Users";     case APP_MAZE:     return "Maze";
     case APP_3D:       return "Wolf3D";    case APP_DOOM:     return "Doom";
     case APP_PIP:      return "Pip";
@@ -319,7 +320,7 @@ static i32 card_h(const note_t *n) {
     u32 nl = wrap_body(n->body, CARD_W - CARD_PAD * 2 - CARD_TEXT_X - 24, lines);
     i32 text = gfx_role_line_h(FONT_ROLE_UI, 1) + 2 + (i32)nl * gfx_role_line_h(FONT_ROLE_UI, 1);
     if (text < CARD_ICON) text = CARD_ICON;
-    return CARD_PAD + text + (n->act[0][0] ? 8 + ACTION_H : 0) + CARD_PAD;
+    return CARD_PAD + text + (n->act[0][0] ? 6 + ACTION_H : 0) + CARD_PAD;   /* button: margin-top 6 */
 }
 
 /* Small buttons under the text, left-aligned and sized to their labels. */
@@ -355,8 +356,11 @@ static void draw_card(const note_t *n, rect_t r, const mouse_t *m) {
         rect_t b = action_rect(n, r, a);
         ui_button(b, n->act[a], UI_BTN_SECONDARY, ui_state_for(b, m, false, false));
     }
+    /* .ib 24 with a 12 px x: --tx2, hover --hover and --tx. */
     rect_t d = dismiss_rect(r);
-    ui_icon_button(d, UI_GLYPH_CLOSE, ui_state_for(d, m, false, false), false);
+    bool dh = m && rect_contains(d, m->x, m->y);
+    if (dh) gfx_rect_rounded(d.x, d.y, d.w, d.h, TK_R_CONTROL, tk_hover(g_theme->pop));
+    ui_glyph(UI_GLYPH_CLOSE, d.x + (d.w - 12) / 2, d.y + (d.h - 12) / 2, 12, dh ? g_theme->ink : g_theme->dim);
 }
 
 /* Click on a card: an action runs its callback; anywhere else dismisses it. */
@@ -471,7 +475,7 @@ void notify_center_draw(i32 x, const mouse_t *m) {
         rect_t c = clear_rect(x);
         bool hover = m && rect_contains(c, m->x, m->y);
         gfx_rect_rounded_blend(c.x, c.y, c.w, c.h, c.h / 2, g_theme->panel_tint, hover ? 230 : 179);
-        gfx_str_role(c.x + 12, c.y + (c.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, "Clear all",
+        gfx_str_role(c.x + 12, gfx_role_label_y(c.y, c.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Clear all",
                      g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
     y += HEADER_H + 10;
@@ -481,7 +485,7 @@ void notify_center_draw(i32 x, const mouse_t *m) {
         ui_glass(41, r, CARD_R, g_theme->panel_tint, g_theme->is_dark ? 209 : 224, 30, UI_GLASS_HAIRLINE);
         const char *msg = "No notifications";
         i32 w = gfx_str_role_width(msg, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role(r.x + (r.w - w) / 2, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, msg,
+        gfx_str_role(r.x + (r.w - w) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), msg,
                      g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         return;
     }

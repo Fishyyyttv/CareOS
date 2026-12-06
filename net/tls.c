@@ -935,6 +935,20 @@ static int http_read(kconn_t *k, bool head, char *resp, u32 maxlen, bool *keep) 
     return (int)total;
 }
 
+/* Does a "Name: value\r\n" header block have a header called name (lowercase)? */
+static bool hdr_has(const char *h, const char *name) {
+    if (!h) return false;
+    u32 nl = (u32)kstrlen(name);
+    for (const char *p = h; *p; ) {
+        u32 i = 0;
+        while (i < nl && p[i] && (p[i] | 0x20) == name[i]) i++;
+        if (i == nl && p[i] == ':') return true;
+        while (*p && *p != '\n') p++;
+        if (*p) p++;
+    }
+    return false;
+}
+
 int http_exchange(const char *host, u16 port, bool tls, const char *method, const char *path, const char *headers,
                   const u8 *body, u32 body_len, char *resp, u32 maxlen) {
     u32 hl = headers ? (u32)kstrlen(headers) : 0;
@@ -944,9 +958,13 @@ int http_exchange(const char *host, u16 port, bool tls, const char *method, cons
     bool std_port = port == (tls ? 443 : 80);
     ksprintf(req, "%s %s HTTP/1.1\r\nHost: %s", method, path, host);
     if (!std_port) ksprintf(req + kstrlen(req), ":%u", (u32)port);
-    kstrcat(req, "\r\nUser-Agent: " CAREOS_HTTP_UA "\r\n"
-                 "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\n"
-                 "Connection: keep-alive\r\n");
+    kstrcat(req, "\r\nUser-Agent: " CAREOS_HTTP_UA "\r\n");
+    /* A page's own requests (fetch/XHR) bring their own Accept; a navigation asks for a
+       document, as a browser does (some servers, ChatGPT among them, choose the page by it). */
+    if (!hdr_has(headers, "accept"))
+        kstrcat(req, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8\r\n");   /* no image/avif: not decoded here */
+    if (!hdr_has(headers, "accept-language")) kstrcat(req, "Accept-Language: en-US,en;q=0.9\r\n");
+    kstrcat(req, "Connection: keep-alive\r\n");
     if (hl) kstrcat(req, headers);
     bool sends_body = body && body_len;
     if (sends_body) ksprintf(req + kstrlen(req), "Content-Length: %u\r\n", body_len);
@@ -973,6 +991,15 @@ int http_exchange(const char *host, u16 port, bool tls, const char *method, cons
     net_unlock();
     kfree(req);
     if (total >= 0) resp[total] = '\0';
+#ifdef CAREOS_QA_WEB
+    {   char m[400], first[40], p[100]; int k = 0;
+        for (; total > 0 && k < total && k < 39 && resp[k] >= ' '; k++) first[k] = resp[k];
+        first[k] = 0;
+        kstrncpy(p, path, sizeof p - 1); p[sizeof p - 1] = 0;
+        char h[100]; kstrncpy(h, host, sizeof h - 1); h[sizeof h - 1] = 0;
+        ksprintf(m, "[qa-net] %s %s%s -> %d \"%s\" req=%u\n", method, h, p, total, first, rl);
+        serial_write(m); }
+#endif
     return total > 0 ? total : -1;
 }
 

@@ -125,7 +125,7 @@ static void select_box(rect_t r, const char *s, bool chevron, bool hover) {
     gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, raised());
     if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 14, 0xFFFFFF, 14);
     ui_hairline(r, 14, raised());
-    gfx_str_role_fit(r.x + 12, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, r.w - (chevron ? 40 : 24), s,
+    gfx_str_role_fit(r.x + 12, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), r.w - (chevron ? 40 : 24), s,
                      g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (chevron) ui_glyph(UI_GLYPH_CHEVRON_D, r.x + r.w - 28, r.y + (r.h - 16) / 2, 16, g_theme->ink2);
 }
@@ -188,7 +188,7 @@ static void draw_step0(const ob_t *O, const olayout_t *o, const mouse_t *m) {
     rect_t l = o->lang;
     gfx_rect_rounded(l.x, l.y, l.w, l.h, 16, g_theme->care);
     gfx_rect_rounded(l.x + 2, l.y + 2, l.w - 4, l.h - 4, 14, ui_mix(g_theme->panel_tint, g_theme->care, 36));
-    gfx_str_role(l.x + 16, l.y + (52 - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, "English (United States)", g_theme->ink,
+    gfx_str_role(l.x + 16, gfx_role_label_y(l.y, 52, FONT_ROLE_UI, 2, FONT_W_REGULAR), "English (United States)", g_theme->ink,
                  FONT_ROLE_UI, 2, FONT_W_BOLD);
     ui_glyph(UI_GLYPH_CHECK, l.x + l.w - 34, l.y + 16, 20, g_theme->care);
     gfx_str_role(l.x, l.y + 52 + 8, "More languages arrive with translations.", g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
@@ -285,7 +285,7 @@ static void draw_step2(const olayout_t *o, const mouse_t *m) {
         gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 16, on ? ui_mix(raised(), g_theme->care, 30) : raised());
         if (hv && !on) gfx_rect_rounded_blend(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 16, 0xFFFFFF, 12);
         i32 tw = gfx_str_role_width(font_choice_label(i), FONT_ROLE_UI, 1, FONT_W_BOLD);
-        gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
+        gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                      font_choice_label(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
 }
@@ -365,7 +365,7 @@ static void draw(const ob_t *O, const olayout_t *o, const mouse_t *m) {
     if (O->step > O->first) btn(o->back, "Back", false, false, m && rect_contains(o->back, m->x, m->y));
     if (O->step == 1) {
         bool hv = m && rect_contains(o->skip, m->x, m->y);
-        gfx_str_role(o->skip.x + 12, o->skip.y + (52 - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, "Skip for now",
+        gfx_str_role(o->skip.x + 12, gfx_role_label_y(o->skip.y, 52, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Skip for now",
                      hv ? g_theme->ink : g_theme->ac_tx, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
     btn(o->next, O->step == 3 ? "Go to my desktop" : "Continue", true, true, m && rect_contains(o->next, m->x, m->y));

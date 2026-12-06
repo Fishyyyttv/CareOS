@@ -3,18 +3,28 @@
 
 const settings_section_t SETTINGS_SECTIONS[SET_COUNT] = {
     { "Network",       "wi-fi wifi ethernet internet ip address router gateway dns dhcp link speed diagnostics" },
-    { "Display",       "resolution screen brightness dim pointer mouse speed sensitivity" },
+    { "Display",       "resolution screen brightness dim pointer mouse speed sensitivity night light warm blue light sunset" },
     { "Appearance",    "theme light dark auto dusk daylight wallpaper background accent colour color font" },
     { "Sound",         "audio speaker beep volume mute system sounds effects" },
     { "Notifications", "do not disturb dnd focus alerts toasts clear" },
-    { "Date & Time",   "clock 24-hour hour time zone region utc" },
+    { "Date & time",   "clock 24-hour hour time zone region utc" },
     { "Accounts",      "user password avatar display name administrator profile sign" },
     { "Storage",       "disk space ext2 free used drive" },
     { "Flows",         "flow workspace desktops focus later rename accent" },
     { "Keyboard",      "care key super ctrl space shortcuts keys home snap tile" },
     { "Accessibility", "reduce motion animation transparency blur" },
     { "Pip",           "assistant companion helper pet tips suggestions animations character show hide reset enable disable"  },
-    { "About CareOS",  "version cpu processor memory ram hardware system fast boot startup uptime" },
+    { "Updates",       "update upgrade new release system package repository" },
+    { "About",         "careos version cpu processor memory ram hardware system fast boot startup uptime" },
+};
+
+/* Sidebar order (the canvas order; Sound and Accounts, which the canvas has no
+ * page for, sit next to their neighbours: Sound after Display, Accounts before
+ * Updates). */
+const u32 SETTINGS_ORDER[SET_COUNT] = {
+    SET_APPEARANCE, SET_DISPLAY, SET_SOUND, SET_NETWORK, SET_FLOWS, SET_KEYBOARD,
+    SET_NOTIFY, SET_PIP, SET_ACCESS, SET_STORAGE, SET_DATETIME, SET_ACCOUNTS,
+    SET_UPDATES, SET_ABOUT
 };
 
 static char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
@@ -53,4 +63,18 @@ u32 settings_filter(const char *query, u32 *out, u32 max) {
         n++;
     }
     return n;
+}
+
+int version_compare(const char *a, const char *b) {
+    if (*a == 'v' || *a == 'V') a++;
+    if (*b == 'v' || *b == 'V') b++;
+    while (*a || *b) {
+        u32 x = 0, y = 0;
+        while (*a >= '0' && *a <= '9') x = x * 10 + (u32)(*a++ - '0');
+        while (*b >= '0' && *b <= '9') y = y * 10 + (u32)(*b++ - '0');
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++; else if (*a) return 0;
+        if (*b == '.') b++; else if (*b) return 0;
+    }
+    return 0;
 }

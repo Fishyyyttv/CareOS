@@ -3,6 +3,7 @@
  * Both are modal overlays driven from gui_run() like the clipboard popup.
  * ============================================================================= */
 #include "fassoc.h"
+#include "ui.h"
 
 enum { UI_NONE = 0, UI_CHOOSER, UI_DEFAULTS };
 
@@ -152,12 +153,12 @@ void fassoc_ui_draw(const mouse_t *m) {
             bool sel = i == s_sel;
             gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, sel ? COL_SELECTION : COL_SURFACE2);
             if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, COL_ACCENT);
-            gfx_draw_icon(s_cand[i], r.x + 8, r.y + 5, 32, COL_TEXT);
-            text_at(r.x + 52, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
+            ui_app_icon(ui_icon_for_app(s_cand[i]), r.x + 8, r.y + (r.h - 32) / 2, 32);
+            text_at(r.x + 52, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                     fassoc_app_name(s_cand[i]), COL_TEXT, 1, FONT_W_REGULAR);
             if (s_cand[i] == def) {
                 i32 tw = gfx_str_role_width("Default", FONT_ROLE_UI, 0, FONT_W_BOLD);
-                text_at(r.x + r.w - tw - 14, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2,
+                text_at(r.x + r.w - tw - 14, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 0, FONT_W_REGULAR),
                         "Default", COL_ACCENT, 0, FONT_W_BOLD);
             }
         }
@@ -176,7 +177,7 @@ void fassoc_ui_draw(const mouse_t *m) {
             bool sel = s_scroll + v == s_sel;
             gfx_rect_rounded(r.x, r.y, r.w, r.h, 10, sel ? COL_SELECTION : COL_SURFACE2);
             char e[16]; kstrcpy(e, "."); kstrcat(e, ext);
-            i32 ty = r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2;
+            i32 ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             text_at(r.x + 12, ty, e, COL_TEXT, 1, FONT_W_BOLD);
             gfx_str_role_fit(r.x + 90, ty, r.w - 90 - 150, label, COL_DIM, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             i32 aw = gfx_str_role_width(fassoc_app_name(def), FONT_ROLE_UI, 1, FONT_W_BOLD);

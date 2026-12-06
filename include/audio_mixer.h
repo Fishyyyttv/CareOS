@@ -7,7 +7,7 @@
  * the kernel converts on write.  Volumes are integer percent 0..100.
  * Backends: Intel HDA (QEMU intel-hda+hda-output) and ICH AC'97 (QEMU AC97,
  * VirtualBox default).  If neither is present, audio_available() is false and
- * system sounds fall back to the PC speaker.
+ * the system is silent.
  * ============================================================================= */
 #ifndef CAREOS_AUDIO_MIXER_H
 #define CAREOS_AUDIO_MIXER_H
@@ -80,13 +80,15 @@ int   wav_parse(const u8 *file, u32 size, wav_info_t *out);   /* 0 ok */
 int   audio_play_wav_file(const char *path);
 
 /* ---- system sounds ------------------------------------------------------ */
-#define SND_STARTUP 0
-#define SND_NOTIFY  1
-#define SND_ERROR   2
-void  audio_sound(int which);           /* HW mixer if present, else PC speaker */
-/* Interface sounds: silent (false) unless a real audio device is up. */
-enum { UI_SND_HOME = 0, UI_SND_FLOW, UI_SND_SNAP, UI_SND_TRASH, UI_SND_COUNT };
-bool  audio_ui_sound(int which);
+/* Only the recorded sounds from AUDIOS/ (assets/sounds); silent without a device. */
+#define SND_STARTUP     0
+#define SND_NOTIFY      1
+#define SND_ERROR       2
+#define SND_SCREENSHOT  3
+#define SND_TICK        4   /* volume change */
+#define SND_LOW_BATTERY 5
+#define SND_COUNT       6
+void  audio_sound(int which);           /* one shared system voice; see kernel/audio.c */
 void  audio_startup_chime(void);        /* = audio_sound(SND_STARTUP) */
 void  audio_notify_beep(void);          /* = audio_sound(SND_NOTIFY)  */
 

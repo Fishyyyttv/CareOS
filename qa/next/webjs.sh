@@ -9,11 +9,11 @@ OUT=${OUT:-/mnt/d/careos_work/webhost}
 mkdir -p "$OUT/shots"
 OUT=$OUT bash web/host/build.sh 2>&1 | grep -E " error|built" || true
 fix="$ROOT/web/host/fixtures/dyn/index.html"
-res=$(WEB_FONT_DIR="$ROOT/fonts" "$OUT/webrender" "$fix" "$OUT/shots/dyn.png" 900 700 1600 2>&1)
+res=$(WEB_ACTIONS=wait:1500 WEB_FONT_DIR="$ROOT/fonts" "$OUT/webrender" "$fix" "$OUT/shots/dyn.png" 900 700 1600 2>&1)
 pass=$(echo "$res" | grep -c "js: PASS")
 echo "fixture: $pass passed"
 echo "$res" | grep -E "js: FAIL|js error" && fail=1
-[ "$pass" -ge 20 ] || { echo "fixture: expected 20 passes"; fail=1; }
+[ "$pass" -ge 31 ] || { echo "fixture: expected 31 passes"; fail=1; }
 for u in "$@"; do
   name=$(echo "$u" | sed 's|https\?://||; s|[^a-zA-Z0-9]|_|g' | cut -c1-40)
   echo "== $u -> $name.png"

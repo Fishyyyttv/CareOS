@@ -92,8 +92,7 @@ ui_state_t ui_state_for(rect_t r, const mouse_t *m, bool pressed, bool disabled)
 
 static void label_centered(rect_t r, const char *s, u32 fg, font_weight_t w) {
     i32 tw = gfx_str_role_width(s, FONT_ROLE_UI, 1, w);
-    i32 th = gfx_role_line_h(FONT_ROLE_UI, 1);
-    gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - th) / 2, s, fg, FONT_ROLE_UI, 1, w);
+    gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, w), s, fg, FONT_ROLE_UI, 1, w);
 }
 
 /* Focus shows a 2 px ring in the Flow accent, 2 px out. Never a glow. */
@@ -174,7 +173,7 @@ void ui_chip(rect_t r, const char *label, ui_icon_t icon, bool selected, ui_stat
     i32 tx = r.x + (r.w - gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD)) / 2;   /* centred when there is no icon */
     if (tx < r.x + 10) tx = r.x + 10;
     if (icon < UI_ICON_COUNT) { i32 s = r.h - 10; ui_app_icon(icon, r.x + 6, r.y + 5, s); tx = r.x + 6 + s + 6; }
-    gfx_str_role(tx, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(tx, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
 /* Field: --field fill, stronger hairline; focus = accent border + 3 px soft ring. */
@@ -198,7 +197,7 @@ void ui_input(rect_t r, const textinput_t *t, const char *placeholder, ui_glyph_
         ui_glyph(icon, r.x + pad, r.y + (r.h - gs) / 2, gs, g_theme->dim);
         tx += gs + (r.h >= 50 ? 12 : 8);
     }
-    i32 ty = r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, slot)) / 2;
+    i32 ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, slot, FONT_W_REGULAR);
     i32 maxw = r.x + r.w - pad - tx;
     if (t && t->len) gfx_str_role_fit(tx, ty, maxw, t->buf, g_theme->ink, FONT_ROLE_UI, slot, FONT_W_REGULAR);
     else if (placeholder) gfx_str_role_fit(tx, ty, maxw, placeholder, g_theme->tx3, FONT_ROLE_UI, slot, FONT_W_REGULAR);
@@ -208,7 +207,7 @@ void ui_input(rect_t r, const textinput_t *t, const char *placeholder, ui_glyph_
 void ui_progress(rect_t r, u32 pct, u32 color) {
     if (pct > 100) pct = 100;
     i32 rad = r.h / 2 < 3 ? r.h / 2 : 3;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, rad, g_theme->is_dark ? g_theme->line : g_theme->line2);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, rad, g_theme->line);
     i32 fw = r.w * (i32)pct / 100;
     if (fw >= r.h) gfx_rect_rounded(r.x, r.y, fw, r.h, rad, color);
     else if (fw > 0) gfx_rect(r.x, r.y, fw, r.h, color);
@@ -218,7 +217,7 @@ i32 ui_kbd(i32 x, i32 y, const char *label) {
     i32 w = gfx_str_role_width(label, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12;
     gfx_rect_rounded(x, y, w, 20, TK_R_TINY, g_theme->card);
     gfx_rect_rounded_outline(x, y, w, 20, TK_R_TINY, tk_hair(g_theme->card));
-    gfx_str_role(x + 6, y + (20 - gfx_role_line_h(FONT_ROLE_MONO, 0)) / 2, label,
+    gfx_str_role(x + 6, gfx_role_label_y(y, 20, FONT_ROLE_MONO, 0, FONT_W_REGULAR), label,
                  g_theme->dim, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
     return w;
 }
@@ -233,7 +232,7 @@ void ui_row(rect_t r, ui_glyph_t g, const char *label, bool hover, bool on, u32 
     i32 tx = r.x + 10;
     if (g != UI_GLYPH_NONE) { ui_glyph(g, tx, r.y + (r.h - 16) / 2, 16, on ? g_theme->ac_tx : fg); tx += 16 + 10; }
     if (label)
-        gfx_str_role_fit(tx, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, r.x + r.w - 10 - tx, label,
+        gfx_str_role_fit(tx, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), r.x + r.w - 10 - tx, label,
                          fg, FONT_ROLE_UI, 1, w);
 }
 
@@ -276,22 +275,41 @@ i32  ui_traffic_hit(i32 x, i32 y, i32 mx, i32 my) { (void)x; (void)y; (void)mx; 
 
 /* The CareOS mark: a disc in the accent with the heart in the accent's ink. */
 void ui_care_logo(i32 x, i32 y, i32 size) {
-    i32 r = size / 2;
-    gfx_circle_fill(x + r, y + r, r, g_theme->ac);
+    i32 r = size / 2, cx = x + r, cy = y + r;
+    gfx_circle_fill(cx, cy, r, g_theme->ac);
+    /* The disc is centred on pixel (cx, cy), i.e. at cx + 0.5. The heart's ink
+     * spans x 5..19 and y 6..20 of its 24-unit box, so its centre is (12, 13):
+     * put that on the disc's centre (rounded), not the box's corner at
+     * (size - hs) / 2, which left the heart a pixel left of centre. */
     i32 hs = size * 13 / 20;
-    ui_glyph(UI_GLYPH_HEART, x + (size - hs) / 2, y + (size - hs) / 2 + 1, hs, g_theme->ac_ink);
+    ui_glyph(UI_GLYPH_HEART, cx - hs / 2, cy - hs * 13 / 24, hs, g_theme->ac_ink);
 }
 
-/* App icons (NxIcon): flat tiles with a 27 % corner and one stroke glyph,
- * rendered by ui_icon_raster() and cached per (icon, size). No drop shadow. */
+/* App icons (NxIcon): the canvas's layered gradient tiles, baked by Chromium
+ * (gui/nx_icons.c) and cached per (icon, size, day). The old flat raster is
+ * the fallback if the baked data cannot be decoded. */
+#include "nx_icons.h"
 #define ICON_CACHE 64
-typedef struct { u8 icon, size; u32 *px; } icon_slot_t;
+typedef struct { u8 icon, size, mday; u32 *px; } icon_slot_t;
+
+/* Today's weekday (0 = Sunday) and day of month, for the Calendar tile. */
+static void icon_today(u32 *wday, u32 *mday) {
+    rtc_time_t t; rtc_read(&t);
+    i32 y = t.year, m = t.month, d = t.day;
+    if (m < 1 || m > 12 || d < 1 || d > 31) { *wday = 7; *mday = 0; return; }
+    static const i32 k[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (m < 3) y -= 1;
+    *wday = (u32)((y + y / 4 - y / 100 + y / 400 + k[m - 1] + d) % 7);
+    *mday = (u32)t.day;
+}
 static icon_slot_t icon_cache[ICON_CACHE];
 static u32 icon_victim;
 
 static const u32 *icon_pixels(u32 icon, u32 size) {
+    u32 wday = 7, mday = 0;
+    if (icon == UI_ICON_CALENDAR) icon_today(&wday, &mday);
     for (u32 i = 0; i < ICON_CACHE; i++)
-        if (icon_cache[i].px && icon_cache[i].icon == icon && icon_cache[i].size == size)
+        if (icon_cache[i].px && icon_cache[i].icon == icon && icon_cache[i].size == size && icon_cache[i].mday == mday)
             return icon_cache[i].px;
     u32 slot = ICON_CACHE;
     for (u32 i = 0; i < ICON_CACHE; i++) if (!icon_cache[i].px) { slot = i; break; }
@@ -302,8 +320,9 @@ static const u32 *icon_pixels(u32 icon, u32 size) {
     }
     u32 *px = (u32 *)kmalloc((size_t)size * size * 4u);
     if (!px) return NULL;
-    if (!ui_icon_raster(icon, size, px)) { kfree(px); return NULL; }
+    if (!nx_icon_raster(icon, size, px, wday, mday) && !ui_icon_raster(icon, size, px)) { kfree(px); return NULL; }
     icon_cache[slot].icon = (u8)icon;
+    icon_cache[slot].mday = (u8)mday;
     icon_cache[slot].size = (u8)size;
     icon_cache[slot].px = px;
     return px;

@@ -4,6 +4,9 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "aa.h"
+#include "inspect.h"
+#include "nightlight.h"
 #include "hue.h"
 #include "font.h"
 #include "blit.h"
@@ -47,6 +50,8 @@ static bool gmr_tried = false, gmr_on = false;
 u32  gfx_flip_count = 0;
 u64  gfx_flip_us_total = 0;
 u32  gfx_flip_us_worst = 0;
+u32  gfx_last_present_px = 0;
+u64  gfx_present_px_total = 0;
 
 /* -- B-01: Per-channel bit shifts for the hardware pixel format ----------- */
 static u8 FB_R_SHIFT = 16;
@@ -55,6 +60,22 @@ static u8 FB_B_SHIFT =  0;
 
 static i32  clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
 static bool clip_active = false;
+static bool fc_on = false;                       /* v0.10 frame clip, see gfx_frame_clip_set */
+static i32  fc_x, fc_y, fc_w, fc_h;
+#define FC_MAX 4
+static struct { i32 x, y, w, h; } fc_list[FC_MAX];   /* every box composed this frame */
+static u32  fc_n = 0;
+
+/* Clamp [x0,x1) x [y0,y1) to the active clip. False when nothing is left. */
+static bool clip_box(i32 *x0, i32 *y0, i32 *x1, i32 *y1) {
+    if (clip_active) {
+        if (*x0 < clip_x) *x0 = clip_x;
+        if (*y0 < clip_y) *y0 = clip_y;
+        if (*x1 > clip_x + clip_w) *x1 = clip_x + clip_w;
+        if (*y1 > clip_y + clip_h) *y1 = clip_y + clip_h;
+    }
+    return *x0 < *x1 && *y0 < *y1;
+}
 
 void gfx_set_pixel_format(u8 r_shift, u8 g_shift, u8 b_shift) {
     FB_R_SHIFT = r_shift;
@@ -152,14 +173,23 @@ void gfx_flip(void) {
     u64 t0 = perf_now_us();
     bool gpu = gfx_gpu_present && gpu_active();
     bool gmr = gmr_on && gpu_gmr_active();
-    if (dirty_full || dirty_count == 0) {
+    u32 px = 0;
+    if (fc_n) {                             /* partial frame: exactly the recomposed boxes */
+        for (u32 i = 0; i < fc_n; i++) {
+            present_rect(fb, fc_list[i].x, fc_list[i].y, fc_list[i].w, fc_list[i].h, gpu, gmr);
+            px += (u32)(fc_list[i].w * fc_list[i].h);
+        }
+    } else if (dirty_full || dirty_count == 0) {
         present_rect(fb, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H, gpu, gmr);
+        px = SCREEN_W * SCREEN_H;
     } else {
         for (u32 i = 0; i < dirty_count; i++) {
             dirty_rect_t *d = &dirty_rects[i];
             present_rect(fb, d->x, d->y, d->w, d->h, gpu, gmr);
+            px += (u32)(d->w * d->h);
         }
     }
+    gfx_last_present_px = px; gfx_present_px_total += px;
     /* One doorbell per frame, not per rect. A GMR blit makes the host read the
      * backbuffer itself, so wait until it has: otherwise the next frame is already
      * being painted over what the host is still copying, and half-drawn frames
@@ -229,15 +259,35 @@ void gfx_wallpaper_cache_invalidate(void) {
     gfx_desktop_cache_invalidate();  /* chrome sits on the wallpaper */
 }
 
+/* -- v0.10 frame clip ----------------------------------------------------------
+ * A partial frame recomposes only its damage box. While the frame clip is on,
+ * every clip intersects it, the full-screen copies below copy only the box,
+ * and gfx_flip presents only the box. Outside the box nothing is written, so
+ * the back buffer keeps equalling what is on the screen. Caches are not
+ * captured during a partial frame: outside the box the back buffer holds the
+ * finished frame (windows, Shelf, cursor), not the layer being cached. */
+bool gfx_frame_partial(void) { return fc_on; }
+bool gfx_frame_box(rect_t *out) {
+    if (!fc_on) return false;
+    if (out) { out->x = fc_x; out->y = fc_y; out->w = fc_w; out->h = fc_h; }
+    return true;
+}
+
+static void fc_copy_in(u32 *dst, const u32 *src) {
+    if (!fc_on) { kmemcpy(dst, src, (size_t)SCREEN_W * SCREEN_H * 4); dirty_full = true; return; }
+    for (i32 r = fc_y; r < fc_y + fc_h; r++)
+        kmemcpy(dst + (u32)r * SCREEN_W + (u32)fc_x, src + (u32)r * SCREEN_W + (u32)fc_x, (size_t)fc_w * 4u);
+}
+
 bool gfx_wallpaper_cache_blit(void) {
     if (!wallpaper_cache_ok || !WALLPAPER_CACHE || !BACKBUFFER) return false;
-    kmemcpy(BACKBUFFER, WALLPAPER_CACHE, (size_t)SCREEN_W * SCREEN_H * 4);
-    dirty_full = true;
+    fc_copy_in(BACKBUFFER, WALLPAPER_CACHE);
     return true;
 }
 
 void gfx_wallpaper_cache_capture(void) {
     if (!WALLPAPER_CACHE || !BACKBUFFER) return;
+    if (fc_on) { wallpaper_cache_ok = false; gfx_desktop_cache_invalidate(); return; }
     kmemcpy(WALLPAPER_CACHE, BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4);
     wallpaper_cache_ok = true;
 }
@@ -256,19 +306,18 @@ bool gfx_wallpaper_parallax_blit(i32 cursor_x, i32 cursor_y) {
     if (ox < -M) ox = -M; else if (ox > M) ox = M;
     if (oy < -M) oy = -M; else if (oy > M) oy = M;
 
-    for (i32 y = 0; y < sh; y++) {
+    i32 ya = fc_on ? fc_y : 0, yb = fc_on ? fc_y + fc_h : sh;
+    i32 xa = fc_on ? fc_x : 0, xb = fc_on ? fc_x + fc_w : sw;
+    for (i32 y = ya; y < yb; y++) {
         i32 sy = y - oy; if (sy < 0) sy = 0; else if (sy >= sh) sy = sh - 1;
         u32 *src = &WALLPAPER_CACHE[sy * sw];
         u32 *dst = &BACKBUFFER[y * sw];
-        /* Left clamp strip, straight middle copy, right clamp strip. */
-        i32 x = 0;
-        i32 mid0 = ox > 0 ? ox : 0;            /* dest x where src x >= 0 */
-        i32 mid1 = ox < 0 ? sw + ox : sw;       /* dest x where src x < sw */
-        for (; x < mid0; x++) dst[x] = src[0];
-        for (; x < mid1; x++) dst[x] = src[x - ox];
-        for (; x < sw;  x++)  dst[x] = src[sw - 1];
+        for (i32 x = xa; x < xb; x++) {
+            i32 sx = x - ox; if (sx < 0) sx = 0; else if (sx >= sw) sx = sw - 1;
+            dst[x] = src[sx];
+        }
     }
-    dirty_full = true;
+    if (!fc_on) dirty_full = true;
     return true;
 }
 
@@ -281,13 +330,13 @@ void gfx_desktop_cache_invalidate(void) { desktop_cache_ok = false; }
 
 bool gfx_desktop_cache_blit(void) {
     if (!desktop_cache_ok || !DESKTOP_CACHE || !BACKBUFFER) return false;
-    kmemcpy(BACKBUFFER, DESKTOP_CACHE, (size_t)SCREEN_W * SCREEN_H * 4);
-    dirty_full = true;
+    fc_copy_in(BACKBUFFER, DESKTOP_CACHE);
     return true;
 }
 
 void gfx_desktop_cache_capture(void) {
     if (!DESKTOP_CACHE || !BACKBUFFER) return;
+    if (fc_on) { desktop_cache_ok = false; return; }
     kmemcpy(DESKTOP_CACHE, BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4);
     desktop_cache_ok = true;
 }
@@ -357,6 +406,13 @@ void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch) {
 
 void gfx_clear(u32 color) {
     if (!BACKBUFFER) return;
+    if (fc_on) {
+        for (i32 y = fc_y; y < fc_y + fc_h; y++) {
+            u32 *row = BACKBUFFER + (u32)y * SCREEN_W + (u32)fc_x;
+            for (i32 x = 0; x < fc_w; x++) row[x] = color;
+        }
+        return;
+    }
     u32 count = SCREEN_W * SCREEN_H;
     u8 r = (color >> 16) & 0xFF;
     u8 g = (color >> 8) & 0xFF;
@@ -517,20 +573,53 @@ static inline void blend_span(i32 x, i32 y, i32 len, u32 color, u32 a) {
     }
 }
 
+/* -- v0.10 anti-aliased corners -------------------------------------------------
+ * Every rounded fill, blend and outline takes its four corners from one cached
+ * coverage mask per radius (gui/aa.c), mirrored, so corners are smooth and the
+ * left and right sides match to the pixel. */
+static u8 *s_aa_corner[AA_MAX_R + 1], *s_aa_ring[AA_MAX_R + 1];
+static const u8 *aa_mask(i32 r, bool ring) {
+    if (r <= 0 || r > AA_MAX_R) return NULL;
+    u8 **slot = ring ? &s_aa_ring[r] : &s_aa_corner[r];
+    if (!*slot) {
+        *slot = (u8 *)kmalloc((size_t)(r * r));
+        if (!*slot) return NULL;
+        if (ring) aa_ring_fill(r, *slot); else aa_corner_fill(r, *slot);
+    }
+    return *slot;
+}
+/* Paint the four mirrored corners of box (x,y,w,h) through mask m (r x r). */
+static void aa_corners(i32 x, i32 y, i32 w, i32 h, i32 r, const u8 *m, u32 color, u32 alpha) {
+    for (i32 j = 0; j < r; j++)
+        for (i32 i = 0; i < r; i++) {
+            u32 a = m[j * r + i];
+            if (!a) continue;
+            a = a * alpha / 255u;
+            if (!a) continue;
+            i32 xl = x + i, xr = x + w - 1 - i, yt = y + j, yb = y + h - 1 - j;
+            if (a >= 250) {
+                gfx_setpixel(xl, yt, color); gfx_setpixel(xr, yt, color);
+                gfx_setpixel(xl, yb, color); gfx_setpixel(xr, yb, color);
+            } else {
+                gfx_setpixel_blend(xl, yt, color, (u8)a); gfx_setpixel_blend(xr, yt, color, (u8)a);
+                gfx_setpixel_blend(xl, yb, color, (u8)a); gfx_setpixel_blend(xr, yb, color, (u8)a);
+            }
+        }
+}
+
 void gfx_rect_rounded_blend(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, u8 alpha) {
     if (w <= 0 || h <= 0 || alpha == 0) return;
-    if (r <= 0) { gfx_rect_blend(x, y, w, h, color, alpha); return; }
+    inspect_note(x, y, w, h);
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
-    u32 a = alpha;
-    for (i32 row = 0; row < h; row++) {
-        i32 dy = -1;
-        if (row < r)          dy = (r - 1) - row;
-        else if (row >= h - r) dy = row - (h - r);
-        i32 inset = 0;
-        if (dy >= 0) inset = r - (i32)gfx_isqrt((u32)(r * r - dy * dy));
-        blend_span(x + inset, y + row, w - 2 * inset, color, a);
+    const u8 *m = aa_mask(r, false);
+    if (r <= 0 || !m) { gfx_rect_blend(x, y, w, h, color, alpha); return; }
+    for (i32 row = 0; row < r; row++) {              /* corner bands: the straight middle */
+        blend_span(x + r, y + row, w - 2 * r, color, alpha);
+        blend_span(x + r, y + h - 1 - row, w - 2 * r, color, alpha);
     }
+    for (i32 row = r; row < h - r; row++) blend_span(x, y + row, w, color, alpha);
+    aa_corners(x, y, w, h, r, m, color, alpha);
     gfx_dirty(x, y, w, h);
 }
 
@@ -545,6 +634,11 @@ void gfx_blur_region(i32 x, i32 y, i32 w, i32 h, i32 rad) {
     if (y < 0) { h += y; y = 0; }
     if (x + w > W) w = W - x;
     if (y + h > H) h = H - y;
+    {   /* honour the clip (partial frames must not write outside their box) */
+        i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+        if (!clip_box(&x0, &y0, &x1, &y1)) return;
+        x = x0; y = y0; w = x1 - x0; h = y1 - y0;
+    }
     if (w <= 0 || h <= 0) return;
     static u32 line[4096];              /* IMAGE_MAX_DIM ceiling */
     if (w > 4096 || h > 4096) return;
@@ -595,7 +689,10 @@ static void shadow_single_pass(i32 x, i32 y, i32 w, i32 h, i32 r, i32 blur, u8 a
     for (i32 i = 1; i <= L; i++) A[i] = shadow_combined_alpha(alpha, (u32)L, (u32)i);
     shadow_seg_t seg[40];
     i32 y0 = y - blur + dy, y1 = y + h + blur + dy;
-    for (i32 yy = y0; yy < y1; yy++) {
+    i32 ya = y0, yb = y1;                        /* rows the clip can show at all */
+    if (clip_active) { if (ya < clip_y) ya = clip_y; if (yb > clip_y + clip_h) yb = clip_y + clip_h; }
+    if (clip_active && (x + w + blur <= clip_x || x - blur >= clip_x + clip_w)) ya = yb;
+    for (i32 yy = ya; yy < yb; yy++) {
         u32 n = shadow_row(x, y, w, h, r, blur, dy, L, hollow, yy, seg, 40);
         for (u32 k = 0; k < n; k++)
             blend_span(seg[k].x0, yy, seg[k].x1 - seg[k].x0, COL_SHADOW, A[seg[k].level]);
@@ -717,14 +814,16 @@ bool gfx_ripples_active(void) {
 }
 
 void gfx_rect_rounded(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color) {
-    if (r <= 0) { gfx_rect(x,y,w,h,color); return; }
-    gfx_rect(x+r, y,   w-2*r, h,   color);
-    gfx_rect(x,   y+r, r,   h-2*r, color);
-    gfx_rect(x+w-r, y+r, r, h-2*r, color);
-    gfx_circle_fill(x+r, y+r, r, color);
-    gfx_circle_fill(x+w-r-1, y+r, r, color);
-    gfx_circle_fill(x+r, y+h-r-1, r, color);
-    gfx_circle_fill(x+w-r-1, y+h-r-1, r, color);
+    if (w <= 0 || h <= 0) return;
+    inspect_note(x, y, w, h);
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    const u8 *m = aa_mask(r, false);
+    if (r <= 0 || !m) { gfx_rect(x, y, w, h, color); return; }
+    gfx_rect(x + r, y, w - 2 * r, r, color);           /* top band between the corners */
+    gfx_rect(x, y + r, w, h - 2 * r, color);           /* full-width middle */
+    gfx_rect(x + r, y + h - r, w - 2 * r, r, color);   /* bottom band */
+    aa_corners(x, y, w, h, r, m, color, 255);
 }
 
 
@@ -741,13 +840,18 @@ void gfx_circle(i32 cx, i32 cy, i32 r, u32 color) {
 }
 
 void gfx_circle_fill(i32 cx, i32 cy, i32 r, u32 color) {
-    i32 x=r,y=0,err=0;
-    while(x>=y){
-        gfx_hline(cx-x,cy+y,2*x+1,color);gfx_hline(cx-x,cy-y,2*x+1,color);
-        gfx_hline(cx-y,cy+x,2*y+1,color);gfx_hline(cx-y,cy-x,2*y+1,color);
-        if(err<=0){y++;err+=2*y+1;}else{x--;err-=2*x+1;}
-    }
-    gfx_dirty(cx-r, cy-r, 2*r+1, 2*r+1);
+    /* Anti-aliased disc around pixel (cx, cy), covering what the old midpoint
+     * fill did (pixels within r of the centre pixel) with a soft edge. */
+    if (r < 0) return;
+    i32 r8 = r * 256;                       /* edge at r + 0.5: the old 2r+1 diameter */
+    for (i32 dy = -r - 1; dy <= r + 1; dy++)
+        for (i32 dx = -r - 1; dx <= r + 1; dx++) {
+            u8 a = aa_disc_cov(r8, 2 * dx, 2 * dy);
+            if (!a) continue;
+            if (a >= 250) gfx_setpixel(cx + dx, cy + dy, color);
+            else gfx_setpixel_blend(cx + dx, cy + dy, color, a);
+        }
+    gfx_dirty(cx - r - 1, cy - r - 1, 2 * r + 3, 2 * r + 3);
 }
 
 
@@ -920,6 +1024,20 @@ void gfx_str_bg_none(i32 x, i32 y, const char *s, u32 fg) {
 static bool clip_base_active = false;
 static i32  cb_x, cb_y, cb_w, cb_h;
 
+/* Intersect the active clip with the frame clip (v0.10 partial frames). */
+static void clip_apply_frame(void) {
+    if (!fc_on) return;
+    blit_box_t b;
+    if (clip_active && blit_clip(clip_x, clip_y, clip_w, clip_h, fc_x, fc_y, fc_w, fc_h, 0x7FFFFFFF, 0x7FFFFFFF, &b)) {
+        clip_x = b.x0; clip_y = b.y0; clip_w = b.x1 - b.x0; clip_h = b.y1 - b.y0;
+    } else if (clip_active) {
+        clip_w = 0; clip_h = 0;                                       /* disjoint: draw nothing */
+    } else {
+        clip_x = fc_x; clip_y = fc_y; clip_w = fc_w; clip_h = fc_h;
+    }
+    clip_active = true;
+}
+
 void gfx_set_clip(i32 x,i32 y,i32 w,i32 h){
     if (clip_base_active) {
         blit_box_t b;
@@ -932,17 +1050,41 @@ void gfx_set_clip(i32 x,i32 y,i32 w,i32 h){
         clip_x = x; clip_y = y; clip_w = w; clip_h = h;
     }
     clip_active = true;
+    clip_apply_frame();
 }
 void gfx_clear_clip(void){
     if (clip_base_active) { clip_x = cb_x; clip_y = cb_y; clip_w = cb_w; clip_h = cb_h; clip_active = true; }
     else clip_active = false;
+    clip_apply_frame();
 }
 void gfx_set_clip_base(i32 x, i32 y, i32 w, i32 h){
     cb_x = x; cb_y = y; cb_w = w > 0 ? w : 0; cb_h = h > 0 ? h : 0;
     clip_base_active = true;
     gfx_clear_clip();
 }
-void gfx_clear_clip_base(void){ clip_base_active = false; clip_active = false; }
+void gfx_clear_clip_base(void){ clip_base_active = false; clip_active = false; clip_apply_frame(); }
+
+/* Start a partial frame clipped to r (clamped to the screen), or end it. */
+void gfx_frame_clip_set(i32 x, i32 y, i32 w, i32 h) {
+    blit_box_t b;
+    if (!BACKBUFFER || gfx_direct_mode ||
+        !blit_clip(x, y, w, h, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H, (i32)SCREEN_W, (i32)SCREEN_H, &b)) return;
+    fc_x = b.x0; fc_y = b.y0; fc_w = b.x1 - b.x0; fc_h = b.y1 - b.y0;
+    fc_on = true;
+    if (fc_n < FC_MAX) { fc_list[fc_n].x = fc_x; fc_list[fc_n].y = fc_y; fc_list[fc_n].w = fc_w; fc_list[fc_n].h = fc_h; fc_n++; }
+    clip_base_active = false; clip_active = false;
+    clip_apply_frame();
+}
+/* End a compose pass; the box stays listed for gfx_flip. */
+void gfx_frame_clip_end_pass(void) {
+    fc_on = false;
+    clip_base_active = false; clip_active = false;
+}
+/* After the flip: back to whole-screen frames. */
+void gfx_frame_clip_clear(void) {
+    fc_on = false; fc_n = 0;
+    clip_base_active = false; clip_active = false;
+}
 
 /* Read back the active clip rect. The image blitter resolves the clip once per
  * draw into a bounds box instead of testing it per pixel, which is the whole
@@ -998,28 +1140,16 @@ void gfx_gradient_rect(i32 x, i32 y, i32 w, i32 h, u32 top, u32 bot){
 
 void gfx_rect_rounded_outline(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c){
     if (w <= 0 || h <= 0) return;
-    if (r <= 0) { gfx_rect_outline(x, y, w, h, c); return; }
+    inspect_note(x, y, w, h);
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
-
+    const u8 *m = aa_mask(r, true);
+    if (r <= 0 || !m) { gfx_rect_outline(x, y, w, h, c); return; }
     gfx_hline(x + r, y, w - 2 * r, c);
     gfx_hline(x + r, y + h - 1, w - 2 * r, c);
     gfx_vline(x, y + r, h - 2 * r, c);
     gfx_vline(x + w - 1, y + r, h - 2 * r, c);
-
-    i32 cx1 = x + r,         cy1 = y + r;
-    i32 cx2 = x + w - r - 1, cy2 = y + r;
-    i32 cx3 = x + r,         cy3 = y + h - r - 1;
-    i32 cx4 = x + w - r - 1, cy4 = y + h - r - 1;
-    i32 px = r, py = 0, err = 0;
-    while (px >= py) {
-        gfx_setpixel(cx1 - px, cy1 - py, c); gfx_setpixel(cx1 - py, cy1 - px, c);
-        gfx_setpixel(cx2 + px, cy2 - py, c); gfx_setpixel(cx2 + py, cy2 - px, c);
-        gfx_setpixel(cx3 - px, cy3 + py, c); gfx_setpixel(cx3 - py, cy3 + px, c);
-        gfx_setpixel(cx4 + px, cy4 + py, c); gfx_setpixel(cx4 + py, cy4 + px, c);
-        if (err <= 0) { py++; err += 2 * py + 1; }
-        else { px--; err -= 2 * px + 1; }
-    }
+    aa_corners(x, y, w, h, r, m, c, 255);
     gfx_dirty(x, y, w, h);
 }
 
@@ -1197,7 +1327,7 @@ void gfx_blit(gfx_buffer_t *src, i32 dx, i32 dy) {
             i32 sx = dx + x;
             if (sx < 0 || sx >= (i32)g_target->w) continue;
             u32 col = src->pixels[y * (src->pitch / 4) + x];
-            if (col == 0xFFFFFFFF) continue;
+            if (col == 0xFFFFFFFF || !in_clip(sx, sy)) continue;
             g_target->pixels[sy * (g_target->pitch / 4) + sx] = col;
         }
     }
@@ -1236,7 +1366,7 @@ void gfx_blend_image(i32 x, i32 y, const u32 *src, i32 w, i32 h, u8 alpha) {
     i32 tw = (i32)g_target->w, th = (i32)g_target->h, st = (i32)(g_target->pitch / 4);
     i32 x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     i32 x1 = x + w > tw ? tw : x + w, y1 = y + h > th ? th : y + h;
-    if (x0 >= x1 || y0 >= y1) return;
+    if (!clip_box(&x0, &y0, &x1, &y1)) return;
     for (i32 r = y0; r < y1; r++) {
         const u32 *s = src + (u32)(r - y) * (u32)w + (u32)(x0 - x);
         u32 *d = g_target->pixels + (u32)r * (u32)st + (u32)x0;
@@ -1257,6 +1387,7 @@ void gfx_blit_argb_scaled(i32 cx, i32 cy, const u32 *src, i32 w, i32 h, u32 scal
     i32 tw = (i32)g_target->w, th = (i32)g_target->h, st = (i32)(g_target->pitch / 4);
     i32 x0 = dx < 0 ? 0 : dx, y0 = dy < 0 ? 0 : dy;
     i32 x1 = dx + dw > tw ? tw : dx + dw, y1 = dy + dh > th ? th : dy + dh;
+    if (!clip_box(&x0, &y0, &x1, &y1)) return;
     u32 inv = (u32)(((u64)1 << 32) / scale);          /* Q16 source step per dest pixel */
     for (i32 r = y0; r < y1; r++) {
         i32 sy = (i32)(((u64)(u32)(r - dy) * inv) >> 16);
@@ -1279,5 +1410,20 @@ void gfx_blit_argb_scaled(i32 cx, i32 cy, const u32 *src, i32 w, i32 h, u32 scal
 /* Rotate the hue of everything on the back buffer (used to tint each desktop's wallpaper). */
 void gfx_hue_rotate_screen(u32 degrees) {
     if (!BACKBUFFER || degrees % 360 == 0) return;
+    if (fc_on) {
+        for (i32 r = fc_y; r < fc_y + fc_h; r++)
+            hue_rotate_px(BACKBUFFER + (u32)r * SCREEN_W + (u32)fc_x, (u32)fc_w, degrees);
+        return;
+    }
     hue_rotate_px(BACKBUFFER, (u32)(SCREEN_W * SCREEN_H), degrees);
+}
+
+/* Night light: warm the finished frame, inside the frame's box on a partial
+ * frame (the rest of the back buffer was warmed when it was drawn). */
+void gfx_nightlight_pass(u32 strength) {
+    if (!BACKBUFFER || gfx_direct_mode) return;
+    i32 x0 = fc_on ? fc_x : 0, y0 = fc_on ? fc_y : 0;
+    i32 w = fc_on ? fc_w : (i32)SCREEN_W, h = fc_on ? fc_h : (i32)SCREEN_H;
+    for (i32 y = y0; y < y0 + h; y++) nl_tint(BACKBUFFER + (u32)y * SCREEN_W + (u32)x0, (u32)w, strength);
+    if (!fc_on) dirty_full = true;
 }

@@ -216,6 +216,7 @@ const char *icon_name_for_app(app_id_t app) {
     case APP_PAINT:    return "paint";
     case APP_PHOTOS:   return "photos";
     case APP_CLOCK:    return "clock";
+    case APP_CALENDAR: return "calendar";
     case APP_NETMON:   return "netmon";
     case APP_USERS:    return "users";
     case APP_MAZE:     return "maze";

@@ -267,7 +267,10 @@ static u32 ac97_pos(void) {
     u32 picb = inw(nabm + NABM_PO + 0x08);
     if (picb > per_frames * 2) picb = per_frames * 2;
     u32 pos = civ * per_frames + (per_frames * 2 - picb) / 2;
-    outb(nabm + NABM_PO + 0x05, (u8)((civ + 31) & 31)); /* keep LVI trailing the cursor */
+    /* keep LVI trailing the cursor; write it only when CIV moves (every
+     * ~10.7 ms), since each port write is a costly VM exit under a hypervisor */
+    static u32 last_civ = 0xFF;
+    if (civ != last_civ) { last_civ = civ; outb(nabm + NABM_PO + 0x05, (u8)((civ + 31) & 31)); }
     return pos % AUDIO_RING_FRAMES;
 }
 

@@ -17,11 +17,11 @@
 #include <stdio.h>
 
 #ifndef JS_MEM_LIMIT
-#define JS_MEM_LIMIT     (160u << 20)  /* YouTube's app holds ~105 MB */
+#define JS_MEM_LIMIT     (384u << 20)  /* YouTube holds ~105-170 MB on a watch page; ChatGPT ~250 MB at its login page */
 #endif
 #define JS_STACK_LIMIT   (1u << 20)
 #define JS_LOAD_BUDGET   (45000 * JS_SLOW)       /* ms of running for all scripts at load (downloads not counted); big apps (YouTube) need it */
-#define JS_EVENT_BUDGET  (2500 * JS_SLOW)        /* ms per handler / timer batch: a stuck script is stopped, a busy app is not */
+#define JS_EVENT_BUDGET  (15000 * JS_SLOW)       /* ms per handler / timer batch: only a runaway script is stopped (stopping a busy app breaks it) */
 #define JS_SCRIPT_BUDGET (30000 * JS_SLOW)       /* ms for one script a script added (an 8 MB app bundle), or one batch while settling */
 #define JS_SETTLE_BUDGET (8000 * JS_SLOW)        /* ms of running after load while the page finishes building itself */
 #define JS_SETTLE_WALL   (25000 * JS_SLOW)       /* ms, downloads included */
@@ -32,12 +32,16 @@
 #else
 #define JS_SLOW 1
 #endif
-#define JS_MAX_SCRIPTS   160
-#define JS_MAX_MODULES   400
-#define JS_MAX_DYN_SCRIPTS 120
-#define JS_MAX_TIMERS    256
+#define JS_MAX_SCRIPTS   3000         /* Next.js streams its server data as hundreds of inline scripts */
+#define JS_MAX_MODULES   2000
+#define JS_MAX_WORKERS   16           /* Web Workers: each a realm of its own in the page's runtime */
+#define JS_PREFETCH      2048         /* modules fetched ahead or already loaded (by address) */
+typedef struct { char *url; int h; int warned; } jpf_t;   /* h > 0: being fetched; -1: taken or loaded */
+#define JS_MAX_DYN_SCRIPTS 1000
+#define JS_MAX_TIMERS    4096         /* a big app keeps hundreds alive; a full table silently dropped timers (ChatGPT stalled) */
 #define JS_MAX_NETS      48
 #define JS_NET_MAX       (16u << 20)  /* largest response handed to a script */
+#define JS_TAG_PROTOS    256          /* lexbor tag ids with their own prototype */
 
 typedef struct {
     int id; uint64_t due; int interval; bool used, frame;
@@ -47,11 +51,20 @@ typedef struct {
 typedef struct jsctx jsctx_t;
 
 struct jsctx {
+    lxb_dom_node_t *focus_pending;   /* the field the engine focused, told to scripts before the next event */
+    bool       focus_dirty;
     JSRuntime *rt;
     JSContext *ctx;
     page_t    *pg;
     JSClassID  node_class;
     JSValue    node_proto;
+    JSValue    text_proto;   /* text and comment nodes: node_proto + data (elements have no "data") */
+    JSValue    tag_proto[JS_TAG_PROTOS];   /* per element type (HTMLInputElement.prototype, ...), from the prelude */
+    JSContext *workers[JS_MAX_WORKERS];
+    jpf_t pf[JS_PREFETCH]; int npf;          /* module prefetch (pf_start / pf_take) */    /* Web Worker realms (same runtime, same thread) */
+    JSValue    blob_reader;                /* prelude function: blob: URL -> its text (or null) */
+    int        seen_scroll_y;              /* the page scroll scripts were last told about */
+    int        nworkers;
     lxb_css_parser_t *sel_parser;
     lxb_selectors_t  *selectors;
     JSValue   *wrappers; size_t nwrap, capwrap;
@@ -86,7 +99,13 @@ static JSValue wrap(JSContext *ctx, lxb_dom_node_t *n) {
     if (!n) return JS_NULL;
     jsctx_t *j = J(ctx);
     if (n->user) return JS_DupValue(ctx, *(JSValue *)n->user);
-    JSValue o = JS_NewObjectProtoClass(ctx, j->node_proto, j->node_class);
+    bool text = n->type == LXB_DOM_NODE_TYPE_TEXT || n->type == LXB_DOM_NODE_TYPE_COMMENT || n->type == LXB_DOM_NODE_TYPE_CDATA_SECTION;
+    JSValue proto = text && !JS_IsUndefined(j->text_proto) ? j->text_proto : j->node_proto;
+    if (n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+        uintptr_t t = lxb_dom_node_tag_id(n);
+        if (t < JS_TAG_PROTOS && JS_IsObject(j->tag_proto[t])) proto = j->tag_proto[t];
+    }
+    JSValue o = JS_NewObjectProtoClass(ctx, proto, j->node_class);
     if (JS_IsException(o)) return o;
     JS_SetOpaque(o, n);
     if (j->nwrap == j->capwrap) {
@@ -137,6 +156,7 @@ static JSValue g_nodeName(JSContext *ctx, JSValueConst this_val) {
     if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_NewString(ctx, "");
     size_t l = 0;
     const lxb_char_t *q = lxb_dom_element_qualified_name(lxb_dom_interface_element(n), &l);
+    if (n->ns != LXB_NS_HTML) return str_val(ctx, (const char *)q, l);   /* SVG / MathML keep their case */
     char buf[128]; size_t k = 0;
     for (; k < l && k < sizeof buf - 1; k++) { char c = (char)q[k]; buf[k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
     return JS_NewStringLen(ctx, buf, k);
@@ -144,8 +164,26 @@ static JSValue g_nodeName(JSContext *ctx, JSValueConst this_val) {
 
 static JSValue g_localName(JSContext *ctx, JSValueConst this_val) {
     THIS_EL();
-    size_t l = 0; const lxb_char_t *q = lxb_dom_element_local_name(el, &l);
+    size_t l = 0; const lxb_char_t *q;
+    if (lxb_dom_interface_node(el)->ns != LXB_NS_HTML && el->qualified_name != 0) {   /* "linearGradient", not "lineargradient" */
+        q = lxb_dom_element_qualified_name(el, &l);
+        for (size_t i = 0; i < l; i++) if (q[i] == ':') { q += i + 1; l -= i + 1; break; }
+    } else q = lxb_dom_element_local_name(el, &l);
     return str_val(ctx, (const char *)q, l);
+}
+
+static JSValue g_namespaceURI(JSContext *ctx, JSValueConst this_val) {
+    THIS_NODE();
+    if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_NULL;
+    switch (n->ns) {
+    case LXB_NS_HTML: return JS_NewString(ctx, "http://www.w3.org/1999/xhtml");
+    case LXB_NS_SVG:  return JS_NewString(ctx, "http://www.w3.org/2000/svg");
+    case LXB_NS_MATH: return JS_NewString(ctx, "http://www.w3.org/1998/Math/MathML");
+    case LXB_NS__UNDEF: return JS_NULL;
+    default: {
+        size_t l = 0; const lxb_char_t *u = lxb_ns_by_id(lxb_dom_interface_node(n)->owner_document->ns, n->ns, &l);
+        return u && l ? str_val(ctx, (const char *)u, l) : JS_NULL; }
+    }
 }
 
 static JSValue g_parentNode(JSContext *ctx, JSValueConst this_val) { THIS_NODE(); return wrap(ctx, n->parent); }
@@ -265,6 +303,160 @@ static JSValue g_data(JSContext *ctx, JSValueConst this_val) {
     if (n->type != LXB_DOM_NODE_TYPE_TEXT && n->type != LXB_DOM_NODE_TYPE_COMMENT) return JS_NULL;
     lxb_dom_character_data_t *cd = lxb_dom_interface_character_data(n);
     return str_val(ctx, (const char *)cd->data.data, cd->data.length);
+}
+
+static JSValue g_text_length(JSContext *ctx, JSValueConst this_val) {
+    JSValue d = g_data(ctx, this_val);
+    size_t l = 0; const char *s = JS_IsString(d) ? JS_ToCStringLen(ctx, &l, d) : NULL;
+    int32_t n = 0;
+    if (s) { for (size_t i = 0; i < l; i++) if (((unsigned char)s[i] & 0xC0) != 0x80) n += ((unsigned char)s[i] >= 0xF0) ? 2 : 1; JS_FreeCString(ctx, s); }
+    JS_FreeValue(ctx, d);
+    return JS_NewInt32(ctx, n);
+}
+
+/* W.imgInfo(el): [state, naturalWidth, naturalHeight] of an <img>'s picture:
+ * state 0 pending, 1 loaded, 2 failed, -1 not requested yet (no box built). */
+static JSValue h_imgInfo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc ? unwrap(ctx, argv[0]) : NULL;
+    if (!n || n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_NULL;
+    size_t l = 0;
+    const char *s = (const char *)lxb_dom_element_get_attribute(lxb_dom_interface_element(n), (const lxb_char_t *)"src", 3, &l);
+    if (!s || !l) return JS_NULL;
+    char ref[2048], url[2048];
+    snprintf(ref, sizeof ref, "%.*s", (int)(l < sizeof ref - 1 ? l : sizeof ref - 1), s);
+    url_resolve(j->pg->url, ref, url, sizeof url);
+    int st = -1, w = 0, h = 0;
+    for (web_img_t *im = j->pg->imgs; im; im = im->next)
+        if (!strcmp(im->url, url)) { st = im->state; w = im->w; h = im->h; break; }
+    JSValue a = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, a, 0, JS_NewInt32(ctx, st));
+    JS_SetPropertyUint32(ctx, a, 1, JS_NewInt32(ctx, w));
+    JS_SetPropertyUint32(ctx, a, 2, JS_NewInt32(ctx, h));
+    return a;
+}
+
+/* W.setSheet(el, cssText | null, baseUrl): the sheet of a <style> or <link> a
+ * script added after load (null: taken out). True when the page took it. */
+static JSValue h_setSheet(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc ? unwrap(ctx, argv[0]) : NULL;
+    if (!n || n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_FALSE;
+    size_t l = 0;
+    const char *css = argc > 1 && JS_IsString(argv[1]) ? JS_ToCStringLen(ctx, &l, argv[1]) : NULL;
+    const char *base = argc > 2 && JS_IsString(argv[2]) ? JS_ToCString(ctx, argv[2]) : NULL;
+    bool ok = css_set_element_sheet(j->pg, lxb_dom_interface_element(n), css, l, base);
+    if (ok) j->pg->js_dirty = 1;
+    if (css) JS_FreeCString(ctx, css);
+    if (base) JS_FreeCString(ctx, base);
+    return JS_NewBool(ctx, ok);
+}
+
+/* localStorage / sessionStorage contents, kept here per origin (as JSON) so they
+ * outlive the page: each load builds new page objects, and pages like ChatGPT's
+ * write a note to sessionStorage before reloading ("reloaded once already") that
+ * must be there after. kind 1 = local, 2 = session. Shared by the fetch worker's
+ * scripted build and the page on screen, so under the engine lock. */
+#define STORE_MAX      96
+#define STORE_MAX_JSON (2u << 20)
+typedef struct { int kind; char origin[160]; char *json; size_t len; } store_ent_t;
+static store_ent_t s_store[STORE_MAX];
+static unsigned s_store_next;
+static uint64_t store_lock(void) { return g_web.lock ? g_web.lock(g_web.ctx) : 0; }
+static void store_unlock(uint64_t t) { if (g_web.unlock) g_web.unlock(g_web.ctx, t); }
+
+static JSValue h_storeGet(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int kind = 0;
+    if (argc < 2 || JS_ToInt32(ctx, &kind, argv[0])) return JS_NULL;
+    const char *o = JS_ToCString(ctx, argv[1]);
+    if (!o) return JS_NULL;
+    JSValue r = JS_NULL;
+    char *copy = NULL; size_t len = 0;
+    uint64_t t = store_lock();
+    for (int i = 0; i < STORE_MAX; i++)
+        if (s_store[i].json && s_store[i].kind == kind && !strcmp(s_store[i].origin, o)) {
+            copy = (char *)malloc(s_store[i].len + 1);
+            if (copy) { memcpy(copy, s_store[i].json, s_store[i].len + 1); len = s_store[i].len; }
+            break;
+        }
+    store_unlock(t);
+    if (copy) { r = JS_NewStringLen(ctx, copy, len); free(copy); }
+    JS_FreeCString(ctx, o);
+    return r;
+}
+
+static JSValue h_storePut(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int kind = 0;
+    if (argc < 3 || JS_ToInt32(ctx, &kind, argv[0])) return JS_FALSE;
+    const char *o = JS_ToCString(ctx, argv[1]);
+    size_t len = 0;
+    const char *j = JS_ToCStringLen(ctx, &len, argv[2]);
+    bool ok = false;
+    if (o && j && strlen(o) < sizeof s_store[0].origin && len <= STORE_MAX_JSON) {
+        char *copy = (char *)malloc(len + 1);
+        if (copy) {
+            memcpy(copy, j, len + 1);
+            char *old = NULL;
+            uint64_t t = store_lock();
+            int slot = -1;
+            for (int i = 0; i < STORE_MAX && slot < 0; i++)
+                if (s_store[i].json && s_store[i].kind == kind && !strcmp(s_store[i].origin, o)) slot = i;
+            for (int i = 0; i < STORE_MAX && slot < 0; i++) if (!s_store[i].json) slot = i;
+            if (slot < 0) slot = (int)(s_store_next++ % STORE_MAX);      /* full: the oldest slot goes */
+            old = s_store[slot].json;
+            s_store[slot].kind = kind;
+            strcpy(s_store[slot].origin, o);
+            s_store[slot].json = copy; s_store[slot].len = len;
+            store_unlock(t);
+            free(old);
+            ok = true;
+        }
+    }
+    if (o) JS_FreeCString(ctx, o);
+    if (j) JS_FreeCString(ctx, j);
+    return JS_NewBool(ctx, ok);
+}
+
+/* W.focusEl(el | null): a script focused (or blurred) an element; typing goes
+ * to it when it is a text field. Scripts are told by the caller, not again. */
+static JSValue h_focusEl(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0]) ? unwrap(ctx, argv[0]) : NULL;
+    bool ok = web_page_focus_el(j->pg, n && n->type == LXB_DOM_NODE_TYPE_ELEMENT ? lxb_dom_interface_element(n) : NULL);
+    j->focus_dirty = false;                 /* the script already knows */
+    return JS_NewBool(ctx, ok);
+}
+
+/* W.hitTest(clientX, clientY): the element drawn at that viewport point, or null
+ * (document.elementFromPoint). */
+static JSValue h_hitTest(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    double x = 0, y = 0;
+    if (argc < 2 || JS_ToFloat64(ctx, &x, argv[0]) || JS_ToFloat64(ctx, &y, argv[1])) return JS_NULL;
+    if (!j->pg || !j->pg->root || x < 0 || y < 0) return JS_NULL;
+    box_t *b = page_hit_box(j->pg, (float)x, (float)y + (float)j->pg->scroll_y);
+    while (b && !b->el) b = b->parent;
+    return b ? wrap(ctx, lxb_dom_interface_node(b->el)) : JS_NULL;
+}
+
+/* W.stylesReady(): the document's own sheets are in (sheets a script adds go in one by one after). */
+static JSValue h_stylesReady(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewBool(ctx, J(ctx)->pg && J(ctx)->pg->css_parser != NULL);
+}
+
+/* W.htmlAll(): an object with [[IsHTMLDDA]] for document.all: falsy, typeof "undefined". */
+static JSValue h_htmlAll(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    JSValue o = JS_NewObject(ctx);
+    if (!JS_IsException(o)) JS_SetIsHTMLDDA(ctx, o);
+    return o;
 }
 
 static JSValue s_data(JSContext *ctx, JSValueConst this_val, JSValueConst v) {
@@ -568,6 +760,31 @@ static JSValue m_createElement(JSContext *ctx, JSValueConst this_val, int argc, 
     return el ? wrap(ctx, lxb_dom_interface_node(el)) : JS_NULL;
 }
 
+/* document.createElementNS(ns, "prefix:name"): SVG and MathML elements are their own kind (React draws icons so). */
+static JSValue m_createElementNS(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    THIS_NODE();
+    size_t nl = 0, ql = 0;
+    const char *ns = (argc > 0 && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) ? arg_str(ctx, argc, argv, 0, &nl) : NULL;
+    const char *qn = arg_str(ctx, argc, argv, 1, &ql);
+    if (!qn) { if (ns) JS_FreeCString(ctx, ns); return JS_ThrowTypeError(ctx, "createElementNS: name required"); }
+    lxb_dom_document_t *d = doc_of(n);
+    bool html = ns && !strcmp(ns, "http://www.w3.org/1999/xhtml");
+    const char *local = qn; size_t ll = ql, pl = 0;
+    for (size_t i = 0; i < ql; i++) if (qn[i] == ':') { pl = i; local = qn + i + 1; ll = ql - i - 1; break; }
+    lxb_dom_element_t *el;
+    if (html || !ns || !nl) {
+        char low[128]; size_t k = 0;
+        for (; k < ll && k < sizeof low - 1; k++) { char c = local[k]; low[k] = html && c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+        el = html ? lxb_dom_document_create_element(d, (const lxb_char_t *)low, k, NULL)
+                  : lxb_dom_element_create(d, (const lxb_char_t *)low, k, NULL, 0, NULL, 0, NULL, 0, false);
+    } else {
+        el = lxb_dom_element_create(d, (const lxb_char_t *)local, ll, (const lxb_char_t *)ns, nl,
+                                    pl ? (const lxb_char_t *)qn : NULL, pl, NULL, 0, false);
+    }
+    JS_FreeCString(ctx, qn); if (ns) JS_FreeCString(ctx, ns);
+    return el ? wrap(ctx, lxb_dom_interface_node(el)) : JS_NULL;
+}
+
 static JSValue m_createTextNode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     THIS_NODE();
     size_t l = 0; const char *s = arg_str(ctx, argc, argv, 0, &l);
@@ -665,8 +882,10 @@ static JSValue m_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 static box_t *box_of(box_t *b, lxb_dom_element_t *el, float x, float y, float *ox, float *oy, int depth) {
     if (!b || depth > 400) return NULL;
     if (b->el == el && b->kind != K_TEXT) { *ox = x; *oy = y; return b; }
+    bool sc = b->kind == K_ELEM && b->st->overflow != OV_VISIBLE && b->parent;
+    float bx = sc ? x - b->sx : x, by = sc ? y - b->sy : y;
     for (box_t *c = b->first; c; c = c->next) {
-        box_t *r = box_of(c, el, x + c->x + c->rel_x, y + c->y + c->rel_y, ox, oy, depth + 1);
+        box_t *r = box_of(c, el, bx + c->x + c->rel_x, by + c->y + c->rel_y, ox, oy, depth + 1);
         if (r) return r;
     }
     return NULL;
@@ -713,6 +932,62 @@ static JSValue m_computed(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         snprintf(buf, sizeof buf, "%gpx", b->w); JS_SetPropertyStr(ctx, o, "width", JS_NewString(ctx, buf));
         snprintf(buf, sizeof buf, "%gpx", b->h); JS_SetPropertyStr(ctx, o, "height", JS_NewString(ctx, buf));
         snprintf(buf, sizeof buf, "%g", st->opacity); JS_SetPropertyStr(ctx, o, "opacity", JS_NewString(ctx, buf));
+#define CS_STR(k, v) JS_SetPropertyStr(ctx, o, k, JS_NewString(ctx, v))
+#define CS_PX(k, v) do { snprintf(buf, sizeof buf, "%gpx", (double)(v)); CS_STR(k, buf); } while (0)
+#define CS_RGBA(k, c) do { u32 c_ = (c); if ((c_ >> 24) == 255) snprintf(buf, sizeof buf, "rgb(%u, %u, %u)", (c_ >> 16) & 255, (c_ >> 8) & 255, c_ & 255); \
+        else snprintf(buf, sizeof buf, "rgba(%u, %u, %u, %g)", (c_ >> 16) & 255, (c_ >> 8) & 255, c_ & 255, (double)((c_ >> 24) & 255) / 255.0); CS_STR(k, buf); } while (0)
+        CS_RGBA("backgroundColor", st->bg_color);
+        static const char *side[4] = { "Top", "Right", "Bottom", "Left" };
+        static const char *bsn[] = { "none", "solid", "dashed", "dotted", "double", "solid" };
+        for (int i = 0; i < 4; i++) {
+            char k[40];
+            snprintf(k, sizeof k, "margin%s", side[i]); CS_PX(k, b->m[i]);
+            snprintf(k, sizeof k, "padding%s", side[i]); CS_PX(k, b->p[i]);
+            snprintf(k, sizeof k, "border%sWidth", side[i]); CS_PX(k, b->b[i]);
+            snprintf(k, sizeof k, "border%sStyle", side[i]); CS_STR(k, st->border_style[i] < 6 ? bsn[st->border_style[i]] : "solid");
+            snprintf(k, sizeof k, "border%sColor", side[i]); CS_RGBA(k, st->border_color[i]);
+        }
+        snprintf(buf, sizeof buf, "%gpx %gpx %gpx %gpx", b->m[0], b->m[1], b->m[2], b->m[3]); CS_STR("margin", buf);
+        snprintf(buf, sizeof buf, "%gpx %gpx %gpx %gpx", b->p[0], b->p[1], b->p[2], b->p[3]); CS_STR("padding", buf);
+        static const char *rk[4] = { "borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius" };
+        for (int i = 0; i < 4; i++) CS_PX(rk[i], st->radius[i]);
+        CS_PX("borderRadius", st->radius[0]);
+        const char *ov = st->overflow == OV_HIDDEN ? "hidden" : st->overflow == OV_SCROLL ? "auto" : "visible";
+        CS_STR("overflow", ov); CS_STR("overflowX", ov); CS_STR("overflowY", ov);
+        if (st->z_auto) CS_STR("zIndex", "auto"); else { snprintf(buf, sizeof buf, "%d", (int)st->z_index); CS_STR("zIndex", buf); }
+        snprintf(buf, sizeof buf, "%u", (unsigned)st->font_weight); CS_STR("fontWeight", buf);
+        CS_STR("fontStyle", st->italic ? "italic" : "normal");
+        CS_STR("fontFamily", st->font_family == FF_MONO ? "monospace" : st->font_family == FF_SERIF ? "serif" : "sans-serif");
+        if (st->line_height > 0) CS_PX("lineHeight", st->line_height); else CS_STR("lineHeight", "normal");
+        { static const char *v_textAlign[] = { "start", "right", "center", "justify" }; CS_STR("textAlign", v_textAlign[st->text_align & 3]); }
+        { static const char *v_whiteSpace[] = { "normal", "nowrap", "pre", "pre-wrap", "pre-line" }; CS_STR("whiteSpace", v_whiteSpace[st->white_space < 5 ? st->white_space : 0]); }
+        { static const char *v_textTransform[] = { "none", "uppercase", "lowercase", "capitalize" }; CS_STR("textTransform", v_textTransform[st->text_transform & 3]); }
+        CS_STR("boxSizing", st->box_sizing == BOX_BORDER ? "border-box" : "content-box");
+        { static const char *v_flexDirection[] = { "row", "row-reverse", "column", "column-reverse" }; CS_STR("flexDirection", v_flexDirection[st->flex_dir & 3]); }
+        CS_STR("flexWrap", st->flex_wrap ? "wrap" : "nowrap");
+        static const char *jc[] = { "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "stretch", "baseline" };
+        CS_STR("justifyContent", st->justify < 8 ? jc[st->justify] : "normal");
+        CS_STR("alignItems", st->align_items < 8 ? jc[st->align_items] : "normal");
+        snprintf(buf, sizeof buf, "%g", st->grow); CS_STR("flexGrow", buf);
+        snprintf(buf, sizeof buf, "%g", st->shrink); CS_STR("flexShrink", buf);
+        CS_PX("rowGap", st->row_gap); CS_PX("columnGap", st->col_gap);
+        CS_STR("float", st->float_ == FL_LEFT ? "left" : st->float_ == FL_RIGHT ? "right" : "none");
+        CS_STR("pointerEvents", st->no_pointer ? "none" : "auto");
+        CS_STR("cursor", st->cursor_pointer ? "pointer" : "auto");
+        CS_PX("letterSpacing", st->letter_spacing);
+        CS_STR("textDecorationLine", st->deco & DECO_UNDER ? "underline" : st->deco & DECO_THROUGH ? "line-through" : "none");
+        if (st->has_tf) {
+            float tx = st->tx + st->tx_pct * b->w / 100.0f, ty = st->ty + st->ty_pct * b->h / 100.0f;
+            snprintf(buf, sizeof buf, "matrix(%g, 0, 0, %g, %g, %g)", st->tscale, st->tscale, tx, ty); CS_STR("transform", buf);
+        } else CS_STR("transform", "none");
+        static const char *ik[4] = { "top", "right", "bottom", "left" };
+        for (int i = 0; i < 4; i++) {
+            if (st->position == POS_STATIC || st->inset[i].u == L_AUTO) CS_STR(ik[i], "auto");
+            else CS_PX(ik[i], len_px(st->inset[i], i == 0 || i == 2 ? (b->parent ? b->parent->h : 0) : (b->parent ? b->parent->w : 0), 0));
+        }
+#undef CS_STR
+#undef CS_PX
+#undef CS_RGBA
     } else if (pg->root) {                 /* laid out, and no box: not displayed */
         JS_SetPropertyStr(ctx, o, "display", JS_NewString(ctx, "none"));
     }                                      /* not laid out yet: the script gets initial values */
@@ -756,6 +1031,7 @@ static JSValue h_setTimer(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         t->fn = JS_DupValue(ctx, argv[0]);
         return JS_NewInt32(ctx, t->id);
     }
+    { static int warned; if (!warned++) web_log("js: timer table full (%d)", JS_MAX_TIMERS); }
     return JS_NewInt32(ctx, 0);
 }
 
@@ -777,6 +1053,21 @@ static JSValue h_navigate(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     jsctx_t *j = J(ctx);
     const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
     if (s) { url_resolve(j->pg->url, s, j->nav, sizeof j->nav); JS_FreeCString(ctx, s); }
+    return JS_UNDEFINED;
+}
+
+/* W.submitForm(form, submitter|null): a script submits a form (no second "submit" event). */
+int web_form_submit(page_t *pg, lxb_dom_element_t *form, lxb_dom_element_t *submitter, char *url, size_t cap);
+static JSValue h_submitForm(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *f = argc > 0 ? (lxb_dom_node_t *)JS_GetOpaque(argv[0], j->node_class) : NULL;
+    lxb_dom_node_t *s = argc > 1 ? (lxb_dom_node_t *)JS_GetOpaque(argv[1], j->node_class) : NULL;
+    if (!f || f->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_UNDEFINED;
+    char url[2048] = "";
+    int r = web_form_submit(j->pg, lxb_dom_interface_element(f), s && s->type == LXB_DOM_NODE_TYPE_ELEMENT ? lxb_dom_interface_element(s) : NULL, url, sizeof url);
+    if (r == WEB_ACT_NAVIGATE && url[0]) snprintf(j->nav, sizeof j->nav, "%s", url);
+    dirty(ctx);
     return JS_UNDEFINED;
 }
 
@@ -863,6 +1154,12 @@ static unsigned char *js_fetch(jsctx_t *j, const char *url, size_t *len) {
     uint64_t dt = now_ms() - t0;
     j->fetch_ms += dt;
     if (j->deadline) j->deadline += dt;
+    if (dt >= 1000 || (body && *len >= 512 * 1024)) {   /* where page loads spend their time */
+        const char *tail = url; size_t ul = strlen(url);
+        if (ul > 70) tail = url + ul - 70;
+        web_log("js: fetched %u KB in %u ms (%u KB/s) ...%s", (unsigned)(body ? *len / 1024 : 0), (unsigned)dt,
+                (unsigned)(dt ? (body ? *len : 0) / dt : 0), tail);
+    }
     return body;
 }
 
@@ -1272,8 +1569,169 @@ static JSValue h_fullscreen(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
+/* W.setTagProto(sampleElement, proto): elements of the sample's type get proto from now on
+   (and the sample itself, which was wrapped before). */
+static JSValue h_setTagProto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    if (argc < 2 || !JS_IsObject(argv[1])) return JS_UNDEFINED;
+    lxb_dom_node_t *n = (lxb_dom_node_t *)JS_GetOpaque(argv[0], j->node_class);
+    if (!n || n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_UNDEFINED;
+    uintptr_t t = lxb_dom_node_tag_id(n);
+    if (t >= JS_TAG_PROTOS) return JS_UNDEFINED;
+    JS_FreeValue(ctx, j->tag_proto[t]);
+    j->tag_proto[t] = JS_DupValue(ctx, argv[1]);
+    JS_SetPrototype(ctx, argv[0], argv[1]);
+    return JS_UNDEFINED;
+}
+
+/* ---- Web Workers ---------------------------------------------------------
+ * A worker is a realm of its own (a JSContext in the page's runtime): its own globals and module
+ * map, run on the page's thread between the page's tasks. The prelude builds its global object
+ * (self, postMessage, borrowed fetch / timers / encoders) and copies messages across. */
+static void mod_set_meta(JSContext *ctx, JSValueConst func, const char *url);
+static JSContext *worker_of(jsctx_t *j, JSValueConst global) {
+    for (int i = 0; i < j->nworkers; i++) {
+        if (!j->workers[i]) continue;
+        JSValue g = JS_GetGlobalObject(j->workers[i]);
+        bool same = JS_VALUE_GET_PTR(g) == JS_VALUE_GET_PTR(global);
+        JS_FreeValue(j->workers[i], g);
+        if (same) return j->workers[i];
+    }
+    return NULL;
+}
+
+/* W.setBlobReader(fn): how module loading reads a blob: URL. */
+static JSValue h_setBlobReader(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    JS_FreeValue(ctx, j->blob_reader);
+    j->blob_reader = argc ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
+    return JS_UNDEFINED;
+}
+
+/* W.workerCreate() -> the new realm's global object (or null when there are too many). */
+static JSValue h_workerCreate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    jsctx_t *j = J(ctx);
+    int slot = -1;
+    for (int i = 0; i < j->nworkers; i++) if (!j->workers[i]) { slot = i; break; }
+    if (slot < 0) { if (j->nworkers >= JS_MAX_WORKERS) return JS_NULL; slot = j->nworkers++; }
+    JSContext *w = JS_NewContext(j->rt);
+    if (!w) return JS_NULL;
+    JS_SetContextOpaque(w, j);
+    j->workers[slot] = w;
+    return JS_GetGlobalObject(w);
+}
+
+/* W.workerEval(global, src, name, isModule): run code in that worker's realm; false if it threw. */
+static JSValue h_workerEval(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    JSContext *w = argc > 0 ? worker_of(j, argv[0]) : NULL;
+    if (!w || argc < 3) return JS_FALSE;
+    size_t len = 0; const char *src = JS_ToCStringLen(ctx, &len, argv[1]);
+    const char *name = JS_ToCString(ctx, argv[2]);
+    bool module = argc > 3 && JS_ToBool(ctx, argv[3]);
+    bool ok = false;
+    if (src && name) {
+        uint64_t old = j->deadline;
+        j->deadline = now_ms() + JS_SCRIPT_BUDGET;
+        if (!module) {
+            JSValue r = JS_Eval(w, src, len, name, JS_EVAL_TYPE_GLOBAL);
+            ok = !JS_IsException(r);
+            if (!ok) report_exception(w, name);
+            JS_FreeValue(w, r);
+        } else {
+            JSValue f = JS_Eval(w, src, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            ok = !JS_IsException(f);
+            if (!ok) report_exception(w, name);
+            else {
+                mod_set_meta(w, f, name);
+                JSValue r = JS_EvalFunction(w, f);
+                if (JS_IsException(r)) { ok = false; report_exception(w, name); }
+                JS_FreeValue(w, r);
+            }
+        }
+        j->deadline = old;
+    }
+    if (src) JS_FreeCString(ctx, src);
+    if (name) JS_FreeCString(ctx, name);
+    return JS_NewBool(ctx, ok);
+}
+
+/* W.workerFree(global): the worker was terminated; its realm is freed with the page (objects may still point into it). */
+static JSValue h_workerFree(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    return JS_UNDEFINED;
+}
+
+/* W.scrollInfo(el) -> [scrollLeft, scrollTop, scrollWidth, scrollHeight, clientWidth, clientHeight] */
+static JSValue h_scrollInfo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc ? (lxb_dom_node_t *)JS_GetOpaque(argv[0], j->node_class) : NULL;
+    float v[6] = { 0, 0, 0, 0, 0, 0 };
+    if (n && n->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+        if (j->pg->need_layout || j->pg->js_dirty) { j->pg->js_dirty = 0; web_page_restyle_and_relayout(j->pg); }
+        box_t *b = page_box_of(j->pg, lxb_dom_interface_element(n));
+        if (b) {
+            float cw = b->w - b->b[1] - b->b[3], ch = b->h - b->b[0] - b->b[2];
+            v[4] = cw; v[5] = ch;
+            if (b->st->overflow != OV_VISIBLE) { v[0] = b->sx; v[1] = b->sy; v[2] = b->sw; v[3] = b->sh; }
+            else { v[2] = cw; v[3] = ch; }
+        }
+    }
+    JSValue a = JS_NewArray(ctx);
+    for (int i = 0; i < 6; i++) JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewFloat64(ctx, (double)(int)(v[i] + 0.5f)));
+    return a;
+}
+
+/* W.setScroll(el, x, y): scroll a scroll container; true if it moved. */
+static JSValue h_setScroll(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    jsctx_t *j = J(ctx);
+    lxb_dom_node_t *n = argc ? (lxb_dom_node_t *)JS_GetOpaque(argv[0], j->node_class) : NULL;
+    double x = 0, y = 0;
+    if (argc > 1) JS_ToFloat64(ctx, &x, argv[1]);
+    if (argc > 2) JS_ToFloat64(ctx, &y, argv[2]);
+    if (!n || n->type != LXB_DOM_NODE_TYPE_ELEMENT) return JS_FALSE;
+    if (j->pg->need_layout || j->pg->js_dirty) { j->pg->js_dirty = 0; web_page_restyle_and_relayout(j->pg); }
+    return JS_NewBool(ctx, page_scroll_set(j->pg, lxb_dom_interface_element(n), (float)x, (float)y));
+}
+
+/* W.docHeight(): the laid-out height of the document. */
+static JSValue h_docHeight(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, (int)(J(ctx)->pg->doc_h + 0.5f));
+}
+
+/* W.pageScrollY(): where the browser has scrolled the page. */
+static JSValue h_pageScrollY(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, J(ctx)->pg->scroll_y);
+}
+
 static const JSCFunctionListEntry host_funcs[] = {
+    JS_CFUNC_DEF("scrollInfo", 1, h_scrollInfo),
+    JS_CFUNC_DEF("setScroll", 3, h_setScroll),
+    JS_CFUNC_DEF("pageScrollY", 0, h_pageScrollY),
+    JS_CFUNC_DEF("docHeight", 0, h_docHeight),
+    JS_CFUNC_DEF("workerCreate", 0, h_workerCreate),
+    JS_CFUNC_DEF("setBlobReader", 1, h_setBlobReader),
+    JS_CFUNC_DEF("workerEval", 4, h_workerEval),
+    JS_CFUNC_DEF("workerFree", 1, h_workerFree),
+    JS_CFUNC_DEF("setTagProto", 2, h_setTagProto),
+    JS_CFUNC_DEF("submitForm", 2, h_submitForm),
     JS_CFUNC_DEF("fullscreen", 1, h_fullscreen),
+    JS_CFUNC_DEF("htmlAll", 0, h_htmlAll),
+    JS_CFUNC_DEF("setSheet", 3, h_setSheet),
+    JS_CFUNC_DEF("stylesReady", 0, h_stylesReady),
+    JS_CFUNC_DEF("hitTest", 2, h_hitTest),
+    JS_CFUNC_DEF("focusEl", 1, h_focusEl),
+    JS_CFUNC_DEF("storeGet", 2, h_storeGet),
+    JS_CFUNC_DEF("storePut", 3, h_storePut),
+    JS_CFUNC_DEF("imgInfo", 1, h_imgInfo),
     JS_CFUNC_DEF("mseCreate", 0, h_mseCreate),
     JS_CFUNC_DEF("mseFree", 1, h_mseFree),
     JS_CFUNC_DEF("mseAdd", 2, h_mseAdd),
@@ -1309,10 +1767,16 @@ static const JSCFunctionListEntry host_funcs[] = {
     JS_CFUNC_DEF("scrollTo", 2, h_scrollTo),
 };
 
+static const JSCFunctionListEntry text_funcs[] = {
+    JS_CGETSET_DEF("data", g_data, s_data),
+    JS_CGETSET_DEF("length", g_text_length, NULL),
+};
+
 static const JSCFunctionListEntry node_funcs[] = {
     JS_CGETSET_DEF("nodeType", g_nodeType, NULL),
     JS_CGETSET_DEF("nodeName", g_nodeName, NULL),
     JS_CGETSET_DEF("tagName", g_nodeName, NULL),
+    JS_CGETSET_DEF("namespaceURI", g_namespaceURI, NULL),
     JS_CGETSET_DEF("localName", g_localName, NULL),
     JS_CGETSET_DEF("parentNode", g_parentNode, NULL),
     JS_CGETSET_DEF("parentElement", g_parentElement, NULL),
@@ -1330,7 +1794,6 @@ static const JSCFunctionListEntry node_funcs[] = {
     JS_CGETSET_DEF("innerText", g_textContent, s_textContent),
     JS_CGETSET_DEF("innerHTML", g_innerHTML, s_innerHTML),
     JS_CGETSET_DEF("outerHTML", g_outerHTML, NULL),
-    JS_CGETSET_DEF("data", g_data, s_data),
     JS_CGETSET_DEF("nodeValue", g_data, s_data),
     JS_CGETSET_DEF("documentElement", g_documentElement, NULL),
     JS_CGETSET_DEF("body", g_body, NULL),
@@ -1357,6 +1820,7 @@ static const JSCFunctionListEntry node_funcs[] = {
     JS_CFUNC_DEF("matches", 1, m_matches),
     JS_CFUNC_DEF("closest", 1, m_closest),
     JS_CFUNC_DEF("createElement", 1, m_createElement),
+    JS_CFUNC_DEF("createElementNS", 2, m_createElementNS),
     JS_CFUNC_DEF("createTextNode", 1, m_createTextNode),
     JS_CFUNC_DEF("createComment", 1, m_createComment),
     JS_CFUNC_DEF("_tcontent", 0, m_templateContent),
@@ -1428,14 +1892,128 @@ static char *mod_normalize(JSContext *ctx, const char *base, const char *name, v
     return js_strdup(ctx, out);
 }
 
+/* ---- Module prefetch: the static imports of each module are fetched in the background, several at once,
+ * while the runtime is still loading the module before them (it asks for them one by one). ---- */
+static jpf_t *pf_find(jsctx_t *j, const char *url) {
+    for (int i = 0; i < j->npf; i++) if (j->pf[i].url && !strcmp(j->pf[i].url, url)) return &j->pf[i];
+    return NULL;
+}
+/* Remember url as loaded (h -1), so it is not fetched again. */
+static void pf_mark_loaded(jsctx_t *j, const char *url) {
+    jpf_t *p = pf_find(j, url);
+    if (p) { p->h = -1; return; }
+    if (j->npf >= JS_PREFETCH) return;
+    char *u = strdup(url);
+    if (u) { j->pf[j->npf].url = u; j->pf[j->npf].h = -1; j->npf++; }
+}
+static void pf_start(jsctx_t *j, const char *url) {
+    if (!g_web.fetch_start || !g_web.net_poll || j->npf >= JS_PREFETCH || j->modules_loaded >= JS_MAX_MODULES) return;
+    if (strncmp(url, "https://", 8) && strncmp(url, "http://", 7)) return;
+    if (pf_find(j, url) || web_url_blocked(j->pg, url)) return;
+    int busy = 0;                         /* leave the request table to the page's own fetch() */
+    for (int i = 0; i < j->npf; i++) if (j->pf[i].h > 0 && ++busy >= 16) return;
+    char *u = strdup(url);
+    if (!u) return;
+    int h = g_web.fetch_start(g_web.ctx, url);
+    if (h <= 0) { free(u); return; }
+    j->pf[j->npf].url = u; j->pf[j->npf].h = h; j->npf++;
+}
+/* The prefetched body of url (waiting for it if it is still coming), or NULL to fetch it the usual way. */
+static unsigned char *pf_take(jsctx_t *j, const char *url, size_t *len) {
+    jpf_t *p = pf_find(j, url);
+    if (!p || p->h <= 0) return NULL;
+    web_resp_t r; memset(&r, 0, sizeof r);
+    uint64_t t0 = now_ms();
+    int st;
+    while ((st = g_web.net_poll(g_web.ctx, p->h, &r)) == 0) {
+        if (now_ms() - t0 > 30000) { if (g_web.net_cancel) g_web.net_cancel(g_web.ctx, p->h); st = -1; break; }
+        if (!p->warned && now_ms() - t0 > 3000) { p->warned = 1; int busy = 0; for (int i = 0; i < j->npf; i++) busy += j->pf[i].h > 0; web_log("js: still waiting for %s (%d fetched ahead)", url, busy); }
+        if (g_web.wait) g_web.wait(g_web.ctx);
+    }
+    uint64_t dt = now_ms() - t0;
+    j->fetch_ms += dt;
+    p->h = -1;
+    if (st != 1) return NULL;
+    free(r.headers);
+    if (r.status >= 200 && r.status < 300 && r.body) { *len = r.len; return r.body; }
+    free(r.body);
+    return NULL;
+}
+static void pf_free(jsctx_t *j) {
+    for (int i = 0; i < j->npf; i++) {
+        if (j->pf[i].h > 0 && g_web.net_cancel) g_web.net_cancel(g_web.ctx, j->pf[i].h);
+        free(j->pf[i].url);
+    }
+    j->npf = 0;
+}
+static char *mod_normalize(JSContext *ctx, const char *base, const char *name, void *opaque);
+static bool pf_ident(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '.'; }
+/* Start fetching what a module's source imports statically: from "x" / import "x" (not import("x")). Only
+ * relative or absolute addresses, and bare names the import map knows; anything else may be text. */
+static void pf_scan(jsctx_t *j, const char *base, const char *src, size_t len) {
+    if (!g_web.fetch_start || !src) return;
+    for (size_t i = 0; i + 6 < len; i++) {
+        const char *p = src + i;
+        size_t kw;
+        if (p[0] == 'f' && p[1] == 'r' && p[2] == 'o' && p[3] == 'm') kw = 4;
+        else if (p[0] == 'i' && !memcmp(p, "import", 6)) kw = 6;
+        else continue;
+        if (i > 0 && pf_ident(src[i - 1])) continue;
+        size_t k = i + kw;
+        while (k < len && (src[k] == ' ' || src[k] == '\t' || src[k] == '\n' || src[k] == '\r')) k++;
+        if (k >= len) break;
+        char q = src[k];
+        if (q != '"' && q != '\'') continue;
+        size_t s = k + 1, e = s;
+        while (e < len && src[e] != q && src[e] != '\n' && e - s < 1000) e++;
+        if (e >= len || src[e] != q || e == s) continue;
+        char spec[1024];
+        size_t n = e - s;
+        memcpy(spec, src + s, n); spec[n] = 0;
+        i = e;
+        bool ok = spec[0] == '/' || !strncmp(spec, "./", 2) || !strncmp(spec, "../", 3) || !strncmp(spec, "https://", 8) || !strncmp(spec, "http://", 7);
+        if (!ok && JS_IsObject(j->importmap)) {
+            JSValue v = JS_GetPropertyStr(j->ctx, j->importmap, spec);
+            ok = JS_IsString(v);
+            JS_FreeValue(j->ctx, v);
+        }
+        if (!ok) continue;
+        char *u = mod_normalize(j->ctx, base, spec, j);
+        if (u) { pf_start(j, u); js_free(j->ctx, u); }
+    }
+}
+
+static JSModuleDef *mod_loader_inner(JSContext *ctx, const char *name, jsctx_t *j);
+/* Loading a module (download + compile) is not the page's script running: it does not use up the budget. */
 static JSModuleDef *mod_loader(JSContext *ctx, const char *name, void *opaque) {
     jsctx_t *j = (jsctx_t *)opaque;
+    uint64_t t0 = now_ms(), d0 = j->deadline;
+    JSModuleDef *m = mod_loader_inner(ctx, name, j);
+    if (d0 && j->deadline) j->deadline = d0 + (now_ms() - t0);
+    return m;
+}
+static JSModuleDef *mod_loader_inner(JSContext *ctx, const char *name, jsctx_t *j) {
     size_t len = 0;
     unsigned char *body = NULL;
     if (web_url_blocked(j->pg, name)) { body = (unsigned char *)strdup(""); len = 0; }   /* a tracker: an empty module, so the importer still runs */
-    else if (j->modules_loaded < JS_MAX_MODULES) body = js_fetch(j, name, &len);
+    else if (!strncmp(name, "data:", 5)) body = data_url_decode(name, &len);
+    else if (!strncmp(name, "blob:", 5)) {      /* a module made from a Blob (URL.createObjectURL) */
+        if (JS_IsFunction(j->ctx, j->blob_reader)) {
+            JSValue u = JS_NewString(j->ctx, name);
+            JSValue r = JS_Call(j->ctx, j->blob_reader, JS_UNDEFINED, 1, &u);
+            JS_FreeValue(j->ctx, u);
+            if (JS_IsString(r)) { size_t l = 0; const char *s = JS_ToCStringLen(j->ctx, &l, r); if (s) { body = (unsigned char *)malloc(l + 1); if (body) { memcpy(body, s, l); body[l] = 0; len = l; } JS_FreeCString(j->ctx, s); } }
+            JS_FreeValue(j->ctx, r);
+        }
+    }
+    else if (j->modules_loaded < JS_MAX_MODULES) {
+        body = pf_take(j, name, &len);
+        if (!body) body = js_fetch(j, name, &len);
+    }
     if (!body) { JS_ThrowReferenceError(ctx, "could not load module '%s'", name); return NULL; }
     j->modules_loaded++;
+    pf_mark_loaded(j, name);
+    if (!strncmp(name, "http", 4)) pf_scan(j, name, (const char *)body, len);
     css_note_script_names(j->pg, (const char *)body, len);
     JSValue f = JS_Eval(ctx, (const char *)body, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     free(body);
@@ -1457,6 +2035,7 @@ static bool eval_any(jsctx_t *j, const char *src, size_t len, const char *name, 
         if (!ok) report_exception(ctx, name);
         JS_FreeValue(ctx, r);
     } else {
+        pf_scan(j, (name && strstr(name, "://")) ? name : j->pg->url, src, len);   /* its imports start coming now */
         JSValue f = JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
         ok = !JS_IsException(f);
         if (!ok) report_exception(ctx, name);
@@ -1492,6 +2071,8 @@ jsctx_t *js_create(page_t *pg) {
     JS_SetInterruptHandler(j->rt, interrupt_cb, j);
     JS_SetModuleLoaderFunc(j->rt, mod_normalize, mod_loader, j);
     j->importmap = JS_UNDEFINED;
+    j->blob_reader = JS_UNDEFINED;
+    for (int t = 0; t < JS_TAG_PROTOS; t++) j->tag_proto[t] = JS_UNDEFINED;
     j->ctx = JS_NewContext(j->rt);
     if (!j->ctx) { JS_FreeRuntime(j->rt); free(j); return NULL; }
     JS_SetContextOpaque(j->ctx, j);
@@ -1500,6 +2081,8 @@ jsctx_t *js_create(page_t *pg) {
     if (JS_NewClass(j->rt, j->node_class, &def) < 0) { js_destroy(j); return NULL; }
     j->node_proto = JS_NewObject(j->ctx);
     JS_SetPropertyFunctionList(j->ctx, j->node_proto, node_funcs, (int)(sizeof node_funcs / sizeof node_funcs[0]));
+    j->text_proto = JS_NewObjectProto(j->ctx, j->node_proto);
+    JS_SetPropertyFunctionList(j->ctx, j->text_proto, text_funcs, (int)(sizeof text_funcs / sizeof text_funcs[0]));
     JS_SetClassProto(j->ctx, j->node_class, JS_DupValue(j->ctx, j->node_proto));
     j->sel_parser = lxb_css_parser_create();
     if (!j->sel_parser || lxb_css_parser_init(j->sel_parser, NULL) != LXB_STATUS_OK) { js_destroy(j); return NULL; }
@@ -1514,6 +2097,7 @@ jsctx_t *js_create(page_t *pg) {
     JS_SetPropertyStr(j->ctx, host, "width", JS_NewInt32(j->ctx, pg->vw));
     JS_SetPropertyStr(j->ctx, host, "height", JS_NewInt32(j->ctx, pg->vh));
     JS_SetPropertyStr(j->ctx, host, "NodeProto", JS_DupValue(j->ctx, j->node_proto));
+    JS_SetPropertyStr(j->ctx, host, "TextProto", JS_DupValue(j->ctx, j->text_proto));
     JS_SetPropertyStr(j->ctx, host, "document", wrap(j->ctx, lxb_dom_interface_node(pg->doc)));
     JS_SetPropertyStr(j->ctx, global, "__weave", host);
     JS_FreeValue(j->ctx, global);
@@ -1523,8 +2107,10 @@ jsctx_t *js_create(page_t *pg) {
     return j;
 }
 
+static void pf_free(jsctx_t *j);
 void js_destroy(jsctx_t *j) {
     if (!j) return;
+    pf_free(j);
     for (int k = 0; k < j->nnet; k++) if (g_web.net_cancel) g_web.net_cancel(g_web.ctx, j->nets[k]);
     if (j->pg && j->pg->media_mse >= 0 && g_web.media_ctl) g_web.media_ctl(g_web.ctx, WEB_MEDIA_STOP, 0);
     for (int k = 0; k < j->nmse; k++) web_mse_free(j->mse[k]);
@@ -1536,7 +2122,11 @@ void js_destroy(jsctx_t *j) {
     }
     free(j->wrappers);
     JS_FreeValue(j->ctx, j->importmap);
+    JS_FreeValue(j->ctx, j->blob_reader);
     JS_FreeValue(j->ctx, j->node_proto);
+    JS_FreeValue(j->ctx, j->text_proto);
+    for (int t = 0; t < JS_TAG_PROTOS; t++) JS_FreeValue(j->ctx, j->tag_proto[t]);
+    for (int i = 0; i < j->nworkers; i++) if (j->workers[i]) JS_FreeContext(j->workers[i]);
     JS_FreeContext(j->ctx);
     JS_FreeRuntime(j->rt);
     if (j->selectors) lxb_selectors_destroy(j->selectors, true);
@@ -1618,6 +2208,13 @@ void js_run_scripts(jsctx_t *j) {
         else JS_FreeValue(ctx, imports);
         break;
     }
+#ifdef WEAVE_DEBUG_THROW
+    {   /* host debugging: WEB_BOOT_EVAL runs before the page's own scripts */
+        extern char *getenv(const char *);
+        const char *boot = getenv("WEB_BOOT_EVAL");
+        if (boot) eval(j, boot, strlen(boot), "<boot-eval>");
+    }
+#endif
     for (int pass = 1; pass <= 2 && !spent; pass++) {
         for (int i = 0; i < cnt; i++) {
             lxb_dom_element_t *el = lxb_dom_interface_element(list[i]);
@@ -1636,6 +2233,7 @@ void js_run_scripts(jsctx_t *j) {
                 size_t len = 0;
                 unsigned char *body = !web_url_blocked(pg, url) ? js_fetch(j, url, &len) : NULL;
                 if (body) { css_note_script_names(pg, (const char *)body, len); eval_any(j, (const char *)body, len, url, pass == 2, true); free(body); ran++; }
+                else if (!web_url_blocked(pg, url)) web_log("js: could not fetch script %s", url);
             } else {
                 size_t tl = 0;
                 lxb_char_t *txt = lxb_dom_node_text_content(list[i], &tl);
@@ -1663,27 +2261,126 @@ void js_run_scripts(jsctx_t *j) {
             (unsigned)(t1 - start), (unsigned)j->fetch_ms, (unsigned)(now_ms() - t1), j->modules_loaded, j->dyn_scripts);
 }
 
-static bool dispatch_ex(jsctx_t *j, lxb_dom_node_t *node, const char *type, int key);
+#define NO_POINT (-1000000)
+static bool dispatch_ex(jsctx_t *j, lxb_dom_node_t *node, const char *type, int key, int x, int y);
 
 /* Dispatch a DOM event to node; true if a handler called preventDefault(). */
-bool js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type) { return dispatch_ex(j, node, type, -1); }
+bool js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type) { return dispatch_ex(j, node, type, -1, NO_POINT, NO_POINT); }
+
+/* A mouse or pointer event at document point x, y (clientX/Y are viewport coordinates). */
+static void flush_focus(jsctx_t *j);
+/* The pointer moved over the page: W.hover(to, from, x, y) (over/out/enter/leave) or W.pointerMove(to, x, y). */
+void js_hover(jsctx_t *j, lxb_dom_node_t *to, lxb_dom_node_t *from, int x, int y, bool moved_only) {
+    if (!j) return;
+    JS_UpdateStackTop(j->rt);
+    flush_focus(j);
+    JSValue global = JS_GetGlobalObject(j->ctx);
+    JSValue host = JS_GetPropertyStr(j->ctx, global, "__weave");
+    JSValue fn = JS_GetPropertyStr(j->ctx, host, moved_only ? "pointerMove" : "hover");
+    if (JS_IsFunction(j->ctx, fn)) {
+        int cy = y - (j->pg ? j->pg->scroll_y : 0);
+        JSValue args[4] = { to ? wrap(j->ctx, to) : JS_NULL, from ? wrap(j->ctx, from) : JS_NULL, JS_NewInt32(j->ctx, x), JS_NewInt32(j->ctx, cy) };
+        JSValue margs[3] = { args[0], args[2], args[3] };
+        j->deadline = now_ms() + JS_EVENT_BUDGET;
+        JSValue r = moved_only ? JS_Call(j->ctx, fn, host, 3, margs) : JS_Call(j->ctx, fn, host, 4, args);
+        if (JS_IsException(r)) report_exception(j->ctx, "hover");
+        JS_FreeValue(j->ctx, r);
+        JS_FreeValue(j->ctx, args[0]); JS_FreeValue(j->ctx, args[1]);
+        run_jobs(j);
+        j->deadline = 0;
+    }
+    JS_FreeValue(j->ctx, fn); JS_FreeValue(j->ctx, host); JS_FreeValue(j->ctx, global);
+}
+
+/* The element scripts have focused (document.activeElement), or NULL. */
+lxb_dom_element_t *js_active_element(jsctx_t *j) {
+    if (!j) return NULL;
+    JSValue global = JS_GetGlobalObject(j->ctx);
+    JSValue host = JS_GetPropertyStr(j->ctx, global, "__weave");
+    JSValue fn = JS_GetPropertyStr(j->ctx, host, "activeEl");
+    lxb_dom_element_t *el = NULL;
+    if (JS_IsFunction(j->ctx, fn)) {
+        JSValue r = JS_Call(j->ctx, fn, host, 0, NULL);
+        lxb_dom_node_t *n = JS_IsObject(r) ? (lxb_dom_node_t *)JS_GetOpaque(r, j->node_class) : NULL;
+        if (n && n->type == LXB_DOM_NODE_TYPE_ELEMENT) el = lxb_dom_interface_element(n);
+        JS_FreeValue(j->ctx, r);
+    }
+    JS_FreeValue(j->ctx, fn); JS_FreeValue(j->ctx, host); JS_FreeValue(j->ctx, global);
+    return el;
+}
+
+/* A wheel turn over node (dy: pixels down); true if a script cancelled it. */
+bool js_dispatch_wheel(jsctx_t *j, lxb_dom_node_t *node, int dy, int x, int y) {
+    return dispatch_ex(j, node, "wheel", dy, x, y - (j && j->pg ? j->pg->scroll_y : 0));
+}
+
+/* The browser scrolled the page: scripts see window.scrollY and get "scroll" (before their next timer). */
+static void flush_page_scroll(jsctx_t *j) {
+    if (!j || !j->pg || j->pg->scroll_y == j->seen_scroll_y) return;
+    j->seen_scroll_y = j->pg->scroll_y;
+    JSValue global = JS_GetGlobalObject(j->ctx);
+    JSValue host = JS_GetPropertyStr(j->ctx, global, "__weave");
+    JSValue fn = JS_GetPropertyStr(j->ctx, host, "pageScrolled");
+    if (JS_IsFunction(j->ctx, fn)) {
+        JSValue arg = JS_NewInt32(j->ctx, j->pg->scroll_y);
+        uint64_t saved = j->deadline;
+        j->deadline = now_ms() + JS_EVENT_BUDGET;
+        JSValue r = JS_Call(j->ctx, fn, host, 1, &arg);
+        if (JS_IsException(r)) report_exception(j->ctx, "scroll");
+        JS_FreeValue(j->ctx, r);
+        run_jobs(j);
+        j->deadline = saved;
+    }
+    JS_FreeValue(j->ctx, fn); JS_FreeValue(j->ctx, host); JS_FreeValue(j->ctx, global);
+}
+
+bool js_dispatch_mouse(jsctx_t *j, lxb_dom_node_t *node, const char *type, int x, int y) {
+    return dispatch_ex(j, node, type, -1, x, y - (j && j->pg ? j->pg->scroll_y : 0));
+}
 
 /* A keyboard event (keydown, keyup): key is the character typed, or 8, 9, 13, 27. */
 bool js_dispatch_key(jsctx_t *j, lxb_dom_node_t *node, const char *type, uint32_t key) {
     int k = key == WEB_KEY_BACKSPACE ? 8 : key == WEB_KEY_TAB ? 9 : key == WEB_KEY_ENTER ? 13 : key == WEB_KEY_ESCAPE ? 27 : (int)key;
-    return dispatch_ex(j, node, type, k);
+    return dispatch_ex(j, node, type, k, NO_POINT, NO_POINT);
 }
 
-static bool dispatch_ex(jsctx_t *j, lxb_dom_node_t *node, const char *type, int key) {
+/* The engine moved the text focus (a click, Tab, Esc): scripts hear of it
+ * (activeElement, focus/blur/focusin/focusout) before the next event or timer,
+ * so a page that handles keys on the document knows which field they are for. */
+void js_focus_changed(jsctx_t *j, lxb_dom_node_t *node) {
+    if (!j) return;
+    j->focus_pending = node; j->focus_dirty = true;
+}
+static void flush_focus(jsctx_t *j) {
+    if (!j || !j->focus_dirty) return;
+    j->focus_dirty = false;
+    JSValue global = JS_GetGlobalObject(j->ctx);
+    JSValue host = JS_GetPropertyStr(j->ctx, global, "__weave");
+    JSValue fn = JS_GetPropertyStr(j->ctx, host, "focusChanged");
+    if (JS_IsFunction(j->ctx, fn)) {
+        JSValue arg = j->focus_pending ? wrap(j->ctx, j->focus_pending) : JS_NULL;
+        uint64_t saved = j->deadline;
+        if (!j->deadline) j->deadline = now_ms() + JS_EVENT_BUDGET;
+        JSValue r = JS_Call(j->ctx, fn, host, 1, &arg);
+        if (JS_IsException(r)) report_exception(j->ctx, "focus");
+        JS_FreeValue(j->ctx, r); JS_FreeValue(j->ctx, arg);
+        j->deadline = saved;
+    }
+    JS_FreeValue(j->ctx, fn); JS_FreeValue(j->ctx, host); JS_FreeValue(j->ctx, global);
+}
+
+static bool dispatch_ex(jsctx_t *j, lxb_dom_node_t *node, const char *type, int key, int x, int y) {
     JS_UpdateStackTop(j->rt);
+    flush_focus(j);
     JSValue global = JS_GetGlobalObject(j->ctx);
     JSValue host = JS_GetPropertyStr(j->ctx, global, "__weave");
     JSValue fn = JS_GetPropertyStr(j->ctx, host, "dispatch");
     bool prevented = false;
     if (JS_IsFunction(j->ctx, fn)) {
-        JSValue args[3] = { wrap(j->ctx, node), JS_NewString(j->ctx, type), JS_NewInt32(j->ctx, key) };
+        JSValue args[5] = { wrap(j->ctx, node), JS_NewString(j->ctx, type), JS_NewInt32(j->ctx, key),
+                            JS_NewInt32(j->ctx, x), JS_NewInt32(j->ctx, y) };
         j->deadline = now_ms() + JS_EVENT_BUDGET;
-        JSValue r = JS_Call(j->ctx, fn, host, 3, args);
+        JSValue r = JS_Call(j->ctx, fn, host, x == NO_POINT ? 3 : 5, args);
         if (JS_IsException(r)) report_exception(j->ctx, type);
         else prevented = JS_ToBool(j->ctx, r);
         JS_FreeValue(j->ctx, r);
@@ -1700,6 +2397,7 @@ static int run_timers(jsctx_t *j, unsigned budget_ms) {
     uint64_t t = now_ms();
     int ran = 0;
     JS_UpdateStackTop(j->rt);
+    flush_page_scroll(j);
     j->deadline = t + budget_ms;
     ran += poll_nets(j);
     for (int i = 0; i < JS_MAX_TIMERS; i++) {
@@ -1721,7 +2419,7 @@ static int run_timers(jsctx_t *j, unsigned budget_ms) {
     return ran;
 }
 
-int js_run_timers(jsctx_t *j) { return run_timers(j, JS_EVENT_BUDGET); }
+int js_run_timers(jsctx_t *j) { JS_UpdateStackTop(j->rt); flush_focus(j); return run_timers(j, JS_EVENT_BUDGET); }
 
 bool js_has_timers(jsctx_t *j) {
     if (j->nnet) return true;

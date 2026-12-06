@@ -56,6 +56,51 @@
   var ch = new MessageChannel(); ch.port1.onmessage = function (e) { say(e.data === 'ping', 'MessageChannel'); }; ch.port2.postMessage('ping');
   setTimeout(function () { Promise.resolve().then(function () { say(seen >= 2, 'MutationObserver saw ' + seen + ' records'); }); }, 30);
   var tw = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT), n = 0; while (tw.nextNode()) n++; say(n > 5, 'TreeWalker');
+  // live attributes, performance marks, relList, Intl.Locale, structuredClone
+  var at = document.createElement('div'); at.setAttribute('a', '1'); at.setAttribute('b', '2'); var al = at.attributes, guard = 0;
+  while (al.length && guard++ < 5) at.removeAttributeNode(al[0]);
+  say(al.length === 0 && guard === 2, 'live attributes / removeAttributeNode');
+  say(typeof performance.mark('m1').startTime === 'number' && performance.getEntriesByName('m1').length === 1, 'performance.mark returns its entry');
+  say(document.createElement('link').relList.supports('preload') === true, 'link.relList.supports');
+  say(new Intl.Locale('ar-EG').getTextInfo().direction === 'rtl' && new Intl.Locale('en-US').region === 'US', 'Intl.Locale');
+  var sc = structuredClone({ d: new Date(5), m: new Map([[1, 'x']]), u: new Uint8Array([1, 2]) });
+  say(sc.d instanceof Date && +sc.d === 5 && sc.m.get(1) === 'x' && sc.u[1] === 2, 'structuredClone keeps Date / Map / bytes');
+  // Web Streams: React-style chunks through a stream started early, piped through text coders
+  (async function () {
+    var ctl; var rs = new ReadableStream({ start: function (c) { ctl = c; } });
+    ctl.enqueue('héllo '); ctl.enqueue('wörld'); ctl.close();
+    var dec = rs.pipeThrough(new TextEncoderStream()).pipeThrough(new TextDecoderStream()), s = '';
+    for await (var chunk of dec) s += chunk;
+    say(s === 'héllo wörld', 'ReadableStream + TextEncoderStream / TextDecoderStream');
+  })().catch(function (e) { say(false, 'streams: ' + e); });
+  // stylesheets a script adds after load: a <style> and a <link> (whose load event fires)
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      var a = document.createElement('div'); a.id = 'late-style'; a.textContent = 'late style'; document.body.appendChild(a);
+      var b = document.createElement('div'); b.id = 'late-link'; b.textContent = 'late link'; document.body.appendChild(b);
+      var st = document.createElement('style'); st.textContent = '#late-style { color: rgb(0, 0, 255); }'; document.head.appendChild(st);
+      var ln = document.createElement('link'); ln.rel = 'stylesheet'; ln.href = 'data:text/css,' + encodeURIComponent('#late-link { color: rgb(0, 128, 0); }');
+      ln.onload = function () { setTimeout(function () { say(/128/.test(getComputedStyle(b).color), 'link added after load: load fired, sheet applied (' + getComputedStyle(b).color + ')'); }, 50); };
+      ln.onerror = function () { say(false, 'link added after load fired error'); };
+      document.head.appendChild(ln);
+      setTimeout(function () { say(/255/.test(getComputedStyle(a).color), 'style added after load applied (' + getComputedStyle(a).color + ')'); }, 50);
+    }, 400);   // after the page's own sheets are in
+  });
+  // IndexedDB (in memory): upgrade, put/get, index, cursor, a transaction kept alive by promises
+  (function () {
+    var rq = indexedDB.open('fx', 2);
+    rq.onupgradeneeded = function (e) { var st = rq.result.createObjectStore('kv', { keyPath: 'id', autoIncrement: true }); st.createIndex('by_tag', 'tag'); say(e.oldVersion === 0 && e.newVersion === 2, 'IndexedDB upgradeneeded'); };
+    rq.addEventListener('success', function () {
+      var db = rq.result, tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv');
+      st.put({ tag: 'b', v: 2 }); st.add({ tag: 'a', v: 1 });
+      var p = function (r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); };
+      p(st.put({ tag: 'a', v: 3 })).then(function (k) { return p(st.index('by_tag').getAll('a')).then(function (all) { return [k, all]; }); }).then(function (r) {
+        var n = 0, cur = st.openCursor();
+        cur.onsuccess = function () { var c = cur.result; if (c) { n++; c.continue(); } else say(r[0] === 3 && r[1].length === 2 && n === 3, 'IndexedDB put / index / cursor (' + n + ')'); };
+      });
+      tx.oncomplete = function () { say(true, 'IndexedDB transaction complete'); };
+    });
+  })();
 </script>
 <script type="module">
   import { hello } from './mod.js';

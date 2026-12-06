@@ -7,6 +7,7 @@
  * lines (TERM_MARK, see term_layout.h) and drawn here; plain output stays
  * plain text, and output can never forge a marker (term_out sanitises). */
 #include "apps_common.h"
+#include "version.h"
 #include "native.h"
 #include "klog.h"
 #include "term_layout.h"
@@ -758,7 +759,7 @@ static void term_exec(window_t *w,char *line){
             term_out(w,"."); term_out(w,b[3]); term_out(w,"\n");
         } else term_out(w,"eth0: down\nlo: 127.0.0.1\n");
     }
-    else if(!kstrcmp(cmd,"uname"))  term_out(w,"CareOS v9.0 x86 2026\n");
+    else if(!kstrcmp(cmd,"uname"))  term_out(w,CAREOS_NAME " (" CAREOS_VERSION ", " CAREOS_CODENAME ") " CAREOS_ARCH "\n");
     else if(!kstrcmp(cmd,"date")){
         rtc_time_t t; rtc_read(&t); char b[8];
         kutoa(t.year,b,10); term_out(w,b); term_out(w,"-");
@@ -786,7 +787,7 @@ static void term_exec(window_t *w,char *line){
     }
     else if(!kstrcmp(cmd,"sysinfo")){
         if(argc>1 && !kstrcmp(argv[1],"--version")){
-            term_out(w,"CareOS v9.0 x86 2026\n");
+            term_out(w,CAREOS_NAME " (" CAREOS_VERSION ", " CAREOS_CODENAME ") " CAREOS_ARCH "\n");
         } else if(argc>1 && !kstrcmp(argv[1],"--cpu")){
             term_out(w,"CPU: Generic x86\n");
         } else if(argc>1 && !kstrcmp(argv[1],"--mem")){
@@ -1186,7 +1187,7 @@ static void term_draw_rich(window_t *w, term_state_t *st, const term_metrics_t *
         i32 x = m->text_x, lim = m->text_x + m->text_w;
         term_seg(&x, lim, ty, "Welcome back, ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, name, p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
-        term_seg(&x, lim, ty, ". CareOS Next - Type ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
+        term_seg(&x, lim, ty, ". " CAREOS_NAME " - Type ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, "help", p->light ? rgb(0xe0, 0x5a, 0x38) : rgb(0xff, 0x9a, 0x76),
                  FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, " to see what I can do.", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);

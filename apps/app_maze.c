@@ -137,14 +137,7 @@ void app_maze_key(window_t *w, char c) {
             
             if (maze[ny][nx] == 'E') {
                 maze_won = true;
-                speaker_beep(523, 100);
-                timer_wait(100);
-                speaker_beep(659, 100);
-                timer_wait(100);
-                speaker_beep(784, 200);
             }
-        } else {
-            speaker_beep(100, 50);
         }
     }
 }

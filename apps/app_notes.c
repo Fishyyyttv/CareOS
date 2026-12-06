@@ -320,40 +320,6 @@ static i32 layout_text(const char *t, u32 n, bool spans, const lstyle_t *st, i32
 }
 
 /* -- Panes ----------------------------------------------------------------------------- */
-static void folders_pane(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h) {
-    gfx_rect(x, y, w, h, p->side);
-    gfx_vline(x + w, y, h, p->line);
-    i32 ix = x + 8, iw = w - 16, iy = y + 10;
-    i32 mx, my; wm_pointer(&mx, &my);
-    char num[12];
-    struct { const char *label; u32 count; i32 id; ui_glyph_t g; } rows[2 + NFOLD_MAX];
-    u32 nr = 0;
-    rows[nr].label = "All notes"; rows[nr].count = s->nnotes; rows[nr].id = -1; rows[nr].g = UI_GLYPH_DOC; nr++;
-    for (u32 i = 0; i < s->nfolders; i++) { rows[nr].label = s->folders[i]; rows[nr].count = s->fcount[i]; rows[nr].id = (i32)i; rows[nr].g = UI_GLYPH_FOLDER; nr++; }
-    rows[nr].label = "Pinned"; rows[nr].count = s->npinned; rows[nr].id = -2; rows[nr].g = UI_GLYPH_STAR; nr++;
-    ui_label(ix + 10, iy + 6, "Notes");
-    iy += 6 + lh(0) + 6;
-    for (u32 i = 0; i < nr; i++) {
-        rect_t r = rect_make(ix, iy, iw, TK_ROW_H);
-        ui_row(r, rows[i].g, rows[i].label, rect_contains(r, mx, my), rows[i].id == s->sel_folder, p->side);
-        kutoa(rows[i].count, num, 10);
-        gfx_str_role(ix + iw - 10 - gfx_str_role_width(num, FONT_ROLE_UI, 0, FONT_W_REGULAR), iy + (TK_ROW_H - lh(0)) / 2, num,
-                     p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        hit(s, r, NA_FOLDER, rows[i].id);
-        iy += TK_ROW_H + 2;
-    }
-    /* New folder: a quiet row, or the name field while typing one */
-    rect_t b = rect_make(ix, y + h - 10 - TK_ROW_H, iw, TK_ROW_H);
-    if (s->focus == 2) {
-        ui_field_frame(b, TK_R_CONTROL, true);
-        if (s->fname_len) gfx_str_role_fit(b.x + 10, b.y + (b.h - lh(1)) / 2, iw - 20, s->fname, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        else gfx_str_role_fit(b.x + 10, b.y + (b.h - lh(1)) / 2, iw - 20, "Folder name, Enter", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    } else {
-        ui_row(b, UI_GLYPH_PLUS, "New folder", rect_contains(b, mx, my), false, p->side);
-        hit(s, b, NA_NEW_FOLDER, 0);
-    }
-}
-
 static bool note_visible(const nstate_t *s, const note_t *n) {
     if (s->sel_folder == -2 && !n->pinned) return false;
     if (s->sel_folder >= 0 && n->folder != s->sel_folder) return false;
@@ -376,41 +342,54 @@ static bool note_visible(const nstate_t *s, const note_t *n) {
     return false;
 }
 
-static void list_pane(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h) {
+/* The canvas Notes sidebar (".side" 190 px): a "Notes" label with a + button,
+ * then the notes (".nitem": 9 / 10 padding, 9 radius, 13 semibold title over
+ * a 12 px line in --tx3). The search field appears with Ctrl+F; folders and
+ * Pinned are listed under the notes once there are any. */
+static void notes_side(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h) {
+    gfx_rect(x, y, w, h, p->side);
     gfx_vline(x + w, y, h, p->line);
     i32 mx, my; wm_pointer(&mx, &my);
-    /* toolbar row: search + new note */
-    i32 th = TK_TBAR_H;
-    rect_t nb = rect_make(x + w - 10 - TK_IB, y + (th - TK_IB) / 2, TK_IB, TK_IB);
-    rect_t sr = rect_make(x + 10, y + (th - TK_BTN_SM_H) / 2, w - 20 - TK_IB - 6, TK_BTN_SM_H);
-    ui_field_frame(sr, TK_R_CONTROL, s->focus == 1);
-    ui_glyph(UI_GLYPH_SEARCH, sr.x + 9, sr.y + (sr.h - 14) / 2, 14, p->muted);
-    i32 ty = sr.y + (sr.h - lh(1)) / 2;
-    if (s->search_len) gfx_str_role_fit(sr.x + 29, ty, sr.w - 37, s->search, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    else gfx_str_role_fit(sr.x + 29, ty, sr.w - 37, "Search notes", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    if (s->focus == 1 && ((timer_ms() / 500) & 1) == 0) {
-        i32 cxp = sr.x + 29 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
-        if (cxp < sr.x + sr.w - 8) gfx_rect(cxp, ty + 1, 2, lh(1) - 2, g_theme->ac);
-    }
-    hit(s, sr, NA_SEARCH, 0);
+    i32 ix = x + 8, iw = w - 16, iy = y + 10;
+    /* header: padding 2 4 6 10 */
+    rect_t nb = rect_make(ix + iw - 4 - TK_IB, iy + 2, TK_IB, TK_IB);
+    ui_label(ix + 10, nb.y + (TK_IB - lh(0)) / 2, "Notes");
     ui_icon_button(nb, UI_GLYPH_PLUS, rect_contains(nb, mx, my) ? UI_HOVER : UI_NORMAL, false);
     hit(s, nb, NA_NEW_NOTE, 0);
-    gfx_hline(x, y + th, w, p->line);
+    iy += 2 + TK_IB + 6;
+    if (s->focus == 1 || s->search_len) {
+        rect_t sr = rect_make(ix, iy, iw, TK_BTN_SM_H);
+        ui_field_frame(sr, TK_R_CONTROL, s->focus == 1);
+        i32 ty = gfx_role_label_y(sr.y, sr.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        if (s->search_len) gfx_str_role_fit(sr.x + 12, ty, sr.w - 24, s->search, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        else gfx_str_role_fit(sr.x + 12, ty, sr.w - 24, "Search notes", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        if (s->focus == 1 && ((timer_ms() / 500) & 1) == 0) {
+            i32 cxp = sr.x + 12 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
+            if (cxp < sr.x + sr.w - 8) gfx_rect(cxp, ty + 1, 2, lh(1) - 2, g_theme->ac);
+        }
+        hit(s, sr, NA_SEARCH, 0);
+        iy += TK_BTN_SM_H + 8;
+    }
 
-    i32 iy = y + th + 8, ix = x + 8, iw = w - 16;
+    /* folders section at the bottom (only when there is something to pick) */
+    bool fold = s->nfolders || s->npinned || s->sel_folder != -1 || s->focus == 2;
+    u32 nrows = fold ? 2 + s->nfolders : 0;
+    i32 fh = fold ? 6 + lh(0) + 4 + (i32)nrows * (TK_ROW_H + 2) + 4 : 0;
+    i32 list_bottom = y + h - 10 - fh;
+
     u32 shown = 0;
-    gfx_set_clip(x, y + th + 1, w, h - th - 1);
-    for (u32 i = 0; i < s->nnotes && iy < y + h; i++) {
+    i32 ch = 9 + lh(1) + 2 + lh(0) + 9;
+    gfx_set_clip(x, iy, w, list_bottom - iy);
+    for (u32 i = 0; i < s->nnotes && iy < list_bottom; i++) {
         const note_t *n = &s->notes[i];
         if (!note_visible(s, n)) continue;
         shown++;
         bool on = !kstrcmp(n->path, s->open);
-        i32 ch = 9 + lh(1) + 2 + lh(0) + 9;
         rect_t r = rect_make(ix, iy, iw, ch);
         if (on) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, p->sel);
         else if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, g_theme->hover);
         i32 tx = ix + 10, tw = iw - 20;
-        if (n->pinned) { ui_glyph(UI_GLYPH_STAR, ix + iw - 24, iy + 10, 14, g_theme->ac_tx); tw -= 20; }
+        if (n->pinned) { ui_glyph(UI_GLYPH_STAR, ix + iw - 22, iy + 10, 12, g_theme->ac_tx); tw -= 16; }
         gfx_str_role_fit(tx, iy + 9, tw, n->title, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role_fit(tx, iy + 9 + lh(1) + 2, iw - 20, n->snippet[0] ? n->snippet : "No more text", p->muted,
                          FONT_ROLE_UI, 0, FONT_W_REGULAR);
@@ -420,14 +399,84 @@ static void list_pane(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h) 
     gfx_clear_clip();
     if (!shown) {
         const char *a = s->search_len ? "No notes match." : s->sel_folder == -2 ? "Nothing pinned yet." : "No notes yet.";
-        const char *b = s->search_len ? "Try another word." : s->sel_folder == -2 ? "Pin a note from its toolbar." : "Press + to write one.";
-        gfx_str_role(ix + 10, y + th + 18, a, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        gfx_str_role(ix + 10, y + th + 18 + lh(1) + 2, b, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        const char *b = s->search_len ? "Try another word." : s->sel_folder == -2 ? "Pin a note from the bar below it." : "Press + to write one.";
+        gfx_str_role_fit(ix + 10, iy + 8, iw - 20, a, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(ix + 10, iy + 8 + lh(1) + 2, iw - 20, b, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    }
+
+    if (fold) {
+        i32 fy = list_bottom;
+        gfx_hline(ix + 6, fy, iw - 12, p->line);
+        ui_label(ix + 10, fy + 6, "Folders");
+        fy += 6 + lh(0) + 4;
+        char num[12];
+        for (u32 i = 0; i < nrows; i++) {
+            const char *label; u32 count; i32 id; ui_glyph_t g;
+            if (i == 0) { label = "All notes"; count = s->nnotes; id = -1; g = UI_GLYPH_DOC; }
+            else if (i == nrows - 1) { label = "Pinned"; count = s->npinned; id = -2; g = UI_GLYPH_STAR; }
+            else { label = s->folders[i - 1]; count = s->fcount[i - 1]; id = (i32)(i - 1); g = UI_GLYPH_FOLDER; }
+            rect_t r = rect_make(ix, fy, iw, TK_ROW_H);
+            ui_row(r, g, label, rect_contains(r, mx, my), id == s->sel_folder, p->side);
+            kutoa(count, num, 10);
+            gfx_str_role(ix + iw - 10 - gfx_str_role_width(num, FONT_ROLE_UI, 0, FONT_W_REGULAR), fy + (TK_ROW_H - lh(0)) / 2, num,
+                         p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            hit(s, r, NA_FOLDER, id);
+            fy += TK_ROW_H + 2;
+        }
     }
 }
 
+/* Canvas Notes status bar (".sbar"): word count, then a dot and "Saved".
+ * Pin and Delete sit here as quiet icon buttons (the canvas has no
+ * formatting bar; Markdown is typed, Ctrl+B for bold). */
+static void notes_sbar(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y, i32 wd) {
+    i32 h = TK_SBAR_H;
+    gfx_hline(x, y, wd, p->line);
+    i32 mx, my; wm_pointer(&mx, &my);
+    u32 words = 0; bool in = false;
+    for (u32 i = 0; i < w->text_len; i++) {
+        char c = w->text_buf[i];
+        bool sp = c == ' ' || c == '\n' || c == '\t';
+        if (!sp && !in) words++;
+        in = !sp;
+    }
+    char wc[32]; ksprintf(wc, "%u %s", words, words == 1 ? "word" : "words");
+    i32 ty = y + (h - lh(0)) / 2;
+    gfx_str_role(x + 12, ty, wc, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    const char *st = s->dirty ? "Editing" : "Saved";
+    i32 sw = gfx_str_role_width(st, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    i32 rx = x + wd - 12 - sw;
+    gfx_str_role(rx, ty, st, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_circle_fill(rx - 6 - 3, y + h / 2, 3, s->dirty ? g_theme->warning : g_theme->success);
+    rx -= 6 + 7 + 14;
+    /* delete (armed: "Delete?") and pin */
+    bool armed = s->del_armed && timer_ms() - s->del_ms < 3000;
+    if (!armed) s->del_armed = false;
+    if (armed) {
+        i32 dw = gfx_str_role_width("Delete?", FONT_ROLE_UI, 0, FONT_W_BOLD) + 16;
+        rx -= dw;
+        gfx_rect_rounded(rx, y + 3, dw, h - 6, 6, g_theme->error);
+        gfx_str_role(rx + 8, ty, "Delete?", 0xFFFFFFu, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        hit(s, rect_make(rx, y, dw, h), NA_DELETE, 0);
+    } else {
+        rx -= 24;
+        rect_t r = rect_make(rx, y + 2, 24, h - 4);
+        if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, 6, g_theme->hover);
+        ui_glyph(UI_GLYPH_TRASH, rx + 5, y + (h - 14) / 2, 14, p->ink2);
+        hit(s, r, NA_DELETE, 0);
+    }
+    bool pinned = false;
+    for (u32 i = 0; i < s->nnotes; i++) if (!kstrcmp(s->notes[i].path, s->open)) pinned = s->notes[i].pinned;
+    rx -= 4 + 24;
+    rect_t r = rect_make(rx, y + 2, 24, h - 4);
+    if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, 6, g_theme->hover);
+    ui_glyph(UI_GLYPH_STAR, rx + 5, y + (h - 14) / 2, 14, pinned ? g_theme->ac_tx : p->ink2);
+    hit(s, r, NA_PIN, 0);
+}
+
 static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y, i32 wd, i32 h) {
-    i32 padx = wd >= 640 ? 48 : 22;
+    /* canvas ".ntext": padding 22 / 28, 15 px, line height 1.65 */
+    i32 padx = 28;
     i32 ex = x + padx, ew = wd - 2 * padx;
     if (ew > 720) ew = 720;
     if (!s->open[0]) {
@@ -444,45 +493,9 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         hit(s, r, NA_NEW_NOTE, 0);
         return;
     }
-    /* Toolbar: B I H checklist | pin, delete */
-    i32 ty = y + 22;
-    gfx_rect_rounded(ex, ty, 4 * 40 + 8, 42, TK_R_BUTTON, g_theme->card);
-    static const u8 acts[4] = { NA_BOLD, NA_ITALIC, NA_HEAD, NA_CHECKLIST };
-    for (i32 i = 0; i < 4; i++) {
-        i32 bx = ex + 4 + i * 40;
-        if (i == 0) gfx_str_role(bx + 13, ty + (42 - lh(3)) / 2, "B", p->ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
-        if (i == 1) gfx_str_role(bx + 16, ty + (42 - lh(3)) / 2, "I", p->ink2, FONT_ROLE_UI, 3, FONT_W_REGULAR);
-        if (i == 2) gfx_str_role(bx + 13, ty + (42 - lh(3)) / 2, "H", p->ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
-        if (i == 3) {
-            gfx_rect_rounded_outline(bx + 11, ty + 12, 18, 18, 5, p->ink);
-            ui_glyph(UI_GLYPH_CHECK, bx + 12, ty + 13, 16, p->ink);
-        }
-        hit(s, rect_make(bx, ty + 4, 36, 34), acts[i], 0);
-    }
-    {
-        bool pinned = false;
-        for (u32 i = 0; i < s->nnotes; i++) if (!kstrcmp(s->notes[i].path, s->open)) pinned = s->notes[i].pinned;
-        i32 rx = x + wd - padx;
-        bool armed = s->del_armed && timer_ms() - s->del_ms < 3000;
-        if (!armed) s->del_armed = false;
-        const char *dl = armed ? "Delete?" : NULL;
-        i32 dw = dl ? gfx_str_role_width(dl, FONT_ROLE_UI, 2, FONT_W_BOLD) + 28 : 42;
-        rx -= dw;
-        gfx_rect_rounded(rx, ty, dw, 42, TK_R_BUTTON, armed ? g_theme->error : g_theme->card);
-        if (dl) gfx_str_role(rx + 14, ty + (42 - lh(2)) / 2, dl, rgb(0xff, 0xff, 0xff), FONT_ROLE_UI, 2, FONT_W_BOLD);
-        else ui_glyph(UI_GLYPH_TRASH, rx + 12, ty + 12, 18, p->ink2);
-        hit(s, rect_make(rx, ty, dw, 42), NA_DELETE, 0);
-        const char *pl = pinned ? "Pinned" : "Pin";
-        i32 pw = gfx_str_role_width(pl, FONT_ROLE_UI, 2, FONT_W_BOLD) + 44;
-        rx -= 8 + pw;
-        gfx_rect_rounded(rx, ty, pw, 42, TK_R_BUTTON, pinned ? p->sel : g_theme->card);
-        ui_glyph(UI_GLYPH_STAR, rx + 12, ty + 12, 18, pinned ? g_theme->ac_tx : p->ink2);
-        gfx_str_role(rx + 34, ty + (42 - lh(2)) / 2, pl, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        hit(s, rect_make(rx, ty, pw, 42), NA_PIN, 0);
-    }
-
+    i32 ty = y;
     /* Body */
-    i32 top = ty + 42 + 22, bottom = y + h - 12;
+    i32 top = ty + 22, bottom = y + h - 8;
     s->view_h = bottom - top;
     if (s->scroll_px > s->content_h - s->view_h + 40) s->scroll_px = s->content_h - s->view_h + 40;
     if (s->scroll_px < 0) s->scroll_px = 0;
@@ -491,7 +504,7 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
     u32 caret = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
     u32 cl = line_start(w, caret);
     i32 cy = top - s->scroll_px;
-    i32 caret_x = -1, caret_y = 0, caret_h = lh(3);
+    i32 caret_x = -1, caret_y = 0, caret_h = lh(2);
     s->nlines = 0;
     u32 i = 0;
     bool first_line = true;
@@ -502,35 +515,36 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         nl_kind_t k = notes_line_kind(t, n, &off);
         bool raw = i == cl;                                   /* caret line: source */
         if (s->nlines < 256) { s->line_y[s->nlines] = cy; s->line_off[s->nlines] = i; s->nlines++; }
-        lstyle_t st = { 3, FONT_ROLE_UI, p->dark ? p->ink : rgb(0x33, 0x39, 0x4f), p->ink, p->ink2, false, true, 8 };
+        i32 gap = 25 - lh(2); if (gap < 2) gap = 2;
+        lstyle_t st = { 2, FONT_ROLE_UI, p->ink, p->ink, p->ink2, false, true, gap };
         i32 lx = ex, lw = ew, hgt;
         i32 ccx = -1, ccy = 0;
         i32 rel_caret = raw ? (i32)(caret - i) : -1;
-        if (k == NL_H1) { st.role = FONT_ROLE_DISPLAY; st.slot = 2; st.col = p->ink; st.bold_col = p->ink; st.gap = 6; }
-        else if (k == NL_H2) { st.slot = 4; st.col = p->ink; st.gap = 6; }
+        if (k == NL_H1) { st.role = FONT_ROLE_DISPLAY; st.slot = 1; st.col = p->ink; st.bold_col = p->ink; st.gap = 6; }
+        else if (k == NL_H2) { st.slot = 3; st.col = p->ink; st.gap = 6; }
         if (raw) {
             if (k != NL_H1 && k != NL_H2) st.col = p->ink;
             hgt = layout_text(t, n, false, &st, lx, cy, lw, rel_caret, &ccx, &ccy);
             caret_h = gfx_role_line_h(st.role, st.slot);
         } else if (k == NL_BLANK) {
-            hgt = lh(3) / 2 + 4;
+            hgt = lh(2) / 2 + 4;
         } else if (k == NL_CHECK || k == NL_CHECKED) {
             bool on = k == NL_CHECKED;
-            i32 by = cy + (lh(3) - 20) / 2 + 1;
-            if (on) { gfx_rect_rounded(lx, by, 20, 20, 6, p->honey); ui_glyph(UI_GLYPH_CHECK, lx + 2, by + 2, 16, g_theme->ac_ink); }
-            else { gfx_rect_rounded_outline(lx, by, 20, 20, 5, p->muted); gfx_rect_rounded_outline(lx + 1, by + 1, 18, 18, 4, p->muted); }
+            i32 by = cy + (lh(2) - 18) / 2 + 1;
+            if (on) { gfx_rect_rounded(lx, by, 18, 18, 5, p->honey); ui_glyph(UI_GLYPH_CHECK, lx + 2, by + 2, 14, g_theme->ac_ink); }
+            else { gfx_rect_rounded_outline(lx, by, 18, 18, 5, p->muted); gfx_rect_rounded_outline(lx + 1, by + 1, 16, 16, 4, p->muted); }
             hit(s, rect_make(lx - 4, by - 4, 28, 28), NA_CHECKBOX, (i32)i);
             if (on) { st.col = st.bold_col = st.italic_col = p->muted; st.strike = true; }
-            hgt = layout_text(t + off, n - off, true, &st, lx + 32, cy, lw - 32, -1, NULL, NULL);
+            hgt = layout_text(t + off, n - off, true, &st, lx + 28, cy, lw - 28, -1, NULL, NULL);
         } else if (k == NL_QUOTE) {
-            st.col = st.bold_col = st.italic_col = p->quote_ink; st.slot = 3;
+            st.col = st.bold_col = st.italic_col = p->quote_ink; st.slot = 2;
             lstyle_t ms = st; ms.draw = false;
             i32 qh = layout_text(t + off, n - off, true, &ms, lx + 18, cy + 14, lw - 36, -1, NULL, NULL) + 28 - 8;
             gfx_rect_rounded(lx, cy + 4, lw, qh, TK_R_TILE, p->quote);
             layout_text(t + off, n - off, true, &st, lx + 18, cy + 4 + 14, lw - 36, -1, NULL, NULL);
             hgt = qh + 12;
         } else if (k == NL_BULLET) {
-            gfx_circle_fill(lx + 6, cy + lh(3) / 2 + 1, 3, p->ink2);
+            gfx_circle_fill(lx + 6, cy + lh(2) / 2 + 1, 3, p->ink2);
             hgt = layout_text(t + off, n - off, true, &st, lx + 22, cy, lw - 22, -1, NULL, NULL);
         } else {
             hgt = layout_text(t + off, n - off, true, &st, lx, cy, lw, -1, NULL, NULL);
@@ -579,12 +593,12 @@ void app_notes_draw(window_t *w){
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.body);
     if (!s) return;
     s->nhits = 0;
-    i32 fw = cr.w >= 900 ? 190 : 0;
-    i32 lw = cr.w >= 620 ? (cr.w >= 1100 ? 290 : 250) : 0;
-    if (fw) folders_pane(s, &p, cr.x, cr.y, fw, cr.h);
-    if (lw) list_pane(s, &p, cr.x + fw + (fw ? 1 : 0), cr.y, lw, cr.h);
-    i32 ex = cr.x + fw + (fw ? 1 : 0) + lw + (lw ? 1 : 0);
-    editor_pane(w, s, &p, ex, cr.y, cr.x + cr.w - ex, cr.h);
+    i32 fw = cr.w >= 520 ? 190 : 0;
+    if (fw) notes_side(s, &p, cr.x, cr.y, fw, cr.h);
+    i32 ex = cr.x + fw + (fw ? 1 : 0), ew = cr.x + cr.w - ex;
+    i32 sb = s->open[0] ? TK_SBAR_H : 0;
+    editor_pane(w, s, &p, ex, cr.y, ew, cr.h - sb);
+    if (sb) notes_sbar(w, s, &p, ex, cr.y + cr.h - sb, ew);
 }
 
 void app_notes_click(window_t *w, i32 x, i32 y){

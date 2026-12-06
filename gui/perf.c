@@ -2,6 +2,7 @@
 #include "gui.h"
 #include "perf.h"
 #include "perf_stats.h"
+#include "damage.h"
 
 static u64 s_tsc_per_us = 1;
 static inline u64 perf_rdtsc(void) {
@@ -35,13 +36,47 @@ static bool s_bench;
 static bool s_bench_closing;
 static void bench_record(u32 us);
 
-void perf_frame_begin(void) { s_frame_t0 = perf_now_us(); }
+/* Each frame is split in two: compose (drawing into the back buffer) and
+ * present (copying the changed pixels to the screen). The split is what tells
+ * a drawing problem from a copy problem (v0.10 plan, Phase 0). */
+static perf_ring_t s_compose, s_present, s_damage;   /* us, us, permille of screen */
+static u64 s_compose_t0;
+static u64 s_bench_compose_us, s_bench_present_us;
+
+void perf_frame_begin(void) { s_frame_t0 = s_compose_t0 = perf_now_us(); }
+void perf_compose_end(void) {
+    u64 now = perf_now_us();
+    u32 us = (u32)(now - s_compose_t0);
+    perf_ring_push(&s_compose, us);
+    if (s_bench) s_bench_compose_us += us;
+    s_compose_t0 = now;
+}
 void perf_frame_end(void) {
-    u32 us = (u32)(perf_now_us() - s_frame_t0);
+    u64 now = perf_now_us();
+    u32 us = (u32)(now - s_frame_t0);
+    u32 pres = (u32)(now - s_compose_t0);
     perf_ring_push(&s_frames, us);
+    perf_ring_push(&s_present, pres);
+    u32 screen = SCREEN_W * SCREEN_H;
+    perf_ring_push(&s_damage, screen ? (u32)((u64)gfx_last_present_px * 1000u / screen) : 0);
+    if (s_bench) s_bench_present_us += pres;
     s_frames_this_sec++;
     bench_record(us);
 }
+/* Why frames were drawn: per-source frame counts over the last second.
+ * Bits as tagged in gui.c: 1 wm anim, 2 Home anim, 3 toast anim, 4 Flow slide,
+ * 5 Overview, 6 Shelf anim, 7 DOOM, 8 notify/shell ext, 9 dnd/popups,
+ * 10 bench, 11 250 ms heartbeat, 12 monitors, 13 page load, 14 video,
+ * 15 Clock, 16 keys, 17 mouse/handler-only, 18 Pip, 19 drag motion,
+ * 20 Shelf hover; b0 counts partial frames. */
+static u32 s_why_n[24], s_why_last[24];
+void perf_note_redraw_why(u32 mask) {
+    for (u32 b = 0; b < 24; b++) if (mask & (1u << b)) s_why_n[b]++;
+}
+static void why_roll(void) {
+    for (u32 b = 0; b < 24; b++) { s_why_last[b] = s_why_n[b]; s_why_n[b] = 0; }
+}
+u32 perf_last_damage_permille(void) { return s_damage.n ? s_damage.v[(s_damage.head + PERF_WIN - 1) % PERF_WIN] : 0; }
 
 void perf_idle_begin(void) { s_idle_t0 = perf_now_us(); }
 void perf_idle_end(void) { s_idle_us += perf_now_us() - s_idle_t0; }
@@ -112,16 +147,33 @@ static void bench_record(u32 us) {
 
 void perf_hud_draw(void) {
     if (!s_hud) return;
-    char line[128];
+    char line[128], line2[128];
     u32 avg = perf_ring_avg(&s_frames);
     ksprintf(line, "%d fps  avg %d.%d ms  p95 %d ms  cpu %d%%  heap %d MB",
               (int)s_fps, (int)(avg / 1000u), (int)(avg / 100u % 10u),
               (int)(perf_ring_pct(&s_frames, 95) / 1000u), (int)s_cpu_pct,
               (int)(kmem_used() / (1024u * 1024u)));
-    i32 w = gfx_str_width(line) + 16;
+    u32 c = perf_ring_avg(&s_compose), p = perf_ring_avg(&s_present), d = perf_ring_avg(&s_damage);
+    u32 late = 0;
+    for (u32 i = 0; i < s_frames.n; i++) if (s_frames.v[i] > 16700u) late++;
+    ksprintf(line2, "compose %d.%d  present %d.%d ms  damage %d.%d%%  late %d/%d",
+              (int)(c / 1000u), (int)(c / 100u % 10u), (int)(p / 1000u), (int)(p / 100u % 10u),
+              (int)(d / 10u), (int)(d % 10u), (int)late, (int)s_frames.n);
+    i32 w1 = gfx_str_width(line), w2 = gfx_str_width(line2);
+    i32 w = (w1 > w2 ? w1 : w2) + 16;
     i32 x = (i32)SCREEN_W - w - 12;
-    gfx_rect_blend(x, TOPBAR_H + 8, w, 22, COL_BLACK, 170);
+    gfx_rect_blend(x, TOPBAR_H + 8, w, 40, COL_BLACK, 170);
     gfx_str(x + 8, TOPBAR_H + 12, line, COL_WHITE, COL_TRANSPARENT);
+    gfx_str(x + 8, TOPBAR_H + 30, line2, COL_WHITE, COL_TRANSPARENT);
+    /* 2-second graph: one bar per frame, red past the 16.7 ms budget. */
+    i32 gx = x + 8, gy = TOPBAR_H + 52, gh = 24;
+    gfx_rect_blend(x, gy - 4, w, gh + 8, COL_BLACK, 170);
+    for (u32 i = 0; i < s_frames.n && (i32)(i * 2) < w - 16; i++) {
+        u32 v = s_frames.v[(s_frames.head + PERF_WIN - s_frames.n + i) % PERF_WIN];
+        i32 bh = (i32)(v * (u32)gh / 33400u); if (bh > gh) bh = gh; if (bh < 1) bh = 1;
+        gfx_rect(gx + (i32)i * 2, gy + gh - bh, 1, bh, v > 16700u ? COL_RED : COL_GREEN);
+    }
+    gfx_hline(gx, gy + gh / 2, w - 16, COL_WHITE);       /* the 16.7 ms line */
 }
 
 void perf_tick(void) {
@@ -137,11 +189,19 @@ void perf_tick(void) {
     s_window_t0 = now;
     if (s_hud) {
         char line[160];
-        ksprintf(line, "[perf] fps=%d avg_us=%d p95_us=%d worst_us=%d cpu=%d heap_kb=%d\n",
+        ksprintf(line, "[perf] fps=%d avg_us=%d p95_us=%d worst_us=%d compose_us=%d present_us=%d damage_pm=%d cpu=%d heap_kb=%d\n",
                   (int)s_fps, (int)perf_ring_avg(&s_frames),
                   (int)perf_ring_pct(&s_frames, 95), (int)perf_ring_max(&s_frames),
+                  (int)perf_ring_avg(&s_compose), (int)perf_ring_avg(&s_present),
+                  (int)perf_ring_avg(&s_damage),
                   (int)s_cpu_pct, (int)(kmem_used() / 1024u));
         serial_write(line);
+        why_roll();
+        char wl[200]; kstrcpy(wl, "[perf-why]");
+        for (u32 b = 0; b < 24; b++) if (s_why_last[b]) {
+            char t[20]; ksprintf(t, " b%d=%d", (int)b, (int)s_why_last[b]); kstrcat(wl, t);
+        }
+        kstrcat(wl, "\n"); serial_write(wl);
     }
 }
 
@@ -235,6 +295,7 @@ void perf_bench_start(const char *url) {
     s_bench_t0 = timer_ms();
     s_bench = true;
     gfx_flip_count = 0; gfx_flip_us_total = 0; gfx_flip_us_worst = 0;
+    gfx_present_px_total = 0; s_bench_compose_us = s_bench_present_us = 0;
     serial_write("[perf-bench] START\n");
 }
 
@@ -274,6 +335,15 @@ void perf_bench_step(void) {
                  (gfx_gpu_present && gpu_active()) ? (gpu_gmr_active() ? "gmr" : "gpu") : "cpu", (int)gfx_flip_count,
                  (int)(gfx_flip_count ? gfx_flip_us_total / gfx_flip_count : 0), (int)gfx_flip_us_worst);
         serial_write(line);
+        {
+            u32 nf = s_bench_frames ? s_bench_frames : 1u;
+            u64 scr = (u64)SCREEN_W * SCREEN_H;
+            ksprintf(line, "[perf-split] compose_mean_us=%d present_mean_us=%d damage_mean_pm=%d screen=%dx%d\n",
+                     (int)(s_bench_compose_us / nf), (int)(s_bench_present_us / nf),
+                     (int)(scr ? gfx_present_px_total * 1000u / (scr * nf) : 0),
+                     (int)SCREEN_W, (int)SCREEN_H);
+            serial_write(line);
+        }
         notify_push("Benchmark", pass ? "PASS (>=30 fps)" : "FAIL (<30 fps)", pass ? COL_GREEN : COL_RED);
         return;
     }
@@ -299,8 +369,10 @@ void perf_bench_step(void) {
     };
     window_t *browser = bench_valid_window(3);
     if (browser) {
+        wm_damage_window(browser);           /* a moved window damages where it was and is */
         browser->rect.x = s_bench_x + orbit[s_bench_i % 16][0];
         browser->rect.y = s_bench_y + orbit[s_bench_i % 16][1];
+        wm_damage_window(browser);
     }
     s_bench_i++;
     u32 elapsed = timer_ms() - s_bench_t0;
@@ -313,3 +385,5 @@ void perf_bench_step(void) {
     s_bench = false;
     s_bench_closing = true;
 }
+
+bool perf_bench_sampling(void) { return s_bench; }

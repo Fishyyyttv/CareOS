@@ -87,6 +87,7 @@ typedef struct style {
     u8    flex_dir, flex_wrap, justify, align_items, align_self, align_content;
     u8    bg_repeat, bg_size_mode, bg_grad, nowrap_ellipsis, border_collapse;
     u8    is_link, cursor_pointer, deco_owner, valign_set, break_word, object_fit, masked;
+    u8    no_pointer;              /* pointer-events: none (inherited): clicks pass through to what is beneath */
     u16   font_weight;
     i32   z_index;  bool z_auto;
     i32   order;
@@ -104,7 +105,11 @@ typedef struct style {
     u32   color, bg_color, deco_color;
     u32   border_color[4];
     u32   grad_from, grad_to; u8 grad_dir;  /* 0 = to bottom, 1 = to right */
-    u32   shadow_color; float shadow_blur, shadow_x, shadow_y;
+    u32   shadow_color; float shadow_blur, shadow_x, shadow_y;   /* (unused: see shadows[]) */
+    struct { float x, y, blur, spread; u32 color; u8 inset; } shadows[4];   /* box-shadow, first on top */
+    u8    nshadow;
+    u8    has_tf;                               /* transform / translate / scale set */
+    float tx, ty, tx_pct, ty_pct, tscale;       /* translation (px + % of own box) and uniform scale */
     char *bg_image;                         /* resolved URL or NULL */
     grid_tracks_t grid_cols;
     i32   grid_col_span, grid_col_start, grid_row_span, grid_row_start;
@@ -173,6 +178,8 @@ struct box {
     /* list */
     i32 list_index;
     float scroll_h;              /* bottom of descendant overflow (for page h) */
+    float sx, sy;                /* scroll offset of a scroll container (overflow other than visible) */
+    float sw, sh;                /* its scrollWidth / scrollHeight */
 };
 
 /* ---------- page ---------- */
@@ -190,7 +197,12 @@ struct web_page {
     web_img_t *imgs; int nimg_pending;
     volatile int blocked;         /* tracker / ad requests refused for this page */
     lxb_css_parser_t *css_parser;
-    lxb_css_stylesheet_t *sheets[64]; int nsheets;
+    lxb_css_stylesheet_t *sheets[192]; int nsheets;
+    lxb_dom_element_t *sheet_owner[192];   /* the <style>/<link> a script added a sheet for (NULL: loaded with the document) */
+    lxb_css_stylesheet_t *dead_sheets[32]; int ndead;   /* replaced, freed at the next restyle */
+    u32   css_seq;                /* declaration order, continued by sheets added after load */
+    char  layer_names[96][40];    /* cascade layers in the order first named (rank = index + 1) */
+    int   nlayers;
     /* arena for styles + boxes */
     void **blocks; size_t nblocks, capblocks;
     char  *arena; size_t arena_used, arena_cap;
@@ -205,6 +217,10 @@ struct web_page {
     bool  has_scripts;            /* document contains runnable <script>s */
     int   js_dirty;
     int   scroll_y;
+    struct { lxb_dom_element_t *el; float x, y; } scrolls[512];   /* element scroll offsets, kept across relayouts */
+    int   nscrolls;
+    lxb_dom_element_t *hover_chain[64];   /* the hovered element and its ancestors (:hover) */
+    int   nhover;
 };
 typedef struct web_page page_t;
 typedef struct jsctx   jsctx_t;
@@ -215,6 +231,7 @@ void *pg_alloc(page_t *pg, size_t n);       /* zeroed, freed with the page */
 /* css.c */
 void   css_load_document_styles(page_t *pg);
 void   css_restyle(page_t *pg);
+bool   css_set_element_sheet(page_t *pg, lxb_dom_element_t *owner, const char *css, size_t len, const char *base);
 bool   css_media_matches(page_t *pg, const char *s);
 void   css_note_script_names(page_t *pg, const char *src, size_t len);
 style_t *css_compute(page_t *pg, lxb_dom_element_t *el, const style_t *parent);
@@ -228,6 +245,12 @@ void     js_destroy(jsctx_t *j);
 void     js_run_scripts(jsctx_t *j);
 bool     js_dispatch(jsctx_t *j, lxb_dom_node_t *node, const char *type);
 bool     js_dispatch_key(jsctx_t *j, lxb_dom_node_t *node, const char *type, uint32_t key);
+bool     js_dispatch_mouse(jsctx_t *j, lxb_dom_node_t *node, const char *type, int x, int y);
+bool     js_dispatch_wheel(jsctx_t *j, lxb_dom_node_t *node, int dy, int x, int y);
+void     js_hover(jsctx_t *j, lxb_dom_node_t *to, lxb_dom_node_t *from, int x, int y, bool moved_only);
+void     js_focus_changed(jsctx_t *j, lxb_dom_node_t *node);
+lxb_dom_element_t *js_active_element(jsctx_t *j);
+bool     web_page_focus_el(page_t *pg, lxb_dom_element_t *el);
 int      js_run_timers(jsctx_t *j);
 bool     js_has_timers(jsctx_t *j);
 bool     js_take_navigation(jsctx_t *j, char *url, size_t cap);
@@ -282,6 +305,10 @@ void cv_fill_rrect(canvas_t *c, float x, float y, float w, float h,
 
 /* page.c */
 box_t *page_hit_box(page_t *pg, float x, float y);
+/* layout.c: element scrolling */
+void   page_scroll_get(page_t *pg, lxb_dom_element_t *el, float *x, float *y);
+bool   page_scroll_set(page_t *pg, lxb_dom_element_t *el, float x, float y);   /* true if it moved */
+box_t *page_box_of(page_t *pg, lxb_dom_element_t *el);
 void   web_page_restyle_and_relayout(page_t *pg);
 
 /* image.c */

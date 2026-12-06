@@ -6,6 +6,7 @@
 #include "kernel.h"
 #include "gui.h"
 #include "mixer.h"
+#include "audio_mixer.h"
 
 typedef struct {
     bool used;
@@ -51,7 +52,20 @@ const char *mixer_backend_name(void) {
 }
 
 int  mixer_master_volume(void) { mixer_init_once(); return s_master; }
-void mixer_set_master_volume(int pct) { mixer_init_once(); s_master = clamp_pct(pct); push_master(); }
+void mixer_set_master_volume(int pct) {
+    mixer_init_once();
+    int v = clamp_pct(pct);
+    bool changed = v != s_master;
+    s_master = v; push_master();
+    /* A tick at the new level. While a slider is dragged, at most one every
+     * 90 ms, so it ticks rather than buzzes. */
+    static u32 last_tick;
+    u32 now = timer_ms();
+    if (changed && !s_master_muted && wm_pref_ui_sounds() && (u32)(now - last_tick) >= 90) {
+        last_tick = now;
+        audio_sound(SND_TICK);
+    }
+}
 bool mixer_master_muted(void) {
     mixer_init_once();
     if (!s_be) s_master_muted = speaker_muted();   /* the top bar may have toggled it directly */

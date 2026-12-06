@@ -18,6 +18,7 @@
 #include "tokens.h"
 #include "image.h"
 #include "image_qoi.h"
+#include "shellext.h"
 #include "../web/engine/web.h"
 
 #define PH_ROW_H      38
@@ -31,15 +32,13 @@
 #define PH_PAL_R      7
 #define PH_MAX_PIXELS (2048u * 2048u)    /* larger images are shrunk on open */
 #define PH_LIB_MAX    48
-#define PH_LIB_TOP    76
-#define PH_LIB_ROW    40
 
 enum { PH_SEL = 0, PH_PEN = 1, PH_LINE = 2, PH_BOX = 3 };
 /* Toolbar button ids: row 1 = 0..4, row 2 = 5..9 (ph_btn_rect lays them out). */
 enum { B_OPEN = 0, B_SEL, B_PEN, B_LINE, B_BOX, B_CROP, B_ROT, B_FLIP, B_UNDO, B_SAVE, B_COUNT };
 
 static const char *const ph_btn_label[B_COUNT] = {
-    "Open", "Select", "Pen", "Line", "Box", "Crop", "Rotate", "Flip", "Undo", "Save"
+    "Library", "Select", "Pen", "Line", "Box", "Crop", "Rotate", "Flip", "Undo", "Save"
 };
 
 static const u32 ph_palette[PH_PAL_N] = {
@@ -61,7 +60,14 @@ typedef struct {
     i32      lx, ly;              /* previous pen point */
     u32      lib_n;
     char     lib[PH_LIB_MAX][FS_PATH_MAX];
+    /* Library thumbnails: a small decode of each picture (<= PH_THUMB on the long
+     * side), and a cover-cropped copy at the current tile size. */
+    image_t *thumb[PH_LIB_MAX];
+    image_t *cover[PH_LIB_MAX];
+    bool     bad[PH_LIB_MAX];
+    u32      album;               /* 0 All photos, 1 Screenshots, 2 Sketches */
 } ph_t;
+#define PH_THUMB 384
 
 /* -- State ----------------------------------------------------------------- */
 
@@ -170,6 +176,28 @@ static void ph_set_image(window_t *w, ph_t *s, image_t *img, const char *path) {
     ph_title(w, s);
 }
 
+/* Decode any supported picture at path (NULL when it cannot be read). */
+static image_t *ph_decode_path(const char *path) {
+    fs_node_t *n = vfs_resolve_path(path);
+    if (!n || n->type != FS_FILE || n->size < 16) return NULL;
+    const u8 *b = (const u8 *)vfs_file_str(n);
+    u32 len = n->size;
+    if (!b) return NULL;
+    image_t *img = NULL;
+    if (b[0] == 'q' && b[1] == 'o' && b[2] == 'i' && b[3] == 'f') img = ph_decode_qoi(b, len);
+    else img = image_load_mem(b, len, true);
+    if (!img) {
+        int dw = 0, dh = 0, shrink = 1;
+        uint32_t *px = web_image_decode(b, len, &dw, &dh, &shrink);
+        if (px) {
+            img = image_create((u32)dw, (u32)dh);
+            if (img) kmemcpy(img->pixels, px, (size_t)dw * dh * 4u);
+            web_image_free(px);
+        }
+    }
+    return img;
+}
+
 static bool ph_load(window_t *w, ph_t *s, const char *path) {
     fs_node_t *n = vfs_resolve_path(path);
     if (!n || n->type != FS_FILE || n->size < 16) { ph_say(s, "Can't read that file", g_theme->error); return false; }
@@ -230,18 +258,62 @@ static void ph_scan_dir(ph_t *s, const char *dir) {
     }
 }
 
+static void ph_free_thumbs(ph_t *s) {
+    for (u32 i = 0; i < PH_LIB_MAX; i++) {
+        if (s->thumb[i]) { image_free(s->thumb[i]); s->thumb[i] = NULL; }
+        if (s->cover[i]) { image_free(s->cover[i]); s->cover[i] = NULL; }
+        s->bad[i] = false;
+    }
+}
+
+/* Pictures in Pictures, Downloads and the home folder. Thumbnails of pictures
+ * that are still there are kept. */
+typedef struct { u32 n; char lib[PH_LIB_MAX][FS_PATH_MAX]; image_t *thumb[PH_LIB_MAX], *cover[PH_LIB_MAX]; bool bad[PH_LIB_MAX]; } ph_old_t;
 static void ph_scan(ph_t *s) {
+    ph_old_t *old = (ph_old_t *)kmalloc(sizeof(ph_old_t));
+    if (old) {
+        old->n = s->lib_n;
+        kmemcpy(old->lib, s->lib, sizeof s->lib);
+        kmemcpy(old->thumb, s->thumb, sizeof s->thumb);
+        kmemcpy(old->cover, s->cover, sizeof s->cover);
+        kmemcpy(old->bad, s->bad, sizeof s->bad);
+        kmemset(s->thumb, 0, sizeof s->thumb); kmemset(s->cover, 0, sizeof s->cover); kmemset(s->bad, 0, sizeof s->bad);
+    } else ph_free_thumbs(s);
     char home[64], sub[96];
     s->lib_n = 0;
     app_home_path(home);
-    ph_scan_dir(s, home);
-    const char *subs[] = { "/Pictures", "/Downloads", "/pictures" };
-    for (u32 i = 0; i < 3; i++) {
+    const char *subs[] = { "/Pictures", "/pictures", "/Downloads", "" };
+    for (u32 i = 0; i < 4; i++) {
         kstrcpy(sub, home);
         kstrcpy(sub + kstrlen(sub), subs[i]);
         ph_scan_dir(s, sub);
     }
-    ph_scan_dir(s, "/");
+    if (!old) return;
+    for (u32 i = 0; i < s->lib_n; i++)
+        for (u32 k = 0; k < old->n; k++)
+            if ((old->thumb[k] || old->bad[k]) && !kstrcmp(old->lib[k], s->lib[i])) {
+                s->thumb[i] = old->thumb[k]; s->cover[i] = old->cover[k]; s->bad[i] = old->bad[k];
+                old->thumb[k] = old->cover[k] = NULL; old->bad[k] = false;
+                break;
+            }
+    for (u32 k = 0; k < PH_LIB_MAX; k++) {
+        if (old->thumb[k]) image_free(old->thumb[k]);
+        if (old->cover[k]) image_free(old->cover[k]);
+    }
+    kfree(old);
+}
+
+/* Albums: 0 everything, 1 screenshots, 2 sketches (Paint drawings and edits). */
+static bool ph_ci_prefix(const char *s, const char *p) {
+    for (; *p; s++, p++) { char a = *s >= 'A' && *s <= 'Z' ? (char)(*s + 32) : *s; if (a != *p) return false; }
+    return true;
+}
+static bool ph_ci_has(const char *s, const char *p) { for (; *s; s++) if (ph_ci_prefix(s, p)) return true; return false; }
+static bool ph_in_album(const char *path, u32 album) {
+    const char *b = kstrrchr(path, '/'); b = b ? b + 1 : path;
+    bool shot = ph_ci_prefix(b, "screenshot");
+    bool sketch = ph_ci_prefix(b, "paint-") || ph_ci_has(b, "_edit") || ph_ci_prefix(b, "untitled") || ph_ci_has(b, "sketch");
+    return album == 1 ? shot : album == 2 ? sketch : true;
 }
 
 static void ph_new_canvas(window_t *w, ph_t *s) {
@@ -486,51 +558,189 @@ static rect_t ph_size_btn(rect_t cr, bool plus) {
     return rect_make(cr.x + cr.w - (plus ? 28 : 100), cr.y + (PH_ROW_H - PH_BTN_H) / 2, 22, PH_BTN_H);
 }
 
-static rect_t ph_lib_new_btn(rect_t cr) { return rect_make(cr.x + cr.w - 18 - 108, cr.y + 20, 108, 28); }
-static rect_t ph_lib_back_btn(rect_t cr) { return rect_make(cr.x + cr.w - 18 - 108 - 78, cr.y + 20, 72, 28); }
+/* -- Library layout (CareOS Next "Photos" frame) --------------------------------
+ * A 168 px --pane sidebar (Library: All photos, Screenshots, Sketches), a 44 px
+ * toolbar (title, count, Take screenshot), and a 4-column grid of 132 px tiles
+ * (8 px gaps, 10 radius, padding 4/16/16) showing the real pictures, cropped to
+ * fill. Pictures with no decoder show their name on a --card tile. */
+#define PH_SIDE_W   TK_SIDE_W
+#define PH_TILE_H   132
+#define PH_GAP      8
+
+typedef struct { rect_t r; u8 kind; i32 arg; } ph_hit_t;
+enum { PL_ALBUM = 1, PL_SHOT, PL_TILE, PL_BACK };
+static ph_hit_t s_lhit[PH_LIB_MAX + 8];
+static u32 s_nlhit;
+static void ph_lhit(rect_t r, u8 kind, i32 arg) {
+    if (s_nlhit < sizeof s_lhit / sizeof s_lhit[0]) { s_lhit[s_nlhit].r = r; s_lhit[s_nlhit].kind = kind; s_lhit[s_nlhit].arg = arg; s_nlhit++; }
+}
 
 /* -- Drawing --------------------------------------------------------------- */
 
+/* Next .btn.sm: 28 px, 8 radius, --card with a --line edge; the chosen tool
+ * takes the accent tint. */
 static void ph_button(rect_t r, const char *label, bool sel, bool enabled) {
-    /* Next: a neutral control; the chosen tool takes the accent tint. */
     i32 mx, my; wm_pointer(&mx, &my);
     u32 bg = sel ? g_theme->ac_soft : ((enabled && rect_contains(r, mx, my)) ? g_theme->hover2 : g_theme->card);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 7, bg);
-    if (!sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 7, tk_hair(bg));
-    i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, label,
-                 sel ? g_theme->ac_tx : (enabled ? g_theme->ink : g_theme->tx3), FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, bg);
+    if (!sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->line);
+    i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_BOLD), label,
+                 sel ? g_theme->ac_tx : (enabled ? g_theme->ink : g_theme->tx3), FONT_ROLE_UI, 1, FONT_W_BOLD);
+}
+
+static i32 ph_gbtn_w(ui_glyph_t g, const char *label) { return 10 + 14 + 8 + gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD) + 10; }
+static void ph_gbtn(rect_t r, ui_glyph_t g, const char *label) {
+    i32 mx, my; wm_pointer(&mx, &my);
+    u32 bg = rect_contains(r, mx, my) ? g_theme->hover2 : g_theme->card;
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, bg);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->line);
+    ui_glyph(g, r.x + 10, r.y + (r.h - 14) / 2, 14, g_theme->ink);
+    gfx_str_role(r.x + 10 + 14 + 8, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_BOLD), label, g_theme->ink,
+                 FONT_ROLE_UI, 1, FONT_W_BOLD);
+}
+
+/* The tile picture for entry i at tw x th, cropped to fill (cached). */
+static image_t *ph_cover(ph_t *s, u32 i, i32 tw, i32 th) {
+    if (s->cover[i] && (i32)s->cover[i]->width == tw && (i32)s->cover[i]->height == th) return s->cover[i];
+    if (s->bad[i] || tw <= 0 || th <= 0) return NULL;
+    if (!s->thumb[i]) {
+        image_t *img = ph_decode_path(s->lib[i]);
+        if (!img) { s->bad[i] = true; return NULL; }
+        u32 iw = img->width, ih = img->height, m = iw > ih ? iw : ih;
+        if (m > PH_THUMB) {
+            u32 nw = iw * PH_THUMB / m, nh = ih * PH_THUMB / m;
+            image_t *t = image_scaled(img, nw ? nw : 1, nh ? nh : 1);
+            image_free(img);
+            img = t;
+        } else if (!(img->flags & IMG_OWNS_PIXELS)) {
+            image_t *t = ph_clone(img); image_free(img); img = t;
+        }
+        if (!img) { s->bad[i] = true; return NULL; }
+        s->thumb[i] = img;
+    }
+    image_t *t = s->thumb[i];
+    /* Centre crop to the tile's aspect, then scale. */
+    u32 cw = t->width, ch = t->height;
+    if ((u64)cw * (u32)th > (u64)ch * (u32)tw) cw = ch * (u32)tw / (u32)th; else ch = cw * (u32)th / (u32)tw;
+    if (!cw) cw = 1;
+    if (!ch) ch = 1;
+    image_t *crop = image_create(cw, ch);
+    if (!crop) return NULL;
+    u32 ox = (t->width - cw) / 2, oy = (t->height - ch) / 2;
+    for (u32 y = 0; y < ch; y++) kmemcpy(crop->pixels + (size_t)y * cw, t->pixels + (size_t)(oy + y) * t->width + ox, (size_t)cw * 4u);
+    image_t *cov = image_scaled(crop, (u32)tw, (u32)th);
+    image_free(crop);
+    if (!cov) return NULL;
+    for (u32 k = 0; k < (u32)(tw * th); k++) cov->pixels[k] |= 0xFF000000u;   /* opaque, for the row blit */
+    if (s->cover[i]) image_free(s->cover[i]);
+    s->cover[i] = cov;
+    return cov;
 }
 
 static void ph_draw_library(window_t *w, ph_t *s, rect_t cr) {
+    i32 mx, my; wm_pointer(&mx, &my);
+    s_nlhit = 0;
     gfx_rect(cr.x, cr.y, cr.w, cr.h, g_theme->window_body);
-    gfx_str_role(cr.x + 18, cr.y + 16, "Photos", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
-    gfx_str_role_fit(cr.x + 18, cr.y + 16 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2, cr.w - 36 - 210,
-                     "Pick a picture to open it, or start a blank canvas.", g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    ph_button(ph_lib_new_btn(cr), "New canvas", false, true);
-    if (s->img) ph_button(ph_lib_back_btn(cr), "Back", false, true);
+    bool side = cr.w >= PH_SIDE_W + 320;
+    i32 sw = side ? PH_SIDE_W : 0;
 
-    if (s->lib_n == 0) {
-        gfx_str_role_fit(cr.x + 18, cr.y + PH_LIB_TOP + 8, cr.w - 36,
-                         "No pictures found. Open one from Files, or press N for a new canvas.",
-                         g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    /* Counts per album. */
+    u32 cnt[3] = { 0, 0, 0 };
+    for (u32 i = 0; i < s->lib_n; i++) for (u32 a = 0; a < 3; a++) if (ph_in_album(s->lib[i], a)) cnt[a]++;
+    if (s->album > 2) s->album = 0;
+    static const char *const ALB[3] = { "All photos", "Screenshots", "Sketches" };
+    static const ui_glyph_t ALG[3] = { UI_GLYPH_IMAGE, UI_GLYPH_SHOT, UI_GLYPH_EDIT };
+
+    if (side) {
+        rect_t sd = rect_make(cr.x, cr.y, sw, cr.h);
+        gfx_rect(sd.x, sd.y, sd.w, sd.h, g_theme->pane);
+        gfx_vline(sd.x + sd.w - 1, sd.y, sd.h, g_theme->line);
+        i32 x = sd.x + 8, rw = sd.w - 16 - 1, y = sd.y + 10;
+        ui_label(x + 10, y + 6, "Library");
+        y += 6 + gfx_role_line_h(FONT_ROLE_UI, 0) + 4;
+        for (u32 a = 0; a < 3; a++) {
+            rect_t r = rect_make(x, y, rw, TK_ROW_H);
+            bool on = s->album == a, h = rect_contains(r, mx, my);
+            ui_row(r, ALG[a], ALB[a], h, on, g_theme->pane);
+            char c[8]; ksprintf(c, "%u", cnt[a]);
+            i32 tw = gfx_str_role_width(c, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            gfx_str_role(r.x + r.w - 10 - tw, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), c, g_theme->tx3,
+                         FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            ph_lhit(r, PL_ALBUM, (i32)a);
+            y += TK_ROW_H + 2;
+        }
+        const char *foot = "Photos shows what is in Pictures, Downloads and your home folder. Nothing leaves this computer.";
+        i32 fh = gfx_str_role_wrap(0, 0, rw - 20, foot, COL_TRANSPARENT, FONT_ROLE_UI, 0, FONT_W_REGULAR, 2);
+        i32 fy = sd.y + sd.h - 10 - 6 - fh;
+        if (fy > y + 8) gfx_str_role_wrap(x + 10, fy, rw - 20, foot, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR, 2);
+    }
+
+    /* Toolbar. */
+    rect_t m = rect_make(cr.x + sw, cr.y, cr.w - sw, cr.h);
+    gfx_hline(m.x, m.y + TK_TBAR_H, m.w, g_theme->line);
+    i32 x = m.x + 10;
+    if (s->img) {   /* back to the open picture */
+        rect_t b = rect_make(x, m.y + (TK_TBAR_H - TK_IB) / 2, TK_IB, TK_IB);
+        bool h = rect_contains(b, mx, my);
+        if (h) gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R_CONTROL, g_theme->hover);
+        ui_glyph(UI_GLYPH_CHEVRON_L, b.x + 7, b.y + 7, 16, h ? g_theme->ink : g_theme->dim);
+        ph_lhit(b, PL_BACK, 0);
+        x += TK_IB + 6;
+    } else x += 6;
+    gfx_str_role(x, gfx_role_label_y(m.y, TK_TBAR_H, FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR), ALB[s->album], g_theme->ink,
+                 FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR);
+    x += gfx_str_role_width(ALB[s->album], FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR) + 6 + 4;
+    char cl[24]; ksprintf(cl, "%u picture%s", cnt[s->album], cnt[s->album] == 1 ? "" : "s");
+    gfx_str_role(x, gfx_role_label_y(m.y, TK_TBAR_H, FONT_ROLE_UI, 1, FONT_W_REGULAR), cl, g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    i32 bw = ph_gbtn_w(UI_GLYPH_SHOT, "Take screenshot");
+    rect_t shot = rect_make(m.x + m.w - 10 - bw, m.y + (TK_TBAR_H - TK_BTN_SM_H) / 2, bw, TK_BTN_SM_H);
+    ph_gbtn(shot, UI_GLYPH_SHOT, "Take screenshot");
+    ph_lhit(shot, PL_SHOT, 0);
+
+    /* Grid. */
+    rect_t g = rect_make(m.x + 16, m.y + TK_TBAR_H + 1 + 4, m.w - 32, m.y + m.h - 16 - (m.y + TK_TBAR_H + 1 + 4));
+    if (!cnt[s->album]) {
+        i32 cy = g.y + g.h / 2 - 40;
+        ui_glyph(UI_GLYPH_IMAGE, g.x + (g.w - 30) / 2, cy, 30, g_theme->dim);
+        const char *t1 = "No pictures here yet", *t2 = "Screenshots and images you save land in Pictures.";
+        i32 y1 = cy + 30 + 8;
+        gfx_str_role(g.x + (g.w - gfx_str_role_width(t1, FONT_ROLE_UI, 2, FONT_W_BOLD)) / 2, y1, t1, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        y1 += gfx_role_line_h(FONT_ROLE_UI, 2) + 8;
+        gfx_str_role(g.x + (g.w - gfx_str_role_width(t2, FONT_ROLE_UI, 1, FONT_W_REGULAR)) / 2, y1, t2, g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         return;
     }
-    i32 vis = (cr.h - PH_LIB_TOP) / PH_LIB_ROW;
-    if (vis < 1) vis = 1;
-    i32 maxs = (i32)s->lib_n > vis ? (i32)s->lib_n - vis : 0;
+    i32 cols = 4;
+    i32 tw = (g.w - (cols - 1) * PH_GAP) / cols;
+    i32 rows_vis = (g.h + PH_GAP) / (PH_TILE_H + PH_GAP); if (rows_vis < 1) rows_vis = 1;
+    i32 nrows = ((i32)cnt[s->album] + cols - 1) / cols;
+    i32 maxs = nrows > rows_vis ? nrows - rows_vis : 0;
     if ((i32)w->scroll > maxs) w->scroll = (u32)maxs;
-    gfx_set_clip(cr.x, cr.y + PH_LIB_TOP, cr.w, cr.h - PH_LIB_TOP);
-    for (i32 r = 0; r < vis && (u32)((i32)w->scroll + r) < s->lib_n; r++) {
-        const char *p = s->lib[(u32)w->scroll + (u32)r];
-        i32 y = cr.y + PH_LIB_TOP + r * PH_LIB_ROW;
-        i32 rh = PH_LIB_ROW - 4, lh1 = gfx_role_line_h(FONT_ROLE_UI, 1);
-        i32 pmx, pmy; wm_pointer(&pmx, &pmy);
-        bool hot = pmx >= cr.x + 14 && pmx < cr.x + cr.w - 14 && pmy >= y && pmy < y + rh;
-        gfx_rect_rounded(cr.x + 14, y, cr.w - 28, rh, TK_R_CONTROL, hot ? g_theme->hover2 : g_theme->card);
-        ui_glyph(UI_GLYPH_IMAGE, cr.x + 24, y + (rh - 16) / 2, 16, g_theme->ink2);
-        gfx_str_role_fit(cr.x + 50, y + (rh - lh1) / 2, cr.w / 2 - 60, ph_base(p), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        gfx_str_role_fit(cr.x + cr.w / 2, y + (rh - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, cr.w / 2 - 28, p, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_set_clip(g.x - 4, g.y, g.w + 8, g.h + 12);
+    i32 k = 0;
+    for (u32 i = 0; i < s->lib_n; i++) {
+        if (!ph_in_album(s->lib[i], s->album)) continue;
+        i32 r = k / cols - (i32)w->scroll, c = k % cols;
+        k++;
+        if (r < 0) continue;
+        if (r > rows_vis) break;
+        i32 tx = g.x + c * (g.w + PH_GAP) / cols, tx1 = g.x + (c + 1) * (g.w + PH_GAP) / cols - PH_GAP;
+        rect_t t = rect_make(tx, g.y + r * (PH_TILE_H + PH_GAP), tx1 - tx, PH_TILE_H);
+        bool h = rect_contains(t, mx, my);
+        if (h) ui_shadow(t, TK_R_TILE, false);
+        image_t *cov = ph_cover(s, i, t.w, t.h);
+        if (cov) gfx_blit_argb_rounded(t.x, t.y, cov->pixels, t.w, t.h, TK_R_TILE);
+        else {
+            gfx_rect_rounded(t.x, t.y, t.w, t.h, TK_R_TILE, g_theme->card);
+            ui_glyph(UI_GLYPH_IMAGE, t.x + (t.w - 24) / 2, t.y + (t.h - 24) / 2 - 8, 24, g_theme->tx3);
+        }
+        if (h || !cov) {   /* the name: a caption over a dark fade (always, when there is no picture) */
+            i32 lh = gfx_role_line_h(FONT_ROLE_UI, 0), ch = 16 + lh + 6;
+            if (cov) for (i32 yy = 0; yy < ch; yy++) gfx_rect_alpha(t.x + (yy > ch - 4 ? 3 : 0), t.y + t.h - ch + yy, t.w - (yy > ch - 4 ? 6 : 0), 1, 0x000000, (u8)(115 * yy / ch));
+            gfx_str_role_fit(t.x + 8, t.y + t.h - 6 - lh, t.w - 16, ph_base(s->lib[i]), cov ? 0xFFFFFF : g_theme->dim,
+                             FONT_ROLE_UI, 0, FONT_W_BOLD);
+        }
+        ph_lhit(t, PL_TILE, (i32)i);
     }
     gfx_clear_clip();
 }
@@ -593,7 +803,7 @@ void app_photos_draw(window_t *w) {
     ph_button(ph_size_btn(cr, false), "-", false, true);
     ph_button(ph_size_btn(cr, true), "+", false, true);
     rect_t mr = ph_size_btn(cr, false);
-    gfx_str_role(mr.x + 22 + (50 - gfx_str_role_width(sz, FONT_ROLE_UI, 1, FONT_W_BOLD)) / 2, mr.y + (PH_BTN_H - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, sz,
+    gfx_str_role(mr.x + 22 + (50 - gfx_str_role_width(sz, FONT_ROLE_UI, 1, FONT_W_BOLD)) / 2, gfx_role_label_y(mr.y, PH_BTN_H, FONT_ROLE_UI, 1, FONT_W_REGULAR), sz,
                  g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     for (u32 i = 0; i < PH_PAL_N; i++) {
         i32 px = ph_pal_x(cr) + (i32)i * PH_PAL_GAP + PH_PAL_R;
@@ -630,7 +840,7 @@ void app_photos_draw(window_t *w) {
     } else {
         ksprintf(info, "%ux%u", s->img->width, s->img->height);
     }
-    i32 sty = sy + (PH_SB_H - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2;
+    i32 sty = gfx_role_label_y(sy, PH_SB_H, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_str_role(cr.x + 12, sty, info, g_theme->ink2, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
     i32 ix = cr.x + 12 + gfx_str_role_width(info, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 20;
     gfx_str_role_fit(ix, sty, cr.x + cr.w - ix - 12, s->status, s->status_col, FONT_ROLE_UI, 0, FONT_W_REGULAR);
@@ -663,14 +873,27 @@ void app_photos_click(window_t *w, i32 x, i32 y, mouse_t *m) {
 
     if (ph_in_library(s)) {
         if (!fresh) return;
-        if (ph_hit(ph_lib_new_btn(cr), x, y)) { ph_new_canvas(w, s); return; }
-        if (s->img && ph_hit(ph_lib_back_btn(cr), x, y)) { s->lib_mode = false; return; }
-        if (y < cr.y + PH_LIB_TOP) return;
-        u32 idx = (u32)w->scroll + (u32)((y - cr.y - PH_LIB_TOP) / PH_LIB_ROW);
-        if (idx < s->lib_n) {
-            char p[FS_PATH_MAX];
-            kstrcpy(p, s->lib[idx]);
-            ph_load(w, s, p);
+        for (i32 i = (i32)s_nlhit - 1; i >= 0; i--) {
+            const ph_hit_t *h = &s_lhit[i];
+            if (!ph_hit(h->r, x, y)) continue;
+            switch (h->kind) {
+            case PL_ALBUM: s->album = (u32)h->arg; w->scroll = 0; break;
+            case PL_BACK:  if (s->img) s->lib_mode = false; break;
+            case PL_SHOT: {
+                char p[FS_PATH_MAX];
+                if (screenshot_save_rect(NULL, p, sizeof p)) ph_scan(s);
+                break;
+            }
+            case PL_TILE:
+                if (h->arg >= 0 && (u32)h->arg < s->lib_n) {
+                    char p[FS_PATH_MAX];
+                    kstrcpy(p, s->lib[h->arg]);
+                    ph_load(w, s, p);
+                }
+                break;
+            default: break;
+            }
+            return;
         }
         return;
     }
@@ -784,6 +1007,7 @@ void app_photos_close(window_t *w) {
     if (!s) return;
     if (s->img)  { image_free(s->img);  s->img = NULL; }
     if (s->undo) { image_free(s->undo); s->undo = NULL; }
+    ph_free_thumbs(s);
     /* wm_finish_close() kfree()s app_state itself. */
 }
 

@@ -24,16 +24,35 @@
 #include "fassoc.h"
 #include "spring.h"
 #include "../apps/usearch.h"
+#include "damage.h"
+
+static rect_t s_field_dmg;                               /* search field, set as it is drawn */
 
 void shell_launch(app_id_t app, const char *name);       /* gui/taskbar.c */
 void usearch_register(void);                             /* gui/usearch_ui.c: the built-in providers */
 
+const char *shell_app_name(app_id_t app);                /* gui/taskbar.c */
+
 #define HOME_ROW_H   44
 #define HOME_ROWS    8
 #define HOME_CARD_H  (12 + 104 + 10 + 18 + 12)
-#define HOME_APP_W   88
-#define HOME_APP_H   84
+#define HOME_APP_W   86                                  /* .happ: 86 wide, 2 px grid gap */
+#define HOME_APP_GAP 2
+#define HOME_APP_ICON 42
+#define HOME_APP_H   (8 + HOME_APP_ICON + 8 + 18 + 8)
 #define HOME_ADD_W   120
+
+/* Home's Apps grid holds the main apps only, in the canvas's order. Every other
+ * app (games, About, Help, packages) is one search away. */
+static const struct { app_id_t app; const char *token; const char *label; } HOME_APPS[] = {
+    { APP_FILES,    "files",      "Files"      }, { APP_TERMINAL, "terminal",   "Terminal"   },
+    { APP_EDITOR,   "studio",     "Editor"     }, { APP_NOTES,    "notes",      "Notes"      },
+    { APP_BROWSER,  "browser",    "Browser"    }, { APP_CALENDAR, "calendar",   "Calendar"   },
+    { APP_CLOCK,    "clock",      "Clock"      }, { APP_CALC,     "calculator", "Calculator" },
+    { APP_PHOTOS,   "photos",     "Photos"     }, { APP_PKGMGR,   "packages",   "Packages"   },
+    { APP_SYSMON,   "sysmon",     "Monitor"    }, { APP_SETTINGS, "settings",   "Settings"   },
+};
+#define HOME_NAPPS ((u32)(sizeof HOME_APPS / sizeof HOME_APPS[0]))
 
 typedef struct { const char *token; app_id_t app; } launcher_token_t;
 
@@ -45,6 +64,7 @@ static const launcher_token_t launcher_apps[] = {
     { "sysmon",     APP_SYSMON   }, { "users",    APP_USERS    },
     { "packages",   APP_PKGMGR   }, { "calculator", APP_CALC   },
     { "clock",      APP_CLOCK    }, { "notes",    APP_NOTES    },
+    { "calendar",   APP_CALENDAR },
     { "paint",      APP_PAINT    }, { "about",    APP_ABOUT    },
     { "photos",     APP_PHOTOS   },
     { "timeline",   APP_TIMELINE }, { "themes",   APP_THEMESTUDIO },
@@ -61,6 +81,7 @@ static const launcher_token_t launcher_icons[] = {
     { "sysmon",   APP_SYSMON   }, { "users",    APP_USERS    },
     { "packages", APP_PKGMGR   }, { "calc",     APP_CALC     },
     { "clock",    APP_CLOCK    }, { "notes",    APP_NOTES    },
+    { "calendar", APP_CALENDAR },
     { "paint",    APP_PAINT    }, { "about",    APP_ABOUT    },
     { "photos",   APP_PHOTOS   },
     { "timeline", APP_TIMELINE }, { "themes",   APP_THEMESTUDIO },
@@ -228,17 +249,47 @@ static void home_register(void) {
  * Every file opened through its default app (gui/fassoc.c) is noted here, with
  * the Flow it was opened in. The list is kept per user in ~/.recents. */
 #define RECENT_MAX 6
-typedef struct { char path[112]; u8 flow; } recent_t;
+typedef struct { char path[112]; u8 flow; u32 at; } recent_t;   /* at: local minutes, see now_minutes */
 static recent_t s_recent[RECENT_MAX];
 static u32      s_nrecent;
 static u32      s_recent_uid = 0xFFFFFFFFu;
+
+/* Local wall-clock minutes since a fixed day (only differences are used). */
+static u32 day_number(i32 y, i32 m, i32 d) {
+    if (m <= 2) { y--; m += 12; }
+    return (u32)(365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d - 730000);
+}
+static u32 now_minutes(void) {
+    rtc_time_t t;
+    clock_read_local(&t);
+    return day_number((i32)t.year, (i32)t.month, (i32)t.day) * 1440u + (u32)t.hour * 60u + t.minute;
+}
+
+/* "10 min ago", "Yesterday", "Monday", as the canvas's Jump back in rows. */
+static void when_label(u32 at, char *out) {
+    static const char *const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    u32 now = now_minutes();
+    if (!at || at > now) { kstrcpy(out, "Just now"); return; }
+    u32 dd = now / 1440u - at / 1440u, dm = now - at;
+    if (dd == 0) {
+        if (dm < 1) kstrcpy(out, "Just now");
+        else if (dm < 60) ksprintf(out, "%u min ago", dm);
+        else ksprintf(out, "%u h ago", dm / 60u);
+    } else if (dd == 1) kstrcpy(out, "Yesterday");
+    else if (dd < 7) {
+        rtc_time_t t;
+        clock_read_local(&t);
+        i32 wd = clock_day_of_week((i32)t.year, (i32)t.month, (i32)t.day);
+        kstrcpy(out, WD[(u32)(wd + 7 * 2 - (i32)dd) % 7u]);
+    } else ksprintf(out, "%u days ago", dd);
+}
 
 static void recents_load(void) {
     if (s_recent_uid == user_current_uid()) return;
     s_recent_uid = user_current_uid();
     s_nrecent = 0;
     fs_node_t *f = carehub_home_file(".recents", false);
-    if (!f || !f->size || f->size > 1024) return;
+    if (!f || !f->size || f->size > 2048) return;
     const char *s = vfs_file_str(f);
     u32 i = 0;
     while (i < f->size && s_nrecent < RECENT_MAX) {
@@ -246,10 +297,17 @@ static void recents_load(void) {
         while (i < f->size && s[i] != '\n') i++;
         u32 len = i - a;
         i++;
-        if (len < 4 || len >= sizeof s_recent[0].path + 2 || s[a] < '0' || s[a] > '9' || s[a + 1] != ' ' || s[a + 2] != '/') continue;
+        /* "F /path" (older files) or "F MINUTES /path" */
+        if (len < 4 || s[a] < '0' || s[a] > '9' || s[a + 1] != ' ') continue;
+        u32 p = a + 2, at = 0;
+        while (p < a + len && s[p] >= '0' && s[p] <= '9') at = at * 10u + (u32)(s[p++] - '0');
+        if (p > a + 2) { if (p >= a + len || s[p] != ' ') continue; p++; }
+        u32 plen = a + len - p;
+        if (p >= a + len || s[p] != '/' || plen >= sizeof s_recent[0].path) continue;
         s_recent[s_nrecent].flow = (u8)(s[a] - '0');
-        kmemcpy(s_recent[s_nrecent].path, s + a + 2, len - 2);
-        s_recent[s_nrecent].path[len - 2] = 0;
+        s_recent[s_nrecent].at = at;
+        kmemcpy(s_recent[s_nrecent].path, s + p, plen);
+        s_recent[s_nrecent].path[plen] = 0;
         s_nrecent++;
     }
 }
@@ -257,9 +315,9 @@ static void recents_load(void) {
 static void recents_save(void) {
     fs_node_t *f = carehub_home_file(".recents", true);
     if (!f) return;
-    char buf[RECENT_MAX * 116 + 4]; u32 n = 0;
+    char buf[RECENT_MAX * 128 + 4]; u32 n = 0;
     for (u32 i = 0; i < s_nrecent; i++) {
-        ksprintf(buf + n, "%u %s\n", (u32)s_recent[i].flow % 10u, s_recent[i].path);
+        ksprintf(buf + n, "%u %u %s\n", (u32)s_recent[i].flow % 10u, s_recent[i].at, s_recent[i].path);
         n += (u32)kstrlen(buf + n);
     }
     vfs_write(f, buf, n);
@@ -273,6 +331,7 @@ void shell_recent_note(const char *path) {
     for (u32 i = at; i > 0; i--) s_recent[i] = s_recent[i - 1];        /* newest first */
     kstrcpy(s_recent[0].path, path);
     s_recent[0].flow = (u8)g_current_desktop;
+    s_recent[0].at = now_minutes();
     if (at == s_nrecent && s_nrecent < RECENT_MAX) s_nrecent++;
     recents_save();
 }
@@ -294,6 +353,25 @@ static void home_open_entry(const app_entry_t *entry) {
     char out[512];
     if (appdb_launch(entry, out, sizeof(out)) != 0) { notify_push(entry->name, "Failed to launch", COL_RED); return; }
     notify_push(entry->name, out[0] ? out : "Finished", COL_ACCENT);
+}
+
+static const app_entry_t *entry_for_token(const char *tok) {
+    for (u32 i = 0; i < appdb_count(); i++) {
+        const app_entry_t *e = appdb_get(i);
+        const char *t = e ? appdb_builtin_token(e) : NULL;
+        if (t && !kstrcmp(t, tok)) return e;
+    }
+    return NULL;
+}
+
+/* A tile of the Apps grid: through its registry entry when it has one (so the
+ * window is titled as everywhere else), else straight to the built-in. */
+static void home_open_app(u32 k) {
+    if (k >= HOME_NAPPS) return;
+    const app_entry_t *e = entry_for_token(HOME_APPS[k].token);
+    if (e) { home_open_entry(e); return; }
+    home_close();
+    shell_launch(HOME_APPS[k].app, shell_app_name(HOME_APPS[k].app));
 }
 
 static void activate_result(u32 i) {
@@ -387,11 +465,12 @@ static void draw_find(rect_t r) {
         gfx_rect_rounded_outline(r.x - k, r.y - k, r.w + 2 * k, r.h + 2 * k, TK_R_FIND + k, soft);
     gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_FIND, g_theme->surface);
     gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_FIND, g_theme->ac);
+    s_field_dmg = rect_make(r.x - 4, r.y - 4, r.w + 8, r.h + 8);   /* the caret's damage */
     ui_glyph(UI_GLYPH_SEARCH, r.x + 16, r.y + (r.h - 20) / 2, 20, g_theme->dim);
     const char *key = wm_pref_care_key() ? "Ctrl Space" : "Super";   /* Settings > Keyboard picks the hint */
     i32 kw = gfx_str_role_width(key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12;
     ui_kbd(r.x + r.w - 16 - kw, r.y + (r.h - 20) / 2, key);
-    i32 tx = r.x + 16 + 20 + 12, ty = r.y + (r.h - lh(3)) / 2, maxw = r.w - 48 - 16 - kw - 12;
+    i32 tx = r.x + 16 + 20 + 12, ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 3, FONT_W_REGULAR), maxw = r.w - 48 - 16 - kw - 12;
     if (s_qlen == 0) {
         gfx_str_role_fit(tx, ty, maxw, "Find apps, files and settings, or type what you want to do",
                          g_theme->tx3, FONT_ROLE_UI, 3, FONT_W_REGULAR);
@@ -441,12 +520,12 @@ static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
         const char *kind = r->kind < US_K_COUNT ? KIND_NAME[r->kind] : "";
         i32 kw = tw(kind, 0, FONT_W_REGULAR);
         i32 tx = ix + 28 + 12, maxw = row.w - (tx - row.x) - kw - 24;
-        gfx_str_role_fit(tx, row.y + (row.h - lh(2)) / 2, maxw, r->title, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_str_role_fit(tx, gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 2, FONT_W_REGULAR), maxw, r->title, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         i32 tused = gfx_str_role_width(r->title, FONT_ROLE_UI, 2, FONT_W_BOLD);
         if (r->subtitle[0] && tused + 16 < maxw)
-            gfx_str_role_fit(tx + tused + 12, row.y + (row.h - lh(1)) / 2, maxw - tused - 12, r->subtitle,
+            gfx_str_role_fit(tx + tused + 12, gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), maxw - tused - 12, r->subtitle,
                              g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role(row.x + row.w - 10 - kw, row.y + (row.h - lh(0)) / 2, kind, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        gfx_str_role(row.x + row.w - 10 - kw, gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), kind, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         hit(row, H_RESULT, i);
     }
     const char *foot = "Enter opens the first result  -  Esc closes Home";
@@ -488,9 +567,28 @@ static void draw_flow_card(rect_t r, u32 flow, const mouse_t *m) {
     u32 wc = wm_flow_window_count(flow);
     if (wc == 0) kstrcpy(meta, "Empty"); else ksprintf(meta, "%u %s", wc, wc == 1 ? "window" : "windows");
     i32 mw = tw(meta, 0, FONT_W_REGULAR);
-    gfx_str_role_fit(r.x + 12 + 9 + 8, ty + (18 - lh(2)) / 2, r.w - 24 - 17 - mw - 8, wm_desktop_name(flow),
+    gfx_str_role_fit(r.x + 12 + 9 + 8, gfx_role_label_y(ty, 18, FONT_ROLE_UI, 2, FONT_W_REGULAR), r.w - 24 - 17 - mw - 8, wm_desktop_name(flow),
                      g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    gfx_str_role(r.x + r.w - 12 - mw, ty + (18 - lh(0)) / 2, meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_str_role(r.x + r.w - 12 - mw, gfx_role_label_y(ty, 18, FONT_ROLE_UI, 0, FONT_W_REGULAR), meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+}
+
+/* A Jump back in row's text: the name (13.5 px semibold) on the left; on the
+ * right a 7 px Flow dot, then "Flow . when" in 12.5 px --tx3. The font has no
+ * middle dot, so it is drawn. */
+static void row_meta(rect_t row, const char *title, const char *flow, const char *when, i32 fi) {
+    i32 fw = flow ? tw(flow, 0, FONT_W_REGULAR) : 0, ww = tw(when, 0, FONT_W_REGULAR), sep = flow ? 12 : 0;
+    i32 mx = row.x + row.w - 10 - (fw + sep + ww);
+    i32 ty = gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    u32 c = g_theme->tx3;
+    if (fi >= 0) ui_dot(mx - 6 - 3, row.y + row.h / 2, 3, theme_accent_color(wm_flow_accent((u32)fi), g_theme->is_dark));
+    if (flow) {
+        gfx_str_role(mx, ty, flow, c, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        gfx_rect(mx + fw + 5, row.y + row.h / 2 - 1, 2, 2, c);
+    }
+    gfx_str_role(mx + fw + sep, ty, when, c, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    i32 tx = row.x + 10 + 26 + 12;
+    gfx_str_role_fit(tx, gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), mx - 6 - 7 - 12 - tx, title,
+                     g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
 static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
@@ -504,20 +602,48 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
         const char *name = user_current_name();
         char hello[80], line[96], resume[DESK_NAME_MAX + 12];
         ksprintf(hello, "Good %s, %s", part, (name && name[0]) ? name : "friend");
+        if (t.hour < 5) part = NULL;                     /* "Still up" */
         const char *flow = wm_desktop_name(g_current_desktop);
-        u32 wc = wm_flow_window_count(g_current_desktop);
-        if (wc) ksprintf(line, "%s has %u %s waiting, just as you left %s.", flow, wc, wc == 1 ? "window" : "windows", wc == 1 ? "it" : "them");
-        else    ksprintf(line, "%s is empty. Open anything and it stays with this Flow.", flow);
-        ksprintf(resume, "%s %s", wc ? "Resume" : "Start in", flow);
-        i32 h1 = gfx_role_line_h(FONT_ROLE_DISPLAY, 2), h2 = lh(2);
-        i32 bw = tw(resume, 2, FONT_W_BOLD) + 40 + 8 + 16;
+        /* "Develop is how you left it: Editor and Terminal." -- the apps open in
+         * this Flow, oldest first, joined as the canvas's listOf() does. */
+        {
+            window_t *ws[MAX_WINDOWS]; u32 n = 0;
+            for (int i = 0; i < MAX_WINDOWS; i++) {
+                window_t *wd = wm_get_window(i);
+                if (!wd || !wd->active || wd->desktop != g_current_desktop) continue;
+                bool dup = false;
+                for (u32 k = 0; k < n; k++) if (ws[k]->app == wd->app) dup = true;
+                if (!dup) ws[n++] = wd;
+            }
+            for (u32 a = 0; a < n; a++)
+                for (u32 b = a + 1; b < n; b++)
+                    if (ws[b]->instance_id < ws[a]->instance_id) { window_t *tt = ws[a]; ws[a] = ws[b]; ws[b] = tt; }
+            if (!n) ksprintf(line, "%s has nothing open yet.", flow);
+            else {
+                ksprintf(line, "%s is how you left it: ", flow);
+                for (u32 k = 0; k < n && k < 4; k++) {
+                    const char *sep = k == 0 ? "" : (k == n - 1 || k == 3) ? " and " : ", ";
+                    u32 l = (u32)kstrlen(line);
+                    if (l + kstrlen(sep) + kstrlen(shell_app_name(ws[k]->app)) + 2 >= sizeof line) break;
+                    ksprintf(line + l, "%s%s", sep, shell_app_name(ws[k]->app));
+                }
+                u32 l = (u32)kstrlen(line);
+                if (l + 1 < sizeof line) { line[l] = '.'; line[l + 1] = 0; }
+            }
+        }
+        ksprintf(resume, "Back to %s", flow);
+        if (part) ksprintf(hello, "Good %s, %s", part, (name && name[0]) ? name : "friend");
+        else ksprintf(hello, "Still up, %s", (name && name[0]) ? name : "friend");
+        /* Display 700, the canvas's 36 px greeting. */
+        i32 h1 = gfx_head_line_h(36), h2 = lh(2);
+        i32 bw = 20 + tw(resume, 2, FONT_W_BOLD) + 8 + 16 + 20;   /* .btn.lg: 0 20 padding, 8 gap */
         rect_t b = rect_make(x + w - bw, y + h1 + 4 + h2 - TK_BTN_LG_H, bw, TK_BTN_LG_H);
-        gfx_str_role_fit(x, y, w - bw - 20, hello, g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+        gfx_str_head(x, y, hello, g_theme->ink, 36);
         gfx_str_role_fit(x, y + h1 + 4, w - bw - 20, line, g_theme->dim, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         bool bh = hov(m, b);
         gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R_WINDOW, g_theme->ac);
         if (bh) gfx_rect_rounded_blend(b.x, b.y, b.w, b.h, TK_R_WINDOW, 0xFFFFFF, 20);
-        gfx_str_role(b.x + 20, b.y + (b.h - lh(2)) / 2, resume, g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_str_role(b.x + 20, gfx_role_label_y(b.y, b.h, FONT_ROLE_UI, 2, FONT_W_REGULAR), resume, g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         ui_glyph(UI_GLYPH_ARROW_R, b.x + b.w - 20 - 16, b.y + (b.h - 16) / 2, 16, g_theme->ac_ink);
         hit(b, H_RESUME, 0);
         y += h1 + 4 + h2 + 22;
@@ -578,35 +704,30 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
             const recent_t *rc = &s_recent[i];
             rect_t row = rect_make(x + 6, ly + 6 + (i32)i * HOME_ROW_H, colw - 12, HOME_ROW_H);
             if (hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
-            gfx_rect_rounded(row.x + 10, row.y + (row.h - 26) / 2, 26, 26, TK_R_CONTROL, g_theme->card);
-            ui_glyph(UI_GLYPH_DOC, row.x + 15, row.y + (row.h - 16) / 2, 16, g_theme->dim);
             const char *nm = kstrrchr(rc->path, '/');
             nm = nm ? nm + 1 : rc->path;
-            const char *fl = rc->flow < wm_desktop_count() ? wm_desktop_name(rc->flow) : "";
-            i32 mw = tw(fl, 0, FONT_W_REGULAR), tx = row.x + 10 + 26 + 12;
-            gfx_str_role_fit(tx, row.y + (row.h - lh(1)) / 2, row.w - (tx - row.x) - mw - 30, nm, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-            if (fl[0]) {
-                ui_dot(row.x + row.w - 10 - mw - 10, row.y + row.h / 2, 3, theme_accent_color(wm_flow_accent(rc->flow), g_theme->is_dark));
-                gfx_str_role(row.x + row.w - 10 - mw, row.y + (row.h - lh(0)) / 2, fl, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            /* The tile of the app that opens it (the canvas's NxIcon), else a doc plate. */
+            app_id_t opener = fassoc_default_app(nm);
+            if (opener != APP_NONE) ui_app_icon(ui_icon_for_app(opener), row.x + 10, row.y + (row.h - 26) / 2, 26);
+            else {
+                gfx_rect_rounded(row.x + 10, row.y + (row.h - 26) / 2, 26, 26, TK_R_CONTROL, g_theme->card);
+                ui_glyph(UI_GLYPH_DOC, row.x + 15, row.y + (row.h - 16) / 2, 16, g_theme->dim);
             }
+            char when[24];
+            when_label(rc->at, when);
+            bool fl = rc->flow < wm_desktop_count();
+            row_meta(row, nm, fl ? wm_desktop_name(rc->flow) : NULL, when, fl ? (i32)rc->flow : -1);
             hit(row, H_RECENT, i);
         }
         ly += (i32)nr * HOME_ROW_H;
         if (n + nr == 0)
-            gfx_str_role(x + 16, ly + 6 + (HOME_ROW_H - lh(1)) / 2, "Nothing is open yet.", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role(x + 16, ly + gfx_role_label_y(6, HOME_ROW_H, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Nothing is open yet.", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         for (u32 i = 0; i < n; i++) {
             window_t *wd = list[i];
             rect_t row = rect_make(x + 6, ly + 6 + (i32)i * HOME_ROW_H, colw - 12, HOME_ROW_H);
             if (hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
             ui_app_icon(ui_icon_for_app(wd->app), row.x + 10, row.y + (row.h - 26) / 2, 26);
-            char meta[DESK_NAME_MAX + 16];
-            ksprintf(meta, "%s%s", wm_desktop_name(wd->desktop), wd->minimized ? ", tucked away" : "");
-            i32 mw = tw(meta, 0, FONT_W_REGULAR);
-            i32 tx = row.x + 10 + 26 + 12;
-            gfx_str_role_fit(tx, row.y + (row.h - lh(1)) / 2, row.w - (tx - row.x) - mw - 30, wd->title,
-                             g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-            ui_dot(row.x + row.w - 10 - mw - 10, row.y + row.h / 2, 3, theme_accent_color(wm_flow_accent(wd->desktop), g_theme->is_dark));
-            gfx_str_role(row.x + row.w - 10 - mw, row.y + (row.h - lh(0)) / 2, meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            row_meta(row, wd->title, wm_desktop_name(wd->desktop), wd->minimized ? "Tucked away" : "Open now", (i32)wd->desktop);
             hit(row, H_WINDOW, wd->instance_id);
         }
     }
@@ -615,34 +736,28 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
     {
         i32 ax = x + colw + 20;
         ui_label(ax, y, "Apps");
+        /* .happ tiles (86 wide, 8 px padding, 42 px icon, 8 gap, 12.5 px 600
+         * label) in a wrap with 2 px gaps, pulled 8 px left and 4 px up. */
         i32 ay = y + lh(0) + 9 - 4;
-        i32 cols = colw / HOME_APP_W;
+        i32 cols = (colw + 8 + HOME_APP_GAP) / (HOME_APP_W + HOME_APP_GAP);
         if (cols < 1) cols = 1;
-        i32 rows_fit = (bottom - ay) / HOME_APP_H;
+        i32 rows_fit = (bottom - ay) / (HOME_APP_H + HOME_APP_GAP);
         if (rows_fit < 1) rows_fit = 1;
-        u32 total = appdb_count();
-        i32 rows_all = ((i32)total + cols - 1) / cols;
-        if (s_app_scroll > rows_all - rows_fit) s_app_scroll = rows_all - rows_fit;
-        if (s_app_scroll < 0) s_app_scroll = 0;
-        s_apps_area = rect_make(ax - 8, ay, colw + 8, rows_fit * HOME_APP_H);
-        for (u32 i = (u32)(s_app_scroll * cols); i < total; i++) {
-            i32 slot = (i32)i - s_app_scroll * cols;
+        s_apps_area = rect_make(ax - 8, ay, colw + 8, rows_fit * (HOME_APP_H + HOME_APP_GAP));
+        for (u32 i = 0; i < HOME_NAPPS; i++) {
+            i32 slot = (i32)i;
             if (slot / cols >= rows_fit) break;
-            const app_entry_t *e = appdb_get(i);
-            if (!e) continue;
-            rect_t t = rect_make(ax - 8 + (slot % cols) * HOME_APP_W, ay + (slot / cols) * HOME_APP_H, HOME_APP_W, HOME_APP_H - 2);
+            rect_t t = rect_make(ax - 8 + (slot % cols) * (HOME_APP_W + HOME_APP_GAP),
+                                 ay + (slot / cols) * (HOME_APP_H + HOME_APP_GAP), HOME_APP_W, HOME_APP_H);
             bool h = hov(m, t);
             i32 lift = h ? 2 : 0;
             if (h) gfx_rect_rounded_blend(t.x, t.y - lift, t.w, t.h, TK_R_WINDOW, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
-            entry_icon(e, t.x + (t.w - 44) / 2, t.y + 10 - lift, 44);
-            i32 lw = tw(e->name, 0, FONT_W_BOLD);
-            if (lw > t.w - 6) lw = t.w - 6;
-            gfx_str_role_fit(t.x + (t.w - lw) / 2, t.y + 10 + 44 + 8 - lift, t.w - 6, e->name, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
+            ui_app_icon(ui_icon_for_app(HOME_APPS[i].app), t.x + (t.w - HOME_APP_ICON) / 2, t.y + 8 - lift, HOME_APP_ICON);
+            const char *nm = HOME_APPS[i].label;
+            i32 lw = tw(nm, 1, FONT_W_BOLD);
+            if (lw > t.w - 4) lw = t.w - 4;
+            gfx_str_role_fit(t.x + (t.w - lw) / 2, t.y + 8 + HOME_APP_ICON + 8 - lift, t.w - 4, nm, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
             hit(t, H_APP, i);
-        }
-        if (rows_all > rows_fit) {                        /* a quiet scroll thumb */
-            i32 th = s_apps_area.h * rows_fit / rows_all, tyy = s_apps_area.y + s_apps_area.h * s_app_scroll / rows_all;
-            gfx_rect_rounded(ax + colw - 3, tyy, 3, th, 1, tk_hair2(g_theme->ground));
         }
     }
 }
@@ -665,7 +780,21 @@ bool launcher_visible(void) {
 }
 
 bool launcher_animating(void) {
-    return (s_anim_ready && !spring_settled(&s_anim)) || launcher_open;   /* open: the caret blinks */
+    return s_anim_ready && !spring_settled(&s_anim);
+}
+
+/* Open and settled, only the caret changes, on 500 ms phase flips: damage the
+ * search field and ask for a partial frame. (Asking for every frame here kept
+ * an idle Home at 60 fps, full screen; v0.10 Phase 0.) */
+bool launcher_caret_tick(void) {
+    static u32 s_caret_phase = 0xFFFFFFFFu;
+    if (!launcher_open || launcher_animating()) return false;
+    u32 ph = timer_ms() / 500u;
+    if (ph == s_caret_phase) return false;
+    s_caret_phase = ph;
+    if (s_field_dmg.w) gui_damage(s_field_dmg.x, s_field_dmg.y, s_field_dmg.w, s_field_dmg.h);
+    else gui_damage_full();
+    return true;
 }
 
 void launcher_draw(mouse_t *m) {
@@ -709,7 +838,6 @@ void launcher_draw(mouse_t *m) {
 
 void launcher_handle_mouse(mouse_t *m) {
     if (!launcher_open) return;
-    if (m->scroll_delta && rect_contains(s_apps_area, m->x, m->y)) s_app_scroll -= m->scroll_delta;
     if (!m->left_clicked) return;
     for (u32 i = 0; i < s_nhits; i++) {
         if (!rect_contains(s_hits[i].r, m->x, m->y)) continue;
@@ -725,7 +853,7 @@ void launcher_handle_mouse(mouse_t *m) {
             if (w) shell_launch(w->app, w->title);
             return;
         }
-        case H_APP:    home_open_entry(appdb_get(arg)); return;
+        case H_APP:    home_open_app(arg); return;
         case H_RECENT:
             home_close();
             if (arg < s_nrecent) {

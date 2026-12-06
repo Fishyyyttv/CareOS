@@ -36,6 +36,8 @@ bool  browser_fetch_take_update(u32 owner, u32 tab, web_page_t **page_out);
 void  browser_js_call(void (*fn)(void *), void *arg);
 /* Free a page obtained from take() (safe while its images still load). */
 void  browser_fetch_release_page(web_page_t *pg);
+/* Fetch, in the background, the images a page's scripts added since load. */
+void  browser_fetch_more_images(web_page_t *pg);
 /* Is a request for this owner/tab pending, running or waiting to be taken? */
 /* The cookie jar on disk (GUI task): read ~/.cookies at sign-in, write it a
  * moment after it changes, and at sign-out drop this user's cookies, cached

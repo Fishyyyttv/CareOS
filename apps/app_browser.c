@@ -12,7 +12,7 @@
 #include "pip/pip.h"
 
 /* ── Layout ──────────────────────────────────────────────────────── */
-#define BROW_BAR_H    56
+#define BROW_BAR_H    44      /* canvas .tbar */
 #define BROW_STAT_H   24
 #define BROW_CONT_MAX 65536      /* must match window_t.browser_content[] */
 #define BROW_RESP_SZ  131072     /* raw HTTP response incl. headers */
@@ -622,6 +622,10 @@ static void video_page(window_t *w, const char *url);
 static bool video_url(const char *url);
 
 static void app_browser_navigate(window_t *w, const char *url) {
+#ifdef CAREOS_QA_WEB
+    { char m[200], u[120]; kstrncpy(u, url, sizeof u - 1); u[sizeof u - 1] = 0;
+      ksprintf(m, "[qa-web] navigate %s (from %p)\n", u, __builtin_return_address(0)); serial_write(m); }
+#endif
     /* "Open anyway" on the certificate warning: only that page can ask for it. */
     if (!kstrcmp(url, "about:proceed")) {
         if (s_cert_inst != w->instance_id || !s_cert_host[0]) return;
@@ -928,9 +932,10 @@ static void url_host(const char *url, char *out, u32 cap) {
     out[i] = '\0';
 }
 
+/* The canvas's site tile colours (Where to?), then two more from the palette. */
 static const u32 FAV_COLS[6] = {
-    rgb(0x8e,0x4d,0xf0), rgb(0x1f,0xa5,0x62), rgb(0x12,0x90,0xc2),
-    rgb(0xe2,0x50,0x8f), rgb(0xf2,0x78,0x2e), rgb(0x4f,0x5e,0xf2)
+    rgb(0xc8,0x46,0x1f), rgb(0xa4,0x67,0xe8), rgb(0x2a,0x7f,0xd6),
+    rgb(0x35,0xa8,0x73), rgb(0xe5,0xa2,0x2a), rgb(0x4a,0x58,0xd9)
 };
 static u32 fav_col(const char *s) { u32 h = 0; for (; *s; s++) h = h * 31u + (u8)*s; return FAV_COLS[h % 6u]; }
 
@@ -942,7 +947,7 @@ static void favicon(i32 x, i32 y, i32 sz, const char *url, const char *title) {
     if (!kstrncmp(src, "www.", 4)) src += 4;
     char l[2] = { src[0] ? src[0] : (title[0] ? title[0] : '?'), '\0' };
     if (l[0] >= 'a' && l[0] <= 'z') l[0] = (char)(l[0] - 32);
-    gfx_rect_rounded(x, y, sz, sz, sz / 4, fav_col(src));
+    gfx_rect_rounded(x, y, sz, sz, sz >= 30 ? 9 : sz / 4, fav_col(src));
     u32 slot = sz >= 40 ? 1 : 0;
     i32 tw = gfx_str_role_width(l, FONT_ROLE_DISPLAY, slot, FONT_W_BOLD);
     i32 th = gfx_role_line_h(FONT_ROLE_DISPLAY, slot);
@@ -990,6 +995,24 @@ bool app_browser_toolbar(window_t *w, rect_t bar) {
     if (!s) return false;
     bpal_t p = bpal();
     s->ntb = 0;
+    if (w->browser_tab_count <= 1) {
+        u32 tc = w->focused ? p.ink : p.muted;
+        gfx_str_role_fit(bar.x, gfx_role_label_y(bar.y, bar.h, FONT_ROLE_UI, 1, FONT_W_BOLD), bar.w, "Browser", tc, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        i32 tw = gfx_str_role_width("Browser", FONT_ROLE_UI, 1, FONT_W_BOLD);
+        const char *sub = w->browser_loading ? "Loading..." :
+                          (!kstrncmp(w->browser_url, "about:", 6) || !w->browser_url[0]) ? "New tab" :
+                          w->browser_title[0] ? w->browser_title : w->browser_url;
+        i32 plus_x = bar.x + bar.w - TK_IB;
+        if (tw + 9 + 20 < plus_x - 8 - bar.x)
+            gfx_str_role_fit(bar.x + tw + 9, gfx_role_label_y(bar.y, bar.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), plus_x - 8 - bar.x - tw - 9, sub,
+                             p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        i32 mx, my; wm_pointer(&mx, &my);
+        rect_t pr = rect_make(plus_x, bar.y + (bar.h - TK_IB) / 2, TK_IB, TK_IB);
+        if (rect_contains(pr, mx, my)) gfx_rect_rounded(pr.x, pr.y, pr.w, pr.h, TK_R_CONTROL, g_theme->hover);
+        ui_glyph(UI_GLYPH_PLUS, pr.x + 8, pr.y + 8, 14, p.ink2);
+        s->tb[s->ntb].r = pr; s->tb[s->ntb].act = BA_NEW_TAB; s->tb[s->ntb].arg = 0; s->ntb++;
+        return true;
+    }
     u32 n = w->browser_tab_count < 1 ? 1 : w->browser_tab_count;
     i32 plus = w->browser_tab_count < 4 ? 40 : 0;
     i32 tw = (bar.w - plus) / (i32)n;
@@ -1036,97 +1059,70 @@ bool app_browser_toolbar_click(window_t *w, i32 x, i32 y) {
     return false;
 }
 
-/* ── New Tab page ────────────────────────────────────────────────── */
+/* ── New Tab page (canvas "Where to?") ───────────────────────────
+ * Title, a row of 112 x 84 site tiles (your bookmarks, then the places you
+ * were last, then Add site), and one quiet line. */
 static void draw_home(window_t *w, rect_t cr) {
     bstate_t *s = bst(w);
     bpal_t p = bpal();
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.page);
-    i32 cy = cr.y + (cr.h > 640 ? 64 : 28);
+    i32 cy = cr.y + 56;
     const char *title = "Where to?";
-    i32 tw = gfx_str_role_width(title, FONT_ROLE_DISPLAY, 3, FONT_W_BOLD);
-    gfx_str_role(cr.x + (cr.w - tw) / 2, cy, title, p.ink, FONT_ROLE_DISPLAY, 3, FONT_W_BOLD);
-    cy += gfx_role_line_h(FONT_ROLE_DISPLAY, 3) + 24;
+    i32 tw = gfx_str_role_width(title, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    gfx_str_role(cr.x + (cr.w - tw) / 2, cy, title, p.ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
+    cy += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 22;
 
-    /* big search field: the same input as the address bar */
-    i32 sw = cr.w - 80 < 640 ? cr.w - 80 : 640, sh = 58;
-    i32 sx = cr.x + (cr.w - sw) / 2;
-    gfx_shadow_soft(sx, cy, sw, sh, 20);
-    gfx_rect_rounded(sx, cy, sw, sh, TK_R_FIND, p.field);
-    gfx_rect_rounded_outline(sx, cy, sw, sh, TK_R_FIND, w->browser_url_active ? g_theme->ac : tk_hair2(p.field));
-    ui_glyph(UI_GLYPH_SEARCH, sx + 20, cy + 19, 20, p.ink2);
-    const char *q = (w->browser_url_active && kstrncmp(w->browser_url, "about:", 6)) ? w->browser_url : "";
-    i32 qy = cy + (sh - ulh(3)) / 2;
-    i32 bw = gfx_str_role_width("Search", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
-    if (q[0]) gfx_str_role_fit(sx + 52, qy, sw - 52 - bw - 20, q, p.ink, FONT_ROLE_UI, 3, FONT_W_REGULAR);
-    else gfx_str_role_fit(sx + 52, qy, sw - 52 - bw - 20, "Search the web or type an address", p.muted, FONT_ROLE_UI, 3, FONT_W_REGULAR);
-    if (w->browser_url_active && ((timer_ms() / 500) & 1) == 0) {
-        i32 cx = sx + 52 + (q[0] ? gfx_str_role_width(q, FONT_ROLE_UI, 3, FONT_W_REGULAR) : 0);
-        if (cx < sx + sw - bw - 16) gfx_rect(cx, qy, 2, ulh(3), g_theme->care);
+    /* tiles: bookmarks, then recent sites not already there, up to 7, then Add site */
+    const char *turl[8], *tname[8];
+    char rname[8][40];
+    u32 nt = 0;
+    for (u32 i = 0; i < w->browser_bm_count && nt < 7; i++) { turl[nt] = w->browser_bm_url[i]; tname[nt] = w->browser_bm_title[i]; nt++; }
+    for (u32 k = 0; k < w->browser_history_count && nt < 7; k++) {
+        const char *u = w->browser_history[w->browser_history_count - 1 - k];
+        char host[96]; url_host(u, host, sizeof host);
+        if (!host[0]) continue;
+        bool dup = false;
+        for (u32 j = 0; j < nt && !dup; j++) { char h2[96]; url_host(turl[j], h2, sizeof h2); dup = !kstrcmp(h2, host); }
+        if (dup) continue;
+        const char *hn = !kstrncmp(host, "www.", 4) ? host + 4 : host;
+        kstrncpy(rname[nt], hn, sizeof rname[nt] - 1); rname[nt][sizeof rname[nt] - 1] = '\0';
+        turl[nt] = u; tname[nt] = rname[nt]; nt++;
     }
-    gfx_rect_rounded(sx + sw - 8 - bw, cy + 8, bw, sh - 16, TK_R_BUTTON, g_theme->ac);
-    gfx_str_role(sx + sw - 8 - bw + 18, cy + (sh - ulh(2)) / 2, "Search", g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    bhit(s, rect_make(sx, cy, sw - bw - 16, sh), BA_HOME_SEARCH, 0);
-    bhit(s, rect_make(sx + sw - 8 - bw, cy + 8, bw, sh - 16), BA_HOME_SEARCH, 1);
-    cy += sh + 30;
-
-    /* speed dial: real bookmarks, then Add site */
-    u32 nt = w->browser_bm_count + 1;
-    i32 tile = 108, gap = 14;
-    i32 cols = (cr.w - 40 + gap) / (tile + gap); if (cols > 6) cols = 6; if (cols < 1) cols = 1;
-    if ((u32)cols > nt) cols = (i32)nt;
-    i32 gx = cr.x + (cr.w - (cols * tile + (cols - 1) * gap)) / 2;
-    for (u32 i = 0; i < nt; i++) {
-        i32 tx = gx + (i32)(i % (u32)cols) * (tile + gap), ty = cy + (i32)(i / (u32)cols) * (tile + gap);
-        gfx_rect_rounded(tx, ty, tile, tile, TK_R_WINDOW, g_theme->card);
-        gfx_rect_rounded_outline(tx, ty, tile, tile, TK_R_WINDOW, tk_hair(g_theme->card));
-        if (i < w->browser_bm_count) {
-            favicon(tx + (tile - 44) / 2, ty + 18, 44, w->browser_bm_url[i], w->browser_bm_title[i]);
-            gfx_str_role_fit(tx + 10, ty + 18 + 44 + 10, tile - 20, w->browser_bm_title[i], p.ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
-            if (g_nlinks < BROW_LINK_MAX) {
-                g_links[g_nlinks].x = tx; g_links[g_nlinks].y = ty; g_links[g_nlinks].w = tile; g_links[g_nlinks].h = tile;
-                kstrncpy(g_links[g_nlinks].url, w->browser_bm_url[i], 191); g_nlinks++;
-            }
-        } else {
-            for (i32 d = 0; d < tile - 24; d += 8) {                  /* dashed ring */
-                gfx_hline(tx + 12 + d, ty + 1, 4, p.muted); gfx_hline(tx + 12 + d, ty + tile - 2, 4, p.muted);
-                gfx_vline(tx + 1, ty + 12 + d, 4, p.muted); gfx_vline(tx + tile - 2, ty + 12 + d, 4, p.muted);
-            }
-            ui_glyph(UI_GLYPH_PLUS, tx + (tile - 24) / 2, ty + 28, 24, p.ink2);
-            i32 aw = gfx_str_role_width("Add site", FONT_ROLE_UI, 1, FONT_W_BOLD);
-            gfx_str_role(tx + (tile - aw) / 2, ty + 18 + 44 + 10, "Add site", p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
-            bhit(s, rect_make(tx, ty, tile, tile), BA_ADD_SITE, 0);
+    u32 all = nt + 1;
+    i32 tile_w = 112, tile_h = 84, gap = 10;
+    i32 cols = (cr.w - 40 + gap) / (tile_w + gap); if (cols > 4) cols = 4; if (cols < 1) cols = 1;
+    if ((u32)cols > all) cols = (i32)all;
+    i32 gx = cr.x + (cr.w - (cols * tile_w + (cols - 1) * gap)) / 2;
+    i32 mx, my; wm_pointer(&mx, &my);
+    for (u32 i = 0; i < all; i++) {
+        i32 tx = gx + (i32)(i % (u32)cols) * (tile_w + gap), ty = cy + (i32)(i / (u32)cols) * (tile_h + gap);
+        bool hov = rect_contains(rect_make(tx, ty, tile_w, tile_h), mx, my);
+        if (hov) ty -= 1;
+        u32 bg = hov ? g_theme->hover2 : g_theme->card;
+        gfx_rect_rounded(tx, ty, tile_w, tile_h, TK_R_WINDOW, bg);
+        gfx_rect_rounded_outline(tx, ty, tile_w, tile_h, TK_R_WINDOW, tk_hair(bg));
+        /* 30 px letter square, 8 px, then the 12.5 semibold name */
+        i32 bh = 30 + 8 + ulh(1), top = ty + (tile_h - bh) / 2;
+        const char *name = i < nt ? tname[i] : "Add site";
+        if (i < nt) favicon(tx + (tile_w - 30) / 2, top, 30, turl[i], tname[i]);
+        else {
+            gfx_rect_rounded(tx + (tile_w - 30) / 2, top, 30, 30, 9, g_theme->ac_soft);
+            ui_glyph(UI_GLYPH_PLUS, tx + (tile_w - 16) / 2, top + 7, 16, g_theme->ac_tx);
         }
-    }
-    cy += (i32)((nt + (u32)cols - 1) / (u32)cols) * (tile + gap) + 16;
-
-    /* recent pages + privacy */
-    i32 cw = cr.w - 80 < 720 ? cr.w - 80 : 720;
-    i32 cx0 = cr.x + (cr.w - cw) / 2;
-    bool recent = w->browser_history_count > 0;
-    i32 colw = recent ? (cw - 14) / 2 : cw, ch = 120;
-    if (recent) {
-        gfx_rect_rounded_outline(cx0, cy, colw, ch, TK_R_WINDOW, p.line);
-        gfx_str_role(cx0 + 18, cy + 18, "PICK UP WHERE YOU LEFT OFF", p.muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
-        i32 ry = cy + 18 + ulh(0) + 12;
-        for (u32 k = 0; k < 2 && k < w->browser_history_count; k++) {
-            const char *u = w->browser_history[w->browser_history_count - 1 - k];
-            char host[96]; url_host(u, host, sizeof host);
-            const char *path = u; if (!kstrncmp(u, "https://", 8)) path = u + 8; else if (!kstrncmp(u, "http://", 7)) path = u + 7;
-            gfx_circle_fill(cx0 + 22, ry + ulh(2) / 2, 4, fav_col(host[0] ? host : u));
-            gfx_str_role_fit(cx0 + 34, ry, colw - 52, path, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        if (nw > tile_w - 16) nw = tile_w - 16;
+        gfx_str_role_fit(tx + (tile_w - nw) / 2, top + 38, tile_w - 16, name, p.ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        if (i < nt) {
             if (g_nlinks < BROW_LINK_MAX) {
-                g_links[g_nlinks].x = cx0 + 12; g_links[g_nlinks].y = ry - 4; g_links[g_nlinks].w = colw - 24; g_links[g_nlinks].h = ulh(2) + 8;
-                kstrncpy(g_links[g_nlinks].url, u, 191); g_nlinks++;
+                g_links[g_nlinks].x = tx; g_links[g_nlinks].y = ty; g_links[g_nlinks].w = tile_w; g_links[g_nlinks].h = tile_h;
+                kstrncpy(g_links[g_nlinks].url, turl[i], 191); g_links[g_nlinks].url[191] = '\0'; g_nlinks++;
             }
-            ry += ulh(2) + 12;
-        }
+        } else bhit(s, rect_make(tx, ty, tile_w, tile_h), BA_ADD_SITE, 0);
     }
-    i32 px = recent ? cx0 + colw + 14 : cx0;
-    gfx_rect_rounded_outline(px, cy, colw, ch, TK_R_WINDOW, p.line);
-    gfx_str_role(px + 18, cy + 18, "PRIVACY", p.muted, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role_wrap(px + 18, cy + 18 + ulh(0) + 10, colw - 36,
-                      "Trackers and ads are blocked automatically. History stays in this window and is cleared when you close it. Bookmarks are saved on this computer.",
-                      p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 3);
+    cy += (i32)((all + (u32)cols - 1) / (u32)cols) * (tile_h + gap) - gap + 22;
+    const char *note = "History stays on this computer.";
+    i32 nw = gfx_str_role_width(note, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    gfx_str_role(cr.x + (cr.w - nw) / 2, cy, note, p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
 }
 
 /* ── Draw ────────────────────────────────────────────────────────── */
@@ -1494,10 +1490,17 @@ static void browser_draw_fullscreen(window_t *w, rect_t cr) {
     gfx_clear_clip();
 }
 
-/* A round toolbar button with a glyph. */
-static void tb_button(bstate_t *s, const bpal_t *p, i32 x, i32 y, ui_glyph_t g, bool enabled, u8 act) {
-    ui_glyph(g, x + 10, y + 10, 18, enabled ? p->ink : p->muted);
-    if (enabled) bhit(s, rect_make(x, y, 38, 38), act, 0);
+/* A toolbar icon button (canvas ".ib": 30 px, 8 radius, --tx2; ".on" takes
+ * the accent tint). */
+static void tb_button(bstate_t *s, const bpal_t *p, i32 x, i32 y, ui_glyph_t g, i32 gs, bool enabled, bool on,
+                      i32 mx, i32 my, u8 act) {
+    rect_t r = rect_make(x, y, TK_IB, TK_IB);
+    bool hov = enabled && rect_contains(r, mx, my);
+    if (on) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->ac_soft);
+    else if (hov) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->hover);
+    u32 c = !enabled ? p->muted : on ? g_theme->ac_tx : hov ? p->ink : p->ink2;
+    ui_glyph(g, x + (TK_IB - gs) / 2, y + (TK_IB - gs) / 2, gs, c);
+    if (enabled) bhit(s, r, act, 0);
 }
 
 static void browser_draw_impl(window_t *w) {
@@ -1511,25 +1514,30 @@ static void browser_draw_impl(window_t *w) {
     if (browser_fs_on(w)) { browser_draw_fullscreen(w, cr); return; }
     gfx_rect(cr.x, cr.y, cr.w, cr.h, p.page);
 
-    /* ── Toolbar: back, forward, reload, address pill, menu ──────── */
+    /* ── Toolbar (canvas ".tbar", 44 px): back, forward (when there is
+     *    somewhere to go), reload, the address field, bookmark star, menu ── */
     i32 bar_h = BROW_BAR_H;
-    i32 by = cr.y + (bar_h - 38) / 2;
+    i32 mpx, mpy; wm_pointer(&mpx, &mpy);
+    i32 by = cr.y + (bar_h - TK_IB) / 2;
     bool can_back = w->browser_history_pos > 0;
     bool can_fwd  = (w->browser_history_count > 0 && w->browser_history_pos + 1 < w->browser_history_count);
-    i32 bx = cr.x + 12;
-    tb_button(s, &p, bx, by, UI_GLYPH_CHEVRON_L, can_back, BA_BACK); bx += 40;
-    tb_button(s, &p, bx, by, UI_GLYPH_CHEVRON_R, can_fwd, BA_FWD);   bx += 40;
-    tb_button(s, &p, bx, by, UI_GLYPH_RESTART, kstrncmp(w->browser_url, "about:", 6) != 0, BA_RELOAD); bx += 46;
-    i32 menu_x = cr.x + cr.w - 12 - 38;
-    /* menu "..." */
-    for (i32 d = 0; d < 3; d++) gfx_circle_fill(menu_x + 12 + d * 7, by + 19, 2, p.ink);
-    bhit(s, rect_make(menu_x, by, 38, 38), BA_MENU, 0);
-
-    i32 ux = bx, uw = menu_x - 8 - bx, uh = 40, uy = cr.y + (bar_h - uh) / 2;
-    ui_field_frame(rect_make(ux, uy, uw, uh), TK_R_BUTTON, w->browser_url_active);
     bool https = !kstrncmp(w->browser_url, "https://", 8);
     bool http  = !kstrncmp(w->browser_url, "http://", 7);
     bool about = !kstrncmp(w->browser_url, "about:", 6);
+    i32 bx = cr.x + 10;
+    tb_button(s, &p, bx, by, UI_GLYPH_CHEVRON_L, 16, can_back, false, mpx, mpy, BA_BACK); bx += TK_IB + 6;
+    if (can_fwd) { tb_button(s, &p, bx, by, UI_GLYPH_CHEVRON_R, 16, true, false, mpx, mpy, BA_FWD); bx += TK_IB + 6; }
+    tb_button(s, &p, bx, by, UI_GLYPH_RESTART, 15, !about, false, mpx, mpy, BA_RELOAD); bx += TK_IB + 6;
+    i32 menu_x = cr.x + cr.w - 10 - TK_IB;
+    tb_button(s, &p, menu_x, by, UI_GLYPH_DOTS, 16, true, s && s->menu_open, mpx, mpy, BA_MENU);
+    i32 star_x = menu_x - 6 - TK_IB;
+    {
+        bool marked = !about && is_bookmarked(w, NULL);
+        tb_button(s, &p, star_x, by, UI_GLYPH_STAR, 15, !about && !w->browser_url_active, marked, mpx, mpy, BA_BOOKMARK);
+    }
+
+    i32 ux = bx, uw = star_x - 6 - bx, uh = 30, uy = cr.y + (bar_h - uh) / 2;
+    ui_field_frame(rect_make(ux, uy, uw, uh), TK_R_CONTROL, w->browser_url_active);
     /* No padlock on the certificate warning, nor on a host opened in spite of one. */
     bool unsafe = false;
     if (https) {
@@ -1539,9 +1547,9 @@ static void browser_draw_impl(window_t *w) {
         unsafe = s_cert_inst == w->instance_id || tls_host_allowed(hh);
     }
     ui_glyph(w->browser_url_active || about ? UI_GLYPH_SEARCH : unsafe ? UI_GLYPH_WARN : https ? UI_GLYPH_LOCK : UI_GLYPH_WIFI,
-             ux + 12, uy + 11, 18, w->browser_url_active ? p.ink2 : unsafe ? g_theme->error : https ? g_theme->success : p.ink2);
-    i32 tx = ux + 40, tmax = uw - 40 - 40;
-    i32 ty = uy + (uh - ulh(2)) / 2;
+             ux + 12, uy + (uh - 13) / 2, 13, w->browser_url_active || about ? p.ink : unsafe ? g_theme->error : https ? g_theme->success : p.ink2);
+    i32 tx = ux + 12 + 13 + 8, tmax = ux + uw - 12 - tx;
+    i32 ty = gfx_role_label_y(uy, uh, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     /* tracker shield: "N blocked", from the engine's blocklist */
     i32 nblk = (!about && !w->browser_url_active && w->browser_page) ? web_page_blocked(w->browser_page) : 0;
     char blk_txt[24] = "";
@@ -1549,46 +1557,33 @@ static void browser_draw_impl(window_t *w) {
     if (nblk > 0) {
         char num[12]; kitoa(nblk > 999 ? 999 : nblk, num, 10);
         kstrcpy(blk_txt, num); kstrcat(blk_txt, " blocked");
-        blk_w = gfx_str_role_width(blk_txt, FONT_ROLE_UI, 0, FONT_W_BOLD) + 38;
-        tmax -= blk_w + 8;
+        blk_w = gfx_str_role_width(blk_txt, FONT_ROLE_UI, 0, FONT_W_BOLD) + 30;
+        if (blk_w + 120 < tmax) tmax -= blk_w + 8; else blk_w = 0;
     }
     if (w->browser_url_active) {
         /* full URL while editing, scrolled to keep the end in view */
         const char *u = kstrncmp(w->browser_url, "about:", 6) ? w->browser_url : "";
-        while (*u && gfx_str_role_width(u, FONT_ROLE_UI, 2, FONT_W_REGULAR) > tmax - 6) u++;
-        gfx_str_role(tx, ty, u, p.ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        if (((timer_ms() / 500) & 1) == 0) gfx_rect(tx + gfx_str_role_width(u, FONT_ROLE_UI, 2, FONT_W_REGULAR) + 1, ty, 2, ulh(2), g_theme->care);
-        if (!u[0]) gfx_str_role(tx + 6, ty, "Search or type an address", p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        while (*u && gfx_str_role_width(u, FONT_ROLE_UI, 1, FONT_W_REGULAR) > tmax - 6) u++;
+        gfx_str_role(tx, ty, u, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        if (((timer_ms() / 500) & 1) == 0) gfx_rect(tx + gfx_str_role_width(u, FONT_ROLE_UI, 1, FONT_W_REGULAR) + 1, ty, 2, ulh(1), g_theme->ac);
+        if (!u[0]) gfx_str_role(tx + 6, ty, "Search or type an address", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     } else if (about) {
-        gfx_str_role(tx, ty, "Search or type an address", p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        gfx_str_role(tx, ty, "Search or type an address", p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     } else {
         /* host in ink, the rest dimmed */
         char host[128]; url_host(w->browser_url, host, sizeof host);
         const char *rest = w->browser_url + (https ? 8 : http ? 7 : 0) + kstrlen(host);
-        i32 hw = gfx_str_role_width(host, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_str_role_fit(tx, ty, tmax, host, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        if (hw < tmax - 20 && rest[0] && kstrcmp(rest, "/")) gfx_str_role_fit(tx + hw, ty, tmax - hw, rest, p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
+        i32 hw = gfx_str_role_width(host, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role_fit(tx, ty, tmax, host, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        if (hw < tmax - 20 && rest[0] && kstrcmp(rest, "/")) gfx_str_role_fit(tx + hw, ty, tmax - hw, rest, p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
-    bhit(s, rect_make(ux, uy, uw - 36, uh), BA_URL, 0);
+    bhit(s, rect_make(ux, uy, uw, uh), BA_URL, 0);
     if (blk_w) {
         u32 sc = g_theme->success;
-        u32 soft = ((((sc >> 16) & 255) * 22 + ((p.field >> 16) & 255) * 78) / 100) << 16 |
-                   ((((sc >> 8) & 255) * 22 + ((p.field >> 8) & 255) * 78) / 100) << 8 |
-                   (((sc & 255) * 22 + (p.field & 255) * 78) / 100) | 0xFF000000u;
-        i32 px = ux + uw - 36 - 8 - blk_w, ph = 28, py = uy + (uh - ph) / 2;
-        gfx_rect_rounded(px, py, blk_w, ph, TK_R_CONTROL, soft);
-        ui_glyph(UI_GLYPH_CHECK, px + 10, py + 6, 16, sc);
-        gfx_str_role(px + 30, py + (ph - ulh(0)) / 2, blk_txt, sc, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    }
-    if (!about && !w->browser_url_active) {
-        bool marked = is_bookmarked(w, NULL);
-        i32 bkx = ux + uw - 34, bky = uy + 8;
-        /* bookmark ribbon */
-        u32 c = marked ? g_theme->care : p.ink2;
-        if (marked) gfx_rect_rounded(bkx + 6, bky + 2, 12, 16, 2, c);
-        else gfx_rect_rounded_outline(bkx + 6, bky + 2, 12, 16, 2, c);
-        for (i32 i = 0; i < 5; i++) gfx_hline(bkx + 12 - i, bky + 18 - i, 2 * i + 1, marked ? p.field : p.field);
-        bhit(s, rect_make(bkx, uy, 32, uh), BA_BOOKMARK, 0);
+        i32 px = ux + uw - 4 - blk_w, ph = 22, py = uy + (uh - ph) / 2;
+        gfx_rect_rounded(px, py, blk_w, ph, 6, ui_mix(p.field, sc, 40));
+        ui_glyph(UI_GLYPH_CHECK, px + 8, py + 4, 14, sc);
+        gfx_str_role(px + 24, py + (ph - ulh(0)) / 2, blk_txt, sc, FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
     gfx_hline(cr.x, cr.y + bar_h - 1, cr.w, p.line);
 
@@ -2042,6 +2037,43 @@ void app_browser_scroll(window_t *w, i32 delta) {
     if (w->browser_scroll < 0) w->browser_scroll = 0;
 }
 
+typedef struct { web_page_t *pg; int x, y, r; } hover_req_t;
+static void hover_cb(void *a) { hover_req_t *q = a; q->r = web_page_hover(q->pg, q->x, q->y); }
+
+/* The pointer over the page: :hover styles and mouseover/mouseenter/mousemove for scripts, at most
+   ~12 times a second (each change restyles the page). */
+void app_browser_hover(window_t *w, i32 x, i32 y) {
+    static u32 last_ms; static i32 lx = -1, ly = -1;
+    if (!w->browser_page || (x == lx && y == ly)) return;
+    u32 now = (u32)timer_ms();
+    if (now - last_ms < 80) return;
+    rect_t cr = wm_client_rect(w);
+    i32 top = browser_fs_on(w) ? cr.y : cr.y + BROW_BAR_H;
+    if (y < top || x < cr.x || x >= cr.x + (i32)cr.w || y >= cr.y + (i32)cr.h) return;
+    last_ms = now; lx = x; ly = y;
+    hover_req_t q = { w->browser_page, x - cr.x, y - top + w->browser_scroll, 0 };
+    browser_js_call(hover_cb, &q);
+    if (q.r) w->wcache.valid = false;
+}
+
+typedef struct { web_page_t *pg; int x, y, dy, r; } wheel_req_t;
+static void wheel_cb(void *a) { wheel_req_t *q = a; q->r = web_page_wheel(q->pg, q->x, q->y, q->dy); }
+
+/* The wheel over the page: a scroll box under the pointer (a chat, a sidebar, a code block) or a
+   script that handles wheel events takes it first; otherwise the page scrolls. */
+void app_browser_wheel(window_t *w, i32 x, i32 y, i32 delta) {
+    if (w->browser_page) {
+        rect_t cr = wm_client_rect(w);
+        i32 top = browser_fs_on(w) ? cr.y : cr.y + BROW_BAR_H;
+        if (y >= top) {
+            wheel_req_t q = { w->browser_page, x - cr.x, y - top + w->browser_scroll, -delta * FH * 3, 0 };
+            browser_js_call(wheel_cb, &q);
+            if (q.r) { w->wcache.valid = false; return; }
+        }
+    }
+    app_browser_scroll(w, delta);
+}
+
 void app_browser_click(window_t *w, i32 x, i32 y) {
     bstate_t *s = bst(w);
     if (!s) return;
@@ -2235,18 +2267,34 @@ static void browser_download(window_t *w, const char *url) {
 
 /* Called every GUI loop iteration for a browser window that is loading:
  * applies the finished fetch, or notices the fetch was superseded. */
+#ifdef CAREOS_QA_WEB
+#include "qa_web.inc"
+#endif
 void app_browser_tick(window_t *w) {
+#ifdef CAREOS_QA_WEB
+    qa_web_tick(w);
+#endif
     if (w->browser_page && !w->browser_loading) {
         /* Progressive load: the scripted build of this page is ready. */
         web_page_t *up = NULL;
         if (browser_fetch_take_update(w->instance_id, w->browser_tab_sel, &up)) {
             browser_fetch_release_page(w->browser_page);
+#ifdef CAREOS_QA_WEB
+            g_qa_updates++; serial_write("[qa-web] page replaced by its scripted build\n");
+#endif
             w->browser_page = up;
             w->bview_valid = false;
         }
         browser_js_call(js_step_cb, w->browser_page);   /* timers; may restyle */
         video_tick(w);
         browser_fs_sync(w);
+        {   /* images a script added since load (thumbnails): fetch them in the background */
+            static u32 last_img_check;
+            if (timer_ms() - last_img_check > 400) {
+                last_img_check = timer_ms();
+                if (web_page_images_pending(w->browser_page) > 0) browser_fetch_more_images(w->browser_page);
+            }
+        }
         int sy = web_page_take_scroll(w->browser_page);
         if (sy >= 0) w->browser_scroll = sy;
         const char *title = web_page_title(w->browser_page);

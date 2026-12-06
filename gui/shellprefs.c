@@ -3,6 +3,7 @@
  *   careos-shell 1
  *   key lock l
  *   pin 0 3 7 2 9
+ *   night 1 40 1          (Night light: on, strength 10..90, sunset to sunrise)
  *
  * A line that does not parse is skipped, so a damaged file costs one setting,
  * not all of them. App ids are the app_id_t numbers, as in ~/.session. */
@@ -10,9 +11,12 @@
 #include "gui.h"
 #include "flows.h"
 #include "shellprefs.h"
+#include "nightlight.h"
+
+void nightlight_load(bool on, u32 strength, bool scheduled);   /* gui/nightlight.c */
 
 #define SP_MAGIC "careos-shell 1"
-#define SP_FILE_MAX 512
+#define SP_FILE_MAX 1024
 
 static const char KEY_DEF[KM_COUNT] = { 'l', 't', 'w', 'v' };
 static const char *const KEY_ID[KM_COUNT] = { "lock", "tile", "close", "clipboard" };
@@ -53,6 +57,10 @@ static void save(void) {
         for (u32 i = 0; i < s_npin[fl]; i++) { ksprintf(buf + n, " %u", (u32)s_pin[fl][i]); n += (u32)kstrlen(buf + n); }
         buf[n++] = '\n'; buf[n] = 0;
     }
+    if (n + 32 < SP_FILE_MAX) {
+        ksprintf(buf + n, "night %u %u %u\n", nightlight_enabled() ? 1u : 0u, nightlight_strength(), nightlight_scheduled() ? 1u : 0u);
+        n += (u32)kstrlen(buf + n);
+    }
     vfs_write(f, buf, n);
 }
 
@@ -69,6 +77,17 @@ static void parse_line(const char *p, const char *end) {
             if ((u32)(end - p) == l + 2 && !kstrncmp(p, KEY_ID[i], l) && p[l] == ' ' && p[l + 1] >= 'a' && p[l + 1] <= 'z')
                 s_key[i] = p[l + 1];
         }
+    } else if (word_is(p, end, "night")) {
+        p += 6;
+        u32 v[3], nv = 0;
+        while (p < end && nv < 3) {
+            if (*p < '0' || *p > '9') return;
+            u32 x = 0;
+            while (p < end && *p >= '0' && *p <= '9') { x = x * 10 + (u32)(*p - '0'); if (x > 1000) return; p++; }
+            v[nv++] = x;
+            if (p < end && *p == ' ') p++;
+        }
+        if (nv == 3) nightlight_load(v[0] != 0, v[1], v[2] != 0);
     } else if (word_is(p, end, "pin")) {
         p += 4;
         u32 v[1 + SP_PIN_MAX], nv = 0;
@@ -82,13 +101,16 @@ static void parse_line(const char *p, const char *end) {
         if (!nv || v[0] >= FLOW_MAX) return;
         s_npin[v[0]] = 0;
         for (u32 i = 1; i < nv; i++)
-            if (v[i] > (u32)APP_NONE && v[i] <= (u32)APP_CAREFLOW && !pins_has(v[0], (app_id_t)v[i]))
+            if (v[i] > (u32)APP_NONE && v[i] <= (u32)APP_CALENDAR && !pins_has(v[0], (app_id_t)v[i]))
                 s_pin[v[0]][s_npin[v[0]]++] = (app_id_t)v[i];
     }
 }
 
+void shellprefs_night_changed(void) { save(); }
+
 void shellprefs_load(void) {
     defaults();
+    nightlight_load(false, 40, true);
     fs_node_t *f = carehub_home_file(".shell", false);
     if (!f || !f->size || f->size >= SP_FILE_MAX) return;
     static char buf[SP_FILE_MAX];

@@ -153,10 +153,13 @@ void widgets_draw(mouse_t *m) {
     char date[24], mon[4] = { 0, 0, 0, 0 };
     if (t.month >= 1 && t.month <= 12) kmemcpy(mon, k_month_full[t.month - 1], 3);
     ksprintf(date, "%s %d", mon, (int)t.day);
-    i32 dh = gfx_role_line_h(FONT_ROLE_DISPLAY, 1), uh = gfx_role_line_h(FONT_ROLE_UI, 1);
-    gfx_str_role(x, y, day, g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
-    gfx_str_role(x + w - gfx_str_role_width(date, FONT_ROLE_UI, 1, FONT_W_REGULAR), y + dh - uh - 3, date, g_theme->dim,
-                 FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    /* The day in the display face at 22 px / 700 (Bricolage's lighter cut), the
+     * date 12.5 px --tx2 on the same baseline (align-items: baseline). */
+    i32 dh = gfx_role_line_h(FONT_ROLE_DISPLAY, 1);
+    i32 base = y + gfx_role_baseline(FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR);
+    gfx_str_role(x, y, day, g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR);
+    gfx_str_role(x + w - gfx_str_role_width(date, FONT_ROLE_UI, 1, FONT_W_REGULAR),
+                 base - gfx_role_baseline(FONT_ROLE_UI, 1, FONT_W_REGULAR), date, g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     y += dh + GL_GAP;
 
     u32 cpu = perf_cpu_busy_pct(), disk = 0;

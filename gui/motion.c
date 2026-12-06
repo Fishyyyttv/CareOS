@@ -61,3 +61,19 @@ u32 motion_scale(u32 dt_ms) {
     u32 num = avg < 72 ? avg : 72;                      /* 24 ms -> 1x, 72 ms -> 3x */
     return dt_ms * num / 24;
 }
+
+u32 motion_step_dt(u32 dt_ms) { return dt_ms > MOTION_STEP_MAX_MS ? MOTION_STEP_MAX_MS : dt_ms; }
+
+/* cubic-bezier(0.4, 0, 0.2, 1) sampled at 33 points (Q16), linearly interpolated. */
+static const i32 EASE_LUT[33] = {
+    0, 142, 607, 1468, 2816, 4769, 7463, 11027, 15505, 20736, 26308, 31734, 36682, 41035, 44800, 48040,
+    50827, 53227, 55296, 57081, 58620, 59945, 61082, 62052, 62873, 63561, 64128, 64587, 64945, 65213,
+    65396, 65502, 65536
+};
+
+i32 motion_ease(u32 elapsed_ms, u32 duration_ms) {
+    if (s_reduced || duration_ms == 0 || elapsed_ms >= duration_ms) return SPRING_ONE;
+    u32 x = (u32)(((u64)elapsed_ms << 16) / duration_ms);      /* Q16, < 1 */
+    u32 i = x >> 11, f = x & 2047u;                             /* 32 segments of 2048 */
+    return EASE_LUT[i] + (i32)(((i64)(EASE_LUT[i + 1] - EASE_LUT[i]) * (i32)f) >> 11);
+}

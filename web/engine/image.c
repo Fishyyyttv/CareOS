@@ -44,6 +44,20 @@ bool img_load(page_t *pg, web_img_t *im) {
     unsigned char *data = NULL;
     if (strncmp(im->url, "data:", 5) == 0) data = data_url_decode(im->url, &len);
     else if (g_web.fetch && !web_url_blocked(pg, im->url)) data = g_web.fetch(g_web.ctx, im->url, &len, NULL, 0);
+    /* AVIF (AV1 stills) cannot be decoded here. YouTube's thumbnail server picks the format from the
+       address's sqp= parameter, and the same picture without the parameters comes as a JPEG. */
+    if (data && len > 12 && !memcmp(data + 4, "ftyp", 4) && (!memcmp(data + 8, "avif", 4) || !memcmp(data + 8, "avis", 4))) {
+        const char *q = strchr(im->url, '?');
+        if (q && (!strncmp(im->url, "https://i.ytimg.com/", 20) || !strncmp(im->url, "https://i9.ytimg.com/", 21)) && g_web.fetch) {
+            char plain[1024];
+            size_t n = (size_t)(q - im->url);
+            if (n < sizeof plain) {
+                memcpy(plain, im->url, n); plain[n] = 0;
+                free(data); len = 0;
+                data = g_web.fetch(g_web.ctx, plain, &len, NULL, 0);
+            }
+        }
+    }
     if (!data || len == 0) { free(data); im->state = 2; return false; }
     int w, h, comp;
     unsigned char *rgba = NULL;

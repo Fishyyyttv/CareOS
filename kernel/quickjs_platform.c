@@ -12,7 +12,17 @@ uint64_t careos_js_monotonic_ns(void) {
     return (uint64_t)timer_ms() * 1000000;
 }
 
+/* The RTC counts whole seconds and every read is a run of CMOS port I/O, while
+ * pages call Date.now() constantly (YouTube's scheduler measures task budgets
+ * with it). So the RTC is read once and the millisecond timer runs on from it. */
+static int64_t rtc_wall_us(void);
 int64_t careos_js_wall_us(void) {
+    static int64_t base_us; static u32 base_ms; static bool have;
+    if (!have) { base_us = rtc_wall_us(); base_ms = timer_ms(); have = true; }
+    return base_us + (int64_t)(u32)(timer_ms() - base_ms) * 1000;
+}
+
+static int64_t rtc_wall_us(void) {
     rtc_time_t t;
     rtc_read(&t);
     /* Gregorian civil date -> days since 1970-01-01. RTC is treated as UTC. */

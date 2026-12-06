@@ -45,6 +45,7 @@ static const appdb_builtin_t appdb_builtins[] = {
     { "packages",   "CareHub",    "System",       "packages", "gui,fs.write"         },
     { "calculator", "Calculator", "Utilities",    "calc",     "gui"                  },
     { "clock",      "Clock",      "Utilities",    "clock",    "gui"                  },
+    { "calendar",   "Calendar",   "Utilities",    "calendar", "gui,fs.write"         },
     { "notes",      "Notes",      "Utilities",    "notes",    "gui,fs.write"         },
     { "paint",      "Paint",      "Creative",     "paint",    "gui"                  },
     { "photos",     "Photos",     "Creative",     "photos",   "gui,fs.read,fs.write" },

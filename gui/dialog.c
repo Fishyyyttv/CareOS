@@ -382,7 +382,7 @@ static bool picker(const char *title, const char *start_dir, const char *default
         vfs_get_path(dir, pbuf, sizeof pbuf);
         if (!pbuf[0]) { pbuf[0] = '/'; pbuf[1] = '\0'; }
         gfx_rect_rounded(pathr.x, pathr.y, pathr.w, pathr.h, 12, g_theme->is_dark ? 0x1A2140u : g_theme->raised);
-        gfx_str_role_fit(pathr.x + 12, pathr.y + (pathr.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, pathr.w - 24,
+        gfx_str_role_fit(pathr.x + 12, gfx_role_label_y(pathr.y, pathr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), pathr.w - 24,
                          pbuf, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         gfx_rect_rounded(list.x, list.y, list.w, list.h, 14, g_theme->is_dark ? 0x10162Au : g_theme->raised);
         gfx_set_clip(list.x, list.y, list.w, list.h);
@@ -395,7 +395,7 @@ static bool picker(const char *title, const char *start_dir, const char *default
             else if (hover) gfx_rect_rounded_blend(rr.x, rr.y, rr.w, rr.h, 10, g_theme->ink, 24);
             u32 fg = (i32)idx == sel ? g_theme->on_care : g_theme->ink;
             ui_glyph(!nd || nd->type == FS_DIR ? UI_GLYPH_FOLDER : UI_GLYPH_EYE, rr.x + 10, rr.y + (rr.h - 18) / 2, 18, fg);
-            gfx_str_role_fit(rr.x + 38, rr.y + (rr.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, rr.w - 48,
+            gfx_str_role_fit(rr.x + 38, gfx_role_label_y(rr.y, rr.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), rr.w - 48,
                              nd ? nd->name : "..", fg, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
         gfx_clear_clip();

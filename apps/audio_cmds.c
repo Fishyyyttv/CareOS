@@ -46,10 +46,13 @@ bool audio_term_cmd(int argc, char **argv, fs_node_t *cwd, char *out, u32 cap) {
     const char *c = argv[0];
 
     if (!kstrcmp(c, "play")) {
-        if (argc < 2) { cat(out, cap, "usage: play <file.wav>  (also: play --chime | --notify | --error)\n"); return true; }
-        if (!kstrcmp(argv[1], "--chime"))  { audio_sound(SND_STARTUP); return true; }
-        if (!kstrcmp(argv[1], "--notify")) { audio_sound(SND_NOTIFY);  return true; }
-        if (!kstrcmp(argv[1], "--error"))  { audio_sound(SND_ERROR);   return true; }
+        if (argc < 2) { cat(out, cap, "usage: play <file.wav>  (also: play --chime | --notify | --error | --shot | --tick | --battery)\n"); return true; }
+        if (!kstrcmp(argv[1], "--chime"))   { audio_sound(SND_STARTUP); return true; }
+        if (!kstrcmp(argv[1], "--notify"))  { audio_sound(SND_NOTIFY);  return true; }
+        if (!kstrcmp(argv[1], "--error"))   { audio_sound(SND_ERROR);   return true; }
+        if (!kstrcmp(argv[1], "--shot"))    { audio_sound(SND_SCREENSHOT); return true; }
+        if (!kstrcmp(argv[1], "--tick"))    { audio_sound(SND_TICK); return true; }
+        if (!kstrcmp(argv[1], "--battery")) { audio_sound(SND_LOW_BATTERY); return true; }
         if (!audio_available()) { cat(out, cap, "play: no audio device (try QEMU -device intel-hda -device hda-output)\n"); return true; }
         fs_node_t *f = argv[1][0] == '/' ? vfs_resolve_path(argv[1]) : vfs_find(cwd, argv[1]);
         if (!f || f->type != FS_FILE) { cat(out, cap, "play: file not found\n"); return true; }
@@ -65,7 +68,7 @@ bool audio_term_cmd(int argc, char **argv, fs_node_t *cwd, char *out, u32 cap) {
         if (argc < 2) { cat(out, cap, "master volume: "); cat_u(out, cap, audio_master_get()); cat(out, cap, "%\n"); }
         else if (!kstrcmp(argv[1], "mute"))   { audio_master_set_muted(true);  cat(out, cap, "muted\n"); }
         else if (!kstrcmp(argv[1], "unmute")) { audio_master_set_muted(false); cat(out, cap, "unmuted\n"); }
-        else if (parse_pct(argv[1], &v)) { audio_master_set((u8)v); audio_master_set_muted(false); audio_sound(SND_NOTIFY); cat(out, cap, "master volume: "); cat_u(out, cap, (u32)v); cat(out, cap, "%\n"); }
+        else if (parse_pct(argv[1], &v)) { audio_master_set((u8)v); audio_master_set_muted(false); audio_sound(SND_TICK); cat(out, cap, "master volume: "); cat_u(out, cap, (u32)v); cat(out, cap, "%\n"); }
         else cat(out, cap, "usage: volume [0-100|mute|unmute]\n");
         return true;
     }

@@ -76,6 +76,7 @@ static bool nat_sys_launch(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
         { "paint",    APP_PAINT,    "Paint" },
         { "photos",   APP_PHOTOS,   "Photos" },
         { "clock",    APP_CLOCK,    "Clock" },
+        { "calendar", APP_CALENDAR, "Calendar" },
         { "netmon",   APP_NETMON,   "NetMon" },
         { "users",    APP_USERS,    "Users" },
         { "maze",     APP_MAZE,     "Maze" },

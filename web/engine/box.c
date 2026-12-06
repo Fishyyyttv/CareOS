@@ -632,6 +632,7 @@ static void fix_tree(page_t *pg, box_t *b, int depth) {
                 box_t *anon = new_box(pg, K_ELEM, as, NULL);
                 if (anon) {
                     anon->anon = 1; anon->inner = IN_FLOW;
+                    anon->has_inline_kids = 1;          /* its text is laid out as a line, not skipped as blocks */
                     anon->parent = b; anon->prev = c->prev; anon->next = c->next;
                     if (c->prev) c->prev->next = anon; else b->first = anon;
                     if (c->next) c->next->prev = anon; else b->last = anon;

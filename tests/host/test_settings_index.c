@@ -30,6 +30,14 @@ int main(void) {
     /* max caps writes but not the count */
     assert(settings_filter("", out, 2) == SET_COUNT);
     assert(!settings_section_matches(SET_COUNT, ""));
+    /* v0.10: Updates */
+    assert(settings_filter("update", out, SET_COUNT) == 1 && out[0] == SET_UPDATES);
+    assert(version_compare("0.10.0", "0.10.1") < 0);
+    assert(version_compare("0.10.1", "0.10.1") == 0);
+    assert(version_compare("0.11", "0.10.9") > 0);
+    assert(version_compare("1.0", "0.99.99") > 0);
+    assert(version_compare("0.10", "0.10.0") == 0);         /* missing parts are zero */
+    assert(version_compare("v0.10.2", "0.10.10") < 0);      /* a leading v is ignored; numbers, not text */
     puts("settings_index OK");
     return 0;
 }

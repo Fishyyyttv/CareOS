@@ -220,7 +220,8 @@ typedef enum {
     APP_EDITOR, APP_PAINT, APP_CLOCK, APP_NETMON, APP_USERS, APP_MAZE, APP_3D, APP_DOOM,
     APP_PIP, APP_SCRIPT,
     APP_PHOTOS, APP_TIMELINE, APP_THEMESTUDIO,
-    APP_CAREFLOW
+    APP_CAREFLOW,
+    APP_CALENDAR                 /* v0.10; ids are saved in ~/.session and pins: append only */
 } app_id_t;
 
 
@@ -242,6 +243,16 @@ void gfx_str_role(i32 x, i32 y, const char *s, u32 fg, font_role_t role, u32 slo
 i32  gfx_str_role_width(const char *s, font_role_t role, u32 slot, font_weight_t w);
 i32  gfx_str_role_width_n(const char *s, u32 n, font_role_t role, u32 slot, font_weight_t w);
 i32  gfx_role_line_h(font_role_t role, u32 slot);
+/* v0.10 exact drawing (plan "Rebuild: exact drawing"): */
+i32  gfx_role_label_y(i32 box_y, i32 box_h, font_role_t role, u32 slot, font_weight_t w);  /* centre by ink */
+i32  gfx_role_baseline(font_role_t role, u32 slot, font_weight_t w);                       /* line top to baseline */
+/* Layout math may use Q8 fractions; it rounds once, here, to whole pixels. */
+static inline i32 px_round(i32 q8) { return q8 >= 0 ? (q8 + 128) >> 8 : -((-q8 + 128) >> 8); }
+/* The one centring helper: a w x h box centred in r, whole pixels. An odd
+ * leftover pixel always goes right/below, so equal parents centre equally. */
+static inline rect_t center_in(rect_t r, i32 w, i32 h) {
+    rect_t o; o.x = r.x + (r.w - w) / 2; o.y = r.y + (r.h - h) / 2; o.w = w; o.h = h; return o;
+}
 void gfx_str_role_fit(i32 x, i32 y, i32 maxw, const char *s, u32 fg,
                       font_role_t role, u32 slot, font_weight_t w);
 /* Clock digits (Bricolage Bold, digits/':'/AM PM only): slots 0..4 = 72 96 120 144 168 px. */
@@ -251,6 +262,11 @@ i32  gfx_clock_cap_top(u32 slot);       /* digit top below the line top */
 i32  gfx_clock_cap_h(u32 slot);         /* digit height */
 void gfx_str_huge(i32 x, i32 y, const char *s, u32 fg);   /* 120 px */
 i32  gfx_str_huge_width(const char *s);
+/* CareOS Next headings, Bricolage 700 at 24 / 26 / 30 / 34 / 36 px (nearest). */
+void gfx_str_head(i32 x, i32 y, const char *s, u32 fg, u32 px);
+i32  gfx_str_head_width(const char *s, u32 px);
+i32  gfx_head_line_h(u32 px);
+i32  gfx_head_baseline(u32 px);
 /* Word-wrapped role text; returns the height used (fg COL_TRANSPARENT = measure only). */
 i32  gfx_str_role_wrap(i32 x, i32 y, i32 maxw, const char *s, u32 fg,
                        font_role_t role, u32 slot, font_weight_t w, i32 gap);
@@ -553,6 +569,16 @@ extern bool gfx_gpu_present;                        /* present via VMSVGA when u
 extern bool gfx_gmr_present;                        /* present via GMR blits when bound */
 extern u32  gfx_flip_count, gfx_flip_us_worst;      /* flip stats (reset by perf-bench) */
 extern u64  gfx_flip_us_total;
+/* v0.10 partial frames: compose and present only a damage box (gui/damage.c). */
+void gfx_frame_clip_set(i32 x, i32 y, i32 w, i32 h);
+void gfx_frame_clip_end_pass(void);              /* one box composed; keep it for the flip */
+void gfx_frame_clip_clear(void);
+void gfx_nightlight_pass(u32 strength);         /* warm the finished frame (Night light) */
+bool gfx_frame_partial(void);
+bool gfx_frame_box(rect_t *out);                   /* the box, when partial */
+#define WM_SHADOW_MARGIN 44                         /* window shadow reach past its rect (blur 40) */
+extern u32  gfx_last_present_px;                    /* pixels sent to the screen by the last flip */
+extern u64  gfx_present_px_total;                   /* since the last perf-bench reset */
 void gfx_set_pixel_format(u8 r_shift, u8 g_shift, u8 b_shift); /* B-01 */
 void gfx_dirty(i32 x, i32 y, i32 w, i32 h);                   /* P-02 */
 void gfx_flip(void);
@@ -572,6 +598,7 @@ void overview_close(void);
 bool overview_open(void);
 bool overview_visible(void);                 /* open, or still sliding away */
 bool overview_animating(void);
+bool overview_covers_scene(void);            /* its thumbnails replace the windows this frame */
 void overview_draw(mouse_t *m);
 bool overview_handle_mouse(mouse_t *m);      /* true when it consumed the event */
 bool overview_key(char c);                   /* true when it consumed the key */
@@ -693,6 +720,8 @@ void taskbar_handle_mouse(mouse_t *m);
 bool taskbar_contains(i32 x, i32 y);
 bool taskbar_animate(const mouse_t *m);    /* dock auto-hide step; true while moving */
 bool taskbar_slot_rect(app_id_t app, rect_t *out);   /* the app's dock icon, false if the dock is hidden */
+void wm_damage_window(const window_t *w);   /* window + shadow into this frame's damage */
+bool wm_drag_active(void);                  /* a window is being dragged */
 bool wm_busy(void);                        /* a window drag / resize / snap flyout is live */
 bool wm_pointer_owner(i32 x, i32 y);       /* busy, or a visible window is under (x,y) */
 void desktop_clear_hover(void);
@@ -796,6 +825,10 @@ void app_paint_draw(window_t *w);
 void app_paint_key(window_t *w, char c);
 
 void app_clock_draw(window_t *w);
+void app_clock_click(window_t *w, i32 x, i32 y);
+void app_calendar_draw(window_t *w);
+void app_calendar_click(window_t *w, i32 x, i32 y);
+void app_calendar_key(window_t *w, char c);
 void app_netmon_draw(window_t *w);
 
 void app_users_init(window_t *w);
@@ -834,7 +867,8 @@ typedef struct { u32 id; app_id_t app; u8 flow; bool held; char app_name[20]; ch
 u32  notify_items(notify_item_t *out, u32 max);         /* newest first */
 void notify_dismiss(u32 id);
 u32  notify_later_count(void);
-void notify_release(void);                              /* the Flow in front or its Focus changed */
+void notify_release(void);
+void notify_next_sound(int snd);   /* SND_* for the next notification only; -1 = silent */                              /* the Flow in front or its Focus changed */
 bool notify_toast_animating(void);
 u32  notify_previews(notify_preview_t *out, u32 max);   /* newest first, no bodies */
 
@@ -920,6 +954,10 @@ extern bool launcher_open;
 void launcher_draw(mouse_t *m);
 bool launcher_visible(void);     /* open, or still animating closed */
 bool launcher_animating(void);
+bool launcher_caret_tick(void);             /* caret phase flipped: field damaged, partial frame */
+bool shelf_pip_rect(rect_t *out);          /* Pip's square in the Shelf */
+bool shelf_bar_rect(rect_t *out);          /* the bar, for the heartbeat and hover damage */
+bool shelf_popover_open(void);             /* a Flow menu, Panel or Pip popover is open */
 void launcher_handle_key(char c);
 void launcher_handle_mouse(mouse_t *m);
 
@@ -950,6 +988,8 @@ void app_calc_click(window_t *w, i32 x, i32 y);
 void app_sysmon_click(window_t *w, i32 x, i32 y);
 void app_browser_click(window_t *w, i32 x, i32 y);
 void app_browser_scroll(window_t *w, i32 delta);
+void app_browser_wheel(window_t *w, i32 x, i32 y, i32 delta);
+void app_browser_hover(window_t *w, i32 x, i32 y);
 void app_browser_tick(window_t *w);                  /* apply a finished background fetch */
 void app_browser_close(window_t *w);                 /* release native page resources */
 void app_browser_open_url(window_t *w, const char *url);
@@ -1011,8 +1051,6 @@ void app_users_click(window_t *w, i32 x, i32 y);
 void speaker_play(u32 freq);
 void speaker_stop(void);
 void speaker_beep(u32 freq, u32 ms);
-void speaker_startup(void);
-void speaker_error(void);
 void speaker_set_muted(bool muted);
 bool speaker_muted(void);
 

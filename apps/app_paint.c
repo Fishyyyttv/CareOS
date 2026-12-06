@@ -400,7 +400,7 @@ static void button(rect_t r, const char *label, bool sel, bool enabled) {
     u32 fg = sel ? g_theme->on_care : (enabled ? g_theme->ink : g_theme->muted);
     gfx_rect_rounded(r.x, r.y, r.w, r.h, 9, bg);
     i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    gfx_str_role(r.x + (r.w - tw) / 2, r.y + (r.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2,
+    gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                  label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
@@ -444,7 +444,7 @@ void app_paint_draw(window_t *w) {
         rect_t m = L.r[E_SZ_VAL];
         char num[8]; ksprintf(num, "%u", s->size);
         i32 tw = gfx_str_role_width(num, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        gfx_str_role(m.x + (m.w - tw) / 2, m.y + (m.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, num,
+        gfx_str_role(m.x + (m.w - tw) / 2, gfx_role_label_y(m.y, m.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), num,
                      g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
     {   /* current colour well */
@@ -495,7 +495,7 @@ void app_paint_draw(window_t *w) {
     char info[64];
     if (s->hx >= 0) ksprintf(info, "%ux%u   %d, %d   %s %u px", PNT_W, PNT_H, s->hx, s->hy, pnt_tool_name[s->tool], s->size);
     else            ksprintf(info, "%ux%u   %s %u px", PNT_W, PNT_H, pnt_tool_name[s->tool], s->size);
-    i32 ty = sy + (PNT_SB_H - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2;
+    i32 ty = gfx_role_label_y(sy, PNT_SB_H, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_str_role(cr.x + 10, ty, info, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     i32 ix = cr.x + 10 + gfx_str_role_width(info, FONT_ROLE_UI, 0, FONT_W_REGULAR) + 24;
     if (ix < cr.x + cr.w - 20)

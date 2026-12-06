@@ -18,7 +18,7 @@ import sys
 # solid shape instead of stroking it.
 GLYPHS = [
     ("WIFI", "M2.5 9a14 14 0 0 1 19 0M5.8 12.5a9.5 9.5 0 0 1 12.4 0M9.2 16a4.6 4.6 0 0 1 5.6 0M12 19.5h.01", False),
-    ("WIRED", "M9 3.5h6v5H9zM12 8.5v3.5M5 12h14M5 12v3.5M19 12v3.5M2.5 15.5h5v5h-5zM16.5 15.5h5v5h-5z", False),
+    ("WIRED", "M9.5 3.5h5v5h-5zM3.5 15.5h5v5h-5zM15.5 15.5h5v5h-5zM12 8.5V12M6 15.5V12h12v3.5", False),
     ("BLUETOOTH", "M7 7l10 10-5 5V2l5 5L7 17", False),
     ("SOUND", "M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9a4.5 4.5 0 0 1 0 6M18.8 6.5a8 8 0 0 1 0 11", False),
     ("MUTE", "M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9.5l5 5M21 9.5l-5 5", False),
@@ -42,7 +42,7 @@ GLYPHS = [
     ("CHECK", "M5 12.5l4.5 4.5L19 7.5", False),
     ("ARROW_R", "M5 12h14M13 6l6 6-6 6", False),
     ("EYE", "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5", False),
-    ("CAMERA", "M4 8h3l2-2.5h6L17 8h3v11H4zM12 10.5a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4", False),
+    ("CAMERA", "M3.5 8.5h4l2-3h5l2 3h4v11h-17zM12 10.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7", False),
     ("HOME", "M4 11l8-7 8 7v9h-5v-6H9v6H4z", False),
     ("FOLDER", "M3 7.5A2 2 0 0 1 5 5.5h4l2 2h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", False),
     ("TRASH", "M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13", False),
@@ -83,6 +83,27 @@ GLYPHS = [
     ("SPARK", "M12 4q1 7 8 8q-7 1-8 8q-1-7-8-8q7-1 8-8z", False),
     ("CHEVRON_U", "M6 15l6-6 6 6", False),
     ("PULSE", "M3 12.5h4l2.5-6 4 12 2.5-6h5", False),
+    # CareOS Next, second set (NxGlyph artboard)
+    ("NIGHT", "M17 14.5A6.5 6.5 0 0 1 9.5 7a6.5 6.5 0 1 0 7.5 7.5zM17.5 4v3M16 5.5h3", False),
+    ("OVERVIEW", "M3.5 4.5h7.5v6.5H3.5zM13 4.5h7.5v6.5H13zM3.5 13h7.5v6.5H3.5zM13 13h7.5v6.5H13z", False),
+    ("CALENDAR", "M4.5 6.5h15v13.5h-15zM4.5 10.5h15M8.5 3.5v5M15.5 3.5v5M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01", False),
+    ("CALC", "M6 3.5h12v17H6zM8.5 6.5h7v3h-7zM9 13h.01M12 13h.01M15 13h.01M9 16.5h.01M12 16.5h.01M15 16.5h.01", False),
+    ("TIMER", "M12 6.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 10v3.5M10 3h4M18.5 6.5l1.5-1.5", False),
+    ("STOPWATCH", "M12 7a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 11v3l2 1.5M10 3h4M12 3v4", False),
+    ("ALARM", "M12 6a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 9.5V13l2.5 1.5M4 6.5L7 4M20 6.5L17 4M7 19.5l-1.5 1.5M17 19.5l1.5 1.5", False),
+    ("UPDATE", "M12 3.5a8.5 8.5 0 1 0 8.5 8.5M12 8v6M9 11l3 3 3-3M17 3.5h4v4", False),
+    ("DISPLAY", "M3.5 5h17v11h-17zM9 20h6M12 16v4", False),
+    ("PIN", "M9 4h6l-1 6 3.5 3v1.5h-11V13L10 10zM12 14.5V20", False),
+    ("COPY", "M9 9h10.5v10.5H9zM5 15V5a.5.5 0 0 1 .5-.5H15", False),
+    ("SAVE", "M5 4.5h11l3.5 3.5v11.5H5zM8 4.5v4.5h7V4.5M8 19.5v-6h8v6", False),
+    ("ZOOM", "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20 20l-4-4M8 11h6M11 8v6", False),
+    ("SHOT", "M4 8V5.5a1.5 1.5 0 0 1 1.5-1.5H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5", False),
+    ("BOLT", "M13 3L5 13.5h6L10 21l8-10.5h-6z", False),
+    ("EDIT", "M15 5l4 4L8.5 19.5H4.5v-4zM13 7l4 4", False),
+    ("SYNC", "M4.5 10a7.5 7.5 0 0 1 13.5-3.5M19.5 14a7.5 7.5 0 0 1-13.5 3.5M18 3v3.5h-3.5M6 21v-3.5h3.5", False),
+    ("SHIELD", "M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.8C7.7 19.6 4.5 16.5 4.5 12V6.5zM9 12l2 2 4-4", False),
+    ("FLAG", "M5.5 20.5V4M5.5 4.5h11l-2 4 2 4h-11", False),
+    ("DOTS", "M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01", False),
 ]
 
 # App icons (NxIcon artboard): flat tiles with a 27 % corner and one stroke

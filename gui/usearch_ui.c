@@ -506,7 +506,7 @@ void usearch_draw(mouse_t *m) {
 
     /* field */
     ui_glyph(UI_GLYPH_SEARCH, L.field.x + 20, L.field.y + (UP_FIELD_H - 22) / 2, 22, ink2);
-    i32 tx = L.field.x + 54, ty = L.field.y + (UP_FIELD_H - gfx_role_line_h(FONT_ROLE_UI, 3)) / 2;
+    i32 tx = L.field.x + 54, ty = gfx_role_label_y(L.field.y, UP_FIELD_H, FONT_ROLE_UI, 3, FONT_W_REGULAR);
     if (!s_qlen) {
         gfx_str_role(tx, ty, "Search apps, files, settings, commands, history", g_theme->muted, FONT_ROLE_UI, 3, FONT_W_REGULAR);
     } else {
@@ -537,7 +537,7 @@ void usearch_draw(mouse_t *m) {
         /* kind label at the right */
         const char *kn = KIND_NAME[r->kind];
         i32 kw = gfx_str_role_width(kn, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role(rr.x + rr.w - kw - 14, rr.y + (rr.h - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, kn,
+        gfx_str_role(rr.x + rr.w - kw - 14, gfx_role_label_y(rr.y, rr.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), kn,
                      sel ? fg : g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 textx = ix + 28 + 14, tw = rr.w - (textx - rr.x) - kw - 30;
         i32 l2 = gfx_role_line_h(FONT_ROLE_UI, 2), l1 = gfx_role_line_h(FONT_ROLE_UI, 1);

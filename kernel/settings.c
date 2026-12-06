@@ -154,7 +154,7 @@ static void settings_defaults(void) {
     g_settings.theme = 0;
     g_settings.mouse_sensitivity = 100;
     g_settings.boot_fast = 0;
-    g_settings.clock_24h = 1;
+    g_settings.clock_24h = 0;   /* the canvas shows 12-hour time */
     g_settings.wallpaper = WALLPAPER_CARE_INDEX;
     g_settings.taskbar_centered = 1;
     g_settings.vesa_w = 1920;

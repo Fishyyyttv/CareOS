@@ -120,7 +120,12 @@ typedef void (*isr_handler_t)(registers_t*);
 /* -- PIT Timer ------------------------------------------------------------ */
 #define PIT_CHANNEL0    0x40
 #define PIT_CMD         0x43
-#define PIT_HZ          1000  /* 1 kHz = 1 ms tick. Use timer_ms() for time. */
+/* 250 Hz = 4 ms tick. Use timer_ms() for time. Not 1 kHz: under VirtualBox
+ * on a Hyper-V host (NEM) a 1 kHz PIT made the VM's virtual clock run at
+ * ~51% of real time (measured 2026-11-28), so the AC97 card fed the host only
+ * ~24.5k of 48k frames/s (choppy, broken sound) and every animation ran at
+ * half speed. At 250 Hz the card runs at 48k (measured 46.6k-49.5k/s). */
+#define PIT_HZ          250
 
 /* -- Keyboard ------------------------------------------------------------- */
 #define KB_DATA_PORT    0x60
@@ -141,9 +146,11 @@ typedef void (*isr_handler_t)(registers_t*);
  * It was 512 MB, which made the kernel image 554 MB and ruled out small VMs.
  * 2026-11-12: 448 MB. The browser runs whole web apps now: YouTube's scripts
  * hold ~105 MB (JS_MEM_LIMIT in web/engine/js.c is 160 MB), its Media Source
- * buffers up to 36 MB, plus the decoder, pages and images. A VM needs ~1 GB. */
+ * buffers up to 36 MB, plus the decoder, pages and images. A VM needs ~1 GB.
+ * 2026-11-17: 768 MB. ChatGPT's scripts hold ~250 MB on the login page alone
+ * (JS_MEM_LIMIT is now 384 MB). A VM needs ~1.3 GB; the user's has 2 GB. */
 #define KERNEL_HEAP_START   0x400000    /* vestigial; heap_mem[] lives in .bss */
-#define KERNEL_HEAP_SIZE    (448*1024*1024) /* 448 MB heap */
+#define KERNEL_HEAP_SIZE    (768*1024*1024) /* 768 MB heap */
 
 /* FLOOR for the physical frames paging_init() withholds from pmm_alloc_frame().
  * The real reservation is computed from the _kernel_end symbol emitted by
@@ -655,6 +662,7 @@ typedef struct {
     u8  rx_buf[NET_BUF_SIZE];
     u32 rx_len;
     bool peer_closed;          /* the other end sent FIN or RST */
+    u32 adv_win;               /* the receive window last advertised */
 } socket_t;
 
 /* -- Net API (net.c) ------------------------------------------------------ */
@@ -679,7 +687,7 @@ void net_set_error(const char *prefix, const char *detail);
 void net_error_clear(void);
 /* What CareOS says it is. Sites pick their markup from this string, and the
  * engine is tested against the pages a current desktop browser is given. */
-#define CAREOS_HTTP_UA "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 CareOS/10"
+#define CAREOS_HTTP_UA "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 CareOS/10"
 int  http_get(const char *host, u16 port, const char *path,
               char *resp, u32 maxlen);
 int  http_request(const char *host, u16 port, const char *method, const char *path, const char *headers,

@@ -27,7 +27,7 @@ void app_terminal_run(window_t *w, const char *cmd);
 /* -- Per-window state (w->app_state) ---------------------------------------- */
 enum {
     FA_NONE = 0, FA_PLACE, FA_ITEM, FA_BACK, FA_FWD, FA_CRUMB, FA_SEARCH, FA_VIEW,
-    FA_NEW, FA_MENU_FOLDER, FA_MENU_FILE, FA_OPEN, FA_RUN, FA_SHEET_OK, FA_SHEET_CANCEL
+    FA_NEW, FA_MENU_FOLDER, FA_MENU_FILE, FA_OPEN, FA_RUN, FA_SHEET_OK, FA_SHEET_CANCEL, FA_UP, FA_TRASH
 };
 typedef struct { rect_t r; u8 act; i16 arg; } fhit_t;
 #include "tokens.h"
@@ -49,8 +49,56 @@ typedef struct {
     i32    cols;                            /* grid columns, as last drawn */
     i32    mx, my;                          /* pointer, for hover states */
     image_t *img; char img_path[FPATH]; bool img_tried;
+    rect_t up_btn, filter, seg, folder_btn;  /* main toolbar, as last drawn */
 } fstate_t;
 
+/* No selection (the canvas starts with nothing selected and no preview). */
+#define FM_NONE 0xFFFFFFFFu
+
+/* Picture thumbnails for the grid: 72x50, cropped to fill, made once per
+ * file and kept (a couple per frame are decoded, so a folder of photos does
+ * not stall the desktop). Shared by every Files window. */
+#define TH_W 72
+#define TH_H 50
+#define TH_N 24
+typedef struct { char path[FPATH]; u32 px[TH_W * TH_H]; bool ok, used; u32 tick; } fthumb_t;
+static fthumb_t *s_th;
+static u32 s_th_tick;
+static fthumb_t *thumb_get(const char *path, u32 *budget, bool *pending) {
+    if (!s_th) { s_th = (fthumb_t *)kmalloc(sizeof(fthumb_t) * TH_N); if (!s_th) return NULL; kmemset(s_th, 0, sizeof(fthumb_t) * TH_N); }
+    for (u32 i = 0; i < TH_N; i++)
+        if (s_th[i].used && !kstrcmp(s_th[i].path, path)) { s_th[i].tick = ++s_th_tick; return s_th[i].ok ? &s_th[i] : NULL; }
+    if (!*budget) { *pending = true; return NULL; }
+    (*budget)--;
+    u32 v = 0;
+    for (u32 i = 0; i < TH_N; i++) {
+        if (!s_th[i].used) { v = i; break; }
+        if (s_th[i].tick < s_th[v].tick) v = i;
+    }
+    fthumb_t *t = &s_th[v];
+    kmemset(t, 0, sizeof *t);
+    kstrncpy(t->path, path, FPATH - 1);
+    t->used = true; t->tick = ++s_th_tick;
+    image_t *im = image_load(path);
+    if (im && im->width && im->height && im->pixels) {
+        /* cover: scale so the shorter side fills, centre-crop the other */
+        u32 sw = im->width, sh = im->height, cw = sw, ch = sw * TH_H / TH_W;
+        if (ch > sh) { ch = sh; cw = sh * TH_W / TH_H; }
+        if (!cw) cw = 1;
+        if (!ch) ch = 1;
+        u32 ox = (sw - cw) / 2, oy = (sh - ch) / 2;
+        for (u32 y = 0; y < TH_H; y++) {
+            u32 sy = oy + (y * 2 + 1) * ch / (TH_H * 2);
+            for (u32 x = 0; x < TH_W; x++) {
+                u32 sx = ox + (x * 2 + 1) * cw / (TH_W * 2);
+                t->px[y * TH_W + x] = im->pixels[sy * sw + sx] | 0xFF000000u;
+            }
+        }
+        t->ok = true;
+    }
+    if (im) image_free(im);
+    return t->ok ? t : NULL;
+}
 static fstate_t *fst(window_t *w) {
     if (!w->app_state) {
         fstate_t *s = (fstate_t *)kmalloc(sizeof(fstate_t));
@@ -153,9 +201,9 @@ static const fav_t FAVS[] = {
     { "Home",      "",          rgb(0x4f,0x5e,0xf2), UI_GLYPH_HOME },
     { "Desktop",   "Desktop",   rgb(0x12,0x90,0xc2), UI_GLYPH_LAYERS },
     { "Documents", "Documents", rgb(0xf5,0xae,0x2e), UI_GLYPH_DOC },
-    { "Downloads", "Downloads", rgb(0x1f,0xa5,0x62), UI_GLYPH_DOWNLOAD },
+    { "Projects",  "Projects",  rgb(0xff,0x7a,0x59), UI_GLYPH_CODE },
     { "Pictures",  "Pictures",  rgb(0xe2,0x50,0x8f), UI_GLYPH_IMAGE },
-    { "Projects",  "Projects",  rgb(0xff,0x7a,0x59), UI_GLYPH_FOLDER },
+    { "Downloads", "Downloads", rgb(0x1f,0xa5,0x62), UI_GLYPH_DOWNLOAD },
     { "Trash",     ".Trash",    rgb(0x8a,0x8f,0x9c), UI_GLYPH_TRASH },
 };
 static u32 fm_folder_col(const fs_node_t *n) {
@@ -187,16 +235,33 @@ static ui_glyph_t fm_glyph(const fs_node_t *n) {
     return fm_kind(n->name)->text ? UI_GLYPH_DOC : UI_GLYPH_FILE;
 }
 
-/* A file or folder as the design draws it: a 46x40 plate (9 radius) holding
- * one stroke glyph. Folders take the accent tint; files stay neutral. Below
- * 40 px (list rows) it is the glyph alone. */
+/* A file or folder as the canvas draws it (".fico"): a plate holding one
+ * stroke glyph. Folders take the accent tint; notes, code and pictures their
+ * kind colour at 16 %; other files stay neutral. h is the plate height (40
+ * in the grid, 22 in list rows, 56 in the preview). */
+static void fm_kind_cols(const fs_node_t *n, u32 *bg, u32 *fg) {
+    static const char *const NOTE[] = { "md", "txt", NULL };
+    static const char *const IMG[]  = { "png", "bmp", "tga", "qoi", "jpg", "jpeg", "gif", "webp", "svg", "cri", NULL };
+    static const char *const CODE[] = { "cl", "care", "c", "h", "js", "py", "sh", "json", "html", "css", "asm", "s", "mk", NULL };
+    bool dk = g_theme->is_dark;
+    u32 body = g_theme->window_body, c;
+    if (n->type == FS_DIR) { *bg = g_theme->ac_soft; *fg = g_theme->ac_tx; return; }
+    if (fm_ext_in(n->name, NOTE)) c = 0xE5A22Au;
+    else if (fm_ext_in(n->name, IMG)) c = dk ? 0x7FB4FFu : 0x2563C9u;     /* --cf */
+    else if (fm_ext_in(n->name, CODE)) c = dk ? 0xB9A6FFu : 0x6B46D6u;    /* --ck */
+    else { *bg = g_theme->card; *fg = g_theme->ink2; return; }
+    *bg = ui_mix(body, c, 41);
+    *fg = c;
+}
+static void fm_plate(i32 x, i32 y, i32 w, i32 h, i32 r, i32 g, const fs_node_t *n) {
+    u32 bg, fg; fm_kind_cols(n, &bg, &fg);
+    gfx_rect_rounded(x, y, w, h, r, bg);
+    ui_glyph(fm_glyph(n), x + (w - g) / 2, y + (h - g) / 2, g, fg);
+}
 static void fm_shape(i32 x, i32 y, i32 w, const fs_node_t *n) {
-    bool dir = n->type == FS_DIR;
-    u32 fg = dir ? g_theme->ac_tx : g_theme->ink2;
-    if (w < 40) { ui_glyph(fm_glyph(n), x + (w - 16) / 2, y + (w - 16) / 2, 16, fg); return; }
-    i32 ph = w * 40 / 46, g = w * 22 / 46;
-    gfx_rect_rounded(x, y, w, ph, w >= 60 ? 11 : TK_R_BUTTON, dir ? g_theme->ac_soft : g_theme->card);
-    ui_glyph(fm_glyph(n), x + (w - g) / 2, y + (ph - g) / 2, g, fg);
+    if (w >= 60) fm_plate(x, y, w, w * 56 / 64, TK_R_BUTTON, 30, n);
+    else if (w >= 40) fm_plate(x, y, w, w * 40 / 46, TK_R_BUTTON, 22, n);
+    else fm_plate(x, y, 24, 22, 6, 14, n);
 }
 
 static void fm_size_str(u32 size, char *out) {
@@ -246,7 +311,7 @@ static void fm_go(window_t *w, fs_node_t *d, bool record) {
     }
     char p[FPATH]; vfs_get_path(d, p, sizeof p);
     if (p[0]) { fs_node_t *r = vfs_resolve_path(p); if (r) d = r; }   /* loads ext2 children */
-    w->fm_dir = d; w->fm_sel = 0; w->scroll = 0;
+    w->fm_dir = d; w->fm_sel = FM_NONE; w->scroll = 0;
     if (s) { s->search[0] = '\0'; s->search_len = 0; s->search_focus = false; }
 }
 
@@ -369,72 +434,98 @@ void app_files_init(window_t *w){
     char home[64]; app_home_path(home);
     w->fm_dir = vfs_resolve_path(home);
     if(!w->fm_dir) w->fm_dir = vfs_root();
-    w->fm_sel  = 0;
+    w->fm_sel  = FM_NONE;
     w->tab     = FM_MODE_BROWSE;
     w->input_buf[0] = '\0';
     w->input_len = 0;
 }
 
-/* -- Toolbar (title bar) ---------------------------------------------------- */
+/* -- Title bar: "Files" and the folder you are in (canvas .ttl + .sub) ---- */
+static void fm_place_name(window_t *w, char *out) {
+    char home[FPATH], cur[FPATH]; app_home_path(home);
+    out[0] = '\0';
+    if (!w->fm_dir) return;
+    vfs_get_path(w->fm_dir, cur, sizeof cur);
+    if (!cur[0] || !kstrcmp(cur, "/")) kstrcpy(out, "CareOS disk");
+    else if (!kstrcmp(cur, home)) kstrcpy(out, "Home");
+    else if (!kstrcmp(w->fm_dir->name, ".Trash")) kstrcpy(out, "Trash");
+    else kstrcpy(out, w->fm_dir->name);
+}
+
 bool app_files_toolbar(window_t *w, rect_t bar) {
     fstate_t *s = fst(w);
     if (!s) return false;
-    fpal_t p = fpal();
     s->ntb = 0;
-    i32 h = TK_BTN_SM_H, y = bar.y + (bar.h - h) / 2;
-    i32 x = bar.x;
-    wm_pointer(&s->mx, &s->my);
-    /* back / forward */
-    for (i32 i = 0; i < 2; i++) {
-        bool ok = i == 0 ? s->nback > 0 : s->nfwd > 0;
-        rect_t b = rect_make(x, y, TK_IB, h);
+    u32 tc = w->focused ? g_theme->ink : g_theme->tx3;
+    gfx_str_role_fit(bar.x, gfx_role_label_y(bar.y, bar.h, FONT_ROLE_UI, 1, FONT_W_BOLD), bar.w, "Files", tc, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    i32 tw = gfx_str_role_width("Files", FONT_ROLE_UI, 1, FONT_W_BOLD);
+    char sub[FPATH]; fm_place_name(w, sub);
+    if (tw + 9 + 20 < bar.w)
+        gfx_str_role_fit(bar.x + tw + 9, gfx_role_label_y(bar.y, bar.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), bar.w - tw - 9, sub,
+                         g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    return true;
+}
+
+/* -- Main toolbar (canvas .tbar, 44 px): up, breadcrumb, Filter, grid / list, + Folder */
+static void fm_tbar(window_t *w, fstate_t *s, const fpal_t *p, i32 bx, i32 by, i32 bw) {
+    i32 h = TK_BTN_SM_H, y = by + (TK_TBAR_H - h) / 2;
+    i32 x = bx + 10;
+    gfx_hline(bx, by + TK_TBAR_H - 1, bw, p->line);
+    /* up one folder */
+    {
+        bool ok = w->fm_dir && w->fm_dir->parent;
+        rect_t b = rect_make(x, by + (TK_TBAR_H - TK_IB) / 2, TK_IB, TK_IB);
         if (ok && rect_contains(b, s->mx, s->my)) gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R_CONTROL, g_theme->hover);
-        ui_glyph(i == 0 ? UI_GLYPH_CHEVRON_L : UI_GLYPH_CHEVRON_R, x + (TK_IB - 16) / 2, y + (h - 16) / 2, 16, ok ? p.ink2 : p.muted);
-        if (ok) THIT(s, b, i == 0 ? FA_BACK : FA_FWD, 0);
+        ui_glyph(UI_GLYPH_CHEVRON_U, b.x + 7, b.y + 7, 16, ok ? p->ink2 : p->muted);
+        if (ok) CHIT(s, b, FA_UP, 0);
         x += TK_IB + 2;
     }
-    x += 4;
-    /* right side, right to left: New, view toggle, search */
-    i32 rx = bar.x + bar.w;
-    i32 nw = 10 + 14 + 6 + gfx_str_role_width("New", FONT_ROLE_UI, 1, FONT_W_BOLD) + 10;
+    /* right side, right to left: + Folder, grid / list, Filter */
+    i32 rx = bx + bw - 10;
+    i32 nw = 10 + 14 + 8 + gfx_str_role_width("Folder", FONT_ROLE_UI, 1, FONT_W_BOLD) + 10;
     rx -= nw;
-    u32 nbg = (rect_contains(rect_make(rx, y, nw, h), s->mx, s->my) || s->menu_open) ? g_theme->hover2 : g_theme->card, nfg = p.ink;
-    gfx_rect_rounded(rx, y, nw, h, TK_R_CONTROL, nbg);
-    gfx_rect_rounded_outline(rx, y, nw, h, TK_R_CONTROL, tk_hair(nbg));
-    ui_glyph(UI_GLYPH_PLUS, rx + 10, y + (h - 14) / 2, 14, nfg);
-    gfx_str_role(rx + 30, y + (h - lh(1)) / 2, "New", nfg, FONT_ROLE_UI, 1, FONT_W_BOLD);
-    s->new_btn = rect_make(rx, y, nw, h);
-    THIT(s, s->new_btn, FA_NEW, 0);
-    rx -= 6 + 70;
     {
-        i32 vx = rx, vy = y;
-        gfx_rect_rounded(vx, vy, 70, h, TK_R_BUTTON, g_theme->card);
-        for (i32 i = 0; i < 2; i++) {
-            bool on = (i == 0) == s->grid;
-            i32 bx = vx + 3 + i * 32;
-            if (on) { gfx_rect_rounded(bx, vy + 3, 32, h - 6, 7, g_theme->surface); gfx_rect_rounded_outline(bx, vy + 3, 32, h - 6, 7, tk_hair(g_theme->surface)); }
-            ui_glyph(i == 0 ? UI_GLYPH_TILE : UI_GLYPH_LIST, bx + 9, vy + (h - 14) / 2, 14, on ? p.ink : p.ink2);
-            THIT(s, rect_make(bx, vy, 32, h), FA_VIEW, (i16)i);
-        }
+        rect_t r = rect_make(rx, y, nw, h);
+        u32 nbg = rect_contains(r, s->mx, s->my) ? g_theme->hover2 : g_theme->card;
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, nbg);
+        gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_CONTROL, tk_hair(nbg));
+        ui_glyph(UI_GLYPH_PLUS, rx + 10, y + (h - 14) / 2, 14, p->ink);
+        gfx_str_role(rx + 32, gfx_role_label_y(y, h, FONT_ROLE_UI, 1, FONT_W_BOLD), "Folder", p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        s->new_btn = r;
+        CHIT(s, r, FA_MENU_FOLDER, 0);
     }
-    i32 sw = 150;
-    if (rx - 6 - sw < x + 160) sw = rx - 6 - (x + 160);
-    if (sw >= 100) {
-        rx -= 6 + sw;
-        rect_t r = rect_make(rx, y, sw, h);
+    /* segmented: 3 px padded --card track, two 24 px buttons (14 px glyph, 10 px padding) */
+    i32 segw = 3 + 34 + 2 + 34 + 3;
+    rx -= 6 + segw;
+    gfx_rect_rounded(rx, y, segw, h, TK_R_BUTTON, g_theme->card);
+    for (i32 i = 0; i < 2; i++) {
+        bool on = (i == 0) == s->grid;
+        i32 sbx = rx + 3 + i * 36;
+        if (on) {
+            gfx_rect_rounded(sbx, y + 3, 34, h - 6, 7, g_theme->surface);
+            gfx_rect_rounded_outline(sbx, y + 3, 34, h - 6, 7, tk_hair(g_theme->surface));
+        }
+        ui_glyph(i == 0 ? UI_GLYPH_TILE : UI_GLYPH_LIST, sbx + 10, y + (h - 14) / 2, 14, on ? p->ink : p->ink2);
+        CHIT(s, rect_make(sbx, y, 34, h), FA_VIEW, (i16)i);
+    }
+    /* Filter field: 150 px, 28 px, 8 radius */
+    i32 fw = 150;
+    if (rx - 6 - fw < x + 140) fw = rx - 6 - (x + 140);
+    if (fw >= 80) {
+        rx -= 6 + fw;
+        rect_t r = rect_make(rx, y, fw, h);
         ui_field_frame(r, TK_R_CONTROL, s->search_focus);
-        ui_glyph(UI_GLYPH_SEARCH, r.x + 9, r.y + (h - 14) / 2, 14, p.muted);
-        i32 ty = r.y + (h - lh(1)) / 2;
-        if (s->search_len) gfx_str_role_fit(r.x + 29, ty, r.w - 37, s->search, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        else gfx_str_role_fit(r.x + 29, ty, r.w - 37, "Filter", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        i32 ty = gfx_role_label_y(y, h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        if (s->search_len) gfx_str_role_fit(r.x + 12, ty, r.w - 24, s->search, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        else gfx_str_role_fit(r.x + 12, ty, r.w - 24, "Filter", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         if (s->search_focus && ((timer_ms() / 500) & 1) == 0) {
-            i32 cx = r.x + 29 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
+            i32 cx = r.x + 12 + (s->search_len ? gfx_str_role_width(s->search, FONT_ROLE_UI, 1, FONT_W_REGULAR) : 0);
             if (cx < r.x + r.w - 8) gfx_rect(cx, ty + 1, 2, lh(1) - 2, g_theme->ac);
         }
-        THIT(s, r, FA_SEARCH, 0);
+        CHIT(s, r, FA_SEARCH, 0);
     }
-    /* breadcrumb in the space left */
-    i32 limit = rx - 12;
+    /* breadcrumb: "/ Home / Pictures", each crumb 28 px, 7 radius, semibold */
+    i32 limit = rx - 8;
     char path[FPATH], home[FPATH];
     vfs_get_path(w->fm_dir, path, sizeof path); if (!path[0]) kstrcpy(path, "/");
     app_home_path(home);
@@ -457,37 +548,34 @@ bool app_files_toolbar(window_t *w, rect_t bar) {
         s->ncrumb++;
         rest = e;
     }
-    /* Show as many trailing segments as fit. */
+    i32 slw = gfx_str_role_width("/", FONT_ROLE_UI, 1, FONT_W_REGULAR);
     u32 first = 0;
     for (;;) {
         i32 tw = 0;
         for (u32 i = first; i < s->ncrumb; i++) {
-            const char *nm = i == 0 ? (!kstrcmp(s->crumb[0], "/") ? "/" : user_current_name()) : kstrrchr(s->crumb[i], '/') + 1;
-            bool last = i + 1 == s->ncrumb;
-            tw += gfx_str_role_width(nm, FONT_ROLE_UI, 1, FONT_W_BOLD) + 14 + (last ? 0 : 12);
+            const char *nm = i == 0 ? (!kstrcmp(s->crumb[0], "/") ? "CareOS disk" : "Home") : kstrrchr(s->crumb[i], '/') + 1;
+            tw += 6 + slw + 6 + gfx_str_role_width(nm, FONT_ROLE_UI, 1, FONT_W_BOLD) + 14;
         }
         if (first > 0) tw += 24;
         if (x + tw <= limit || first + 1 >= s->ncrumb) break;
         first++;
     }
-    if (first > 0) { gfx_str_role(x, y + (h - lh(1)) / 2, "...", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR); x += 24; }
+    i32 ty = gfx_role_label_y(y, h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    if (first > 0) { gfx_str_role(x + 6, ty, "...", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR); x += 24; }
     for (u32 i = first; i < s->ncrumb && x < limit; i++) {
         bool last = i + 1 == s->ncrumb;
-        const char *nm;
-        if (i == 0) nm = !kstrcmp(s->crumb[0], "/") ? "/" : user_current_name();
-        else nm = kstrrchr(s->crumb[i], '/') + 1;
-        i32 tw = gfx_str_role_width(nm, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        i32 cw = tw + 14;
+        const char *nm = i == 0 ? (!kstrcmp(s->crumb[0], "/") ? "CareOS disk" : "Home") : kstrrchr(s->crumb[i], '/') + 1;
+        gfx_str_role(x + 6, ty, "/", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        x += 6 + slw + 6;
+        i32 cw = gfx_str_role_width(nm, FONT_ROLE_UI, 1, FONT_W_BOLD) + 14;
         if (x + cw > limit) cw = limit - x;
-        /* Crumbs: 28 px, 7 radius, semibold; the last one is the place you are in. */
+        if (cw < 20) break;
         rect_t c = rect_make(x, y, cw, h);
         if (!last && rect_contains(c, s->mx, s->my)) gfx_rect_rounded(c.x, c.y, c.w, c.h, 7, g_theme->hover);
-        gfx_str_role_fit(x + 7, y + (h - lh(1)) / 2, cw - 14, nm, last ? p.ink : p.ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
-        if (!last) THIT(s, c, FA_CRUMB, (i16)i);
+        gfx_str_role_fit(x + 7, gfx_role_label_y(y, h, FONT_ROLE_UI, 1, FONT_W_BOLD), cw - 14, nm, last ? p->ink : p->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        if (!last) CHIT(s, c, FA_CRUMB, (i16)i);
         x += cw;
-        if (!last && x + 12 < limit) { gfx_str_role(x + 3, y + (h - lh(1)) / 2, "/", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR); x += 12; }
     }
-    return true;
 }
 
 bool app_files_toolbar_click(window_t *w, i32 x, i32 y) {
@@ -563,128 +651,92 @@ static void fm_sidebar(window_t *w, fstate_t *s, const fpal_t *p, rect_t cr, i32
     }
 }
 
-/* Preview of a text file: first 12 lines, Care / C syntax colours. */
-static i32 fm_preview_text(const fs_node_t *n, i32 x, i32 y, i32 w) {
-    i32 mlh = gfx_role_line_h(FONT_ROLE_MONO, 0), step = mlh * 3 / 2;
-    u32 nl = 1;
-    for (u32 i = 0; n->data && i < n->size && nl < 12; i++) if (n->data[i] == '\n' && i + 1 < n->size) nl++;
-    if (nl < 3) nl = 3;
-    i32 boxh = 32 + (i32)nl * step;
-    gfx_rect_rounded(x, y, w, boxh, 16, rgb(0x12, 0x17, 0x29));
-    static const u32 COLS[CS_KIND_COUNT] = {
-        rgb(0xd5,0xda,0xea), rgb(0xc0,0x8b,0xff), rgb(0x7c,0xf0,0xb5),
-        rgb(0xff,0xc2,0x4b), rgb(0x8a,0x93,0xb0), rgb(0xd5,0xda,0xea)
-    };
-    cs_lang_t lang = care_syntax_lang(n->name);
-    const char *d = n->data ? n->data : "";
-    u32 pos = 0, line = 0;
-    i32 ly = y + 16;
-    gfx_set_clip(x + 12, y + 8, w - 24, boxh - 16);
-    while (pos < n->size && line < 12) {
-        u32 e = pos;
-        while (e < n->size && d[e] != '\n') e++;
-        u32 len = e - pos; if (len > 120) len = 120;
-        char buf[124];
-        for (u32 i = 0; i < len; i++) buf[i] = (d[pos + i] == '\t') ? ' ' : d[pos + i];
-        cs_tok_t toks[48];
-        u32 nt = care_syntax_line(lang, buf, len, toks, 48);
-        if (nt > 48) nt = 48;
-        i32 tx = x + 16;
-        for (u32 t = 0; t < nt; t++) {
-            char seg[124]; u32 sl = toks[t].len;
-            kmemcpy(seg, buf + toks[t].start, sl); seg[sl] = '\0';
-            gfx_str_role(tx, ly, seg, COLS[toks[t].kind], FONT_ROLE_MONO, 0, FONT_W_REGULAR);
-            tx += gfx_str_role_width(seg, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
-        }
-        ly += step; line++;
-        pos = e + 1;
-    }
-    gfx_clear_clip();
-    if (n->size == 0) gfx_str_role(x + 16, y + 16, "(empty file)", rgb(0x8a, 0x93, 0xb0), FONT_ROLE_MONO, 0, FONT_W_REGULAR);
-    return boxh;
-}
-
+/* Canvas ".prev": 210 px, --pane, padding 16, 12 px between parts; shown
+ * only while something is selected. */
 static void fm_preview(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, i32 pw, i32 ph) {
     gfx_rect(x, y, pw, ph, p->pane);
     gfx_vline(x, y, ph, p->line);
     i32 ix = x + 16, iw = pw - 32, iy = y + 16;
-    if (!w->fm_dir || w->fm_sel >= w->fm_dir->child_count) {
-        gfx_str_role_wrap(ix, iy, iw, "Select a file to see it here.", p->muted, FONT_ROLE_UI, 2, FONT_W_REGULAR, 2);
-        return;
-    }
+    if (!w->fm_dir || w->fm_sel >= w->fm_dir->child_count) return;
     fs_node_t *n = w->fm_dir->children[w->fm_sel];
     bool dir = n->type == FS_DIR;
     const fkind_t *k = fm_kind(n->name);
     bool text = !dir && (k->text || (k == &KIND_OTHER && fm_looks_text(n)));
     char path[FPATH]; vfs_get_path(n, path, sizeof path);
 
-    if (dir) {
-        fm_shape(ix + (iw - 64) / 2, iy + 8, 64, n);
-        iy += 8 + 56 + 14;
-    } else if (text) {
-        iy += fm_preview_text(n, ix, iy, iw) + 18;
-    } else if (fm_is_image(k)) {
+    bool art = false;
+    if (!dir && fm_is_image(k)) {
         if (kstrcmp(s->img_path, path)) {
             if (s->img) { image_free(s->img); s->img = NULL; }
             kstrcpy(s->img_path, path);
             s->img = image_load(path);
         }
         if (s->img && s->img->width && s->img->height) {
-            u32 sx = (u32)iw * 65536u / s->img->width, sy = 180u * 65536u / s->img->height;
+            /* 176 x 112 (fit), 9 radius ring */
+            i32 bw = iw < 176 ? iw : 176, bh = 112;
+            u32 sx = (u32)bw * 65536u / s->img->width, sy = (u32)bh * 65536u / s->img->height;
             u32 sc = sx < sy ? sx : sy; if (sc > 65536u) sc = 65536u;
-            i32 dh = (i32)((s->img->height * sc) >> 16);
-            gfx_blit_argb_scaled(ix + iw / 2, iy + dh / 2, s->img->pixels, (i32)s->img->width, (i32)s->img->height, sc, 255);
-            iy += dh + 18;
-        } else {
-            fm_shape(ix + (iw - 64) / 2, iy + 8, 64, n);
-            iy += 8 + 56 + 8;
-            gfx_str_role_fit(ix, iy, iw, "This image can't be shown (unsupported format).", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-            iy += lh(1) + 14;
+            i32 dw = (i32)((s->img->width * sc) >> 16), dh = (i32)((s->img->height * sc) >> 16);
+            i32 cx = ix + iw / 2, top = iy + 4;
+            gfx_blit_argb_scaled(cx, top + dh / 2, s->img->pixels, (i32)s->img->width, (i32)s->img->height, sc, 255);
+            gfx_rect_rounded_outline(cx - dw / 2, top, dw, dh, 9, g_theme->line2);
+            iy = top + dh + 12;
+            art = true;
         }
-    } else {
-        fm_shape(ix + (iw - 64) / 2, iy + 8, 64, n);
-        iy += 8 + 56 + 14;
     }
-    gfx_str_role_fit(ix, iy, iw, n->name, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    iy += lh(2) + 2;
-    char sub[64];
-    if (dir) {
-        char cnt[12]; kutoa(n->child_count, cnt, 10);
-        kstrcpy(sub, "Folder - "); kstrcat(sub, cnt);
-        kstrcat(sub, n->child_count == 1 ? " item" : " items");
-    } else {
-        char sz[24]; fm_size_str(n->size, sz);
-        kstrcpy(sub, text && k == &KIND_OTHER ? "Text file" : k->kind); kstrcat(sub, " - "); kstrcat(sub, sz);
+    if (!art) {
+        fm_plate(ix + (iw - 64) / 2, iy + 8, 64, 56, TK_R_BUTTON, 30, n);
+        iy += 8 + 56 + 12;
     }
-    gfx_str_role_fit(ix, iy, iw, sub, p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    iy += lh(1) + 14;
-    /* Location / Opens with */
-    char loc[FPATH]; fm_pretty_path(w->fm_dir, loc);
-    gfx_str_role(ix, iy, "Location", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    gfx_str_role_fit(ix + 84, iy, iw - 84, loc, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-    iy += lh(1) + 8;
-    const char *opens = dir ? "Files" : text ? "Editor" : NULL;
-    if (opens) {
-        gfx_str_role(ix, iy, "Opens with", p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role(ix + 84, iy, opens, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        iy += lh(1) + 8;
+    /* name: 15 bold, centred */
+    {
+        i32 nw = gfx_str_role_width(n->name, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        if (nw > iw) nw = iw;
+        gfx_str_role_fit(ix + (iw - nw) / 2, iy, iw, n->name, p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        iy += lh(2) + 12;
     }
-    /* Buttons, at the bottom */
+    /* Kind / Size / Location: 12.5, label dim, 6 / 12 px grid */
+    char kind[40], size[24], loc[FPATH];
+    if (dir) { kstrcpy(kind, "Folder"); kutoa(n->child_count, size, 10); kstrcat(size, n->child_count == 1 ? " item" : " items"); }
+    else { kstrcpy(kind, text && k == &KIND_OTHER ? "Text file" : k->kind); fm_size_str(n->size, size); }
+    fm_pretty_path(w->fm_dir, loc);
+    const char *lab[3] = { "Kind", "Size", "Where" };
+    const char *val[3] = { kind, size, loc };
+    i32 lw = gfx_str_role_width("Where", FONT_ROLE_UI, 1, FONT_W_REGULAR) + 12;
+    for (u32 i = 0; i < 3; i++) {
+        gfx_str_role(ix, iy, lab[i], g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role_fit(ix + lw, iy, iw - lw, val[i], p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        iy += lh(1) + 6;
+    }
+    /* Buttons at the bottom: Open (primary), then Run in Terminal for Care
+     * scripts, then Move to Trash. */
     bool care = !dir && care_syntax_lang(n->name) == CS_LANG_CARE;
-    /* Open, with Run in Terminal stacked under it for Care scripts (the pane
-     * is too narrow for both labels side by side). */
-    i32 bh = TK_BTN_H;
-    i32 by = y + ph - 16 - (care ? bh + 8 + bh : bh);
+    bool opens = dir || text || fm_is_image(k);
+    i32 bh = TK_BTN_H, nb = (opens ? 1 : 0) + (care ? 1 : 0) + 1;
+    i32 by = y + ph - 16 - nb * bh - (nb - 1) * 8;
     if (by < iy + 8) by = iy + 8;
     if (opens) {
         rect_t ob = rect_make(ix, by, iw, bh);
         ui_button(ob, "Open", UI_BTN_PRIMARY, rect_contains(ob, s->mx, s->my) ? UI_HOVER : UI_NORMAL);
         CHIT(s, ob, FA_OPEN, 0);
-        if (care) {
-            rect_t rb = rect_make(ix, by + bh + 8, iw, bh);
-            ui_button(rb, "Run in Terminal", UI_BTN_SECONDARY, rect_contains(rb, s->mx, s->my) ? UI_HOVER : UI_NORMAL);
-            CHIT(s, rb, FA_RUN, 0);
-        }
+        by += bh + 8;
+    }
+    if (care) {
+        rect_t rb = rect_make(ix, by, iw, bh);
+        ui_button(rb, "Run in Terminal", UI_BTN_SECONDARY, rect_contains(rb, s->mx, s->my) ? UI_HOVER : UI_NORMAL);
+        CHIT(s, rb, FA_RUN, 0);
+        by += bh + 8;
+    }
+    {
+        rect_t tb = rect_make(ix, by, iw, bh);
+        bool in_trash = trash_is_inside(n);
+        const char *tl = in_trash ? "Delete" : "Move to Trash";
+        ui_button(tb, "", UI_BTN_SECONDARY, rect_contains(tb, s->mx, s->my) ? UI_HOVER : UI_NORMAL);
+        i32 tw = 14 + 8 + gfx_str_role_width(tl, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        i32 tx = ix + (iw - tw) / 2;
+        ui_glyph(UI_GLYPH_TRASH, tx, by + (bh - 14) / 2, 14, p->ink);
+        gfx_str_role(tx + 22, gfx_role_label_y(by, bh, FONT_ROLE_UI, 1, FONT_W_BOLD), tl, p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        CHIT(s, tb, FA_TRASH, 0);
     }
 }
 
@@ -729,44 +781,55 @@ void app_files_draw(window_t *w){
     wm_pointer(&s->mx, &s->my);
     if (!w->fm_dir) w->fm_dir = vfs_root();
 
-    i32 sbw = cr.w >= 760 ? 190 : TK_SIDE_W;
+    i32 sbw = TK_SIDE_W;
     fm_sidebar(w, s, &p, cr, sbw);
 
-    i32 mx = cr.x + sbw + 1, mw = cr.w - sbw - 1;
-    i32 pw = mw >= 700 ? 230 : 0;
-    i32 gw = mw - pw;
-    i32 status_h = TK_SBAR_H;
-    i32 gy0 = cr.y, gh = cr.h - status_h;
-
-    /* Visible children (search filter) */
+    /* Visible children (filter) */
     s->nvis = 0;
     for (u32 i = 0; i < w->fm_dir->child_count && s->nvis < 32; i++)
         /* Dot-files (the shell's own .flows, .session, ...) stay out of the way
          * unless the filter asks for them by name. */
         if ((w->fm_dir->children[i]->name[0] != '.' || s->search[0] == '.') &&
             ci_contains(w->fm_dir->children[i]->name, s->search)) s->vis[s->nvis++] = i;
-    if (s->nvis && w->fm_sel >= w->fm_dir->child_count) w->fm_sel = s->vis[0];
+    if (w->fm_sel != FM_NONE && w->fm_sel >= w->fm_dir->child_count) w->fm_sel = FM_NONE;
+    bool has_sel = w->fm_sel != FM_NONE;
 
-    /* Items */
+    i32 mx = cr.x + sbw + 1, mw = cr.w - sbw - 1;
+    i32 pw = has_sel && mw >= 560 ? 210 : 0;
+    i32 gw = mw - pw;
+    fm_tbar(w, s, &p, mx, cr.y, gw);
+    i32 status_h = TK_SBAR_H;
+    i32 gy0 = cr.y + TK_TBAR_H, gh = cr.h - TK_TBAR_H - status_h;
+
     i32 pad = 14;
     i32 ax = mx + pad, aw = gw - 2 * pad, ay = gy0 + pad;
     gfx_set_clip(mx, gy0, gw, gh);
     if (s->nvis == 0) {
-        const char *msg = s->search_len ? "Nothing here matches your search." : "This folder is empty.";
-        const char *sub = s->search_len ? "Try a shorter word, or press Esc to clear it." : "Use New to add a file or folder.";
-        i32 tw = gfx_str_role_width(msg, FONT_ROLE_UI, 3, FONT_W_BOLD);
-        gfx_str_role(mx + (gw - tw) / 2, gy0 + gh / 2 - lh(3), msg, p.ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
+        /* canvas ".empty": glyph 30, title 15 bold, body muted */
+        bool trash = !kstrcmp(w->fm_dir->name, ".Trash");
+        const char *msg = s->search_len ? "Nothing matches" : trash ? "Trash is empty" : "This folder is empty";
+        const char *sub = s->search_len ? "Try a shorter word, or press Esc to clear the filter." :
+                          trash ? "Things you delete wait here until you empty it." : "Use + Folder, or drop files here.";
+        i32 cy = gy0 + gh / 2 - 40;
+        ui_glyph(s->search_len ? UI_GLYPH_SEARCH : trash ? UI_GLYPH_TRASH : UI_GLYPH_FOLDER, mx + (gw - 30) / 2, cy, 30, p.ink2);
+        cy += 30 + 8;
+        i32 tw = gfx_str_role_width(msg, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_str_role(mx + (gw - tw) / 2, cy, msg, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        cy += lh(2) + 8;
         tw = gfx_str_role_width(sub, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role(mx + (gw - tw) / 2, gy0 + gh / 2 + 4, sub, p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role_fit(mx + (gw - tw) / 2 > mx + 24 ? mx + (gw - tw) / 2 : mx + 24, cy, gw - 48, sub, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     } else if (s->grid) {
+        /* canvas ".fgrid": columns of at least 96 px, 98 px rows, 6 px gaps */
         i32 gap = 6, th = 98;
-        i32 cols = (aw + gap) / (104 + gap); if (cols < 1) cols = 1;
+        i32 cols = (aw + gap) / (96 + gap); if (cols < 1) cols = 1;
         s->cols = cols;
         i32 tw = (aw - (cols - 1) * gap) / cols;
         i32 rows_vis = (gh - pad) / (th + gap); if (rows_vis < 1) rows_vis = 1;
         u32 rows = (s->nvis + (u32)cols - 1) / (u32)cols;
         u32 maxs = rows > (u32)rows_vis ? rows - (u32)rows_vis : 0;
         if (w->scroll > maxs) w->scroll = maxs;
+        u32 budget = 2; bool pending = false;
+        i32 nlh = lh(1);
         for (u32 k = 0; k < s->nvis; k++) {
             i32 row = (i32)(k / (u32)cols) - (i32)w->scroll, col = (i32)(k % (u32)cols);
             if (row < 0) continue;
@@ -778,23 +841,40 @@ void app_files_draw(window_t *w){
             if (sel) {
                 gfx_rect_rounded(tx, ty, tw, th, TK_R_TILE, p.sel);
                 gfx_rect_rounded_outline(tx, ty, tw, th, TK_R_TILE, g_theme->ac_line);
+                gfx_rect_rounded_outline(tx + 1, ty + 1, tw - 2, th - 2, TK_R_TILE - 1, ui_mix(p.sel, g_theme->ac_line, 128));
             } else if (rect_contains(rect_make(tx, ty, tw, th), s->mx, s->my)) {
                 gfx_rect_rounded(tx, ty, tw, th, TK_R_TILE, g_theme->hover);
             }
-            fm_shape(tx + (tw - 46) / 2, ty + 14, 46, n);
-            gfx_str_role_fit(tx + 8 + (tw - 16 - gfx_str_role_width(n->name, FONT_ROLE_UI, 1, FONT_W_REGULAR) > 0 ? (tw - 16 - gfx_str_role_width(n->name, FONT_ROLE_UI, 1, FONT_W_REGULAR)) / 2 : 0),
-                             ty + 14 + 40 + 9, tw - 16, n->name, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            /* art (72x50) or plate (46x40), 8 px, then the name; centred as a block */
+            fthumb_t *t = NULL;
+            if (n->type != FS_DIR && fm_is_image(fm_kind(n->name))) {
+                char ip[FPATH]; vfs_get_path(n, ip, sizeof ip);
+                t = thumb_get(ip, &budget, &pending);
+            }
+            i32 ah = t ? TH_H : 40, top = ty + (th - (ah + 8 + nlh)) / 2;
+            if (t) {
+                i32 x0 = tx + (tw - TH_W) / 2;
+                gfx_shadow_soft(x0, top, TH_W, TH_H, 6);
+                gfx_blit_argb_rounded(x0, top, t->px, TH_W, TH_H, 7);
+                gfx_rect_rounded_outline(x0, top, TH_W, TH_H, 7, g_theme->line2);
+            } else fm_plate(tx + (tw - 46) / 2, top, 46, 40, TK_R_BUTTON, 22, n);
+            i32 nw = gfx_str_role_width(n->name, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            i32 room = tw - 12;
+            gfx_str_role_fit(tx + 6 + (nw < room ? (room - nw) / 2 : 0), top + ah + 8, room, n->name, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             CHIT(s, rect_make(tx, ty, tw, th), FA_ITEM, (i16)idx);
         }
+        if (pending) gfx_dirty(mx, gy0, gw, gh);           /* more thumbnails next frame */
     } else {
+        /* canvas list: padding 8, 26 px header, 34 px rows, columns 1fr 110 80 */
         s->cols = 1;
-        i32 rh = TK_ROW_H;
-        /* header */
-        i32 kx = ax + aw * 55 / 100, sx = ax + aw - 90;
-        ui_label(ax + 36, ay, "Name");
-        if (aw >= 420) ui_label(kx, ay, "Kind");
-        ui_label(sx, ay, "Size");
-        i32 ly = ay + lh(0) + 8;
+        i32 lx = mx + 8 + 12, lw = gw - 16 - 24, rh = TK_ROW_H;
+        i32 sx = lx + lw - 80, kx = sx - 10 - 110;
+        bool kind_col = kx - lx > 160;
+        i32 hy = gy0 + 8;
+        ui_label(lx, hy + (26 - lh(0)) / 2, "Name");
+        if (kind_col) ui_label(kx, hy + (26 - lh(0)) / 2, "Kind");
+        ui_label(sx, hy + (26 - lh(0)) / 2, "Size");
+        i32 ly = hy + 26;
         i32 vis_rows = (gy0 + gh - ly) / rh; if (vis_rows < 1) vis_rows = 1;
         u32 maxs = s->nvis > (u32)vis_rows ? s->nvis - (u32)vis_rows : 0;
         if (w->scroll > maxs) w->scroll = maxs;
@@ -802,31 +882,32 @@ void app_files_draw(window_t *w){
             u32 idx = s->vis[k];
             fs_node_t *n = w->fm_dir->children[idx];
             bool sel = idx == w->fm_sel;
-            if (sel) gfx_rect_rounded(ax - 6, ly, aw + 12, rh, TK_R_CONTROL, p.sel);
-            else if (rect_contains(rect_make(ax - 6, ly, aw + 12, rh), s->mx, s->my)) gfx_rect_rounded(ax - 6, ly, aw + 12, rh, TK_R_CONTROL, g_theme->hover);
-            fm_shape(ax + 4, ly + (rh - 26) / 2, 26, n);
-            gfx_str_role_fit(ax + 36, ly + (rh - lh(1)) / 2, (aw >= 420 ? kx : sx) - ax - 48, n->name, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            rect_t r = rect_make(mx + 8, ly, gw - 16, rh);
+            if (sel) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, p.sel);
+            else if (rect_contains(r, s->mx, s->my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->hover);
+            fm_plate(lx, ly + (rh - 22) / 2, 24, 22, 6, 14, n);
+            gfx_str_role_fit(lx + 24 + 9, ly + (rh - lh(1)) / 2, (kind_col ? kx : sx) - lx - 24 - 9 - 10, n->name, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             const fkind_t *kd = fm_kind(n->name);
-            if (aw >= 420) gfx_str_role_fit(kx, ly + (rh - lh(1)) / 2, sx - kx - 12, n->type == FS_DIR ? "Folder" : kd->kind, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            if (kind_col) gfx_str_role_fit(kx, ly + (rh - lh(1)) / 2, 110, n->type == FS_DIR ? "Folder" : kd->kind, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             char sz[24];
             if (n->type == FS_DIR) { kutoa(n->child_count, sz, 10); kstrcat(sz, n->child_count == 1 ? " item" : " items"); }
             else fm_size_str(n->size, sz);
-            gfx_str_role_fit(sx, ly + (rh - lh(1)) / 2, 90, sz, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-            CHIT(s, rect_make(ax - 6, ly, aw + 12, rh), FA_ITEM, (i16)idx);
+            gfx_str_role_fit(sx, ly + (rh - lh(1)) / 2, 80, sz, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            CHIT(s, r, FA_ITEM, (i16)idx);
             ly += rh;
         }
     }
     gfx_clear_clip();
 
-    /* Status bar */
+    /* Status bar (canvas ".sbar": 28 px, 12 px text in --tx3) */
     {
         i32 sy = cr.y + cr.h - status_h;
         gfx_hline(mx, sy, gw, p.line);
         char st[64], n1[12];
         kutoa(s->nvis, n1, 10); kstrcpy(st, n1);
-        if (s->search_len) { kstrcat(st, " of "); kutoa(w->fm_dir->child_count, n1, 10); kstrcat(st, n1); kstrcat(st, " items match"); }
+        if (s->search_len) { kstrcat(st, " of "); kutoa(w->fm_dir->child_count, n1, 10); kstrcat(st, n1); kstrcat(st, " match"); }
         else kstrcat(st, s->nvis == 1 ? " item" : " items");
-        if (w->fm_sel < w->fm_dir->child_count) kstrcat(st, " - 1 selected");
+        if (has_sel) kstrcat(st, ", 1 selected");
         i32 ty = sy + (status_h - lh(0)) / 2;
         gfx_str_role(mx + 12, ty, st, p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         const char *hint = "Double-click to open";
@@ -836,20 +917,6 @@ void app_files_draw(window_t *w){
     }
 
     if (pw) fm_preview(w, s, &p, mx + gw, cr.y, pw, cr.h);
-
-    /* New menu (under the toolbar's New button) */
-    if (s->menu_open) {
-        i32 mwid = 200, mh = 2 * TK_ROW_H + 12;
-        i32 mxp = s->new_btn.x + s->new_btn.w - mwid;
-        if (mxp + mwid > cr.x + cr.w - 8) mxp = cr.x + cr.w - 8 - mwid;
-        i32 myp = cr.y + 6;
-        ui_pop(rect_make(mxp, myp, mwid, mh));
-        rect_t r1 = rect_make(mxp + 6, myp + 6, mwid - 12, TK_ROW_H), r2 = rect_make(mxp + 6, myp + 6 + TK_ROW_H, mwid - 12, TK_ROW_H);
-        ui_row(r1, UI_GLYPH_FOLDER, "New folder", rect_contains(r1, s->mx, s->my), false, g_theme->pop);
-        CHIT(s, r1, FA_MENU_FOLDER, 0);
-        ui_row(r2, UI_GLYPH_FILE, "New file", rect_contains(r2, s->mx, s->my), false, g_theme->pop);
-        CHIT(s, r2, FA_MENU_FILE, 0);
-    }
 
     if (w->tab != FM_MODE_BROWSE) {
         s->nhits = 0;                              /* the sheet is modal */
@@ -866,7 +933,7 @@ void app_files_click(window_t *w, i32 x, i32 y, mouse_t *m){
         const fhit_t *h = &s->hits[i];
         if (!rect_contains(h->r, x, y)) continue;
         if (was_menu && h->act != FA_MENU_FOLDER && h->act != FA_MENU_FILE) return;   /* click-away closes */
-        s->search_focus = false;
+        if (h->act != FA_SEARCH) s->search_focus = false;
         switch (h->act) {
         case FA_PLACE: if ((u32)h->arg < s->nplace) fm_go(w, vfs_resolve_path(s->place[h->arg]), true); break;
         case FA_ITEM:
@@ -880,6 +947,11 @@ void app_files_click(window_t *w, i32 x, i32 y, mouse_t *m){
             }
             break;
         case FA_OPEN: fm_open(w, w->fm_sel); break;
+        case FA_TRASH: fm_delete_sel(w); break;
+        case FA_UP:    fm_up(w); break;
+        case FA_CRUMB: if ((u32)h->arg < s->ncrumb) fm_go(w, vfs_resolve_path(s->crumb[h->arg]), true); break;
+        case FA_SEARCH: s->search_focus = true; break;
+        case FA_VIEW:  s->grid = h->arg == 0; w->scroll = 0; break;
         case FA_RUN:  fm_run(w, w->fm_sel); break;
         case FA_MENU_FOLDER: fm_begin_input(w, FM_MODE_NEWFOLD); break;
         case FA_MENU_FILE:   fm_begin_input(w, FM_MODE_NEWFILE); break;
@@ -890,13 +962,15 @@ void app_files_click(window_t *w, i32 x, i32 y, mouse_t *m){
         return;
     }
     s->search_focus = false;
+    if (w->tab == FM_MODE_BROWSE) w->fm_sel = FM_NONE;
 }
 
 /* Move the selection by delta positions in the visible (filtered) list. */
 static void fm_move(window_t *w, fstate_t *s, i32 delta) {
     if (!s->nvis) return;
-    i32 cur = 0;
+    i32 cur = -1;
     for (u32 k = 0; k < s->nvis; k++) if (s->vis[k] == w->fm_sel) cur = (i32)k;
+    if (cur < 0) { w->fm_sel = s->vis[0]; w->scroll = 0; return; }   /* nothing selected yet: the first item */
     cur += delta;
     if (cur < 0) cur = 0;
     if (cur >= (i32)s->nvis) cur = (i32)s->nvis - 1;
@@ -1053,4 +1127,12 @@ bool app_files_open_dir(window_t *w, const char *path) {
     if (!d || d->type != FS_DIR) return false;
     fm_go(w, d, false);
     return true;
+}
+
+/* Open a Files window on a folder (Settings > Storage "Show in Files"). */
+window_t *app_files_open_path(const char *path) {
+    window_t *w = wm_open_new(APP_FILES, "Files", 170, 80, 880, 560);
+    if (!w) w = wm_open(APP_FILES, "Files", 170, 80, 880, 560);
+    if (w) app_files_open_dir(w, path);
+    return w;
 }

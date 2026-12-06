@@ -11,6 +11,7 @@
 #include "ui.h"
 #include "mixer.h"
 #include "shellext.h"
+#include "audio_mixer.h"
 #include "keychord.h"
 
 /* ---- Sound popover ------------------------------------------------------------------ */
@@ -79,7 +80,7 @@ static void round_btn(rect_t r, ui_glyph_t g, bool active, const mouse_t *m) {
 static void pct_label(rect_t slider, int pct, bool muted) {
     char b[8];
     ksprintf(b, "%d%%", pct);
-    gfx_str_role(slider.x + slider.w + 12, slider.y + (slider.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2,
+    gfx_str_role(slider.x + slider.w + 12, gfx_role_label_y(slider.y, slider.h, FONT_ROLE_UI, 0, FONT_W_REGULAR),
                  b, muted ? g_theme->muted : g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
 }
 
@@ -118,7 +119,7 @@ static void mixer_ui_draw(const mouse_t *m) {
     ui_button(L.test, "Test sound", UI_BTN_SECONDARY, ui_state_for(L.test, m, false, false));
     if (!mixer_has_backend()) {
         const char *s = "No audio driver yet: mute works, volumes apply once one loads";
-        gfx_str_role_fit(L.test.x + L.test.w + 12, L.test.y + (L.test.h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2,
+        gfx_str_role_fit(L.test.x + L.test.w + 12, gfx_role_label_y(L.test.y, L.test.h, FONT_ROLE_UI, 0, FONT_W_REGULAR),
                          L.panel.x + L.panel.w - POP_PAD - (L.test.x + L.test.w + 12), s,
                          g_theme->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
@@ -168,7 +169,7 @@ static bool mixer_ui_mouse(mouse_t *m) {
     }
     if (rect_contains(L.test, m->x, m->y)) {
         int g = mixer_stream_gain(MIXER_SYSTEM_STREAM);
-        if (g > 0) speaker_beep(660, 90);
+        if (g > 0) audio_sound(SND_NOTIFY);
         else notify_push_ex(APP_NONE, "Sound", "System sounds are muted.", NULL, NULL, NULL);
         return true;
     }

@@ -28,6 +28,7 @@ u32 font_role_fallback_size(u32 role, u32 slot) { return nearest_legacy(font_rol
 #include "font.h"
 
 extern const font_family_t font_onest, font_onest_bold;        /* UI: Onest 500 / 700 */
+extern const font_family_t font_onest_semibold;                /* UI strong: Onest 600 */
 extern const font_family_t font_bricolage_bold, font_bricolage_xbold;
 extern const font_family_t font_jetbrains_mono, font_jetbrains_mono_bold;
 extern const font_family_t font_bricolage_clock;     /* digits, ':' and AM/PM only */
@@ -75,7 +76,10 @@ static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight
         return &(w == FONT_W_BOLD ? &font_jetbrains_mono_bold : &font_jetbrains_mono)
                     ->faces[font_role_fallback_size(FONT_ROLE_MONO, slot)];
     default:
-        return &(w == FONT_W_BOLD ? &font_onest_bold : &font_onest)->faces[slot];
+        /* CareOS Next type: Body 500, Strong 600, Label 11 / 700 caps. So bold
+         * UI text is Onest 600, except the 11 px slot, which is the caps label. */
+        if (w != FONT_W_BOLD) return &font_onest.faces[slot];
+        return &(slot == 0 ? &font_onest_bold : &font_onest_semibold)->faces[slot];
     }
 }
 
@@ -146,4 +150,43 @@ i32 gfx_str_role_wrap(i32 x, i32 y, i32 maxw, const char *s, u32 fg,
     }
     return yy - y;
 }
-#endif
+
+/* v0.10 exact drawing: the y to draw a label at so its ink -- cap height down
+ * to the baseline, the part of a label the eye centres -- sits in the middle
+ * of [box_y, box_y + box_h). Rounded once. Centring the font cell instead put
+ * labels a pixel or two high or low depending on the face's line gap. */
+i32 gfx_role_label_y(i32 box_y, i32 box_h, font_role_t role, u32 slot, font_weight_t w) {
+    const font_face_t *f = font_role_face(role, slot, w);
+    const glyph_t *g = &f->glyphs['H' - FONT_FIRST_CH];
+    i32 S = (i32)GFX_FONT_SCALE;
+    i32 cap = (i32)g->h * S;
+    i32 cap_top = ((i32)f->baseline - (i32)g->bearing_y) * S;   /* line top to cap top */
+    return box_y + (box_h - cap) / 2 - cap_top;
+}
+
+/* Line top to baseline for a role, in pixels: to set two sizes on one baseline. */
+i32 gfx_role_baseline(font_role_t role, u32 slot, font_weight_t w) {
+    return (i32)font_role_face(role, slot, w)->baseline * (i32)GFX_FONT_SCALE;
+}
+
+/* CareOS Next headings at the canvas's exact sizes (Bricolage 700, -0.02 em):
+ * 24 (Settings page titles), 26 (empty Flow, Rest), 30, 34 (boot), 36 (Home
+ * greeting). Any other px takes the nearest. Follows Settings > Font like the
+ * Display role does for text up to 28 px. */
+extern const font_family_t font_bricolage_head;
+static const font_face_t *head_face(u32 px) {
+    static const u8 H[5] = { 24, 26, 30, 34, 36 };
+    u32 best = 0, bd = 0xFFFFFFFFu;
+    for (u32 i = 0; i < 5; i++) {
+        u32 d = px > H[i] ? px - H[i] : H[i] - px;
+        if (d < bd) { bd = d; best = i; }
+    }
+    u32 reg = font_active_index();
+    if (reg != 0 && px <= 28) { const font_face_t *f = alt_face(reg, FONT_W_BOLD, px); if (f) return f; }
+    return &font_bricolage_head.faces[best];
+}
+void gfx_str_head(i32 x, i32 y, const char *s, u32 fg, u32 px) { gfx_str_face(x, y, s, fg, head_face(px)); }
+i32  gfx_str_head_width(const char *s, u32 px) { return gfx_str_face_width_n(s, 0xFFFFFFFFu, head_face(px)); }
+i32  gfx_head_line_h(u32 px) { return (i32)head_face(px)->line_h * (i32)GFX_FONT_SCALE; }
+i32  gfx_head_baseline(u32 px) { return (i32)head_face(px)->baseline * (i32)GFX_FONT_SCALE; }
+#endif /* HOST_TEST */

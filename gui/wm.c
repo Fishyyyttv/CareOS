@@ -32,6 +32,8 @@
 #include "flows.h"
 #include "shellprefs.h"
 #include "tokens.h"
+#include "damage.h"
+#include "inspect.h"
 
 static window_t windows[MAX_WINDOWS];
 static u32 next_window_instance_id;
@@ -89,6 +91,17 @@ static bool wm_app_always_live(const window_t *w) {
 }
 
 static wcache_action_t wm_cache_action(window_t *w, i32 wx, i32 wy, i32 wd, i32 ht, bool transition) {
+    /* v0.10: a dragged window is a surface. Its pixels are captured on the
+     * button-down frame (always a full frame) and blitted while it moves, so
+     * dragging no longer re-runs the app's draw every frame. Live apps (video,
+     * games) keep drawing; a capture needs the whole window on screen. */
+    if (w->dragging && !transition && w->opacity == 255 && !wm_app_always_live(w)) {
+        if (w->wcache.valid && w->wcache_px && w->wcache.w == wd && w->wcache.h == ht &&
+            w->wcache.theme_id == wm_theme_id() && w->wcache.font_id == font_active_index())
+            return WC_BLIT;
+        bool on_screen = wx >= 0 && wy >= 0 && wx + wd <= (i32)SCREEN_W && wy + ht <= (i32)SCREEN_H;
+        return on_screen ? WC_DRAW_AND_CAPTURE : WC_DRAW;
+    }
     wcache_query_t q;
     kmemset(&q, 0, sizeof q);
     q.focused    = w->focused;
@@ -111,12 +124,28 @@ static wcache_action_t wm_cache_action(window_t *w, i32 wx, i32 wy, i32 wd, i32 
     return a;
 }
 
+/* Damage a window's footprint, shadow included (v0.10 partial frames). */
+void wm_damage_window(const window_t *w) {
+    if (!w || !w->active || w->minimized) return;
+    i32 m = WM_SHADOW_MARGIN;
+    gui_damage(w->rect.x - m, w->rect.y - m, w->rect.w + 2 * m, w->rect.h + 2 * m + 24);
+}
+
+bool wm_drag_active(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && windows[i].dragging) return true;
+    return false;
+}
+
 static void wm_cache_capture(window_t *w, i32 wx, i32 wy, i32 wd, i32 ht) {
     if (w->wcache_px && (w->wcache.w != wd || w->wcache.h != ht)) {
         kfree(w->wcache_px); w->wcache_px = NULL;
     }
     if (!w->wcache_px) w->wcache_px = (u32 *)kmalloc((size_t)wd * (size_t)ht * 4u);
     if (!w->wcache_px) { w->wcache.valid = false; return; }
+    /* A partial frame drew only its damage box; around it the back buffer
+     * holds the finished frame, so a snapshot would bake other layers in. */
+    if (gfx_frame_partial()) { w->wcache.valid = false; return; }
     gfx_snapshot_rect(wx, wy, wd, ht, w->wcache_px);
     wcache_query_t q;
     kmemset(&q, 0, sizeof q);
@@ -199,7 +228,7 @@ static bool s_empty_hover = false;
 static rect_t empty_button_rect(void) {
     i32 bw = gfx_str_role_width("Open Home", FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
     i32 y = 300 * (i32)SCREEN_H / 900;
-    y += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 10 + 2 * gfx_role_line_h(FONT_ROLE_UI, 1) + 16;
+    y += gfx_head_line_h(26) + 10 + 2 * gfx_role_line_h(FONT_ROLE_UI, 1) + 16;
     return rect_make(((i32)SCREEN_W - bw) / 2, y, bw, TK_BTN_H);
 }
 
@@ -208,9 +237,10 @@ static void desktop_draw_empty(void) {
     i32 sw = (i32)SCREEN_W, y = 300 * (i32)SCREEN_H / 900;
     char head[DESK_NAME_MAX + 12];
     ksprintf(head, "%s is empty", wm_desktop_name(g_current_desktop));
-    i32 w = gfx_str_role_width(head, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
-    gfx_str_role((sw - w) / 2, y, head, g_theme->ink, FONT_ROLE_DISPLAY, 2, FONT_W_BOLD);
-    y += gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 10;
+    /* Display 700 (canvas: 26 px, -0.02 em; 28 px is the nearest face). */
+    i32 w = gfx_str_head_width(head, 26);
+    gfx_str_head((sw - w) / 2, y, head, g_theme->ink, 26);
+    y += gfx_head_line_h(26) + 10;
     static const char *const body[2] = { "Open anything here and CareOS remembers it",
                                          "as part of this Flow." };
     for (int i = 0; i < 2; i++) {
@@ -241,8 +271,9 @@ void wm_init(void) {
 /* -- Window size helpers -------------------------------------------------- */
 void app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h) {
     switch (app) {
-    case APP_CALC:     *w = 320; *h = 440; return;
-    case APP_CLOCK:    *w = 300; *h = 330; return;   /* room for time + weekday/date lines */
+    case APP_CALC:     *w = 340; *h = 500; return;
+    case APP_CLOCK:    *w = 640; *h = 560; return;   /* tabs, the face or a tool, its buttons */
+    case APP_CALENDAR: *w = 1140; *h = 640; return;
     case APP_ABOUT: {
         /* app_about_draw stacks a logo, an H2 wordmark, a version line, a
          * rule, seven info rows and a footer, all on the live line height. A
@@ -259,7 +290,7 @@ void app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h) {
         return;
     }
     case APP_PAINT:    *w = sw*75/100; *h = sh*75/100; return;
-    case APP_PHOTOS:   *w = sw*70/100; *h = sh*75/100; return;
+    case APP_PHOTOS:   *w = 1000; *h = 660; return;
     case APP_TIMELINE: *w = 860; *h = 600; return;
     case APP_THEMESTUDIO: *w = 980; *h = 640; return;
     case APP_DOOM:     *w = 640; *h = 400 + TITLEBAR_H; return; /* 640x400 client + titlebar */
@@ -293,7 +324,8 @@ void app_min_size(app_id_t app, i32 *w, i32 *h) {
     case APP_ABOUT:    mw = 460 * sc;                         mh = 420 * sc; break;
     case APP_NETMON:   mw = 360 * sc;                         mh = 280 * sc; break;
     case APP_SYSMON:   mw = 360 * sc;                         mh = 300 * sc; break;
-    case APP_CLOCK:    mw = 280 * sc;                         mh = 320 * sc; break;
+    case APP_CLOCK:    mw = 360 * sc;                         mh = 440 * sc; break;
+    case APP_CALENDAR: mw = 460 * sc;                         mh = 520 * sc; break;
     default: break;
     }
     if (mw < MIN_WIN_W) mw = MIN_WIN_W;
@@ -845,8 +877,15 @@ static u32 detect_resize_edge(window_t *w, i32 mx, i32 my) {
 bool wm_animate_all(void) {
     bool any = false;
     u32  now = timer_ms();
+    /* Motion follows the clock, not the frame count (v0.10): a slow frame
+     * advances by the time it really took (spring_step clamps at 64 ms). Only
+     * the first frame of an animation, with no previous frame to measure from,
+     * assumes one 60 Hz frame. (A gap over 64 ms used to count as 16 ms, so a
+     * stall slowed the motion down.) */
     static u32 s_last_ms = 0;
-    u32 frame_dt = (s_last_ms && now - s_last_ms < 64) ? now - s_last_ms : 16;
+    static bool s_was_animating = false;
+    u32 frame_dt = (s_was_animating && s_last_ms) ? now - s_last_ms : 16;
+    if (frame_dt > 64) frame_dt = 64;
     s_last_ms = now;
     u32 sdt = motion_scale(frame_dt);                /* slow frames play faster */
     u32 gk = 256 * sdt / (sdt + 60);                 /* glide: share of the gap closed this frame */
@@ -913,6 +952,7 @@ bool wm_animate_all(void) {
             w->animating = false;   // stop once we’ve reached the target
         }
     }
+    s_was_animating = any;
     return any;
 }
 
@@ -988,11 +1028,83 @@ static void wm_draw_controls(window_t *w, const wm_chrome_palette_t *p) {
     }
 }
 
+const char *shell_app_name(app_id_t app);                 /* gui/taskbar.c */
+const char *fassoc_app_name(app_id_t app);                /* gui/fassoc.c  */
+
+static bool title_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        char x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return false;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+/* The canvas titles a window "<App>  <what it shows>". From w->title: the app's
+ * name into nm (empty when the title should stand alone), and *sub pointing at
+ * the rest, or NULL. "Notes - Launch list" -> "Notes", "Launch list". */
+static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **sub) {
+    nm[0] = 0; *sub = NULL;
+    if (w->app == APP_SCRIPT || w->app == APP_NONE) return;
+    const char *app = shell_app_name(w->app);
+    if (!app || !kstrcmp(app, "App")) return;
+    kstrncpy(nm, app, cap - 1); nm[cap - 1] = 0;
+    const char *t = w->title;
+    if (!t[0] || title_ieq(t, app) || title_ieq(t, fassoc_app_name(w->app))) return;
+    u32 al = (u32)kstrlen(app);
+    if (!kstrncmp(t, app, al)) {
+        const char *r = t + al;
+        while (*r == ' ' || *r == '-' || *r == ':' || *r == '|') r++;
+        if (r != t + al) { *sub = r; return; }
+    }
+    *sub = t;
+}
+
 /* -- Draw one window (direct-to-screen, no intermediate buffer) ------------- */
+static void draw_window(window_t *w);
+
+/* Overview: window w drawn alone, at its own place, then copied into dst
+ * (w->rect.w x w->rect.h ARGB, alpha 0 outside the rounded corners). Needs a
+ * whole frame; the caller covers the scene afterwards. */
+bool wm_window_pixels(window_t *w, u32 *dst) {
+    if (!w || !dst || !w->active || w->minimized || gfx_frame_partial()) return false;
+    if (w->animating && w->anim_kind != WM_ANIM_NONE) return false;
+    bool snap = w->showing_snap_layouts;
+    w->showing_snap_layouts = false;
+    draw_window(w);
+    w->showing_snap_layouts = snap;
+    i32 x = w->rect.x, y = w->rect.y, ww = w->rect.w, hh = w->rect.h;
+    gfx_snapshot_rect(x, y, ww, hh, dst);
+    for (i32 r = 0; r < hh; r++) {
+        i32 x0 = x, x1 = x + ww;
+        if (!rr_row_span(x, y, ww, hh, CDL_R_WINDOW, y + r, &x0, &x1)) { x0 = x1 = x; }
+        u32 *row = dst + (u32)r * (u32)ww;
+        for (i32 c = 0; c < ww; c++) {
+            i32 sx = x + c, sy = y + r;
+            bool in = sx >= x0 && sx < x1 && sx >= 0 && sy >= 0 && sx < (i32)SCREEN_W && sy < (i32)SCREEN_H;
+            row[c] = in ? (row[c] | 0xFF000000u) : 0;
+        }
+    }
+    return true;
+}
+
 static void draw_window(window_t *w) {
     if (!w->active || w->minimized) return;
     i32 wx = w->rect.x, wy = w->rect.y;
     i32 wd = w->rect.w, ht = w->rect.h;
+
+    /* Partial frame: a window (with its shadow) wholly outside the damage box
+     * cannot change a presented pixel, so skip its app draw entirely. */
+    {
+        rect_t fb;
+        if (gfx_frame_box(&fb)) {
+            i32 m = WM_SHADOW_MARGIN;
+            if (wx - m >= fb.x + fb.w || wy - m >= fb.y + fb.h ||
+                wx + wd + m <= fb.x || wy + ht + m + 24 <= fb.y) return;
+        }
+    }
 
     /* While a transition (open/close/minimise/restore) is running, draw only
      * the window chrome so app content is never laid out at odd interim sizes.
@@ -1061,20 +1173,32 @@ static void draw_window(window_t *w) {
     if (wd >= WM_TITLE_LEFT + WM_BAR_RIGHT + 24 && ht >= TITLEBAR_H) {
         i32 iy = wy + (TITLEBAR_H - TK_BAR_ICON) / 2;
         ui_app_icon(ui_icon_for_app(w->app), wx + WM_BAR_PAD_L, iy, TK_BAR_ICON);
-        if (!w->focused)
-            gfx_rect_blend(wx + WM_BAR_PAD_L, iy, TK_BAR_ICON, TK_BAR_ICON, chrome->bar, 110);
+        if (!w->focused)                                  /* .win:not(.focus): icon at 75 % */
+            gfx_rect_blend(wx + WM_BAR_PAD_L, iy, TK_BAR_ICON, TK_BAR_ICON, chrome->bar, 64);
         wm_draw_controls(w, chrome);
-        /* App toolbar if the app has one, else the title: UI 13 semibold. */
+        /* App toolbar if the app has one, else the canvas's bar: the app's name
+         * (13 px semibold, --tx3 when unfocused), 9 px, then what it shows
+         * (12 px --tx3), e.g. "Editor  preview.cl". */
         rect_t bar = rect_make(wx + WM_TITLE_LEFT, wy, wd - WM_TITLE_LEFT - WM_BAR_RIGHT, TITLEBAR_H);
         if (transition || !app_toolbar_draw(w, bar)) {
-            i32 title_y = wy + (TITLEBAR_H - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2;
-            gfx_str_role_fit(bar.x, title_y, bar.w, w->title,
+            const char *name = w->title, *sub = NULL;
+            char nm[32];
+            wm_title_split(w, nm, sizeof nm, &sub);
+            if (nm[0]) name = nm;
+            i32 title_y = gfx_role_label_y(wy, TITLEBAR_H, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role_fit(bar.x, title_y, bar.w, name,
                              w->focused ? chrome->title : chrome->muted, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            if (sub && sub[0] && nw + 9 + 24 < bar.w)
+                gfx_str_role_fit(bar.x + nw + 9, gfx_role_label_y(wy, TITLEBAR_H, FONT_ROLE_UI, 0, FONT_W_REGULAR),
+                                 bar.w - nw - 9, sub, chrome->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         }
     }
 
     /* App content, clipped to client area (skipped mid-transition). */
     if (!transition) {
+    inspect_container(wx, wy, wd, ht);
+    inspect_container(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     switch (w->app) {
     case APP_TERMINAL: app_terminal_draw(w); break;
@@ -1093,6 +1217,7 @@ static void draw_window(window_t *w) {
     case APP_TIMELINE: app_timeline_draw(w); break;
     case APP_THEMESTUDIO: app_themestudio_draw(w); break;
     case APP_CLOCK:    app_clock_draw(w);    break;
+    case APP_CALENDAR: app_calendar_draw(w); break;
     case APP_NETMON:   app_netmon_draw(w);   break;
     case APP_USERS:    app_users_draw(w);    break;
     case APP_MAZE:     app_maze_draw(w);     break;
@@ -1252,6 +1377,9 @@ void wm_handle_mouse(mouse_t *m) {
         window_t *w = &windows[i];
         if (!w->active || !w->dragging) continue;
         if (m->left) {
+            rect_t was = w->rect;
+            bool ghost_was = s_ghost.on; int ghost_mode = s_ghost.mode;
+            wm_damage_window(w);                     /* where it was */
             i32 nx = m->x - w->drag_ox;
             i32 ny = m->y - w->drag_oy;
             
@@ -1281,7 +1409,13 @@ void wm_handle_mouse(mouse_t *m) {
                 else if (m->x >= sw - 4) { s_ghost.mode = SNAP_RIGHT; s_ghost.r = rect_make(sw / 2 + 3, 6, sw - sw / 2 - 9, uh - 12); }
                 else s_ghost.on = false;
             }
+            wm_damage_window(w);                     /* where it is now */
+            /* The snap ghost covers half the screen or more: when it appears,
+             * changes or goes, compose the whole frame. */
+            if (s_ghost.on != ghost_was || (s_ghost.on && s_ghost.mode != ghost_mode)) gui_damage_full();
+            (void)was;
         } else {
+            gui_damage_full();                       /* drop: focus, snap, cache refresh */
             w->dragging = false;
             if (s_ghost.on) {
                 s_ghost.on = false;
@@ -1318,12 +1452,13 @@ void wm_handle_mouse(mouse_t *m) {
     if (hit && hit->focused && (m->x != s_hover_px || m->y != s_hover_py)) {
         s_hover_px = m->x; s_hover_py = m->y;
         hit->wcache.valid = false;                 /* hover states live in app content */
+        if (hit->app == APP_BROWSER && !hit->minimized) app_browser_hover(hit, m->x, m->y);
     }
     if (m->scroll_delta != 0 && hit && !hit->minimized) {
         rect_t scr = wm_client_rect(hit);
         if (rect_contains(scr, m->x, m->y)) {
             if (hit->app == APP_BROWSER) {
-                app_browser_scroll(hit, m->scroll_delta);
+                app_browser_wheel(hit, m->x, m->y, m->scroll_delta);
             } else if (hit->app == APP_EDITOR && app_editor_scroll(hit, m->x, m->y, m->scroll_delta)) {
                 /* the embedded terminal took the wheel */
             } else if (hit->app == APP_SETTINGS && app_settings_scroll(hit, m->x, m->y, m->scroll_delta)) {
@@ -1465,6 +1600,8 @@ void wm_handle_mouse(mouse_t *m) {
         case APP_PAINT:    app_paint_click(hit, m->x, m->y, m);    break;
         case APP_PHOTOS:   app_photos_click(hit, m->x, m->y, m);   break;
         case APP_TIMELINE: app_timeline_click(hit, m->x, m->y);    break;
+        case APP_CLOCK:    app_clock_click(hit, m->x, m->y);       break;
+        case APP_CALENDAR: app_calendar_click(hit, m->x, m->y);    break;
         case APP_THEMESTUDIO: app_themestudio_click(hit, m->x, m->y); break;
         case APP_USERS:    app_users_click(hit, m->x, m->y);       break;
         case APP_NOTES:    app_notes_click(hit, m->x, m->y);       break;
@@ -1492,6 +1629,7 @@ void wm_handle_key(char c, window_t *w) {
     case APP_PAINT:    app_paint_key(w, c);    break;
     case APP_PHOTOS:   app_photos_key(w, c);   break;
     case APP_TIMELINE: app_timeline_key(w, c); break;
+    case APP_CALENDAR: app_calendar_key(w, c); break;
     case APP_THEMESTUDIO: app_themestudio_key(w, c); break;
     case APP_CALC:     app_calc_key(w, c);     break;
     case APP_FILES:    app_files_key(w, c);    break;
@@ -1671,7 +1809,9 @@ bool wm_desktop_switch_pending(u32 *from) {
 void wm_switch_desktop(u32 d) {
     if (d >= g_desks.count) return;
     if (d != g_current_desktop) {
-        wm_session_save();                              /* saved on every Flow switch */
+        /* Not saved here: a file write mid-switch stalled the slide's first frame.
+         * The session signature includes the current Flow, so gui.c's settle-and-
+         * save pass writes it a few seconds later (and lock / log-out save at once). */
         if (!s_desk_pending) s_desk_from = g_current_desktop;   /* two quick switches slide from where the eye was */
         s_desk_pending = true;
         shell_sound(1 /* UI_SND_FLOW */);
@@ -1700,7 +1840,7 @@ void wm_switch_desktop(u32 d) {
 #define SESSION_MAX   (MAX_WINDOWS * (96 + FS_PATH_MAX) + 64)
 
 static bool session_app_ok(app_id_t a) {
-    return a > APP_NONE && a <= APP_CAREFLOW && a != APP_SCRIPT && a != APP_DOOM;
+    return a > APP_NONE && a <= APP_CALENDAR && a != APP_SCRIPT && a != APP_DOOM;
 }
 
 bool app_editor_open_path(window_t *w, const char *path);        /* apps/app_editor.c */

@@ -133,7 +133,7 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     /* Left panel */
     i32 lx = c.x + 48, ly = c.y + 48;
     ui_care_logo(lx, ly, 30);
-    gfx_str_role(lx + 40, ly + (30 - gfx_role_line_h(FONT_ROLE_DISPLAY, 1)) / 2, "CareOS", 0xEEF1FA,
+    gfx_str_role(lx + 40, gfx_role_label_y(ly, 30, FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR), "CareOS", 0xEEF1FA,
                  FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     i32 mid = c.y + 190;
     mid += gfx_str_role_wrap(lx, mid, LEFT_W - 96, "Make this computer yours.", 0xEEF1FA,
@@ -213,11 +213,11 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     bool hc = m && rect_contains(o->cancel, m->x, m->y), hk = m && rect_contains(o->create, m->x, m->y);
     gfx_rect_rounded(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 12, hc ? g_theme->hover2 : g_theme->card);
     gfx_rect_rounded_outline(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 12, tk_hair(g_theme->card));
-    gfx_str_role(o->cancel.x + 20, o->cancel.y + (48 - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, "Cancel", C_INK,
+    gfx_str_role(o->cancel.x + 20, gfx_role_label_y(o->cancel.y, 48, FONT_ROLE_UI, 2, FONT_W_REGULAR), "Cancel", C_INK,
                  FONT_ROLE_UI, 2, FONT_W_BOLD);
     gfx_rect_rounded(o->create.x, o->create.y, o->create.w, o->create.h, 12, (g_theme->ac));
     if (hk) gfx_rect_rounded_blend(o->create.x, o->create.y, o->create.w, o->create.h, 12, 0xFFFFFF, 40);
-    gfx_str_role(o->create.x + 24, o->create.y + (48 - gfx_role_line_h(FONT_ROLE_UI, 2)) / 2, "Create account",
+    gfx_str_role(o->create.x + 24, gfx_role_label_y(o->create.y, 48, FONT_ROLE_UI, 2, FONT_W_REGULAR), "Create account",
                  (g_theme->ac_ink), FONT_ROLE_UI, 2, FONT_W_BOLD);
     ui_glyph(UI_GLYPH_ARROW_R, o->create.x + o->create.w - 24 - 18, o->create.y + 15, 18, (g_theme->ac_ink));
 }

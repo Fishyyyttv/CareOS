@@ -34,9 +34,11 @@ u32 timer_get_ticks(void) { return ticks; }
  * ticks were once mistaken for ms throughout the GUI while PIT_HZ was 100. */
 u32 timer_ms(void) { return ticks * (1000u / PIT_HZ); }
 
+/* Waits at least `ms`: the first tick can come right after the call, so one
+ * extra tick is added (hardware reset delays must not come up short). */
 void timer_wait(u32 ms) {
-	u32 start = timer_ms();
-	while ((u32)(timer_ms() - start) < ms) {
+	u32 start = timer_ms(), want = ms ? ms + 1000u / PIT_HZ : 0;
+	while ((u32)(timer_ms() - start) < want) {
 		__asm__ volatile ("hlt");
 	}
 }
