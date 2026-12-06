@@ -2,30 +2,51 @@
  *
  * Overview: two cards (Processor with its recent history as bars, Memory with a
  * meter) and the open windows with the Flow each belongs to and an End button.
- * Tasks and Hardware keep the kernel's own lists. Every number is real: the
- * GUI loop's busy share, the kernel heap, the scheduler's task table, PCI.
+ * Tasks and Devices keep the kernel's own lists. Every number is real: each
+ * processor's busy share (kernel/cpustat.c), the kernel heap, the scheduler's
+ * task table, and which driver claimed each PCI device (drivers/pci_claim.c).
  * Per-window memory is not tracked by the kernel, so it is not shown. */
 #include "apps_common.h"
 #include "perf.h"
 #include "ui.h"
 #include "tokens.h"
 #include "../gui/desktops.h"
+#include "cpustat.h"
+#include "smp.h"
+#include "monstat.h"
 
 void shell_launch(app_id_t app, const char *name);
 
-enum { V_OVERVIEW = 0, V_TASKS, V_HARDWARE, V_COUNT };
-static const char *const VIEWS[V_COUNT] = { "Overview", "Tasks", "Hardware" };
+enum { V_OVERVIEW = 0, V_TASKS, V_DEVICES, V_COUNT };
+static const char *const VIEWS[V_COUNT] = { "Overview", "Tasks", "Devices" };
 
 #define MON_HITS 32
 static struct { rect_t r; u32 instance; } s_end[MON_HITS];
 static u32 s_nend;
 static rect_t s_seg;
 
+/* Per processor: busy share since the previous sample (every 200 ms). */
+static u64 s_prev_busy[SMP_MAX_CPUS], s_prev_total[SMP_MAX_CPUS];
+static u32 s_core_pct[SMP_MAX_CPUS], s_ncore;
+
+static u32 cores_sample(void) {
+    u32 n = cpustat_cpus(), sum = 0, got = 0;
+    for (u32 c = 0; c < n; c++) {
+        u64 b, t;
+        if (!cpustat_sample(c, &b, &t)) { s_core_pct[c] = 0; continue; }
+        if (s_prev_total[c] && t > s_prev_total[c]) s_core_pct[c] = ms_pct(b - s_prev_busy[c], t - s_prev_total[c]);
+        s_prev_busy[c] = b; s_prev_total[c] = t;
+        sum += s_core_pct[c]; got++;
+    }
+    s_ncore = n;
+    return got ? (sum + got / 2) / got : 0;
+}
+
 void app_sysmon_tick(window_t *w){
     u32 pos = w->sysmon_hist_pos % 64;
-    /* Real CPU busy %: the share of wall time the GUI loop did not spend
-     * halted (background tasks count as busy). */
-    w->sysmon_cpu_hist[pos] = perf_cpu_busy_pct();
+    /* Every processor's busy share, averaged (one core: the timer CPU's
+     * ticks that did not land in hlt). */
+    w->sysmon_cpu_hist[pos] = cores_sample();
     w->sysmon_mem_hist[pos] = (u32)((u64)kmem_used() * 100u / kheap_size());
     w->sysmon_hist_pos++;
 }
@@ -45,7 +66,9 @@ static void big_pct(i32 x, i32 y, u32 pct) {
 
 static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
     u32 body = g_theme->window_body;
-    i32 cw = (a.w - 12) / 2, ch = 14 + lh(0) + 8 + gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 8 + 40 + 14;
+    u32 nc = s_ncore ? s_ncore : 1;
+    i32 core_h = nc > 1 ? (i32)nc * 18 : 40;
+    i32 cw = (a.w - 12) / 2, ch = 14 + lh(0) + 8 + gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 8 + core_h + 14;
     u32 cpu = w->sysmon_cpu_hist[(w->sysmon_hist_pos + 63) % 64];
     u32 mem = (u32)((u64)kmem_used() * 100u / kheap_size());
 
@@ -55,6 +78,23 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
     ui_label(c1.x + 14, c1.y + 14, "Processor");
     big_pct(c1.x + 14, c1.y + 14 + lh(0) + 8, cpu);
     {
+        char cores[24];
+        ksprintf(cores, nc == 1 ? "1 core in use" : "%u cores", nc);
+        txt(c1.x + cw - 14 - txt_w(cores, 0, false), c1.y + 14, cores, g_theme->tx3, 0, false);
+    }
+    if (nc > 1) {
+        /* One meter per core: "1" ... "n", the bar, the share. */
+        i32 by = c1.y + ch - 14 - core_h;
+        for (u32 c = 0; c < nc; c++) {
+            i32 ry = by + (i32)c * 18;
+            char id[4], pc[8];
+            ksprintf(id, "%u", c + 1); ksprintf(pc, "%u%%", s_core_pct[c]);
+            txt(c1.x + 14, ry + (18 - lh(0)) / 2, id, g_theme->tx3, 0, false);
+            i32 mx0 = c1.x + 14 + 18, mw = cw - 28 - 18 - 44;
+            ui_progress(rect_make(mx0, ry + (18 - TK_METER_H) / 2, mw, TK_METER_H), s_core_pct[c], g_theme->ac);
+            txt(c1.x + cw - 14 - txt_w(pc, 0, false), ry + (18 - lh(0)) / 2, pc, g_theme->ink2, 0, false);
+        }
+    } else {
         i32 by = c1.y + ch - 14 - 40, bw = (cw - 28 - 11 * 3) / 12;
         for (i32 i = 0; i < 12; i++) {
             u32 v = w->sysmon_cpu_hist[(w->sysmon_hist_pos + 64 - 12 + (u32)i) % 64];
@@ -140,44 +180,58 @@ static void tasks(rect_t a) {
     }
 }
 
-static void hardware(rect_t a) {
+static void devices(rect_t a) {
     u32 body = g_theme->window_body;
-    /* Facts first: uptime, tasks, network, file-system nodes. */
-    char up[32], tk[12], fn[12];
-    u32 s = timer_ms() / 1000u;
-    if (s >= 3600) ksprintf(up, "%u hr %u min", s / 3600u, (s / 60u) % 60u); else ksprintf(up, "%u min %u s", s / 60u, s % 60u);
+    /* Facts first: uptime, tasks, network. */
+    char up[32], tk[12];
+    ms_uptime_str(timer_ms() / 1000u, up);
     kutoa(task_count_active(), tk, 10);
-    kutoa(vfs_node_count(), fn, 10);
-    const char *rows[4][2] = { { "Uptime", up }, { "Tasks running", tk },
-                               { "Network", net_is_up() ? "Connected (wired)" : "Not connected" }, { "File-system nodes", fn } };
-    rect_t g = rect_make(a.x, a.y, a.w, 4 * 40);
+    const char *rows[3][2] = { { "Uptime", up }, { "Tasks running", tk },
+                               { "Network", net_is_up() ? "Connected (wired)" : "Not connected" } };
+    rect_t g = rect_make(a.x, a.y, a.w, 3 * 40);
     ui_group(g, body);
-    for (i32 i = 0; i < 4; i++) {
+    for (i32 i = 0; i < 3; i++) {
         i32 ry = g.y + i * 40;
         if (i) gfx_hline(g.x + 1, ry, g.w - 2, tk_hair(body));
         txt(g.x + 14, ry + (40 - lh(1)) / 2, rows[i][0], g_theme->ink, 1, false);
         txt(g.x + g.w - 14 - txt_w(rows[i][1], 1, false), ry + (40 - lh(1)) / 2, rows[i][1], g_theme->ink2, 1, false);
     }
-    /* Then what the PCI scan found. */
+    /* Then every PCI device, and the driver that took it (or none). */
+    u32 n = pci_device_count(), nclaimed = 0;
+    for (u32 i = 0; i < n; i++) if (pci_claimed_by(pci_device_get(i))) nclaimed++;
     i32 y = g.y + g.h + 14;
-    ui_label(a.x + 4, y, "Devices");
+    ui_label(a.x + 4, y, "PCI devices");
+    {
+        char c[40]; ksprintf(c, "%u of %u have a driver", nclaimed, n);
+        txt(a.x + a.w - 4 - txt_w(c, 0, false), y, c, g_theme->tx3, 0, false);
+    }
     y += lh(0) + 8;
     rect_t d = rect_make(a.x, y, a.w, a.y + a.h - y);
     if (d.h < 40) return;
     ui_group(d, body);
-    u32 n = pci_device_count();
+    i32 rh = 14 + lh(1) + 2 + lh(0) + 12;
+    i32 col_drv = d.w >= 560 ? 200 : 150;
+    i32 xd = d.x + d.w - 14 - col_drv;
     i32 ry = d.y;
     if (!n) txt(d.x + 14, ry + 12, "No PCI devices were found.", g_theme->tx3, 1, false);
-    for (u32 i = 0; i < n && ry + 34 <= d.y + d.h; i++) {
+    for (u32 i = 0; i < n && ry + rh <= d.y + d.h; i++) {
         pci_device_t *pd = pci_device_get(i);
         if (i) gfx_hline(d.x + 1, ry, d.w - 2, tk_hair(body));
-        char name[72], where[16];
+        char name[72], sub[64];
         ksprintf(name, "%s %s", pci_vendor_name(pd->vendor_id), pci_device_name(pd->vendor_id, pd->device_id));
-        ksprintf(where, "%u:%u", (u32)pd->bus, (u32)pd->device);
-        gfx_str_role_fit(d.x + 14, ry + (34 - lh(1)) / 2, d.w - 28 - 60, name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role(d.x + d.w - 14 - gfx_str_role_width(where, FONT_ROLE_MONO, 0, FONT_W_REGULAR),
-                     gfx_role_label_y(ry, 34, FONT_ROLE_MONO, 0, FONT_W_REGULAR), where, g_theme->tx3, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
-        ry += 34;
+        ksprintf(sub, "%s at %02x:%02x.%u", pci_class_label(pd->class_code, pd->subclass),
+                 (u32)pd->bus, (u32)pd->device, (u32)pd->function);
+        gfx_str_role_fit(d.x + 14, ry + 14, xd - d.x - 28, name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(d.x + 14, ry + 14 + lh(1) + 2, xd - d.x - 28, sub, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        const char *drv = pci_claimed_by(pd);
+        i32 cy = ry + rh / 2;
+        if (drv) {
+            ui_dot(xd + 4, cy, 4, g_theme->success);
+            gfx_str_role_fit(xd + 16, cy - lh(1) / 2, col_drv - 16, drv, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        } else {
+            gfx_str_role_fit(xd + 16, cy - lh(1) / 2, col_drv - 16, "No driver", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        }
+        ry += rh;
     }
 }
 
@@ -201,7 +255,7 @@ void app_sysmon_draw(window_t *w){
     if (a.w < 120 || a.h < 60) return;
     if (w->tab == V_OVERVIEW) overview(w, a, mx, my);
     else if (w->tab == V_TASKS) tasks(a);
-    else hardware(a);
+    else devices(a);
 }
 
 void app_sysmon_click(window_t *w, i32 x, i32 y){

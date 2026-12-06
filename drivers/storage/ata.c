@@ -291,6 +291,7 @@ void ata_init(void) {
         serial_write(", sectors=");
         char tmp[12]; kutoa(ata_sectors, tmp, 10);
         serial_write(tmp); serial_write("\n");
+        pci_claim(pci_find_class(0x01, 0x01), "ATA disk (IDE)");   /* Monitor > Devices */
     } else {
         serial_write("[ata] no drive found (");
         char tmp[4]; kitoa(r, tmp, 10); serial_write(tmp);

@@ -101,6 +101,7 @@ void virtio_net_init(void) {
     virtio_driver_ok(&vd);
     virtio_notify(&vd, &rxq);
     up = true;
+    pci_claim(p, "virtio network");
     serial_write(vd.modern ? "[vnet] virtio-net (modern) MAC=" : "[vnet] virtio-net (legacy) MAC=");
     for (int i = 0; i < 6; i++) {
         char t[4]; kutoa(mac[i], t, 16);

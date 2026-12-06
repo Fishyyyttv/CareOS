@@ -239,7 +239,8 @@ int trash_put(fs_node_t *node) {
     char path[FS_PATH_MAX], home[64];
     vfs_get_path(node, path, sizeof(path));
     if (!home_of_path(path, home, sizeof(home))) return -3;
-    if (node->inode_num == 0) return -4;           /* in-memory only: nothing to preserve */
+    /* Items held only in memory go to the Trash too (it lives in the same
+     * store), so Delete can be undone in a session without a disk. */
     fs_node_t *t = trash_dir(home, true);
     if (!t) return -5;
     if (t->child_count >= 31) return -6;           /* Trash full: empty it first */

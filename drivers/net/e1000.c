@@ -332,6 +332,7 @@ void e1000_init(void) {
     e1000_init_tx();
 
     e1000_up = true;
+    pci_claim(dev, "e1000 network");
 
     serial_write("[e1000] MAC=");
     for (int i = 0; i < 6; i++) {

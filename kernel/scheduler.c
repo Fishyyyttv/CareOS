@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "native.h"
 #include "crash.h"
+#include "cpustat.h"
 
 /* ── TSS (x86_64) ─────────────────────────────────────────────────────────── */
 typedef struct {
@@ -163,7 +164,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     if (!sched_ready || task_count == 0) return;
 
     tcb_t *cur = &tasks[current_task];
-    if (hardware_tick) cur->total_ticks++;
+    if (hardware_tick) { cur->total_ticks++; cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
 
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
      * and wake timed sleepers whose deadline has passed. */

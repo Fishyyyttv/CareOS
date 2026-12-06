@@ -1555,6 +1555,13 @@ void wm_handle_mouse(mouse_t *m) {
         wm_close(hit);
         return;
     }
+    /* Right-click inside Files: its context menu. */
+    if (m->right_clicked && hit && hit->app == APP_FILES && rect_contains(wm_client_rect(hit), m->x, m->y)) {
+        extern void app_files_rclick(window_t *w, i32 x, i32 y);
+        wm_focus(hit);
+        app_files_rclick(hit, m->x, m->y);
+        return;
+    }
 
     /* A slider drag in Settings commits (saves) on release, wherever it ends. */
     if (m->left_released) {

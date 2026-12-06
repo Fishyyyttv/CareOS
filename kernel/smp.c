@@ -198,9 +198,14 @@ void smp_ap_main(void) {
     __sync_fetch_and_add(&n_online, 1);
     ap_started_flag = 1;
     job_t j;
+    { extern void cpustat_ap_start(u32, u64); u32 lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); cpustat_ap_start(me, ((u64)hi << 32) | lo); }
     for (;;) {
         if (take_job(&j)) {
+            u32 l0, h0, l1, h1;
+            __asm__ volatile("rdtsc" : "=a"(l0), "=d"(h0));
             j.fn(j.arg);
+            __asm__ volatile("rdtsc" : "=a"(l1), "=d"(h1));
+            { extern void cpustat_ap_busy(u32, u64); cpustat_ap_busy(me, (((u64)h1 << 32) | l1) - (((u64)h0 << 32) | l0)); }
             __sync_fetch_and_add(&jobs_on[me], 1);
             __sync_fetch_and_sub(&jobs_pending, 1);
         } else {

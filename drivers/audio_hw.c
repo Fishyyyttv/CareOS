@@ -277,9 +277,9 @@ static u32 ac97_pos(void) {
 /* ───────────────────────────── dispatch ──────────────────────────────────── */
 bool audio_hw_init(i16 *ring) {
     pci_device_t *d = pci_find_class(0x04, 0x03);
-    if (d && hda_init(d, ring)) { g_kind = AUDIO_BACKEND_HDA; return true; }
+    if (d && hda_init(d, ring)) { pci_claim(d, "HD Audio"); g_kind = AUDIO_BACKEND_HDA; return true; }
     d = pci_find_class(0x04, 0x01);
-    if (d && d->vendor_id == 0x8086 && ac97_init(d, ring)) { g_kind = AUDIO_BACKEND_AC97; return true; }
+    if (d && d->vendor_id == 0x8086 && ac97_init(d, ring)) { pci_claim(d, "AC97 audio"); g_kind = AUDIO_BACKEND_AC97; return true; }
     return false;
 }
 u32 audio_hw_position(void) {
