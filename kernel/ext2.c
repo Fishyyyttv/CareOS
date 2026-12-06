@@ -768,6 +768,13 @@ static int add_dirent(u32 parent_ino, u32 child_ino,
 
 /* ── Write-path implementations (Task 9) ───────────────────────────────────── */
 
+/* Wall-clock time for inode stamps (RTC is UTC). Files shows these dates. */
+u32 fp_unix(u32 y, u32 mo, u32 d, u32 h, u32 mi, u32 s);
+static u32 ext2_now(void) {
+    rtc_time_t t; rtc_read(&t);
+    return fp_unix(t.year, t.month, t.day, t.hour, t.minute, t.second);
+}
+
 static int write_data_impl(u32 ino_num, u32 off, const void *buf, u32 len) {
     if (!ext2_ready) return -1;
     ext2_inode_t inode;
@@ -811,6 +818,7 @@ static int write_data_impl(u32 ino_num, u32 off, const void *buf, u32 len) {
     }
 
     if (off + len > inode.i_size) inode.i_size = off + len;
+    inode.i_mtime = inode.i_ctime = ext2_now();
     write_inode(ino_num, &inode);
     kfree(blk);
     return (int)written;
@@ -834,6 +842,7 @@ static u32 create_file_impl(u32 parent_ino, const char *name) {
     kmemset(&inode, 0, sizeof(inode));
     inode.i_mode        = EXT2_S_IFREG | 0644;
     inode.i_links_count = 1;
+    inode.i_atime = inode.i_ctime = inode.i_mtime = ext2_now();
     if (write_inode(ino, &inode) != 0) return 0;
     if (add_dirent(parent_ino, ino, name, EXT2_FT_REG_FILE) != 0) return 0;
     return ino;
@@ -871,6 +880,7 @@ static u32 mkdir_impl(u32 parent_ino, const char *name) {
     inode.i_size        = block_size;
     inode.i_blocks      = sectors_per_block;
     inode.i_block[0]    = new_block;
+    inode.i_atime = inode.i_ctime = inode.i_mtime = ext2_now();
     if (write_inode(ino, &inode) != 0) {
         serial_write("[ext2] mkdir: write_inode failed\n"); return 0;
     }

@@ -38,4 +38,7 @@ void fp_perms(u32 mode, char *out);
  * characters, tabs as spaces, trimmed. */
 void fp_snippet(const char *buf, u32 len, i32 at, char *out, u32 max);
 
+/* Civil date and time (UTC) to Unix seconds; 0 before 1970. */
+u32  fp_unix(u32 y, u32 mo, u32 d, u32 h, u32 mi, u32 s);
+
 #endif

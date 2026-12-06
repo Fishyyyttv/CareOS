@@ -56,6 +56,7 @@ int main(void) {
     fp_date(0, d); assert(d[0] == '\0');
     fp_date(1796481780u, d); assert(!strcmp(d, "2026-12-05 14:43"));
     fp_date(951782400u, d); assert(!strcmp(d, "2000-02-29 00:00"));
+    assert(fp_unix(2026, 12, 5, 14, 43, 0) == 1796481780u && fp_unix(2000, 2, 29, 0, 0, 0) == 951782400u && fp_unix(1969, 1, 1, 0, 0, 0) == 0);
     char p[10];
     fp_perms(0755, p); assert(!strcmp(p, "rwxr-xr-x"));
     fp_perms(0640, p); assert(!strcmp(p, "rw-r-----"));

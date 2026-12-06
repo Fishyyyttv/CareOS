@@ -712,6 +712,7 @@ void gui_run(void) {
             if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
+            { extern bool app_files_tick(void); if (app_files_tick()) { activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }
             if (overview_animating()) { activity = true; g_redraw_why |= 1u << 5; }

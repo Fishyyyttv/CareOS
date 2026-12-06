@@ -176,3 +176,15 @@ void fp_snippet(const char *buf, u32 len, i32 at, char *out, u32 max) {
     while (o && out[o - 1] == ' ') o--;
     out[o] = '\0';
 }
+
+u32 fp_unix(u32 y, u32 mo, u32 d, u32 h, u32 mi, u32 s) {
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1) return 0;
+    /* days-from-civil (Howard Hinnant) */
+    i64 yy = (i64)y - (mo <= 2);
+    i64 era = yy / 400;
+    u32 yoe = (u32)(yy - era * 400);
+    u32 doy = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1;
+    u32 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    i64 days = era * 146097 + (i64)doe - 719468;
+    return (u32)(days * 86400 + (i64)h * 3600 + (i64)mi * 60 + (i64)s);
+}

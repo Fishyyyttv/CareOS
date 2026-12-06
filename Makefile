@@ -365,6 +365,7 @@ C_SRC     := kernel/kernel.c       \
              apps/app_notes.c      \
              apps/app_files.c      \
              apps/app_sysmon.c     \
+             apps/fileops.c apps/fpath.c apps/files_jobs.c apps/files_places.c apps/monstat.c \
              apps/app_calc.c       \
              apps/calc_engine.c    \
              apps/cal_model.c      \
@@ -788,6 +789,13 @@ HT_SRC_motion := gui/motion.c gui/spring.c
 HOST_TESTS    += desktops
 HT_SRC_desktops := gui/desktops.c
 HOST_TESTS    += hue
+HOST_TESTS    += fileops fpath monstat
+HT_SRC_fileops := apps/fileops.c
+HT_SRC_fpath := apps/fpath.c
+HT_SRC_monstat := apps/monstat.c
+$(HOST_TEST_DIR)/test_fileops: apps/fileops.h
+$(HOST_TEST_DIR)/test_fpath: apps/fpath.h
+$(HOST_TEST_DIR)/test_monstat: apps/monstat.h
 HT_SRC_hue := gui/hue.c
 HOST_TESTS    += overview_layout
 HT_SRC_overview_layout := gui/overview_layout.c

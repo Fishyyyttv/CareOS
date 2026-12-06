@@ -818,3 +818,30 @@ int vfs_rename(fs_node_t *node, const char *new_name) {
 u32 vfs_node_count(void) {
     return node_count;
 }
+
+/* -- Incremental writes (Files' copy jobs, apps/files_jobs.c) ---------------
+ * Writes len bytes at off without truncating, and without saving the in-memory
+ * home after every piece: the caller calls vfs_flush_hint() once at the end. */
+int vfs_write_at(fs_node_t *f, u32 off, const char *data, u32 len) {
+    if (!f || f->type != FS_FILE || !data) return -1;
+    if (!vfs_enforce(f, ACC_W)) return -13;
+    u32 end = off + len;
+    if (end < off || end > FS_FILE_MAX_BYTES) return -1;
+    if (f->inode_num != 0 && vfs_ext2_write(f, off, len, (const u8 *)data) != (i32)len) return -1;
+    if (vfs_file_reserve(f, end) != 0) return -1;
+    kmemcpy(f->data + off, data, len);
+    if (end > f->size) f->size = end;
+    f->data[f->size] = '\0';
+    return (int)len;
+}
+
+void vfs_flush_hint(fs_node_t *node) { homefs_maybe_save(node); }
+
+/* Times kept on disk (ext2 inodes); false for nodes held only in memory. */
+bool vfs_node_times(fs_node_t *node, u32 *mtime, u32 *ctime) {
+    ext2_inode_t ino;
+    if (!node || node->inode_num == 0 || ext2_read_inode(node->inode_num, &ino) != 0) return false;
+    if (mtime) *mtime = ino.i_mtime;
+    if (ctime) *ctime = ino.i_ctime;
+    return true;
+}
