@@ -3,8 +3,11 @@
 #include "perf.h"
 #include "perf_stats.h"
 #include "damage.h"
+#include "blit.h"
+#include "scale.h"
 
-static u64 s_tsc_per_us = 1;
+static perf_clock_t s_clock = { .mhz = 1 };
+static bool s_clock_settled;
 static inline u64 perf_rdtsc(void) {
     u32 lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
@@ -17,15 +20,23 @@ void perf_init(void) {
     u64 c0 = perf_rdtsc();
     u32 start = timer_ms();
     while ((u32)(timer_ms() - start) < 50u) __asm__ volatile("sti; hlt");
-    u64 c1 = perf_rdtsc();
-    s_tsc_per_us = (c1 - c0) / 50000u;
-    if (!s_tsc_per_us) s_tsc_per_us = 1;
-    char line[64];
-    ksprintf(line, "[perf] tsc %d MHz\n", (int)s_tsc_per_us);
-    serial_write(line);
+    u32 ran = timer_ms() - start;             /* the timer steps 4 ms, so this is not 50 */
+    perf_clock_start(&s_clock, c0, start, (u32)((perf_rdtsc() - c0) / (ran * 1000u)));
 }
 
-u64 perf_now_us(void) { return perf_rdtsc() / s_tsc_per_us; }
+u64 perf_now_us(void) { return perf_clock_us(&s_clock, perf_rdtsc()); }
+
+/* Once a second for the first ten: a longer measurement is a truer one. */
+static void clock_settle(void) {
+    if (s_clock_settled || !s_clock.cal_tsc) return;
+    u32 ms = timer_ms();
+    perf_clock_refine(&s_clock, perf_rdtsc(), ms);
+    if (ms - s_clock.cal_ms < 10000u) return;
+    s_clock_settled = true;
+    char line[64];
+    ksprintf(line, "[perf] tsc %d MHz\n", (int)s_clock.mhz);
+    serial_write(line);
+}
 
 static perf_ring_t s_frames;
 static u64 s_frame_t0;
@@ -33,22 +44,30 @@ static u32 s_frames_this_sec, s_fps;
 static u64 s_idle_us, s_idle_t0, s_window_t0;
 static u32 s_cpu_pct;
 static bool s_bench;
-static bool s_bench_closing;
+static bool s_bench_closing, s_bench_pan;
 static void bench_record(u32 us);
 
 /* Each frame is split in two: compose (drawing into the back buffer) and
  * present (copying the changed pixels to the screen). The split is what tells
  * a drawing problem from a copy problem (v0.10 plan, Phase 0). */
 static perf_ring_t s_compose, s_present, s_damage;   /* us, us, permille of screen */
+/* wait: CPU halted between the last frame and this one. With it every frame is
+ * compose + present + wait, and what is left over is input and app ticks. */
+static perf_ring_t s_wait;
+static u64 s_idle_total_us, s_idle_seen_us;
 static u64 s_compose_t0;
 static u64 s_bench_compose_us, s_bench_present_us;
 
-void perf_frame_begin(void) { s_frame_t0 = s_compose_t0 = perf_now_us(); }
+void perf_frame_begin(void) {
+    perf_ring_push(&s_wait, (u32)(s_idle_total_us - s_idle_seen_us));
+    s_idle_seen_us = s_idle_total_us;
+    s_frame_t0 = s_compose_t0 = perf_now_us();
+}
 void perf_compose_end(void) {
     u64 now = perf_now_us();
     u32 us = (u32)(now - s_compose_t0);
     perf_ring_push(&s_compose, us);
-    if (s_bench) s_bench_compose_us += us;
+    if (s_bench && !s_bench_pan) s_bench_compose_us += us;
     s_compose_t0 = now;
 }
 void perf_frame_end(void) {
@@ -59,7 +78,7 @@ void perf_frame_end(void) {
     perf_ring_push(&s_present, pres);
     u32 screen = SCREEN_W * SCREEN_H;
     perf_ring_push(&s_damage, screen ? (u32)((u64)gfx_last_present_px * 1000u / screen) : 0);
-    if (s_bench) s_bench_present_us += pres;
+    if (s_bench && !s_bench_pan) s_bench_present_us += pres;
     s_frames_this_sec++;
     bench_record(us);
 }
@@ -79,7 +98,7 @@ static void why_roll(void) {
 u32 perf_last_damage_permille(void) { return s_damage.n ? s_damage.v[(s_damage.head + PERF_WIN - 1) % PERF_WIN] : 0; }
 
 void perf_idle_begin(void) { s_idle_t0 = perf_now_us(); }
-void perf_idle_end(void) { s_idle_us += perf_now_us() - s_idle_t0; }
+void perf_idle_end(void) { u64 d = perf_now_us() - s_idle_t0; s_idle_us += d; s_idle_total_us += d; }
 u32 perf_cpu_busy_pct(void) { return s_cpu_pct; }
 
 static bool s_hud;
@@ -88,6 +107,18 @@ void perf_hud_set(bool on) { s_hud = on; }
 
 static u32 s_bench_t0, s_bench_i, s_bench_frames, s_bench_over, s_bench_heap0;
 static u32 s_bench_elapsed_ms;
+/* Second stage: 5 s of whole-screen frames with the same four windows open. It
+ * is what panning the desktop costs if every window is redrawn each frame. */
+#define BENCH_PAN_MS 5000u
+static u32 s_pan_t0;
+static perf_ring_t s_pan_all, s_pan_compose, s_pan_present;
+static u32 s_pan_frames, s_pan_late;
+static bool s_pan_cpu;              /* the second run: the CPU copies instead of the host */
+static u64 s_bench_px;              /* pixels presented by the first stage */
+static void bench_pan_begin(void);
+static void bench_pan_report(u32 elapsed);
+static void bench_copy_report(void);
+static void bench_scale_report(void);
 static bool s_bench_failed;
 static window_t *s_bench_prev_focus;
 static u32 s_bench_prev_focus_id;
@@ -138,6 +169,14 @@ static void bench_restore_borrowed(void) {
 
 static void bench_record(u32 us) {
     if (!s_bench) return;
+    if (s_bench_pan) {
+        u32 last = (s_compose.head + PERF_WIN - 1) % PERF_WIN;
+        perf_ring_push(&s_pan_all, us);
+        perf_ring_push(&s_pan_compose, s_compose.v[last]);
+        perf_ring_push(&s_pan_present, s_present.v[last]);
+        s_pan_frames++; if (us > 16600u) s_pan_late++;
+        return;
+    }
     if (s_bench_sample_n < (u32)(sizeof(s_bench_samples) / sizeof(s_bench_samples[0])))
         s_bench_samples[s_bench_sample_n++] = us;
     if (us > s_bench_worst) s_bench_worst = us;
@@ -154,11 +193,11 @@ void perf_hud_draw(void) {
               (int)(perf_ring_pct(&s_frames, 95) / 1000u), (int)s_cpu_pct,
               (int)(kmem_used() / (1024u * 1024u)));
     u32 c = perf_ring_avg(&s_compose), p = perf_ring_avg(&s_present), d = perf_ring_avg(&s_damage);
-    u32 late = 0;
+    u32 wt = perf_ring_avg(&s_wait), late = 0;
     for (u32 i = 0; i < s_frames.n; i++) if (s_frames.v[i] > 16700u) late++;
-    ksprintf(line2, "compose %d.%d  present %d.%d ms  damage %d.%d%%  late %d/%d",
+    ksprintf(line2, "compose %d.%d  upload %d.%d  wait %d.%d ms  damage %d.%d%%  late %d/%d",
               (int)(c / 1000u), (int)(c / 100u % 10u), (int)(p / 1000u), (int)(p / 100u % 10u),
-              (int)(d / 10u), (int)(d % 10u), (int)late, (int)s_frames.n);
+              (int)(wt / 1000u), (int)(wt / 100u % 10u), (int)(d / 10u), (int)(d % 10u), (int)late, (int)s_frames.n);
     i32 w1 = gfx_str_width(line), w2 = gfx_str_width(line2);
     i32 w = (w1 > w2 ? w1 : w2) + 16;
     i32 x = (i32)SCREEN_W - w - 12;
@@ -181,6 +220,7 @@ void perf_tick(void) {
     if (!s_window_t0) { s_window_t0 = now; return; }
     u64 span = now - s_window_t0;
     if (span < 1000000u) return;
+    clock_settle();
     u64 idle = s_idle_us > span ? span : s_idle_us;
     s_cpu_pct = (u32)(100u - idle * 100u / span);
     s_fps = s_frames_this_sec;
@@ -188,12 +228,12 @@ void perf_tick(void) {
     s_idle_us = 0;
     s_window_t0 = now;
     if (s_hud) {
-        char line[160];
-        ksprintf(line, "[perf] fps=%d avg_us=%d p95_us=%d worst_us=%d compose_us=%d present_us=%d damage_pm=%d cpu=%d heap_kb=%d\n",
+        char line[200];
+        ksprintf(line, "[perf] fps=%d avg_us=%d p95_us=%d worst_us=%d compose_us=%d present_us=%d wait_us=%d damage_pm=%d cpu=%d heap_kb=%d\n",
                   (int)s_fps, (int)perf_ring_avg(&s_frames),
                   (int)perf_ring_pct(&s_frames, 95), (int)perf_ring_max(&s_frames),
                   (int)perf_ring_avg(&s_compose), (int)perf_ring_avg(&s_present),
-                  (int)perf_ring_avg(&s_damage),
+                  (int)perf_ring_avg(&s_wait), (int)perf_ring_avg(&s_damage),
                   (int)s_cpu_pct, (int)(kmem_used() / 1024u));
         serial_write(line);
         why_roll();
@@ -236,6 +276,7 @@ void perf_bench_start(const char *url) {
     kmemset(s_bench_windows, 0, sizeof(s_bench_windows));
     s_bench_prev_focus = wm_focused();
     s_bench_prev_focus_id = s_bench_prev_focus ? s_bench_prev_focus->instance_id : 0;
+    launcher_open = false;              /* Home would cover the windows being measured */
     s_bench_heap0 = kmem_used();
     static const app_id_t apps[4] = { APP_TERMINAL, APP_FILES, APP_SETTINGS, APP_BROWSER };
     static const char *titles[4] = { "Terminal", "Files", "Settings", "Browser" };
@@ -291,7 +332,7 @@ void perf_bench_start(const char *url) {
     s_bench_sample_n = 0;
     s_bench_frames = s_bench_over = s_bench_i = 0;
     s_bench_worst = 0;
-    s_bench_closing = false;
+    s_bench_closing = s_bench_pan = false;
     s_bench_t0 = timer_ms();
     s_bench = true;
     gfx_flip_count = 0; gfx_flip_us_total = 0; gfx_flip_us_worst = 0;
@@ -340,7 +381,7 @@ void perf_bench_step(void) {
             u64 scr = (u64)SCREEN_W * SCREEN_H;
             ksprintf(line, "[perf-split] compose_mean_us=%d present_mean_us=%d damage_mean_pm=%d screen=%dx%d\n",
                      (int)(s_bench_compose_us / nf), (int)(s_bench_present_us / nf),
-                     (int)(scr ? gfx_present_px_total * 1000u / (scr * nf) : 0),
+                     (int)(scr ? s_bench_px * 1000u / (scr * nf) : 0),
                      (int)SCREEN_W, (int)SCREEN_H);
             serial_write(line);
         }
@@ -367,6 +408,26 @@ void perf_bench_step(void) {
         {40,0},{37,15},{28,28},{15,37},{0,40},{-15,37},{-28,28},{-37,15},
         {-40,0},{-37,-15},{-28,-28},{-15,-37},{0,-40},{15,-37},{28,-28},{37,-15}
     };
+    if (s_bench_pan) {
+        u32 ran = timer_ms() - s_pan_t0;
+        if (ran < BENCH_PAN_MS) return;
+        bench_pan_report(ran);
+        if (!s_pan_cpu && gfx_gmr_present && gfx_gpu_present && gpu_active() && gpu_gmr_active()) {
+            s_pan_cpu = true; gfx_gmr_present = false;
+            bench_pan_begin();
+            return;
+        }
+        if (s_pan_cpu) { s_pan_cpu = false; gfx_gmr_present = true; }
+        bench_copy_report();
+        bench_scale_report();
+        for (int i = 0; i < 4; i++) {
+            window_t *w = bench_valid_window(i);
+            if (w && s_bench_windows[i].owned) wm_close(w);
+        }
+        s_bench = s_bench_pan = false;
+        s_bench_closing = true;
+        return;
+    }
     window_t *browser = bench_valid_window(3);
     if (browser) {
         wm_damage_window(browser);           /* a moved window damages where it was and is */
@@ -378,12 +439,87 @@ void perf_bench_step(void) {
     u32 elapsed = timer_ms() - s_bench_t0;
     if (elapsed < 10000u) return;
     s_bench_elapsed_ms = elapsed;
-    for (int i = 0; i < 4; i++) {
-        window_t *w = bench_valid_window(i);
-        if (w && s_bench_windows[i].owned) wm_close(w);
-    }
-    s_bench = false;
-    s_bench_closing = true;
+    s_bench_px = gfx_present_px_total;
+    bench_pan_begin();
 }
 
-bool perf_bench_sampling(void) { return s_bench; }
+static void bench_pan_begin(void) {
+    kmemset(&s_pan_all, 0, sizeof(s_pan_all));
+    kmemset(&s_pan_compose, 0, sizeof(s_pan_compose));
+    kmemset(&s_pan_present, 0, sizeof(s_pan_present));
+    s_pan_frames = s_pan_late = 0;
+    s_pan_t0 = timer_ms();
+    s_bench_pan = true;
+}
+
+static void bench_pan_report(u32 elapsed) {
+    char line[200];
+    ksprintf(line, "[pan-bench] present=%s fps=%d mean_us=%d p95_us=%d compose_us=%d present_us=%d late=%d/%d\n",
+             s_pan_cpu || !gpu_gmr_active() ? "cpu" : "gmr",
+             (int)(s_pan_frames * 1000u / (elapsed ? elapsed : 1u)), (int)perf_ring_avg(&s_pan_all),
+             (int)perf_ring_pct(&s_pan_all, 95), (int)perf_ring_avg(&s_pan_compose),
+             (int)perf_ring_avg(&s_pan_present), (int)s_pan_late, (int)s_pan_frames);
+    serial_write(line);
+}
+
+/* Best of 8, so a timer interrupt in one run does not count. */
+static u32 bench_copy_us(u8 *dst, u32 pitch, u32 bpp, i32 y, i32 h) {
+    u32 best = 0xFFFFFFFFu;
+    for (int n = 0; n < 8; n++) {
+        u64 t0 = perf_now_us();
+        blit_copy_rows(dst, pitch, bpp, g_screen_buf.pixels, SCREEN_W, 0, y, (i32)SCREEN_W, h, 16, 8, 0);
+        __asm__ volatile ("mfence" ::: "memory");     /* write-combined stores count once they leave the CPU */
+        u32 us = (u32)(perf_now_us() - t0);
+        if (us < best) best = us;
+    }
+    return best;
+}
+
+/* Raw copy speed, RAM to RAM and RAM to the screen, per quarter of the screen:
+ * a quarter that is mapped uncached stands out. */
+static void bench_copy_report(void) {
+    u32 bpp = SCREEN_PITCH / SCREEN_W >= 4 ? 32u : 24u;
+    i32 q = (i32)SCREEN_H / 4;
+    u32 *tmp = (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u);
+    if (!tmp || !FRAMEBUFFER || g_screen_buf.pixels == FRAMEBUFFER) { if (tmp) kfree(tmp); return; }
+    kmemset(tmp, 0, (size_t)SCREEN_W * SCREEN_H * 4u);
+    u32 ram = bench_copy_us((u8 *)tmp, SCREEN_W * 4u, 32, 0, (i32)SCREEN_H);
+    kfree(tmp);
+    u32 fb[4];
+    for (int i = 0; i < 4; i++) fb[i] = bench_copy_us((u8 *)FRAMEBUFFER, SCREEN_PITCH, bpp, q * i, q);
+    char line[160];
+    ksprintf(line, "[copy-bench] ram_us=%d fb_quarters_us=%d,%d,%d,%d\n", (int)ram,
+             (int)fb[0], (int)fb[1], (int)fb[2], (int)fb[3]);
+    serial_write(line);
+}
+
+/* Time to fill one whole screen from another buffer at zoom 1 (half-pixel
+ * offset, so nothing is a plain copy) and 0.75, next to the old nearest-pixel blit. */
+static void bench_scale_report(void) {
+    u32 w = SCREEN_W, h = SCREEN_H, best[3] = { ~0u, ~0u, ~0u };
+    u32 *tmp = (u32 *)kmalloc((size_t)w * h * 4u);
+    if (!tmp) return;
+    gfx_buffer_t to = g_screen_buf;
+    to.pixels = tmp; to.pitch = w * 4u;
+    for (int n = 0; n < 24; n++) {
+        blit_box_t all = { 0, 0, (i32)w, (i32)h }, part = { 0, 0, (i32)(w * 3u / 4u), (i32)(h * 3u / 4u) };
+        u64 t0 = perf_now_us();
+        if (n % 3 == 0) scale_bilinear(tmp, w, all, g_screen_buf.pixels, (i32)w, (i32)h, w, 32768, 32768, 65536, 65536);
+        else if (n % 3 == 1) scale_bilinear(tmp, w, part, g_screen_buf.pixels, (i32)w, (i32)h, w, 10923, 10923, 87381, 87381);
+        else {
+            gfx_set_target(&to);
+            gfx_blit_argb_scaled((i32)w / 2, (i32)h / 2, g_screen_buf.pixels, (i32)w, (i32)h, 49152, 255);
+            gfx_set_target(NULL);
+        }
+        u32 us = (u32)(perf_now_us() - t0);
+        if (n % 3) us = us * 16u / 9u;                /* 0.75 x 0.75 of the screen -> all of it */
+        if (us < best[n % 3]) best[n % 3] = us;
+    }
+    kfree(tmp);
+    char line[120];
+    ksprintf(line, "[scale-bench] bilinear_1x_us=%d bilinear_075_us=%d nearest_075_us=%d\n",
+             (int)best[0], (int)best[1], (int)best[2]);
+    serial_write(line);
+}
+
+bool perf_bench_sampling(void) { return s_bench && !s_bench_pan; }

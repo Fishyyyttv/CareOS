@@ -32,7 +32,7 @@ QA_SCRIPTAPP ?= 0
 QA_STORE     ?= 0
 QA_LESSON    ?= 0
 GPU_PRESENT  ?= 1
-GMR_PRESENT  ?= 1
+GMR_PRESENT  ?= 0
 GMR_SCREEN   ?= 0
 GMR_DIAG     ?= 0
 BUILD_DEFS :=
@@ -191,6 +191,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/memory.c       \
              kernel/heap.c         \
              kernel/paging.c       \
+             kernel/fb_wc.c        \
              kernel/mb2mmap.c      \
              kernel/vfs.c          \
              kernel/scheduler.c    \
@@ -264,6 +265,7 @@ C_SRC     := kernel/kernel.c       \
              shell/shell.c         \
              gui/gfx.c             \
              gui/blit.c            \
+             gui/scale.c           \
              gui/shadow.c          \
              gui/wcache.c          \
              gui/damage.c          \
@@ -454,6 +456,7 @@ STORE_BUNDLE := store/catalog.bundle
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
+gui/scale.o: CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG $(if $(filter 1,$(QA_SLOWJS)),-DWEB_SLOW_CPU=20,)
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
@@ -720,6 +723,8 @@ HT_SRC_perf_stats := gui/perf_stats.c
 HT_SRC_calc_engine := apps/calc_engine.c
 HT_SRC_keychord :=
 HT_SRC_blit := gui/blit.c
+HT_SRC_scale := gui/scale.c
+HT_SRC_fb_wc := kernel/fb_wc.c
 HT_SRC_wcache := gui/wcache.c
 HT_SRC_damage := gui/damage.c
 HT_SRC_aa := gui/aa.c
@@ -736,6 +741,7 @@ HT_SRC_netrate :=
 HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap textbuf mb2mmap term_layout http_parse fetch_token netrate
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
+HOST_TESTS    += scale fb_wc
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

@@ -37,12 +37,14 @@ bool gfx_gpu_present = true;
 bool gfx_gpu_present = false;
 #endif
 
-/* With VMSVGA up, register the backbuffer as a guest memory region and let the
- * host pull dirty rects from it (BLIT_GMRFB_TO_SCREEN) instead of the CPU
- * copying them into VRAM. Falls back to the CPU copy when the device lacks GMR2
- * or a blit fails. Build with GMR_PRESENT=0 or boot with "nogmr" to disable. */
+/* With VMSVGA up, the backbuffer can be registered as a guest memory region so
+ * the host pulls dirty rects from it (BLIT_GMRFB_TO_SCREEN) instead of the CPU
+ * copying them into VRAM. Off by default since the whole framebuffer is
+ * write-combined: the copy takes about 1 ms at 1080p, waiting for the host to
+ * finish reading takes about 3. Build with GMR_PRESENT=1 to compare; it falls
+ * back to the CPU copy when the device lacks GMR2 or a blit fails. */
 #ifndef GMR_PRESENT_DEFAULT
-#define GMR_PRESENT_DEFAULT 1
+#define GMR_PRESENT_DEFAULT 0
 #endif
 bool gfx_gmr_present = GMR_PRESENT_DEFAULT;
 static bool gmr_tried = false, gmr_on = false;
@@ -172,7 +174,7 @@ void gfx_flip(void) {
 #endif
     u64 t0 = perf_now_us();
     bool gpu = gfx_gpu_present && gpu_active();
-    bool gmr = gmr_on && gpu_gmr_active();
+    bool gmr = gmr_on && gfx_gmr_present && gpu_gmr_active();
     u32 px = 0;
     if (fc_n) {                             /* partial frame: exactly the recomposed boxes */
         for (u32 i = 0; i < fc_n; i++) {

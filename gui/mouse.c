@@ -297,15 +297,6 @@ static const u16 cur_outl[19] = {
     0b0000001111000, 0b0000000110000, 0b0000000000000,
 };
 
-/* M-08: Smoothed render position in Q8 fixed-point (256 units = 1 px).
- * The lerp lives here so the TRUE target (x,y from mouse.x/mouse.y, used for
- * clicks/hit-testing) is never altered -- only the DRAWN arrow eases toward it:
- *   draw += (target - draw) * 0.35   (90/256 ~= 0.35, integer math)
- * Advances once per call (== once per redraw) regardless of mouse movement,
- * so a glide keeps catching up to a stationary target. */
-static i32 draw_x_q8 = 0, draw_y_q8 = 0;
-static bool draw_seeded = false;
-
 /* Current pointer shape, set by wm_handle_mouse from what is under the cursor. */
 cursor_shape_t g_cursor_shape = CURSOR_ARROW;
 
@@ -351,29 +342,8 @@ static void draw_resize_cursor(i32 cx, i32 cy, cursor_shape_t s) {
     }
 }
 
+/* Drawn exactly at the hotspot: easing toward it made the whole desktop feel late. */
 void mouse_draw_cursor(i32 x, i32 y) {
-    i32 target_x_q8 = x << 8;
-    i32 target_y_q8 = y << 8;
-
-    /* Seed to the target on first run so the cursor doesn't slide in from a
-     * corner at startup. */
-    if (!draw_seeded) {
-        draw_x_q8 = target_x_q8;
-        draw_y_q8 = target_y_q8;
-        draw_seeded = true;
-    } else {
-        /* Ease toward target; snap when within <1px to kill tiny residuals. */
-        i32 diff_x = target_x_q8 - draw_x_q8;
-        i32 diff_y = target_y_q8 - draw_y_q8;
-        if (diff_x > -256 && diff_x < 256) draw_x_q8 = target_x_q8;
-        else                               draw_x_q8 += diff_x * 90 / 256;
-        if (diff_y > -256 && diff_y < 256) draw_y_q8 = target_y_q8;
-        else                               draw_y_q8 += diff_y * 90 / 256;
-    }
-
-    x = draw_x_q8 >> 8;
-    y = draw_y_q8 >> 8;
-
     /* Resize / move pointers replace the arrow so it's obvious a drag will
      * grab that edge. Centred just under the hotspot. */
     if (g_cursor_shape != CURSOR_ARROW) {

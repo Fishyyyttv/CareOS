@@ -32,3 +32,13 @@ u32 perf_ring_pct(const perf_ring_t *r, u32 pct) {
     if (!rank) rank = 1;
     return sorted[rank - 1];
 }
+void perf_clock_start(perf_clock_t *c, u64 tsc, u32 ms, u32 mhz) {
+    c->base_tsc = c->cal_tsc = tsc; c->base_us = 0; c->cal_ms = ms; c->mhz = mhz ? mhz : 1;
+}
+void perf_clock_refine(perf_clock_t *c, u64 tsc, u32 ms) {
+    u32 span = ms - c->cal_ms;
+    u64 mhz = span ? (tsc - c->cal_tsc) / ((u64)span * 1000u) : 0;
+    if (!mhz) return;
+    c->base_us = perf_clock_us(c, tsc); c->base_tsc = tsc; c->mhz = (u32)mhz;
+}
+u64 perf_clock_us(const perf_clock_t *c, u64 tsc) { return c->base_us + (tsc - c->base_tsc) / c->mhz; }

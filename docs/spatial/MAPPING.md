@@ -1,0 +1,212 @@
+# CareOS Spatial: mapping the plan to the code
+
+Survey date: 2026-12-18. Tree: `D:\careos_work\daily\merged`, branch `daily/merged` at c94e4bd
+(the newest CareOS tree; `CareOS_v9_full\CareOS_v9` is an October branch). No code was changed and
+nothing was built or measured for this survey. Line numbers refer to c94e4bd.
+
+**Update, 2026-12-18:** the recommendations in section 2 were accepted and Phase 0 is done, on branch
+`feat/spatial` in `D:\careos_work\spatial`. Its results are in section 5. The rest of this file is the
+original survey.
+
+Status words: **Done** = exists and does what the plan asks. **Partial** = exists, needs extending.
+**Missing** = has to be written.
+
+## 1. Summary
+
+- Phase 0 was mostly done already. What was left of it was small (now fixed): an uncached strip at the bottom of the
+  screen, a pointer that lags on purpose, and leftover hand-written centring.
+- The big missing piece is in Phases 1 and 2. Windows have no surfaces of their own: every app draws
+  straight into the screen's back buffer, in screen coordinates, when the compositor calls it.
+- There is a cheap way across. If the drawing library gets an origin offset, `window_t.rect` can become
+  the world position and most of the 25 built-in apps can draw into a private surface unchanged (section 4).
+- User mode exists, but programs there cannot open windows, and each foreground run is killed after 5 s.
+  The compositor and CareShell should start as kernel tasks, as the plan allows.
+- The look in this plan reverses the CareOS Next design, which removed glass, the top bar and the
+  side rail. That needs a decision (section 2).
+
+## 2. Decisions for the developer
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | CareOS Next (November) is deliberately opaque: no glass, no top bar, one bottom Shelf. This plan brings back glass, a top bar, a left rail and a command bar. Replace Next, or keep both? | Keep both. Next becomes the Classic mode the plan asks for in Phase 9; Spatial gets its own shell layout. |
+| 2 | When does Spatial become the default? | After Phase 4 passes its frame-time test. Until then it is a switch in Settings, so every build stays usable. |
+| 3 | "60 fps at 1080p in QEMU": QEMU runs here without hardware acceleration (details in section 3). Which machine is the pass/fail target? | VirtualBox, which is what you run day to day, plus QEMU with KVM once enabled. Plain QEMU is measured and reported, not gated. |
+| 4 | Care+Arrow snaps windows today; the plan wants it to fly to the next window. | In Spatial mode Care+Arrow flies and Care+Shift+Arrow snaps. Classic mode keeps today's keys. |
+| 5 | Branch | New branch `feat/spatial` from `daily/merged`, in its own worktree. Nothing pushed. |
+
+## 3. Facts that shape the plan
+
+| Question | Answer |
+|---|---|
+| SSE enabled? | Yes: CR0.MP/EM, CR4.OSFXSR/OSXMMEXCPT (`kernel/kernel.c:84`). Every task switch does `fxsave`/`fxrstor` (`kernel/scheduler.c:130`). |
+| AVX / XSAVE? | No. The save area is 512 bytes, so AVX code would corrupt other tasks today. |
+| Floating point in GUI code? | `kernel/`, `drivers/` and `gui/` build with `-mno-sse`. `apps/` and `web/` build with SSE2 (`FP_CFLAGS`, `Makefile:125`). New compositor files can simply join that list. |
+| User mode? | Yes: ring 3, ELF loader, `int 0x80`. No window calls: `CARE_FEAT_WINDOW` is reserved and `care_window_open()` returns "not supported". A run is killed after 5 s (`kernel/native.c:106`). |
+| Shared memory? | Yes, but 8 objects of at most 16 pages (64 KB). A 1280x800 surface needs 1000 pages (`kernel/ipc.c:414`). |
+| SMP? | Optional, off by default (`make SMP=1`, marked experimental). It has `smp_parallel_for()`, which fits screen strips. Idle cores busy-wait. Running SSE code on the other cores is unverified. |
+| Scheduler priorities? | None: round robin with a per-task time slice. 32 tasks maximum. |
+| Timer | PIT at 250 Hz, so 4 ms steps. Do not raise it: 1000 Hz halved the clock speed in VirtualBox on this PC. Frames start at most every 16 ms. |
+| Memory | 768 MB kernel heap. 24 windows of 1280x800 with mipmaps need about 130 MB. |
+| Screen output | QEMU: CPU copy to the framebuffer. VirtualBox: the VMSVGA driver already lets the host pull changed rectangles from RAM (`drivers/vmsvga.c`). |
+
+**QEMU on this PC.** WHPX (the Windows accelerator) hung while booting CareOS in November. KVM exists in
+WSL, but the WSL user is not in the `kvm` group. So QEMU emulates every instruction, SIMD included, and
+memory types such as write-combining make no difference there. This cannot prove or disprove 60 fps for
+the software compositor.
+
+**Old frame times need repeating.** `docs/design/v0.10/progress.md` records full 1080p frames in VirtualBox:
+about 4 ms to compose an idle desktop, and 12.4 ms plus 2.7 ms to present with four windows. These were
+taken while the VM's clock ran at about half speed, and the profiler calibrates against that clock
+(`gui/perf.c:14`). The real times may have been up to twice as long. Phase 0 starts by measuring again.
+
+## 4. The main design choice: surfaces without rewriting the apps
+
+Today `draw_window()` (`gui/wm.c:1132`) draws shadow, frame and app content directly into the back buffer,
+using `w->rect` as screen coordinates. Apps read the same rect for layout and for mouse hits.
+
+Proposed change:
+
+1. Give `gfx_buffer_t` an origin (`ox`, `oy`). Drawing at (x, y) lands at (x - ox, y - oy) in the buffer.
+2. `w->rect` becomes the window's **world** rectangle. At zoom 1 with the camera at home, world and screen
+   coordinates are the same, so Classic mode is unchanged.
+3. To redraw a window, point `g_target` at its surface with origin `(rect.x, rect.y)` and call the same app
+   draw function.
+4. Mouse positions are converted from screen to world once, before `wm_handle_mouse()`.
+
+What this does not cover, and has to be fixed by hand:
+
+- Places in `gui/gfx.c` that write to `BACKBUFFER` or test against `SCREEN_W/H` instead of `g_target`
+  (`put_px`, `gfx_getpixel`, `gfx_dirty` and others).
+- `apps/app_doom.c:253`, which writes pixels itself.
+- `SCREEN_W/H` in 6 app files and on 31 lines of `gui/wm.c` (snapping, clamping, centring).
+- `wm_corners()`, which saves and restores the background under the corners. Surfaces need an alpha mask.
+- Popups that must stay sharp and on top, such as dialogs and the snap menu. They stay in screen space.
+
+When a surface is redrawn: the policy in `gui/wcache.c` already separates "live" windows (video, games,
+clock, focused) from settled ones. It becomes the rule for when to redraw a surface, until apps report
+their own damage.
+
+## 5. Phase by phase
+
+### Phase 0: measure and fix the basics
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 0.1 Profiler HUD | **Done** | `gui/perf.c`, Care+Shift+P or Ctrl+Alt+P. Now shows compose / upload / wait. The clock is refined over the first 10 s; the old calibration read 4318 MHz on a 3893 MHz CPU, so older times are about 10% too short. `PERF_BENCH=1` adds a whole-screen redraw stage, a copy test and a scaling test. Not done: rectangle count. F12 is not decoded by the keyboard driver, so the shortcut stays. |
+| 0.2 Write-combining | **Done** | `kernel/fb_wc.c` (host-tested) finds the PCI BAR that owns the framebuffer, so `paging_map_framebuffer()` can map the last partial 2 MB page too. The bottom quarter was uncached: copying it took 24.5 ms against 0.1 ms for each other quarter, about 240 times slower. |
+| 0.3 No reads from video memory | **Done** | Drawing and blending use the RAM back buffer. Only exception: if the back buffer cannot be allocated, drawing goes direct (`gui/gfx.c:386`). |
+| 0.4 Back buffer and damage | **Done** | `gui/damage.c` (host-tested), up to 4 boxes, whole frame above 60%. Not done: 64-byte row alignment, and hover over the desktop or in windows still redraws everything. |
+| 0.5 SIMD | **Done (SSE2)** | `gui/scale.c`: bilinear scaled copy, checked against a plain C reference on 400 random cases. Nothing calls it yet except the benchmark; Phase 1 and 2 will. AVX still needs XSAVE and is not needed so far. |
+| 0.6 Centring | **Done for text in rows and controls** | 91 places in `apps/` centred the line box instead of the letters; they now use `gfx_role_label_y()`. Segmented control labels were 1 px high and now measure 0. The Settings theme cards end on the same edge as the panel below. Other hand-written `/ 2` remain. |
+| Extra: pointer lag | **Done** | The easing (M-08) is gone. Right after a move the pointer used to be 6 px short of its target; now it is on it. |
+
+**Results.** VirtualBox, 1920x1080, one core, profiler HUD on.
+
+| Whole-screen redraw every frame | Mean | p95 | Compose | Upload |
+|---|---|---|---|---|
+| Host pulls from RAM (GMR, the old default) | 11.0 ms | 14.0 ms | 7.0 ms | 3.9 ms |
+| CPU copy, same build | 7.7 ms | 10.3 ms | 6.8 ms | 1.0 ms |
+| CPU copy, final build (the new default) | 7.1 ms | 8.8 ms | 6.2 ms | 0.9 ms |
+
+- GMR was chosen in November because the CPU copy took 16.6 ms, which was the uncached strip. With that
+  fixed the CPU copy wins, so `GMR_PRESENT` now defaults to 0. `make GMR_PRESENT=1` brings it back and
+  makes the benchmark compare both.
+- Idle desktop: 1.2 ms per drawn frame (1.0 compose, 0.1 upload), about 15 frames a second. The target is
+  under 1 ms, so this is close but not there.
+- Scaling a full screen: 2.0 ms at 1x, 2.6 ms at 0.75x. The canvas should fit on one core at 1080p, but
+  compose is already above the 2 to 5 ms window budget, so surfaces (Phase 1) have to bring it down.
+- The benchmark redraws today's desktop in full. It is not the canvas camera, which does not exist yet.
+- Plain QEMU boots and draws the same screens. It is not used for timing.
+- Host tests: 67 of 69 pass. `careui` (cannot find `careui.h`) and `ui_glyph` (its icon count is out of
+  date) fail the same way at c94e4bd.
+- Golden pictures: `home` and `files` already differed from `qa/golden/ref` at c94e4bd. The references have
+  not been changed; `settings` will differ now because of the centring fixes.
+
+### Phase 1: surfaces, compositor task, input
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 1.1 Surfaces | **Missing** | `window_t.win_buffer` (used by DOOM) and `wcache_px` are the closest things. New `gui/surface.c`, with double buffers for apps that draw from another task. User-mode syscalls come later and need larger shared memory. |
+| 1.2 Compositor task | **Partial** | `gui_run()` (`gui/gui.c`) is already a paced loop that skips idle frames, but it also runs app logic, network polling and the file index in between. One slow app stalls the whole frame. Splitting drawing from app logic is the core of this phase. |
+| 1.3 Input | **Partial** | Mouse movement and wheel are already merged per frame (`gui/mouse.c`). Missing: timestamps, event order, and the **middle button**, which neither the PS/2 nor the USB path reads. |
+| 1.4 SMP strips | **Partial** | `smp_parallel_for()` exists. Later option, not needed to start. |
+
+### Phase 2: spatial core
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 2.1 World and camera | **Missing** | New `gui/camera.c`, pure and host-tested. |
+| 2.2 Layers | **Partial** | `compose_frame()` has a fixed order: cached backdrop, windows, shell, pointer. The backdrop cache includes desktop shortcuts and widgets, which have to be separated from the wallpaper. |
+| 2.3 Mipmaps | **Missing** | Overview makes one-off thumbnails (`gui/overview.c`); mip chains replace them. |
+| 2.4 Blits | **Partial** | Straight copy exists (`gfx_blit_argb`). The scaled blit (`gfx_blit_argb_scaled`) is nearest-neighbour, one pixel at a time. Bilinear SSE2 and premultiplied alpha are new. Today's images are not premultiplied. |
+| 2.5 Snapping to 1:1 | **Missing** | New, with the camera. |
+| 2.6 Culling and occlusion | **Partial** | Off-box windows are skipped on partial frames only. No tracking of covered areas. |
+| 2.7 Throttling | **Partial** | `gui/wcache.c` refreshes settled windows on a timer. |
+
+### Phase 3: glass
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 3.1 Blurred wallpaper | **Partial** | `glass_blur()` (`gui/glass.c`, host-tested) is the blur. `ui_glass()` is still called by the shell but draws an opaque panel (`gui/ui.c:54`), so it is the place to turn glass back on. |
+| 3.2 Shadows | **Partial** | `gui/shadow.c` computes shadows every frame. A pre-rendered 9-slice is new. |
+| 3.3 Corners | **Partial** | `gui/aa.c` has cached antialiased masks per radius. Reuse for surfaces. |
+| 3.4 Borders, focus ring | **Done** | Accent outline on the focused window. The fade is new. |
+
+### Phase 4: motion and controls
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 4.1 Spring camera | **Partial** | `gui/spring.c` and `gui/motion.c` are critically damped, fixed-point and tested. The camera uses the plan's float version in an SSE2 file. |
+| 4.2 Controls | **Missing** | Free today: wheel on the desktop, Care+wheel, Care+O, Care+0, Care+Enter. Taken: Care+Arrow (snap), Care+1..6 (Flows), Care+L/T/W/V. Care alone and Ctrl+Space open Home. Esc belongs to the focused app, so it should open the overview only when the canvas has focus. |
+| 4.3 Window motion | **Done** | Open, close, minimise and restore are sprung, and follow Reduce motion. Content is hidden while they run; surfaces will let it scale. |
+
+### Phase 5: themes
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 5.1 Tokens | **Partial** | Colours in `theme_t`; radii, spacing and durations are compile-time constants in `gui/tokens.h`. They have to become values that can change at run time. |
+| 5.2 Service API | **Missing** | Apps read `g_theme` directly. Named get/set/subscribe is new. |
+| 5.3 No hardcoded colours | **Partial** | 233 lines with six-digit hex values and 125 with `rgb(0x..)` outside `theme.c`. 126 of the hex lines are Pip's artwork, which should be exempt, as should Paint's palette. |
+| 5.4 Palette from wallpaper | **Partial** | `wallpaper_dominant_color()` (`gui/icon.c:377`) yields an accent only. `theme_contrast_x10()` already checks contrast. Oklab, k-means and surface colours are new. |
+| 5.5 Fades | **Missing** | `theme_switch()` is instant. |
+
+### Phases 6 to 10
+
+| Item | Status | Where, and what is left |
+|---|---|---|
+| 6 CareShell | **Missing** | The Shelf (`gui/taskbar.c`), Home (`gui/launcher.c`), toasts and panel are called directly by the main loop. They become layer surfaces first, a separate task second. Surviving a crash can build on `gui/appguard.c` and `gui/hang.c`, which do this for apps. |
+| 6 Flows as regions | **Partial** | Up to six saved Flows (`gui/flows.c`, `gui/desktops.c`). Each gets a canvas region; session files need world positions. |
+| 7 Widgets | **Missing** | Three built-in desktop cards (`gui/widgets.c`). No file format. The Care language interpreter (`kernel/care_lang.c`) may serve as the script part. Hot reload needs file-change notice. |
+| 8 Images | **Done, elsewhere** | `stb_image` and WebP are in `web/` and used by Photos. Wallpapers only load CareOS's own format, BMP and TGA: connect the two. |
+| 8 Fonts | **Partial** | UI fonts are pre-rendered antialiased sizes. `stb_truetype` with a glyph cache runs in the browser engine and can serve new sizes such as the big clock. |
+| 8 Audio | **Partial** | HDA and AC97 drivers and an 8-stream mixer work. The visualizer tap goes after the limiter in `audio_pump()` (`kernel/audio.c:278`). That runs in the timer interrupt, so copy samples there and do the FFT in the compositor. FFT and equalizer are new. |
+| 9 Looks, theme packs | **Partial** | Theme Studio and `.ctheme` packages carry four colours and the widget choice. Wallpapers, widgets and layouts are new. |
+| 9 Pip theming | **Partial** | Pip has a local, validated action list (`gui/pip/`). Theme actions join it. |
+| 10 VirtIO-GPU | **Missing** | The shared VirtIO PCI code exists (`drivers/virtio_pci.c`). The plan lists a VMSVGA driver as future work: it is already **done**. |
+
+## 6. The reference video
+
+The video shows "Monolith", a Linux shell. Seen in it, in addition to the plan's description:
+
+- **Circular reveal.** Settings, the wallpaper picker and panels open through a growing circle, and the edge
+  bends the picture like a lens. The plan does not mention it. A plain circular mask is cheap with surfaces
+  and fits Phase 4.3; the lens edge is an optional extra.
+- A fullscreen-sized window covers the wallpaper completely and the dock is hidden for part of that time, so the dock
+  needs auto-hide.
+- The wallpaper picker has two views, a grid and the large-card carousel.
+- The launcher is a small list above the dock, and the whole scene blurs at one point near the end.
+- The control center has tabs (controls, overview, monitor, gaming) and resizes smoothly between them.
+- Windows are dark and only slightly see-through. Strong glass is used for panels, not for windows.
+
+References B (DeskHorizon screenshot) and C (Caelestia video) were not attached. For those only the plan's
+text was used.
+
+## 7. Order used for Phase 0 (finished)
+
+1. Measure again in VirtualBox: idle, the four-window benchmark, and a full-screen pan made from existing
+   blits. This shows early whether one core is enough for the canvas.
+2. Remove the pointer easing.
+3. Extend write-combining to the whole framebuffer.
+4. Write the SSE2 bilinear blit with its reference test, and time it. It is the largest item in the
+   frame budget and decides whether the SMP strips are needed.
+5. Fix the off-centre elements that the pixel inspector shows.
