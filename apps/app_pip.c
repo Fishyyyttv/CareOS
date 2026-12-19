@@ -76,7 +76,7 @@ static i32 chip(hstate_t *s, i32 x, i32 y, const char *label, u32 dot, bool on, 
     gfx_rect_rounded(x, y, w, 30, 15, bg);
     if (!on) gfx_rect_rounded_outline(x, y, w, 30, 15, tk_hair(bg));
     if (dot) gfx_circle_fill(x + 15, y + 15, 4, dot);
-    gfx_str_role(x + (dot ? 26 : 12), y + (30 - lh(1)) / 2, label, on ? g_theme->ac_tx : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(x + (dot ? 26 : 12), gfx_role_label_y(y, 30, FONT_ROLE_UI, 1, FONT_W_BOLD), label, on ? g_theme->ac_tx : g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     hit(s, r, act, arg);
     return w;
 }
@@ -182,7 +182,7 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
             gfx_rect_rounded(cx, cy, cw, 30, 15, cbg);
             gfx_rect_rounded_outline(cx, cy, cw, 30, 15, tk_hair(cbg));
         }
-        gfx_str_role(cx + 11, cy + (30 - lh(0)) / 2, lab, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_str_role(cx + 11, gfx_role_label_y(cy, 30, FONT_ROLE_UI, 0, FONT_W_BOLD), lab, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_BOLD);
         hit(s, rect_make(cx, cy, cw, 30), HA_CHIP, (i32)i);
         cx += cw + 6;
     }
@@ -190,7 +190,7 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
     bool focus = !s->name_focus;
     ui_field_frame(in_r, in_r.h / 2, focus);
     i32 sendd = in_r.h - 10, tx = in_r.x + 18, tw = in_r.w - 18 - sendd - 14;
-    i32 ty = in_r.y + (in_r.h - lh(1)) / 2;
+    i32 ty = gfx_role_label_y(in_r.y, in_r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (s->in_len) {
         i32 iw = gfx_str_role_width(s->input, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 sx = iw > tw ? iw - tw : 0;                        /* keep the end of the line in view */
@@ -244,12 +244,12 @@ void app_pip_draw(window_t *w) {
         pip_draw(room.x + room.w / 2 - sz / 2, bottom - sz * 152 / 160, sz, mood, false);
     }
     ui_pop(rect_make(px, py, pw, ph));                 /* a flat popover surface, no glass */
-    gfx_str_role(px + 18, py + 12 + (TK_FIELD_H - lh(0)) / 2, "Name", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_BOLD);
+    gfx_str_role(px + 18, gfx_role_label_y(py + 12, TK_FIELD_H, FONT_ROLE_UI, 0, FONT_W_BOLD), "Name", g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_BOLD);
     rect_t nf = rect_make(px + 70, py + 12, 200, TK_FIELD_H);
     ui_field_frame(nf, TK_R_BUTTON, s->name_focus);
-    gfx_str_role(nf.x + 12, nf.y + (TK_FIELD_H - lh(1)) / 2, b->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role(nf.x + 12, gfx_role_label_y(nf.y, TK_FIELD_H, FONT_ROLE_UI, 1, FONT_W_BOLD), b->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     if (s->name_focus && ((timer_ms() / 500) & 1) == 0)
-        gfx_rect(nf.x + 13 + gfx_str_role_width(b->name, FONT_ROLE_UI, 1, FONT_W_BOLD), nf.y + (TK_FIELD_H - lh(1)) / 2 + 1, 2, lh(1) - 2, g_theme->ac);
+        gfx_rect(nf.x + 13 + gfx_str_role_width(b->name, FONT_ROLE_UI, 1, FONT_W_BOLD), gfx_role_label_y(nf.y, TK_FIELD_H, FONT_ROLE_UI, 1, FONT_W_REGULAR) + 1, 2, lh(1) - 2, g_theme->ac);
     hit(s, nf, HA_NAME, 0);
     char hv[12], ev[12], lv[12];
     kutoa(b->happy, hv, 10); kstrcat(hv, "%");
@@ -324,7 +324,7 @@ void app_pip_draw(window_t *w) {
         i32 tw = gfx_str_role_width(TAB_L[t], FONT_ROLE_UI, 1, FONT_W_BOLD) + 20;
         if (s->tab == t) gfx_rect_rounded(tx, ty, tw, 32, TK_R_CONTROL, tk_soft(g_theme->pane));
         else if (s_mx >= tx && s_mx < tx + tw && s_my >= ty && s_my < ty + 32) gfx_rect_rounded(tx, ty, tw, 32, TK_R_CONTROL, tk_hover(g_theme->pane));
-        gfx_str_role(tx + 10, ty + (32 - lh(1)) / 2, TAB_L[t], s->tab == t ? g_theme->ac_tx : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role(tx + 10, gfx_role_label_y(ty, 32, FONT_ROLE_UI, 1, FONT_W_BOLD), TAB_L[t], s->tab == t ? g_theme->ac_tx : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
         hit(s, rect_make(tx, ty, tw, 32), HA_TAB, (i32)t);
         tx += tw + 2;
     }
@@ -357,7 +357,7 @@ void app_pip_draw(window_t *w) {
     bool vals[3] = { b->roam, b->follow, b->nap };
     for (u32 i = 0; i < 3; i++) {
         i32 y = tgy + 24 + (i32)i * 50;
-        gfx_str_role(ax0 + 20, y + (UI_TOGGLE_H - lh(1)) / 2, TL[i], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role(ax0 + 20, gfx_role_label_y(y, UI_TOGGLE_H, FONT_ROLE_UI, 1, FONT_W_REGULAR), TL[i], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         ui_toggle(ax0 + aw - 20 - UI_TOGGLE_W, y, vals[i], UI_NORMAL);
         hit(s, rect_make(ax0 + 12, y - 8, aw - 24, UI_TOGGLE_H + 16), HA_TOGGLE, (i32)i);
     }

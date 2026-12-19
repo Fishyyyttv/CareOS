@@ -89,10 +89,10 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
             i32 ry = by + (i32)c * 18;
             char id[4], pc[8];
             ksprintf(id, "%u", c + 1); ksprintf(pc, "%u%%", s_core_pct[c]);
-            txt(c1.x + 14, ry + (18 - lh(0)) / 2, id, g_theme->tx3, 0, false);
+            txt(c1.x + 14, gfx_role_label_y(ry, 18, FONT_ROLE_UI, 0, FONT_W_REGULAR), id, g_theme->tx3, 0, false);
             i32 mx0 = c1.x + 14 + 18, mw = cw - 28 - 18 - 44;
             ui_progress(rect_make(mx0, ry + (18 - TK_METER_H) / 2, mw, TK_METER_H), s_core_pct[c], g_theme->ac);
-            txt(c1.x + cw - 14 - txt_w(pc, 0, false), ry + (18 - lh(0)) / 2, pc, g_theme->ink2, 0, false);
+            txt(c1.x + cw - 14 - txt_w(pc, 0, false), gfx_role_label_y(ry, 18, FONT_ROLE_UI, 0, FONT_W_REGULAR), pc, g_theme->ink2, 0, false);
         }
     } else {
         i32 by = c1.y + ch - 14 - 40, bw = (cw - 28 - 11 * 3) / 12;
@@ -125,9 +125,9 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
     i32 xe = t.x + t.w - 14 - col_end, xs = xe - col_state, xf = xs - col_flow;
     bool wide = t.w >= 520;
     if (!wide) xf = xe - col_flow;
-    ui_label(t.x + 14, t.y + (34 - lh(0)) / 2, "Open windows");
-    ui_label(xf, t.y + (34 - lh(0)) / 2, "Flow");
-    if (wide) ui_label(xs, t.y + (34 - lh(0)) / 2, "State");
+    ui_label(t.x + 14, gfx_role_label_y(t.y, 34, FONT_ROLE_UI, 0, FONT_W_BOLD), "Open windows");
+    ui_label(xf, gfx_role_label_y(t.y, 34, FONT_ROLE_UI, 0, FONT_W_BOLD), "Flow");
+    if (wide) ui_label(xs, gfx_role_label_y(t.y, 34, FONT_ROLE_UI, 0, FONT_W_BOLD), "State");
     i32 ry = t.y + 34;
     s_nend = 0;
     u32 shown = 0;
@@ -136,15 +136,15 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
         if (!o || !o->active) continue;
         gfx_hline(t.x + 1, ry, t.w - 2, tk_hair(body));
         ui_app_icon(ui_icon_for_app(o->app), t.x + 14, ry + 10, 22);
-        gfx_str_role_fit(t.x + 14 + 22 + 12, ry + (42 - lh(1)) / 2, xf - (t.x + 48) - 12, o->title, g_theme->ink,
+        gfx_str_role_fit(t.x + 14 + 22 + 12, gfx_role_label_y(ry, 42, FONT_ROLE_UI, 1, FONT_W_REGULAR), xf - (t.x + 48) - 12, o->title, g_theme->ink,
                          FONT_ROLE_UI, 1, FONT_W_BOLD);
         if (o->desktop < wm_desktop_count()) {
             ui_dot(xf + 4, ry + 21, 4, theme_accent_color(wm_flow_accent(o->desktop), g_theme->is_dark));
-            gfx_str_role_fit(xf + 16, ry + (42 - lh(1)) / 2, col_flow - 20, wm_desktop_name(o->desktop), g_theme->ink2,
+            gfx_str_role_fit(xf + 16, gfx_role_label_y(ry, 42, FONT_ROLE_UI, 1, FONT_W_REGULAR), col_flow - 20, wm_desktop_name(o->desktop), g_theme->ink2,
                              FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
         if (wide)
-            txt(xs, ry + (42 - lh(1)) / 2, o->minimized ? "Tucked away" : (o->focused && wm_on_current_desktop(o)) ? "In front" : "Open",
+            txt(xs, gfx_role_label_y(ry, 42, FONT_ROLE_UI, 1, FONT_W_REGULAR), o->minimized ? "Tucked away" : (o->focused && wm_on_current_desktop(o)) ? "In front" : "Open",
                 g_theme->ink2, 1, false);
         if (o != w && s_nend < MON_HITS) {
             rect_t b = rect_make(xe + col_end - 56, ry + 7, 56, TK_BTN_SM_H);
@@ -161,17 +161,17 @@ static void tasks(rect_t a) {
     u32 body = g_theme->window_body;
     static const char *const ST[] = { "Unused", "Ready", "Running", "Blocked", "Sleeping", "Zombie", "Dead" };
     ui_group(a, body);
-    ui_label(a.x + 14, a.y + (34 - lh(0)) / 2, "Task");
-    ui_label(a.x + a.w - 14 - 190, a.y + (34 - lh(0)) / 2, "State");
-    ui_label(a.x + a.w - 14 - 60, a.y + (34 - lh(0)) / 2, "Id");
+    ui_label(a.x + 14, gfx_role_label_y(a.y, 34, FONT_ROLE_UI, 0, FONT_W_BOLD), "Task");
+    ui_label(a.x + a.w - 14 - 190, gfx_role_label_y(a.y, 34, FONT_ROLE_UI, 0, FONT_W_BOLD), "State");
+    ui_label(a.x + a.w - 14 - 60, gfx_role_label_y(a.y, 34, FONT_ROLE_UI, 0, FONT_W_BOLD), "Id");
     i32 ry = a.y + 34;
     for (u32 i = 0; i < MAX_TASKS && ry + 34 <= a.y + a.h; i++) {
         task_t *t = task_get(i + 1);
         if (!t || t->state == TASK_DEAD) continue;
         gfx_hline(a.x + 1, ry, a.w - 2, tk_hair(body));
-        gfx_str_role_fit(a.x + 14, ry + (34 - lh(1)) / 2, a.w - 14 - 190 - 28, t->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_str_role_fit(a.x + 14, gfx_role_label_y(ry, 34, FONT_ROLE_UI, 1, FONT_W_BOLD), a.w - 14 - 190 - 28, t->name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         bool run = t->state == TASK_RUNNING;
-        txt(a.x + a.w - 14 - 190, ry + (34 - lh(1)) / 2, t->state <= TASK_DEAD ? ST[t->state] : "?",
+        txt(a.x + a.w - 14 - 190, gfx_role_label_y(ry, 34, FONT_ROLE_UI, 1, FONT_W_REGULAR), t->state <= TASK_DEAD ? ST[t->state] : "?",
             run ? g_theme->success : g_theme->ink2, 1, run);
         char n[8]; kutoa(t->id, n, 10);
         gfx_str_role(a.x + a.w - 14 - 60, gfx_role_label_y(ry, 34, FONT_ROLE_MONO, 1, FONT_W_REGULAR), n, g_theme->ink2,
@@ -193,8 +193,8 @@ static void devices(rect_t a) {
     for (i32 i = 0; i < 3; i++) {
         i32 ry = g.y + i * 40;
         if (i) gfx_hline(g.x + 1, ry, g.w - 2, tk_hair(body));
-        txt(g.x + 14, ry + (40 - lh(1)) / 2, rows[i][0], g_theme->ink, 1, false);
-        txt(g.x + g.w - 14 - txt_w(rows[i][1], 1, false), ry + (40 - lh(1)) / 2, rows[i][1], g_theme->ink2, 1, false);
+        txt(g.x + 14, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), rows[i][0], g_theme->ink, 1, false);
+        txt(g.x + g.w - 14 - txt_w(rows[i][1], 1, false), gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), rows[i][1], g_theme->ink2, 1, false);
     }
     /* Then every PCI device, and the driver that took it (or none). */
     u32 n = pci_device_count(), nclaimed = 0;

@@ -70,7 +70,7 @@ void app_careflow_draw(window_t *w) {
     const i32 rh = 56;
     if (set->n == 0) {
         ui_group(rect_make(x, y, iw, 48), body);
-        gfx_str_role_fit(x + 14, y + (48 - lh(1)) / 2, iw - 28, "No rules yet. Add one from a template below.", g_theme->tx3,
+        gfx_str_role_fit(x + 14, gfx_role_label_y(y, 48, FONT_ROLE_UI, 1, FONT_W_REGULAR), iw - 28, "No rules yet. Add one from a template below.", g_theme->tx3,
                          FONT_ROLE_UI, 1, FONT_W_REGULAR);
         y += 48;
     } else {
@@ -149,7 +149,7 @@ void app_careflow_draw(window_t *w) {
         ui_group(rect_make(x, y, iw, (i32)nl * 32), body);
         for (u32 i = 0; i < nl; i++) {
             if (i) gfx_hline(x + 1, y + (i32)i * 32, iw - 2, tk_hair(body));
-            gfx_str_role_fit(x + 14, y + (i32)i * 32 + (32 - lh(0)) / 2, iw - 28, lines[i], g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            gfx_str_role_fit(x + 14, gfx_role_label_y(y + (i32)i * 32, 32, FONT_ROLE_UI, 0, FONT_W_REGULAR), iw - 28, lines[i], g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         }
     }
     gfx_clear_clip();

@@ -57,11 +57,11 @@ void app_about_draw(window_t *w) {
     for (i32 i = 0; i < nr; i++) {
         i32 ry = y + i * rh;
         if (i) gfx_hline(x + 1, ry, cw - 2, tk_hair(body));
-        gfx_str_role(x + 14, ry + (rh - lh(1)) / 2, rows[i][0], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role(x + 14, gfx_role_label_y(ry, rh, FONT_ROLE_UI, 1, FONT_W_REGULAR), rows[i][0], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 lw = gfx_str_role_width(rows[i][0], FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 vw = gfx_str_role_width(rows[i][1], FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 room = cw - 28 - lw - 16;
         if (vw > room) vw = room;
-        gfx_str_role_fit(x + cw - 14 - vw, ry + (rh - lh(1)) / 2, room, rows[i][1], g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role_fit(x + cw - 14 - vw, gfx_role_label_y(ry, rh, FONT_ROLE_UI, 1, FONT_W_REGULAR), room, rows[i][1], g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
 }

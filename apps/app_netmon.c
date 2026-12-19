@@ -72,10 +72,10 @@ void app_netmon_draw(window_t *w){
     for (i32 i = 0; i < 2; i++) {
         i32 ry = y + i * 40;
         if (i) gfx_hline(x + 1, ry, cw - 2, tk_hair(body));
-        gfx_str_role(x + 14, ry + (40 - lh(1)) / 2, rows[i][0], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role(x + 14, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), rows[i][0], g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         i32 vw = gfx_str_role_width(rows[i][1], FONT_ROLE_UI, 1, FONT_W_BOLD);
         u32 col = i == 0 ? (up ? g_theme->success : g_theme->error) : g_theme->ink2;
-        gfx_str_role(x + cw - 14 - vw, ry + (40 - lh(1)) / 2, rows[i][1], col, FONT_ROLE_UI, 1, i == 0 ? FONT_W_BOLD : FONT_W_REGULAR);
+        gfx_str_role(x + cw - 14 - vw, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), rows[i][1], col, FONT_ROLE_UI, 1, i == 0 ? FONT_W_BOLD : FONT_W_REGULAR);
         if (i == 0) ui_dot(x + cw - 14 - vw - 10, ry + 20, 3, col);
     }
     y += 80 + 12;

@@ -357,7 +357,7 @@ static void notes_side(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h)
     i32 ix = x + 8, iw = w - 16, iy = y + 10;
     /* header: padding 2 4 6 10 */
     rect_t nb = rect_make(ix + iw - 4 - TK_IB, iy + 2, TK_IB, TK_IB);
-    ui_label(ix + 10, nb.y + (TK_IB - lh(0)) / 2, "Notes");
+    ui_label(ix + 10, gfx_role_label_y(nb.y, TK_IB, FONT_ROLE_UI, 0, FONT_W_BOLD), "Notes");
     ui_icon_button(nb, UI_GLYPH_PLUS, rect_contains(nb, mx, my) ? UI_HOVER : UI_NORMAL, false);
     hit(s, nb, NA_NEW_NOTE, 0);
     iy += 2 + TK_IB + 6;
@@ -422,7 +422,7 @@ static void notes_side(nstate_t *s, const npal_t *p, i32 x, i32 y, i32 w, i32 h)
             rect_t r = rect_make(ix, fy, iw, TK_ROW_H);
             ui_row(r, g, label, rect_contains(r, mx, my), id == s->sel_folder, p->side);
             kutoa(count, num, 10);
-            gfx_str_role(ix + iw - 10 - gfx_str_role_width(num, FONT_ROLE_UI, 0, FONT_W_REGULAR), fy + (TK_ROW_H - lh(0)) / 2, num,
+            gfx_str_role(ix + iw - 10 - gfx_str_role_width(num, FONT_ROLE_UI, 0, FONT_W_REGULAR), gfx_role_label_y(fy, TK_ROW_H, FONT_ROLE_UI, 0, FONT_W_REGULAR), num,
                          p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
             hit(s, r, NA_FOLDER, id);
             fy += TK_ROW_H + 2;
@@ -445,7 +445,7 @@ static void notes_sbar(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y, 
         in = !sp;
     }
     char wc[32]; ksprintf(wc, "%u %s", words, words == 1 ? "word" : "words");
-    i32 ty = y + (h - lh(0)) / 2;
+    i32 ty = gfx_role_label_y(y, h, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     gfx_str_role(x + 12, ty, wc, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     bool restored = s->restored_ms && timer_ms() - s->restored_ms < 12000;
     const char *st = restored ? "Restored unsaved changes" : s->dirty ? "Editing" : "Saved";
@@ -494,7 +494,7 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         i32 bw = gfx_str_role_width("New note", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
         rect_t r = rect_make(x + (wd - bw) / 2, y + h / 2 + 24, bw, 42);
         gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_BUTTON, p->honey);
-        gfx_str_role(r.x + 18, r.y + (42 - lh(2)) / 2, "New note", g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
+        gfx_str_role(r.x + 18, gfx_role_label_y(r.y, 42, FONT_ROLE_UI, 2, FONT_W_BOLD), "New note", g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         hit(s, r, NA_NEW_NOTE, 0);
         return;
     }

@@ -1146,7 +1146,7 @@ static void term_draw_suggest(term_state_t *st, const term_metrics_t *m, const t
     i32 bw = gfx_str_role_width(lbl, FONT_ROLE_UI, 1, FONT_W_BOLD) + 24, bh = 28;
     i32 bx = cx + cw - 8 - bw, by = cy + (ch - bh) / 2;
     gfx_rect_rounded(bx, by, bw, bh, 9, rgb(0xff, 0x7a, 0x59));
-    gfx_str_role(bx + 12, by + (bh - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2, lbl,
+    gfx_str_role(bx + 12, gfx_role_label_y(by, bh, FONT_ROLE_UI, 1, FONT_W_REGULAR), lbl,
                  rgb(0x2a, 0x12, 0x0a), FONT_ROLE_UI, 1, FONT_W_BOLD);
     if (st->run_n < TERM_RUN_MAX) {
         st->run_r[st->run_n] = rect_make(bx, by, bw, bh);
@@ -1155,8 +1155,8 @@ static void term_draw_suggest(term_state_t *st, const term_metrics_t *m, const t
     }
     /* Message */
     i32 x = icx + 9 + 10, limit = bx - 10;
-    i32 uy = cy + (ch - gfx_role_line_h(FONT_ROLE_UI, 1)) / 2;
-    i32 my = cy + (ch - gfx_role_line_h(FONT_ROLE_MONO, 1)) / 2;
+    i32 uy = gfx_role_label_y(cy, ch, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    i32 my = gfx_role_label_y(cy, ch, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
     u32 accent = p->light ? rgb(0xe0, 0x5a, 0x38) : rgb(0xff, 0x9a, 0x76);
     if (kind == 'f') term_seg(&x, limit, uy, "Can't find ", p->text, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     term_seg(&x, limit, my, typed, p->text, FONT_ROLE_MONO, 1, FONT_W_BOLD);
@@ -1338,7 +1338,7 @@ static void term_draw_impl(window_t *w){
         if (g_term_opacity >= 253) gfx_rect(cr.x, sy, cr.w, m.status_h, p.status);
         else gfx_rect_blend(cr.x, sy, cr.w, m.status_h, p.status, g_term_opacity);
         gfx_hline(cr.x, sy, cr.w, p.line);
-        i32 ty = sy + (m.status_h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2;
+        i32 ty = gfx_role_label_y(sy, m.status_h, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         i32 x = cr.x + 16 * sc;
         gfx_str_role(x, ty, "CareOS shell 9.0", p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         x += gfx_str_role_width("CareOS shell 9.0", FONT_ROLE_UI, 0, FONT_W_REGULAR) + 16 * sc;
@@ -1397,7 +1397,7 @@ static bool term_toolbar_impl(window_t *w, rect_t bar) {
     if (room >= tw) {
         gfx_str_role(bar.x, y + (h - lh) / 2, "Terminal", w->focused ? g_theme->ink : g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_BOLD);
         if (room > tw + 40)
-            gfx_str_role_fit(bar.x + tw + 9, y + (h - gfx_role_line_h(FONT_ROLE_UI, 0)) / 2, room - tw - 9, lbl, g_theme->tx3,
+            gfx_str_role_fit(bar.x + tw + 9, gfx_role_label_y(y, h, FONT_ROLE_UI, 0, FONT_W_REGULAR), room - tw - 9, lbl, g_theme->tx3,
                              FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
     return true;

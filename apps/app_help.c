@@ -101,7 +101,7 @@ void app_help_draw(window_t *w){
             else if (!kstrcmp(key, "Super T")) { keymap_label(KM_TILE, kb); key = kb; }
             else if (!kstrcmp(key, "Super W")) { keymap_label(KM_CLOSE, kb); key = kb; }
             i32 kw = key[0] ? gfx_str_role_width(key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12 : 0;
-            gfx_str_role_fit(x + 14, ry + (ROW_H - lh(1)) / 2, cw - 28 - kw - (kw ? 12 : 0), s->rows[i].what, g_theme->ink,
+            gfx_str_role_fit(x + 14, gfx_role_label_y(ry, ROW_H, FONT_ROLE_UI, 1, FONT_W_REGULAR), cw - 28 - kw - (kw ? 12 : 0), s->rows[i].what, g_theme->ink,
                              FONT_ROLE_UI, 1, FONT_W_REGULAR);
             if (kw) ui_kbd(x + cw - 14 - kw, ry + (ROW_H - 20) / 2, key);
         }

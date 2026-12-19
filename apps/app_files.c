@@ -804,7 +804,7 @@ static u32 shown_count(const fs_node_t *d) {
 static void side_count(rect_t r, u32 n) {
     if (!n) return;
     char cnt[12]; kutoa(n, cnt, 10);
-    gfx_str_role(r.x + r.w - 10 - sw_(cnt, 0, false), r.y + (r.h - lh(0)) / 2, cnt, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_str_role(r.x + r.w - 10 - sw_(cnt, 0, false), gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), cnt, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
 }
 
 static void fm_sidebar(window_t *w, fstate_t *s, const fpal_t *p, rect_t cr, i32 sbw) {
@@ -1096,7 +1096,7 @@ static void fm_sheet(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, i3
     } else {
         rect_t f = rect_make(cx + 22, fy, cw - 44, 44);
         ui_field_frame(f, TK_R_BUTTON, true);
-        i32 ty = f.y + (f.h - lh(2)) / 2;
+        i32 ty = gfx_role_label_y(f.y, f.h, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         gfx_str_role_fit(f.x + 12, ty, f.w - 24, w->input_buf, p->ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         if (((timer_ms() / 500) & 1) == 0) {
             i32 cxp = f.x + 12 + sw_(w->input_buf, 2, false);
@@ -1111,7 +1111,7 @@ static void fm_sheet(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, i3
     rect_t okr = rect_make(okx, by, okw, TK_BTN_H), cnr = rect_make(cnx, by, cnw, TK_BTN_H);
     ui_button(okr, ok, confirm ? UI_BTN_DANGER : UI_BTN_PRIMARY, rect_contains(okr, s->mx, s->my) ? UI_HOVER : UI_NORMAL);
     ui_button(cnr, "Cancel", UI_BTN_SECONDARY, rect_contains(cnr, s->mx, s->my) ? UI_HOVER : UI_NORMAL);
-    gfx_str_role_fit(cx + 22, by + (TK_BTN_H - lh(0)) / 2, cnx - cx - 30, confirm ? "Enter to delete, Esc to keep" : "Enter to confirm", p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+    gfx_str_role_fit(cx + 22, gfx_role_label_y(by, TK_BTN_H, FONT_ROLE_UI, 0, FONT_W_REGULAR), cnx - cx - 30, confirm ? "Enter to delete, Esc to keep" : "Enter to confirm", p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     CHIT(s, okr, FA_SHEET_OK, 0);
     CHIT(s, cnr, FA_SHEET_CANCEL, 0);
 }
@@ -1152,7 +1152,7 @@ static void ctx_draw(fstate_t *s, rect_t cr) {
         ui_row(row, s->ctx_item[i].g, s->ctx_item[i].label, hov, false, g_theme->pop);
         if (s->ctx_item[i].key) {
             const char *k = s->ctx_item[i].key;
-            gfx_str_role(row.x + row.w - 10 - sw_(k, 0, false), row.y + (row.h - lh(0)) / 2, k, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+            gfx_str_role(row.x + row.w - 10 - sw_(k, 0, false), gfx_role_label_y(row.y, row.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), k, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         }
         CHIT(s, row, FA_CTX, (i16)i);
     }
@@ -1193,7 +1193,7 @@ static void results_draw(window_t *w, fstate_t *s, const fpal_t *p, i32 mx, i32 
     if (!q || (!q->running && !q->done)) ksprintf(head, "Searching in %s", where);
     else if (q->running) ksprintf(head, "Searching in %s ... %u found, %u files read", where, q->nhits, q->files);
     else ksprintf(head, "%u%s result%s in %s", q->nhits, q->more ? "+" : "", q->nhits == 1 ? "" : "s", where);
-    gfx_str_role_fit(lx + 12, y + (26 - lh(1)) / 2, lw - 24 - 90, head, p->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_str_role_fit(lx + 12, gfx_role_label_y(y, 26, FONT_ROLE_UI, 1, FONT_W_BOLD), lw - 24 - 90, head, p->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
     if (q && q->running) {
         i32 bw = sw_("Stop", 1, true) + 24;
         rect_t b = rect_make(lx + lw - bw - 4, y, bw, 26);
@@ -1233,7 +1233,7 @@ static void results_draw(window_t *w, fstate_t *s, const fpal_t *p, i32 mx, i32 
         const char *loc = rel[0] ? rel + (rel[0] == '/' ? 1 : 0) : "";
         char locl[FS_PATH_MAX + 8]; ksprintf(locl, loc[0] ? "in %s" : "here", loc);
         gfx_str_role_fit(r.x + 46, r.y + 5 + lh(1) + 1, r.w / 2 - 46, locl, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        if (hh->content) gfx_str_role_fit(r.x + r.w / 2, r.y + (r.h - lh(0)) / 2, r.w / 2 - 12, hh->snip, p->ink2, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
+        if (hh->content) gfx_str_role_fit(r.x + r.w / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_MONO, 0, FONT_W_REGULAR), r.w / 2 - 12, hh->snip, p->ink2, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
         CHIT(s, r, FA_RESULT, (i16)i);
         y += rh;
     }
@@ -1360,9 +1360,9 @@ void app_files_draw(window_t *w) {
         i32 sx = lx + lw - 80, kx = sx - 10 - (trash ? 200 : 120);
         bool kind_col = kx - lx > 160;
         i32 hy = gy0 + 8;
-        ui_label(lx, hy + (26 - lh(0)) / 2, "Name");
-        if (kind_col) ui_label(kx, hy + (26 - lh(0)) / 2, trash ? "From" : "Kind");
-        ui_label(sx, hy + (26 - lh(0)) / 2, "Size");
+        ui_label(lx, gfx_role_label_y(hy, 26, FONT_ROLE_UI, 0, FONT_W_BOLD), "Name");
+        if (kind_col) ui_label(kx, gfx_role_label_y(hy, 26, FONT_ROLE_UI, 0, FONT_W_BOLD), trash ? "From" : "Kind");
+        ui_label(sx, gfx_role_label_y(hy, 26, FONT_ROLE_UI, 0, FONT_W_BOLD), "Size");
         i32 ly = hy + 26;
         i32 vis_rows = (gy0 + gh - ly) / rh; if (vis_rows < 1) vis_rows = 1;
         u32 maxs = s->nvis > (u32)vis_rows ? s->nvis - (u32)vis_rows : 0;
@@ -1375,17 +1375,17 @@ void app_files_draw(window_t *w) {
             if (sel) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, p.sel);
             else if (rect_contains(r, s->mx, s->my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->hover);
             fm_plate(lx, ly + (rh - 22) / 2, 24, 22, 6, 14, n);
-            gfx_str_role_fit(lx + 24 + 9, ly + (rh - lh(1)) / 2, (kind_col ? kx : sx) - lx - 24 - 9 - 10, n->name, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role_fit(lx + 24 + 9, gfx_role_label_y(ly, rh, FONT_ROLE_UI, 1, FONT_W_REGULAR), (kind_col ? kx : sx) - lx - 24 - 9 - 10, n->name, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             if (kind_col) {
                 char col2[FS_PATH_MAX];
                 if (trash) { char o[FS_PATH_MAX]; if (ftrash_origin(n->name, o, sizeof o)) fm_pretty(o, col2, sizeof col2); else kstrcpy(col2, "-"); }
                 else kstrcpy(col2, n->type == FS_DIR ? "Folder" : fm_kind(n->name)->kind);
-                gfx_str_role_fit(kx, ly + (rh - lh(1)) / 2, sx - kx - 10, col2, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+                gfx_str_role_fit(kx, gfx_role_label_y(ly, rh, FONT_ROLE_UI, 1, FONT_W_REGULAR), sx - kx - 10, col2, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             }
             char sz[24];
             if (n->type == FS_DIR) ksprintf(sz, "%u item%s", n->child_count, n->child_count == 1 ? "" : "s");
             else fp_size(n->size, sz);
-            gfx_str_role_fit(sx, ly + (rh - lh(1)) / 2, 80, sz, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role_fit(sx, gfx_role_label_y(ly, rh, FONT_ROLE_UI, 1, FONT_W_REGULAR), 80, sz, p.ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             CHIT(s, r, FA_ITEM, (i16)idx);
             ly += rh;
         }
@@ -1413,7 +1413,7 @@ void app_files_draw(window_t *w) {
                 kstrcat(st, x2);
             }
         }
-        i32 ty = sy + (status_h - lh(0)) / 2;
+        i32 ty = gfx_role_label_y(sy, status_h, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         gfx_str_role(mx + 12, ty, st, p.muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
         const char *hint = searching ? "Enter opens, Esc clears" : in_trash_dir(w) ? "Right-click to put things back" : "Right-click for more";
         i32 hw = sw_(hint, 0, false);

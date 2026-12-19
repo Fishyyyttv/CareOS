@@ -174,7 +174,7 @@ static void field(const spal_t *p, rect_t r, const char *text, const char *ph, b
     char shown[64]; u32 n = 0;
     for (; text[n] && n < sizeof shown - 1; n++) shown[n] = secret ? '*' : text[n];
     shown[n] = '\0';
-    i32 ty = r.y + (r.h - lh(1)) / 2;
+    i32 ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (n) gfx_str_role_fit(r.x + 12, ty, r.w - 24, shown, p->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     else   gfx_str_role_fit(r.x + 12, ty, r.w - 24, ph, p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     if (focused && ((timer_ms() / 500) & 1) == 0) {
@@ -203,7 +203,7 @@ static i32 segmented(const spal_t *p, i32 x, i32 y, const char *const *labels, u
             gfx_rect_rounded_outline(bx, ty + pad, ws[i], h - 2 * pad, 7, tk_hair(g_theme->surface));
         }
         i32 lw = txt_w(labels[i], 1, true);
-        txt(bx + (ws[i] - lw) / 2, ty + (h - lh(1)) / 2, labels[i], i == sel ? p->ink : p->ink2, 1, true);
+        txt(bx + (ws[i] - lw) / 2, gfx_role_label_y(ty, h, FONT_ROLE_UI, 1, FONT_W_BOLD), labels[i], i == sel ? p->ink : p->ink2, 1, true);
         hit(rect_make(bx, y, ws[i], 44), act, (i16)i, content);
         bx += ws[i] + 2;
     }
@@ -284,7 +284,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     u32 sc = up ? g_theme->success : (nic && mbps) ? g_theme->warning : g_theme->tx3;
     i32 stw = txt_w(st, 1, true), stx = x + cw - SP - stw;
     gfx_circle_fill(stx - 7 - 4, y + 32, 4, sc);
-    txt(stx, y + (64 - lh(1)) / 2, st, sc, 1, true);
+    txt(stx, gfx_role_label_y(y, 64, FONT_ROLE_UI, 1, FONT_W_BOLD), st, sc, 1, true);
     if (!nic) kstrcpy(line, "No network adapter found");
     else {
         kstrcpy(line, "Intel PRO/1000 (e1000)|");
@@ -302,7 +302,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     else kstrcpy(line, "None");
     i32 ry = y + 64;
     row_sep(p, x + 1, ry, cw - 2);
-    txt(x + SP, ry + (40 - lh(1)) / 2, "Address", p->ink2, 1, false);
+    txt(x + SP, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Address", p->ink2, 1, false);
     {
         i32 vw = dot_text(0, 0, line, 0, FONT_ROLE_MONO, 1, FONT_W_REGULAR, false);
         dot_text(x + cw - SP - vw, gfx_role_label_y(ry, 40, FONT_ROLE_MONO, 1, FONT_W_REGULAR), line, p->ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR, true);
@@ -314,7 +314,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     kstrcpy(line, gw); kstrcat(line, "|"); kstrcat(line, dns);
     {
         i32 lw = dot_text(0, 0, "Gateway|DNS", 0, FONT_ROLE_UI, 1, FONT_W_REGULAR, false);
-        dot_text(x + SP, ry + (40 - lh(1)) / 2, "Gateway|DNS", p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, true);
+        dot_text(x + SP, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_BOLD), "Gateway|DNS", p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, true);
         i32 vw = dot_text(0, 0, line, 0, FONT_ROLE_MONO, 1, FONT_W_REGULAR, false);
         if (x + cw - SP - vw > x + SP + lw + 12)
             dot_text(x + cw - SP - vw, gfx_role_label_y(ry, 40, FONT_ROLE_MONO, 1, FONT_W_REGULAR), line, p->ink, FONT_ROLE_MONO, 1, FONT_W_REGULAR, true);
@@ -347,7 +347,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
             if (s_dg_st[i] == 1) ui_glyph(UI_GLYPH_CHECK, x + SP, cy, 15, g_theme->success);
             else if (s_dg_st[i] == 2) ui_glyph(UI_GLYPH_CLOSE, x + SP, cy, 15, g_theme->error);
             else ui_glyph(UI_GLYPH_MINUS, x + SP, cy, 15, g_theme->tx3);
-            i32 ty = ly + (dl - 6 - lh(1)) / 2;
+            i32 ty = gfx_role_label_y(ly, dl - 6, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             txt(x + SP + 15 + 10, ty, DIAG_LABEL[i], s_dg_st[i] == 3 ? p->ink2 : p->ink, 1, false);
             i32 mw = dot_text(0, 0, s_dg_meta[i], 0, FONT_ROLE_MONO, 0, FONT_W_REGULAR, false);
             dot_text(x + cw - SP - mw, gfx_role_label_y(ly, dl - 6, FONT_ROLE_MONO, 0, FONT_W_REGULAR), s_dg_meta[i],
@@ -380,7 +380,7 @@ static i32 sec_display(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
             i32 bx = x + (i32)(i % (u32)cols) * (bw + 10), by = y + (i32)(i / (u32)cols) * (bh + 10);
             if (cur) gfx_rect_rounded(bx, by, bw, bh, TK_R_WINDOW, g_theme->ac_soft);
             gfx_rect_rounded_outline(bx, by, bw, bh, TK_R_WINDOW, cur ? g_theme->ac : p->line);
-            txt(bx + 16, by + (bh - lh(2)) / 2, vm.label, p->ink, 2, cur);
+            txt(bx + 16, gfx_role_label_y(by, bh, FONT_ROLE_UI, 2, FONT_W_REGULAR), vm.label, p->ink, 2, cur);
             if (cur) ui_glyph(UI_GLYPH_CHECK, bx + bw - 34, by + (bh - 18) / 2, 18, g_theme->care);
             hit(rect_make(bx, by, bw, bh), A_RES, (i16)i, true);
         }
@@ -448,10 +448,10 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     static const char *const names[3] = { "Daylight", "Dusk", "Auto" };
     static const u32 modes[3] = { 1, 0, 2 };
     const i32 PH = 74;
-    i32 tw = (cw - 20) / 3, th = 8 + PH + 8 + lh(1) + 8;
+    i32 tw3 = (cw - 20) / 3, th = 8 + PH + 8 + lh(1) + 8;
     for (i32 i = 0; i < 3; i++) {
         bool sel = cfg->theme_mode == modes[i];
-        i32 tx = x + i * (tw + 10);
+        i32 tx = x + i * (tw3 + 10), tw = i == 2 ? x + cw - tx : tw3;   /* the last one ends on the page edge */
         u32 edge = sel ? g_theme->ac : p->line;
         if (sel) gfx_rect_rounded(tx, y, tw, th, TK_R_WINDOW, g_theme->ac_soft);
         gfx_rect_rounded_outline(tx, y, tw, th, TK_R_WINDOW, edge);
@@ -609,7 +609,7 @@ static i32 sec_datetime(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     card(p, x, y, cw, 3 * SR);
     row_label(p, x + SP, y, cw - 200, "Current time", "From the hardware clock and your time zone");
     i32 nw = txt_w(now, 3, true);
-    txt(x + cw - SP - nw, y + (SR - lh(3)) / 2, now, p->ink, 3, true);
+    txt(x + cw - SP - nw, gfx_role_label_y(y, SR, FONT_ROLE_UI, 3, FONT_W_BOLD), now, p->ink, 3, true);
     row_sep(p, x + 1, y + SR, cw - 2);
     row_label(p, x + SP, y + SR, cw - 120, "24-hour clock", "13:00 instead of 1:00 PM");
     toggle(x + cw - SP - UI_TOGGLE_W, y + SR + (SR - UI_TOGGLE_H) / 2, cfg->clock_24h != 0, A_24H, true);
@@ -621,7 +621,7 @@ static i32 sec_datetime(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     ui_glyph(UI_GLYPH_CHEVRON_R, bx + 7, by + 7, 16, p->ink);
     hit(rect_make(bx, by, TK_IB, TK_IB), A_TZ, 1, true);
     i32 tw = txt_w(tz, 2, true);
-    txt(bx - 12 - tw, y + 2 * SR + (SR - lh(2)) / 2, tz, p->ink, 2, true);
+    txt(bx - 12 - tw, gfx_role_label_y(y + 2 * SR, SR, FONT_ROLE_UI, 2, FONT_W_BOLD), tz, p->ink, 2, true);
     i32 lx = bx - 24 - tw - TK_IB;
     gfx_rect_rounded(lx, by, TK_IB, TK_IB, TK_R_CONTROL, g_theme->card);
     ui_glyph(UI_GLYPH_CHEVRON_L, lx + 7, by + 7, 16, p->ink);
@@ -705,7 +705,7 @@ static i32 sec_accounts(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     sbutton(p, x + SP, y + 92, "Update password", true, A_PW_APPLY, 0, true);
     if (w->settings_status[0]) {
         i32 bw = sbtn_w("Update password");
-        gfx_str_role_fit(x + SP + bw + 16, y + 92 + (40 - lh(1)) / 2, cw - bw - 60, w->settings_status,
+        gfx_str_role_fit(x + SP + bw + 16, gfx_role_label_y(y + 92, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), cw - bw - 60, w->settings_status,
                          w->settings_status_color ? w->settings_status_color : p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
     y += 150;
@@ -973,10 +973,10 @@ static i32 sec_about(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
             i32 ry = y + (i32)k * SR;
             if (k) row_sep(p, x + 1, ry, cw - 2);
             i32 lw = txt_w(lab[i0 + k], 1, false);
-            txt(x + SP, ry + (SR - lh(1)) / 2, lab[i0 + k], p->ink, 1, false);
+            txt(x + SP, gfx_role_label_y(ry, SR, FONT_ROLE_UI, 1, FONT_W_REGULAR), lab[i0 + k], p->ink, 1, false);
             i32 vmax = cw - 2 * SP - lw - 16, vw = txt_w(val[i0 + k], 1, false);
             if (vw > vmax) vw = vmax;
-            gfx_str_role_fit(x + cw - SP - vw, ry + (SR - lh(1)) / 2, vmax, val[i0 + k], p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role_fit(x + cw - SP - vw, gfx_role_label_y(ry, SR, FONT_ROLE_UI, 1, FONT_W_REGULAR), vmax, val[i0 + k], p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
         y += (i32)n * SR + 16;
     }
@@ -1049,7 +1049,7 @@ static i32 sec_flows(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         toggle(bx, ry + (SR - UI_TOGGLE_H) / 2, wm_flow_focus(i), A_FLOW_FOCUS, true);
         s_hits[s_nhits - 1].arg = (i16)i;
         i32 fw = txt_w("Focus", 1, false);
-        txt(bx - 10 - fw, ry + (SR - lh(1)) / 2, "Focus", p->muted, 1, false);
+        txt(bx - 10 - fw, gfx_role_label_y(ry, SR, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Focus", p->muted, 1, false);
         bx -= 10 + fw + 16;
         if (n > 1) { i32 bw = sbtn_w("Remove"); bx -= bw; sbutton(p, bx, ry + 5, "Remove", false, A_FLOW_DEL, (i16)i, true); bx -= 8; }
         { i32 bw = sbtn_w("Rename"); bx -= bw; sbutton(p, bx, ry + 5, "Rename", false, A_FLOW_RENAME, (i16)i, true); }
@@ -1087,7 +1087,7 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     for (u32 i = 0; i < nr; i++) {
         i32 ry = y + (i32)i * 40;
         if (i) row_sep(p, x + 1, ry, cw - 2);
-        txt(x + SP, ry + (40 - lh(1)) / 2, ROWS[i][0], p->ink, 1, false);
+        txt(x + SP, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), ROWS[i][0], p->ink, 1, false);
         char k[40];
         int act = ROWS[i][1][0] == '@' ? ROWS[i][1][1] - '0' : -1;
         if (act >= 0) {
