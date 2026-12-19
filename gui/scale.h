@@ -17,4 +17,9 @@
 bool scale_bilinear(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 sw, i32 sh,
                     u32 src_stride, i64 u0, i64 v0, u32 du, u32 dv);
 
+/* The same, but each pixel is the mean of four filtered samples inside it: for
+ * a picture that stands still. At most SCALE_MAX_W / 2 pixels wide. */
+bool scale_smooth(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 sw, i32 sh,
+                  u32 src_stride, i64 u0, i64 v0, u32 du, u32 dv);
+
 #endif

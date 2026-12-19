@@ -83,8 +83,32 @@ static void test_too_wide_is_refused(void) {
     assert(!scale_bilinear(&d, 1, (blit_box_t){0, 0, 1, 1}, s, SCALE_MAX_W + 1, 1, SCALE_MAX_W + 1, 0, 0, 65536, 65536));
     assert(d == 7);
 }
+/* The settled-canvas quality: the mean of four filtered samples inside each pixel. */
+static void test_smooth(void) {
+    for (int i = 0; i < 200; i++) {
+        i32 sw = 2 + (i32)(rnd() % 80), sh = 2 + (i32)(rnd() % 60), w = 1 + (i32)(rnd() % 60), h = 1 + (i32)(rnd() % 40);
+        u32 *s = malloc((size_t)sw * sh * 4), *d = calloc((size_t)(w + 3) * (h + 2), 4), *t = malloc((size_t)w * h * 16);
+        for (i32 k = 0; k < sw * sh; k++) s[k] = rnd();
+        u32 du = (40000 + rnd() % 90000) & ~3u, dv = (40000 + rnd() % 90000) & ~3u;
+        i64 u0 = (i64)(rnd() % 900000) - 400000, v0 = (i64)(rnd() % 900000) - 400000;
+        blit_box_t b = { 3, 2, 3 + w, 2 + h };
+        assert(scale_smooth(d, (u32)w + 3, b, s, sw, sh, (u32)sw, u0, v0, du, dv));
+        assert(scale_bilinear(t, (u32)w * 2, (blit_box_t){0, 0, w * 2, h * 2}, s, sw, sh, (u32)sw,
+                              u0 + 3 * (i64)du - du / 4, v0 + 2 * (i64)dv - dv / 4, du / 2, dv / 2));
+        for (i32 y = 0; y < h; y++) for (i32 x = 0; x < w; x++) for (int c = 0; c < 32; c += 8) {
+            u32 *q = t + (y * 2) * (w * 2) + x * 2, sum = 2;
+            sum += (q[0] >> c & 255) + (q[1] >> c & 255) + (q[w * 2] >> c & 255) + (q[w * 2 + 1] >> c & 255);
+            assert((d[(y + 2) * (w + 3) + x + 3] >> c & 255) == sum / 4);
+        }
+        for (i32 k = 0; k < 2 * (w + 3) + 3; k++) assert(!d[k]);        /* nothing outside the box */
+        free(s); free(d); free(t);
+    }
+    u32 one = 1, out = 7;
+    assert(!scale_smooth(&out, 1, (blit_box_t){0, 0, SCALE_MAX_W, 1}, &one, 1, 1, 1, 0, 0, 65536, 65536) && out == 7);
+}
 int main(void) {
     test_one_to_one_is_a_copy(); test_zoomed_out_and_in(); test_clamps_past_every_edge();
     test_tiny_sources(); test_random(); test_empty_box_writes_nothing(); test_too_wide_is_refused();
+    test_smooth();
     puts("scale OK"); return 0;
 }

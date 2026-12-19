@@ -1,6 +1,7 @@
 /* =============================================================================
  * CareOS gui/dnd.c -- drag-and-drop session, target registry, visual feedback
  * ============================================================================= */
+#include "canvas.h"
 #include "dnd.h"
 
 #define DND_THRESHOLD 6
@@ -102,9 +103,11 @@ static bool accepts(window_t *w) {
 }
 
 bool dnd_handle_mouse(mouse_t *m) {
+    i32 wx = m->x, wy = m->y;                  /* where windows and apps see the pointer */
+    canvas_to_world(&wx, &wy);
     if (s_armed && !s_active) {
         if (!m->left) { dnd_cancel(); return false; }
-        i32 dx = m->x - s_ax, dy = m->y - s_ay;
+        i32 dx = wx - s_ax, dy = wy - s_ay;
         if (dx * dx + dy * dy >= DND_THRESHOLD * DND_THRESHOLD) s_active = true;
         else return false;
     }
@@ -112,10 +115,10 @@ bool dnd_handle_mouse(mouse_t *m) {
 
     g_cursor_shape = CURSOR_MOVE;
     if (!m->left) {                       /* drop */
-        window_t *t = taskbar_contains(m->x, m->y) ? NULL : dnd_window_at(m->x, m->y);
+        window_t *t = taskbar_contains(m->x, m->y) ? NULL : dnd_window_at(wx, wy);
         if (t && accepts(t)) {
             wm_focus(t);
-            if (!s_targets[t->app].fn(t, &s_pl, m->x, m->y))
+            if (!s_targets[t->app].fn(t, &s_pl, wx, wy))
                 notify_push("Drop", "That app couldn't use the dropped item", COL_YELLOW);
         }
         dnd_cancel();
@@ -132,14 +135,16 @@ bool dnd_handle_key(char c) {
 
 void dnd_draw(const mouse_t *m) {
     if (!s_active) return;
-    window_t *t = taskbar_contains(m->x, m->y) ? NULL : dnd_window_at(m->x, m->y);
+    i32 wx = m->x, wy = m->y;
+    canvas_to_world(&wx, &wy);
+    window_t *t = taskbar_contains(m->x, m->y) ? NULL : dnd_window_at(wx, wy);
     bool ok = t && accepts(t);
 
     if (ok) {
-        rect_t cr = wm_client_rect(t);
+        rect_t cr = canvas_rect(wm_client_rect(t)), tr = canvas_rect(t->rect);
         gfx_rect_blend(cr.x, cr.y, cr.w, cr.h, COL_GREEN, 28);
-        gfx_rect_rounded_outline(t->rect.x, t->rect.y, t->rect.w, t->rect.h, 10, COL_GREEN);
-        gfx_rect_rounded_outline(t->rect.x + 1, t->rect.y + 1, t->rect.w - 2, t->rect.h - 2, 10, COL_GREEN);
+        gfx_rect_rounded_outline(tr.x, tr.y, tr.w, tr.h, 10, COL_GREEN);
+        gfx_rect_rounded_outline(tr.x + 1, tr.y + 1, tr.w - 2, tr.h - 2, 10, COL_GREEN);
     }
 
     /* Ghost chip: kind tag + label, offset from the pointer. */

@@ -2,6 +2,7 @@
  * CareOS gui/gfx.c  --  buffered framebuffer renderer
  * Draw into a 32-bpp backbuffer, then copy once per frame to the real FB.
  * ============================================================================= */
+#include "scale.h"
 #include "kernel.h"
 #include "gui.h"
 #include "latecursor.h"
@@ -350,6 +351,19 @@ void gfx_desktop_cache_invalidate(void) { desktop_cache_ok = false; }
 bool gfx_desktop_cache_blit(void) {
     if (!desktop_cache_ok || !DESKTOP_CACHE || !BACKBUFFER) return false;
     fc_copy_in(BACKBUFFER, DESKTOP_CACHE);
+    return true;
+}
+
+bool gfx_desktop_cache_blit_region(const blit_region_t *g) {
+    if (!desktop_cache_ok || !DESKTOP_CACHE || !BACKBUFFER) return false;
+    for (u32 i = 0; i < g->n; i++) {
+        blit_box_t b = g->box[i];
+        for (i32 y = b.y0; y < b.y1; y++) {
+            size_t at = (size_t)(u32)y * SCREEN_W + (u32)b.x0;
+            kmemcpy(BACKBUFFER + at, DESKTOP_CACHE + at, (size_t)(b.x1 - b.x0) * 4u);
+        }
+    }
+    if (!fc_on) dirty_full = true;
     return true;
 }
 
@@ -755,6 +769,30 @@ void gfx_blit_surface(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh, u32 stride
         if (x1 > bx1) x1 = bx1;
         if (x1 <= x0) continue;
         kmemcpy(gfx_tpx(x0, y), &src[(u64)(u32)row * stride + (u32)(x0 - dx)], (size_t)(x1 - x0) * 4u);
+    }
+    gfx_dirty(bx0, by0, bx1 - bx0, by1 - by0);
+}
+
+void gfx_blit_surface_scaled(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
+                             i64 u, i64 v, u32 du, i32 r, bool smooth) {
+    if (!g_target || !g_target->pixels || !src || w <= 0 || h <= 0) return;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    i32 bx0 = dx, by0 = dy, bx1 = dx + w, by1 = dy + h, ox = gfx_tx0(), oy = gfx_ty0();
+    if (!target_cut(&bx0, &by0, &bx1, &by1)) return;
+    u -= (i64)(dx - ox) * du; v -= (i64)(dy - oy) * du;      /* as seen from the target's first pixel */
+    u32 *to = g_target->pixels, st = g_target->pitch / 4u;
+    for (i32 y = by0; y < by1; ) {
+        i32 row = y - dy, dyr = -1, inset = 0, next = y + 1;
+        if (row < r) dyr = (r - 1) - row;
+        else if (row >= h - r) dyr = row - (h - r);
+        else next = dy + h - r < by1 ? dy + h - r : by1;     /* all the straight rows at once */
+        if (dyr >= 0) inset = r - (i32)gfx_isqrt((u32)(r * r - dyr * dyr));
+        blit_box_t b = { dx + inset > bx0 ? dx + inset : bx0, y, dx + w - inset < bx1 ? dx + w - inset : bx1, next };
+        b.x0 -= ox; b.x1 -= ox; b.y0 -= oy; b.y1 -= oy;
+        if (b.x0 < b.x1 && (!smooth || !scale_smooth(to, st, b, src, sw, sh, stride, u, v, du, du)))
+            scale_bilinear(to, st, b, src, sw, sh, stride, u, v, du, du);
+        y = next;
     }
     gfx_dirty(bx0, by0, bx1 - bx0, by1 - by0);
 }

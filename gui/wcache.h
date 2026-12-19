@@ -25,6 +25,8 @@ typedef struct {
     i32  w, h;
     u32  now_ms, theme_id, font_id;
     u32  touch;                  /* counts everything that may have changed the content */
+    bool hidden;                 /* outside the screen */
+    u32  min_ms;                 /* drawn small: no refresh sooner than this */
     u32  stagger_ms;             /* per-window offset so refreshes don't coincide */
 } wcache_query_t;
 

@@ -17,6 +17,7 @@
  * its grid size. They are refreshed when the window set changes and once a
  * second while Overview is open.
  * ============================================================================= */
+#include "canvas.h"
 #include "kernel.h"
 #include "gui.h"
 #include "ui.h"
@@ -98,7 +99,7 @@ static void collect(vis_t *V) {
             if (rb.x < ra.x || (rb.x == ra.x && rb.y < ra.y)) { window_t *t = V->w[a]; V->w[a] = V->w[b]; V->w[b] = t; }
         }
     for (u32 i = 0; i < V->n; i++) {
-        rect_t r = V->w[i]->rect;
+        rect_t r = canvas_rect(V->w[i]->rect);
         V->src[i] = (ov_box_t){ r.x, r.y, r.w, r.h };
     }
     i32 x0, y0, w, h;

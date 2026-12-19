@@ -103,3 +103,26 @@ bool scale_bilinear(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 
     }
     return true;
 }
+
+bool scale_smooth(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 sw, i32 sh,
+                  u32 src_stride, i64 u0, i64 v0, u32 du, u32 dv) {
+    static u32 s_twice[2][SCALE_MAX_W] __attribute__((aligned(16)));
+    const __m128i zero = _mm_setzero_si128(), two = _mm_set1_epi16(2);
+    i32 w = b.x1 - b.x0;
+    if (w <= 0 || b.y1 <= b.y0 || w > SCALE_MAX_W / 2 || du < 2) return false;
+    blit_box_t t = { 0, 0, w * 2, 2 };
+    i64 u = u0 + (i64)b.x0 * du - du / 4u;
+    for (i32 y = b.y0; y < b.y1; y++) {
+        if (!scale_bilinear(s_twice[0], SCALE_MAX_W, t, src, sw, sh, src_stride, u,
+                            v0 + (i64)y * dv - dv / 4u, du / 2u, dv / 2u)) return false;
+        u32 *out = dst + (u64)(u32)y * dst_stride + (u32)b.x0;
+        for (i32 x = 0; x < w; x++) {
+            __m128i p = _mm_loadl_epi64((const __m128i *)(s_twice[0] + 2 * x));
+            __m128i q = _mm_loadl_epi64((const __m128i *)(s_twice[1] + 2 * x));
+            __m128i s = _mm_add_epi16(_mm_unpacklo_epi8(p, zero), _mm_unpacklo_epi8(q, zero));
+            s = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(s, _mm_unpackhi_epi64(s, s)), two), 2);
+            out[x] = (u32)_mm_cvtsi128_si32(_mm_packus_epi16(s, s));
+        }
+    }
+    return true;
+}

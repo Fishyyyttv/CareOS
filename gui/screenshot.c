@@ -7,6 +7,7 @@
  *
  * Hotkeys live in gui/shellext.c. Interactive captures are taken one frame after
  * the request so the selection overlay never appears in the image. */
+#include "canvas.h"
 #include "kernel.h"
 #include "gui.h"
 #include "ui.h"
@@ -131,7 +132,8 @@ bool screenshot_save_rect(const rect_t *rect, char *path_out, u32 cap) {
 
 bool screenshot_save_window(const window_t *w, char *path_out, u32 cap) {
     if (!w) return false;
-    return screenshot_save_rect(&w->rect, path_out, cap);
+    rect_t r = canvas_rect(w->rect);
+    return screenshot_save_rect(&r, path_out, cap);
 }
 
 static void report(bool ok, const char *path) {
@@ -218,7 +220,7 @@ static const window_t *window_at(i32 x, i32 y) {
         const window_t *w = wm_get_window(i);
         if (!w || !w->active || w->minimized) continue;
         if (w->desktop != g_current_desktop && w->desktop != 0xFF) continue;
-        if (!rect_contains(w->rect, x, y)) continue;
+        if (!rect_contains(canvas_rect(w->rect), x, y)) continue;
         if (!best || w->z_order > best->z_order) best = w;
     }
     return best;
@@ -245,7 +247,7 @@ bool screenshot_handle_mouse(mouse_t *m) {
         }
     } else if (s_st == ST_WINDOW_PICK) {
         s_hover_win = window_at(m->x, m->y);
-        if (m->left_clicked && s_hover_win) { s_cap = s_hover_win->rect; s_st = ST_CAPTURE_NEXT; }
+        if (m->left_clicked && s_hover_win) { s_cap = canvas_rect(s_hover_win->rect); s_st = ST_CAPTURE_NEXT; }
         else if (m->left_clicked || m->right_clicked) s_st = ST_IDLE;
     }
     return true;
@@ -284,7 +286,7 @@ void screenshot_draw(const mouse_t *m) {
         gfx_rect_rounded(r.x, ly, tw + 16, 22, 11, g_theme->care);
         gfx_str_role(r.x + 8, gfx_role_label_y(ly, 22, FONT_ROLE_UI, 1, FONT_W_REGULAR), dim, g_theme->on_care, FONT_ROLE_UI, 1, FONT_W_BOLD);
     } else if (s_st == ST_WINDOW_PICK) {
-        if (s_hover_win) dim_around(s_hover_win->rect);
+        if (s_hover_win) dim_around(canvas_rect(s_hover_win->rect));
         else gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, COL_BLACK, 70);
         hint("Click a window to capture it  -  Esc to cancel");
     }

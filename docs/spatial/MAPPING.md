@@ -96,7 +96,7 @@ their own damage.
 | 0.2 Write-combining | **Done** | `kernel/fb_wc.c` (host-tested) finds the PCI BAR that owns the framebuffer, so `paging_map_framebuffer()` can map the last partial 2 MB page too. The bottom quarter was uncached: copying it took 24.5 ms against 0.1 ms for each other quarter, about 240 times slower. |
 | 0.3 No reads from video memory | **Done** | Drawing and blending use the RAM back buffer. Only exception: if the back buffer cannot be allocated, drawing goes direct (`gui/gfx.c:386`). |
 | 0.4 Back buffer and damage | **Done** | `gui/damage.c` (host-tested), up to 4 boxes, whole frame above 60%. Not done: 64-byte row alignment, and hover over the desktop or in windows still redraws everything. |
-| 0.5 SIMD | **Done (SSE2)** | `gui/scale.c`: bilinear scaled copy, checked against a plain C reference on 400 random cases. Nothing calls it yet except the benchmark; Phase 1 and 2 will. AVX still needs XSAVE and is not needed so far. |
+| 0.5 SIMD | **Done (SSE2)** | `gui/scale.c`: bilinear scaled copy, checked against a plain C reference on 400 random cases. The canvas draws with it since Phase 2. AVX still needs XSAVE and is not needed so far. |
 | 0.6 Centring | **Done for text in rows and controls** | 91 places in `apps/` centred the line box instead of the letters; they now use `gfx_role_label_y()`. Segmented control labels were 1 px high and now measure 0. The Settings theme cards end on the same edge as the panel below. Other hand-written `/ 2` remain. |
 | Extra: pointer lag | **Done** | The easing (M-08) is gone. Right after a move the pointer used to be 6 px short of its target; now it is on it. |
 
@@ -154,15 +154,54 @@ their own damage.
 
 ### Phase 2: spatial core
 
+Off by default. Until it has its own controls (Phase 4) and a Settings switch, the canvas is driven from the Terminal:
+`canvas on|off|demo [n]|fit|here|zoom <percent>|look <x> <y>`.
+
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 2.1 World and camera | **Missing** | New `gui/camera.c`, pure and host-tested. |
-| 2.2 Layers | **Partial** | `compose_frame()` has a fixed order: cached backdrop, windows, shell, pointer. The backdrop cache includes desktop shortcuts and widgets, which have to be separated from the wallpaper. |
-| 2.3 Mipmaps | **Missing** | Overview makes one-off thumbnails (`gui/overview.c`); mip chains replace them. |
-| 2.4 Blits | **Partial** | Straight copy exists (`gfx_blit_argb`). The scaled blit (`gfx_blit_argb_scaled`) is nearest-neighbour, one pixel at a time. Bilinear SSE2 and premultiplied alpha are new. Today's images are not premultiplied. |
-| 2.5 Snapping to 1:1 | **Missing** | New, with the camera. |
-| 2.6 Culling and occlusion | **Partial** | Off-box windows are skipped on partial frames only. No tracking of covered areas. |
-| 2.7 Throttling | **Partial** | `gui/wcache.c` refreshes settled windows on a timer. |
+| 2.1 World and camera | **Done** | `gui/camera.c` (host-tested both ways, with round trips): position and zoom in Q16 fixed point, zoom 1/16 to 4. `window_t.rect` is the world position. With the canvas off the camera stays home, so world and screen are the same. `gui/canvas.c` holds the one camera. Its target and velocity come with the springs in Phase 4. |
+| 2.2 Layers | **Partial** | Backdrop, then windows through the camera, then the shell, which never moves. Desktop shortcuts and widgets are still part of the backdrop picture, so they stay on the screen too. They are separated in Phases 3 and 6. |
+| 2.3 Mipmaps | **Done** | `gui/mip.c` (SSE2, host-tested): 1/2 to 1/16, made when first needed, and only the changed part is made again. Overview still makes its own thumbnails. |
+| 2.4 Blits | **Partial** | Row copy at zoom 1, bilinear while moving, four samples per pixel once at rest (`gui/scale.c`), visible parts only. No premultiplied-alpha blend: no window has an alpha channel yet. |
+| 2.5 Snapping to 1:1 | **Done** | `camera_snap()`, 100 ms after the last camera change. |
+| 2.6 Culling and occlusion | **Done** | `gui/region.c` (host-tested) and `wm_plan_frame()`: covered windows, shadows and backdrop are not drawn. Used by the classic desktop too. |
+| 2.7 Throttling | **Done** | Windows off the screen are not refreshed. Below 35% zoom a window refreshes at most 20 times a second. The optional `surface_hint` was not added. |
+| 2.8 Damage | **Done** | A camera change redraws the screen, a content change only its place on the screen. |
+
+Pointer, drag and resize, drag and drop, and captures are mapped through the camera. A window that fills the screen
+uses the home camera. On the canvas there is no snapping to screen edges, and the arrange button centres the window at
+actual size instead.
+
+**Results.** VirtualBox, 1920x1080, one core. Camera moving all the time over 20 windows (24 with the benchmark's own),
+2.5 s per run, three boots. Build with `PERF_BENCH=1`; the lines start with `[canvas-bench]`.
+
+| Run | Windows drawn | Mean | p95 |
+|---|---|---|---|
+| Pan at 100% | 7 | 4.3 to 4.7 ms | 6.5 to 7.3 ms |
+| Pan at 75% | 9 | 6.4 to 6.8 ms | 8.9 to 9.8 ms |
+| Pan at 50% | 15 | 5.1 to 5.6 ms | 7.3 to 8.6 ms |
+| Pan at 25% | 24 | 5.0 to 5.9 ms | 7.1 to 9.1 ms |
+| All windows, 16% | 24 | 5.2 to 5.3 ms | 7.2 to 7.8 ms |
+| Zoom 100% to 12% and back | 18 | 6.2 to 6.3 ms | 9.1 to 10.0 ms |
+
+| Classic desktop, whole-screen redraw every frame | Mean | p95 | Compose |
+|---|---|---|---|
+| Phase 1, run in turn with Phase 2 | 6.9 / 6.6 ms | 9.6 / 8.7 ms | 5.6 / 5.3 ms |
+| Phase 2 | 3.8 / 3.9 ms | 6.1 / 5.8 ms | 2.5 / 2.6 ms |
+
+- A third Phase 2 run, not paired with Phase 1, was slower: 4.8 ms mean, 9.8 ms p95.
+- **Plain QEMU misses the budget**: 13 to 44 fps, p95 35 to 104 ms. It emulates the processor in software. It was agreed
+  as a reported number only; VirtualBox is the gate.
+- Pan at 75% costs the most, because nearly full-size pictures are filtered. Mean compose there is 4.9 to 5.3 ms, at or
+  just over the 5 ms window budget, before glass and better shadows are added.
+- Memory: 162 MB for 24 window surfaces and 25 MB for their mip levels.
+- Classic screens: home, desktop, Files, Settings and the clock panel are pixel for pixel the same as in Phase 0 (clock,
+  Pip and meters masked).
+- Looked at by eye in QEMU: clicking, typing, dragging a window, drawing in Paint, dropping a file on Terminal, Overview
+  and the arrange button at 31%; 60% and 200%; DOOM in full screen from 60%; switching the canvas off.
+- Not tested on the canvas: resizing by the edge, captures, right-click menus, Flow switching, the browser, Pip perching
+  on windows. Not tested at all in this phase: real hardware.
+- Host tests: 73 of 75 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 
 ### Phase 3: glass
 

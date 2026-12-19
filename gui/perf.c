@@ -1,4 +1,5 @@
 /* Frame timing HUD and deterministic compositor benchmark. */
+#include "canvas.h"
 #include "gui.h"
 #include "perf.h"
 #include "perf_stats.h"
@@ -124,7 +125,10 @@ static u32 s_bench_elapsed_ms;
 #define BENCH_PAN_MS 5000u
 static u32 s_pan_t0;
 static perf_ring_t s_pan_all, s_pan_compose, s_pan_present;
-static u32 s_pan_frames, s_pan_late;
+static u32 s_pan_frames, s_pan_late, s_pan_drawn;
+static perf_ring_t s_pan_render;
+static int s_canvas_stage;           /* 0: not yet; then the camera runs of bench_canvas_step */
+static u32 s_canvas_ids[MAX_WINDOWS], s_canvas_n;
 static bool s_pan_cpu;              /* the second run: the CPU copies instead of the host */
 static u64 s_bench_px;              /* pixels presented by the first stage */
 static void bench_pan_begin(void);
@@ -186,6 +190,8 @@ static void bench_record(u32 us) {
         perf_ring_push(&s_pan_all, us);
         perf_ring_push(&s_pan_compose, s_compose.v[last]);
         perf_ring_push(&s_pan_present, s_present.v[last]);
+        perf_ring_push(&s_pan_render, s_render.n ? s_render.v[(s_render.head + PERF_WIN - 1) % PERF_WIN] : 0);
+        s_pan_drawn += wm_plan_drawn();
         s_pan_frames++; if (us > 16600u) s_pan_late++;
         return;
     }
@@ -347,6 +353,7 @@ void perf_bench_start(const char *url) {
     s_bench_frames = s_bench_over = s_bench_i = 0;
     s_bench_worst = 0;
     s_bench_closing = s_bench_pan = false;
+    s_canvas_stage = 0;
     s_bench_t0 = timer_ms();
     s_bench = true;
     gfx_flip_count = 0; gfx_flip_us_total = 0; gfx_flip_us_worst = 0;
@@ -355,6 +362,9 @@ void perf_bench_start(const char *url) {
 }
 
 bool perf_bench_active(void) { return s_bench || s_bench_closing; }
+
+static void bench_canvas_begin(void);
+static bool bench_canvas_step(void);
 
 void perf_bench_step(void) {
     if (s_bench_closing) {
@@ -422,6 +432,16 @@ void perf_bench_step(void) {
         {40,0},{37,15},{28,28},{15,37},{0,40},{-15,37},{-28,28},{-37,15},
         {-40,0},{-37,-15},{-28,-28},{-15,-37},{0,-40},{15,-37},{28,-28},{37,-15}
     };
+    if (s_bench_pan && s_canvas_stage) {
+        if (bench_canvas_step()) return;
+        for (int i = 0; i < 4; i++) {
+            window_t *w = bench_valid_window(i);
+            if (w && s_bench_windows[i].owned) wm_close(w);
+        }
+        s_bench = s_bench_pan = false;
+        s_bench_closing = true;
+        return;
+    }
     if (s_bench_pan) {
         u32 ran = timer_ms() - s_pan_t0;
         if (ran < BENCH_PAN_MS) return;
@@ -434,12 +454,7 @@ void perf_bench_step(void) {
         if (s_pan_cpu) { s_pan_cpu = false; gfx_gmr_present = true; }
         bench_copy_report();
         bench_scale_report();
-        for (int i = 0; i < 4; i++) {
-            window_t *w = bench_valid_window(i);
-            if (w && s_bench_windows[i].owned) wm_close(w);
-        }
-        s_bench = s_bench_pan = false;
-        s_bench_closing = true;
+        bench_canvas_begin();
         return;
     }
     window_t *browser = bench_valid_window(3);
@@ -461,7 +476,8 @@ static void bench_pan_begin(void) {
     kmemset(&s_pan_all, 0, sizeof(s_pan_all));
     kmemset(&s_pan_compose, 0, sizeof(s_pan_compose));
     kmemset(&s_pan_present, 0, sizeof(s_pan_present));
-    s_pan_frames = s_pan_late = 0;
+    kmemset(&s_pan_render, 0, sizeof(s_pan_render));
+    s_pan_frames = s_pan_late = s_pan_drawn = 0;
     s_pan_t0 = timer_ms();
     s_bench_pan = true;
 }
@@ -537,3 +553,63 @@ static void bench_scale_report(void) {
 }
 
 bool perf_bench_sampling(void) { return s_bench && !s_bench_pan; }
+
+/* The canvas: 20 more windows in a grid, with the camera moving over them all
+ * the time, so every frame is a whole screen. Panning runs at 2000 world pixels a
+ * second; the last run zooms from 1 to 1/8 and back. */
+#define CANVAS_RUN_MS  2500u
+#define CANVAS_WARM_MS 1500u
+static const struct { const char *name; u32 zoom; } CANVAS_RUN[] = {
+    { "pan-100", CAMERA_ONE }, { "pan-75", CAMERA_ONE * 3 / 4 }, { "pan-50", CAMERA_ONE / 2 },
+    { "pan-25", CAMERA_ONE / 4 }, { "all-16", CAMERA_ONE * 16 / 100 }, { "zoom", 0 } };
+#define CANVAS_RUNS (int)(sizeof CANVAS_RUN / sizeof *CANVAS_RUN)
+
+static i32 bench_wave(u32 t, u32 period, i32 reach) {         /* a triangle between -reach and reach */
+    i32 p = (i32)(t % period), h = (i32)period / 2;
+    return (p < h ? p : (i32)period - p) * 2 * reach / h - reach;
+}
+static void bench_canvas_begin(void) {
+    bool seen[MAX_WINDOWS];
+    for (int i = 0; i < MAX_WINDOWS; i++) seen[i] = wm_get_window(i)->active;
+    (void)canvas_demo(20);
+    s_canvas_n = 0;
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (wm_get_window(i)->active && !seen[i]) s_canvas_ids[s_canvas_n++] = wm_get_window(i)->instance_id;
+    s_canvas_stage = 1;
+    bench_pan_begin();
+}
+static bool bench_canvas_step(void) {
+    u32 ran = timer_ms() - s_pan_t0;
+    int run = s_canvas_stage - 2;                              /* stage 1 lets the windows open */
+    i64 cx, cy; canvas_demo_center(&cx, &cy);
+    if (run < 0) {
+        canvas_look(cx, cy, CAMERA_ONE * 16 / 100);
+        if (ran >= CANVAS_WARM_MS) { s_canvas_stage = 2; bench_pan_begin(); }
+        return true;
+    }
+    if (ran >= CANVAS_RUN_MS) {
+        char line[240]; u32 n = s_pan_frames ? s_pan_frames : 1u, p95 = perf_ring_pct(&s_pan_all, 95);
+        ksprintf(line, "[canvas-bench] run=%s windows=%d drawn=%d fps=%d mean_us=%d p95_us=%d apps_us=%d compose_us=%d present_us=%d late=%d/%d %s\n",
+                 CANVAS_RUN[run].name, (int)s_canvas_n, (int)(s_pan_drawn / n), (int)(s_pan_frames * 1000u / ran),
+                 (int)perf_ring_avg(&s_pan_all), (int)p95, (int)perf_ring_avg(&s_pan_render),
+                 (int)perf_ring_avg(&s_pan_compose), (int)perf_ring_avg(&s_pan_present),
+                 (int)s_pan_late, (int)s_pan_frames, p95 <= 16600u ? "PASS" : "FAIL");
+        serial_write(line);
+        if (run + 1 < CANVAS_RUNS) { s_canvas_stage++; bench_pan_begin(); return true; }
+        size_t mips = 0;
+        for (int i = 0; i < MAX_WINDOWS; i++) mips += mip_bytes(&wm_get_window(i)->mips);
+        ksprintf(line, "[canvas-bench] surfaces_kb=%d mips_kb=%d\n", (int)(surface_bytes() / 1024u), (int)(mips / 1024u));
+        serial_write(line);
+        for (u32 i = 0; i < s_canvas_n; i++) { window_t *w = wm_find_instance(s_canvas_ids[i]); if (w) wm_close(w); }
+        canvas_enable(false);
+        return false;
+    }
+    u32 zoom = CANVAS_RUN[run].zoom;
+    if (!zoom) {                                               /* even steps in log2, straight in between */
+        u32 p = (u32)(bench_wave(ran, CANVAS_RUN_MS, 1500) + 1500), oct = p / 1000u, f = p % 1000u;
+        u32 hi = CAMERA_ONE >> oct;
+        zoom = hi - hi / 2u * f / 1000u;
+    }
+    canvas_look(cx + (i64)bench_wave(ran, 3000, 1500) * 65536, cy + (i64)bench_wave(ran, 2300, 800) * 65536, zoom);
+    return true;
+}

@@ -1,4 +1,5 @@
 /* CareOS v9 -- apps/app_browser.c -- Web Browser */
+#include "../gui/canvas.h"
 #include "apps_common.h"
 #include "http_parse.h"
 #include "audio_dec.h"
@@ -1330,7 +1331,9 @@ static void video_draw(window_t *w, rect_t cr, i32 cont_y, i32 cont_h) {
     }
 
     /* the control bar: while paused, loading, or the pointer is over the video */
-    bool hover = rect_contains(vr, g_pointer_x, g_pointer_y);
+    i32 hx = g_pointer_x, hy = g_pointer_y;
+    canvas_to_world(&hx, &hy);
+    bool hover = rect_contains(vr, hx, hy);
     if (hover && (g_pointer_x != s_vid.last_px || g_pointer_y != s_vid.last_py)) s_vid.move_ms = timer_ms();
     s_vid.last_px = g_pointer_x; s_vid.last_py = g_pointer_y;
     bool show = ms.paused || ms.loading || !px || timer_ms() - s_vid.move_ms < 2500;

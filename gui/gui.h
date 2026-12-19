@@ -318,6 +318,8 @@ void gfx_draw_icon(app_id_t app, i32 x, i32 y, i32 size, u32 color);
 
 #include "wcache.h"
 #include "surface.h"
+#include "region.h"
+#include "mip.h"
 #include "textbuf.h"
 
 /* -- Window --------------------------------------------------------------- */
@@ -476,6 +478,7 @@ typedef struct window {
     u32            surface;
     u32            touch;        /* counts what may have changed the content: wm_touch */
     wcache_state_t wcache;
+    mip_chain_t    mips;       /* smaller copies of the surface, for the zoomed-out canvas */
 } window_t;
 
 /* Window transition kinds (window_t.anim_kind) */
@@ -622,6 +625,7 @@ bool gfx_wallpaper_parallax_blit(i32 cursor_x, i32 cursor_y);
  * chrome's content changes (theme, clock tick, hover). */
 void gfx_desktop_cache_invalidate(void);
 bool gfx_desktop_cache_blit(void);
+bool gfx_desktop_cache_blit_region(const blit_region_t *r);   /* only these parts (screen pixels, inside the frame) */
 void gfx_desktop_cache_capture(void);
 
 void gfx_setpixel(i32 x, i32 y, u32 color);
@@ -745,6 +749,11 @@ bool taskbar_slot_rect(app_id_t app, rect_t *out);   /* the app's dock icon, fal
 void wm_damage_window(const window_t *w);   /* window + shadow into this frame's damage */
 bool wm_drag_active(void);                  /* a window is being dragged */
 bool wm_busy(void);                        /* a window drag / resize / snap flyout is live */
+void wm_plan_frame(void);                  /* before the backdrop: who covers whom in this pass */
+const blit_region_t *wm_plan_backdrop(void);    /* what no window covers */
+u32  wm_plan_drawn(void);                  /* windows with something to show in the last pass */
+void wm_bring_home(void);                  /* every window back within reach on the screen */
+bool wm_direct_active(void);               /* a window fills the screen */
 bool wm_pointer_owner(i32 x, i32 y);       /* busy, or a visible window is under (x,y) */
 void desktop_clear_hover(void);
 
@@ -956,10 +965,15 @@ typedef struct {
 } gfx_ctx_t;
 void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *saved);
 void gfx_target_end(const gfx_ctx_t *saved);
+u32 gfx_getpixel(i32 x, i32 y);
 void gfx_read_clipped(i32 x, i32 y, i32 w, i32 h, u32 *dst);
 void gfx_present_now(rect_t a, rect_t b);
 /* Copy a window's picture (stride in pixels) to (x, y) with rounded corners. */
 void gfx_blit_surface(i32 x, i32 y, const u32 *src, i32 w, i32 h, u32 stride, i32 r);
+/* The same at another size: the picture fills (x, y, w, h); pixel (x, y) samples
+ * it at (u, v), Q16, with du per pixel. smooth: four samples per pixel. */
+void gfx_blit_surface_scaled(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
+                             i64 u, i64 v, u32 du, i32 r, bool smooth);
 void gfx_blit(gfx_buffer_t *src, i32 dx, i32 dy);
 /* Row-copy an ARGB image into the target, clipped to (clip_*) and the gfx clip. */
 void gfx_blit_argb(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh,

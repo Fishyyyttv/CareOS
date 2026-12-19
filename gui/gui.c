@@ -1,6 +1,7 @@
 /* =============================================================================
  * CareOS gui/gui.c -- main GUI entry point with splash, login, and desktop
  * ============================================================================= */
+#include "canvas.h"
 #include "pip/pip.h"
 #include "../apps/media_play.h"
 #ifdef CAREOS_QA_WEB
@@ -218,8 +219,9 @@ static bool backdrop_rebuild_due(u32 now) {
 }
 
 /* The backdrop alone (kept cached). Overview covers the windows with its
- * thumbnails, so while it is up only this layer is needed underneath. */
-static void render_backdrop(mouse_t *mouse, u32 now) {
+ * thumbnails, so while it is up only this layer is needed underneath.
+ * shows: the parts to paint when the cached picture is used, or NULL for all. */
+static void render_backdrop(mouse_t *mouse, u32 now, const blit_region_t *shows) {
     u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
     u32 slow = widgets_layer_key();
     /* A partial pass never rebuilds (the frame decision upgrades to a whole
@@ -228,7 +230,7 @@ static void render_backdrop(mouse_t *mouse, u32 now) {
     if (!gfx_frame_partial()) s_bd_instant = instant;
     if (rebuild) s_bd_slow = slow;
 
-    if (rebuild || !gfx_desktop_cache_blit()) {
+    if (rebuild || !(shows ? gfx_desktop_cache_blit_region(shows) : gfx_desktop_cache_blit())) {
         if (!gfx_wallpaper_cache_blit()) {
             draw_elite_wallpaper();
             gfx_wallpaper_cache_capture();
@@ -241,7 +243,8 @@ static void render_backdrop(mouse_t *mouse, u32 now) {
 }
 
 static void render_scene(mouse_t *mouse, u32 now) {
-    render_backdrop(mouse, now);
+    wm_plan_frame();
+    render_backdrop(mouse, now, wm_plan_backdrop());
     wm_draw_all();
 }
 
@@ -414,7 +417,7 @@ static void enter_desktop(mouse_t *mouse) {
 static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     scene_slide_begin(mouse, now);                       /* a desktop switch starts its slide here */
     if (scene_slide_active()) scene_slide_draw();
-    else if (overview_covers_scene()) render_backdrop(mouse, now);   /* windows are thumbnails there */
+    else if (overview_covers_scene()) render_backdrop(mouse, now, NULL);   /* windows are thumbnails there */
     else render_scene(mouse, now);
     overview_draw(mouse);               /* above the scene, below Home and the Shelf */
     launcher_draw(mouse);               /* Home: dims and blurs what is above; also plays its exit */
@@ -729,6 +732,7 @@ void gui_run(void) {
             /* Step window open/close/minimise animations every frame so they
              * read as smooth motion instead of the 5 Hz steps the old 200 ms
              * gate produced. */
+            if (canvas_tick()) { activity = true; g_redraw_why |= 1u << 23; }   /* the camera moved */
             if (wm_animate_all()) { activity = true; g_redraw_why |= 1u << 1; }
             if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
@@ -971,7 +975,8 @@ void gui_run(void) {
                 if (needs_redraw || partial_req) {
                     perf_frame_begin();
                     if (needs_redraw) inspect_frame_begin();
-                    wm_render_surfaces(g_inspect_on ? 0xFFFFFFFFu : WM_RENDER_BUDGET_US, needs_redraw);
+                    wm_render_surfaces(g_inspect_on ? 0xFFFFFFFFu :
+                                       canvas_moving() ? WM_RENDER_BUDGET_US / 4 : WM_RENDER_BUDGET_US, needs_redraw);
                     perf_render_end();
                     { i32 px, py; if (latecursor_pos(&px, &py)) { cursor_lx = px; cursor_ly = py; } }
                     if (!needs_redraw && !g_damage.n && !g_damage.full && !backdrop_rebuild_due(now) &&

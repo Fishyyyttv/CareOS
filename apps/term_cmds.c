@@ -39,6 +39,7 @@ const term_cmd_t TERM_CMDS[] = {
     { "fsck",     TG_CAREOS,  "check the disk" },
     { "recovery", TG_CAREOS,  "recovery mode" },
     { "perf",     TG_CAREOS,  "frame-time HUD" },
+    { "canvas",   TG_CAREOS,  "spatial desktop preview" },
     { "theme",    TG_LOOK,    "terminal colours" },
     { "opacity",  TG_LOOK,    "transparency" },
     { "clear",    TG_LOOK,    "clear the screen" },

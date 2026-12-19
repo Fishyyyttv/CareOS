@@ -6,6 +6,7 @@
  * colour-scheme menu). Rich lines are stored in the scrollback as marked
  * lines (TERM_MARK, see term_layout.h) and drawn here; plain output stays
  * plain text, and output can never forge a marker (term_out sanitises). */
+#include "../gui/canvas.h"
 #include "apps_common.h"
 #include "version.h"
 #include "native.h"
@@ -926,6 +927,32 @@ static void term_exec(window_t *w,char *line){
         char resp[1024]; int n=http_get("example.com",80,"/",resp,sizeof(resp));
         net_unlock();
         if(n>0){term_out(w,resp);}else term_out(w,"Failed.\n");
+    }
+    else if(!kstrcmp(cmd,"canvas")){         /* the spatial desktop, until it has its own controls */
+        const char *a = argc >= 2 ? argv[1] : "";
+        const camera_t *c = canvas_camera();
+        char b[96];
+        if(!kstrcmp(a,"on") || !kstrcmp(a,"off")) {
+            canvas_enable(a[1] == 'n');
+            term_out(w, canvas_on() ? "canvas on\n" : "canvas off\n");
+        } else if(!kstrcmp(a,"demo")) {
+            int n = argc >= 3 ? katoi(argv[2]) : 12;
+            n = (int)canvas_demo(n > 0 ? (u32)n : 0u);
+            canvas_fit();
+            ksprintf(b, "opened %d windows\n", n); term_out(w, b);
+        } else if(!canvas_on()) {
+            term_out(w, "usage: canvas on|off|demo [n]|fit|here|zoom <percent>|look <x> <y>\n");
+        } else if(!kstrcmp(a,"fit"))  canvas_fit();
+        else if(!kstrcmp(a,"here")) canvas_show(w);
+        else if(!kstrcmp(a,"zoom") && argc >= 3) {
+            int pct = katoi(argv[2]);
+            canvas_look(c->x, c->y, (u32)(pct < 1 ? 1 : pct > 400 ? 400 : pct) * CAMERA_ONE / 100u);
+        } else if(!kstrcmp(a,"look") && argc >= 4)
+            canvas_look((i64)katoi(argv[2]) * 65536, (i64)katoi(argv[3]) * 65536, c->zoom);
+        else {
+            ksprintf(b, "looking at %d, %d   zoom %d%%\n", (int)(c->x >> 16), (int)(c->y >> 16), (int)(c->zoom * 100u / CAMERA_ONE));
+            term_out(w, b);
+        }
     }
     else if(!kstrcmp(cmd,"perf")){
         if(argc >= 2 && !kstrcmp(argv[1], "on")) {
