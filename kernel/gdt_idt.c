@@ -170,6 +170,9 @@ void isr_handler(registers_t *r) {
         /* trust: a fault inside a built-in app's callback unwinds to its guard
          * point (gui/appguard.c) instead of halting the machine. */
         { extern bool appguard_fault(registers_t *r); if (appguard_fault(r)) return; }
+        /* The same for CareShell, the desktop's own UI (gui/careshell.c): its task
+         * ends and starts again. */
+        { extern bool careshell_fault(registers_t *r); if (careshell_fault(r)) return; }
     }
     if (isr_handlers[r->int_no]) {
         isr_handlers[r->int_no](r);

@@ -8,6 +8,7 @@
 #include "snap_assist.h"
 #include "snapmath.h"
 #include "ui.h"
+#include "careshell.h"
 #include "tokens.h"
 #include "damage.h"
 
@@ -31,8 +32,9 @@ static struct {
 } S;
 
 static rect_t sa_area(void) {
-    snap_rect_t z = snap_zone(S.zone, (i32)SCREEN_W, (i32)SCREEN_H - (i32)TASKBAR_H);
-    return rect_make(z.x + 6, z.y + 6, z.w - 12, z.h - 12);
+    rect_t f = shell_free();
+    snap_rect_t z = snap_zone(S.zone, f.w, f.h);
+    return rect_make(f.x + z.x + 6, f.y + z.y + 6, z.w - 12, z.h - 12);
 }
 
 static u32 sa_cards(rect_t *out) {

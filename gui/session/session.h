@@ -11,8 +11,8 @@ void gui_wallpaper_draw(void);                 /* the selected desktop backgroun
 void gui_desktop_fade_in(mouse_t *m);
 
 /* ---- Boot splash (boot.c) ---------------------------------------------------
- * Runs the real remaining start-up work (wallpaper, icon cache, network
- * check) and shows its progress. fast = settings "fast boot". */
+ * Runs the remaining start-up work (wallpaper, icons) and lists what has
+ * started. fast = settings "fast boot". Leaves the wallpaper on the screen. */
 void session_boot(bool fast);
 
 /* ---- Login / lock (login.c) ---------------------------------------------- */
@@ -42,6 +42,7 @@ void   session_avatar(i32 cx, i32 cy, i32 r, u32 color_idx, const char *name, bo
 void   session_avatar_colors(u32 idx, u32 *c0, u32 *c1);
 /* Pip lives here from phase 4; the start screens leave the space. */
 void   session_pet_slot(rect_t r, u32 mood);
+u32   *session_snapshot(void (*draw)(void));     /* draw()'s picture of the whole screen (kfree), NULL: no memory */
 void   session_frame_end(const mouse_t *m);      /* cursor + flip + idle */
 void   session_date_line(char *out, bool weekday_long);   /* "Saturday, October 3" */
 void   session_time_line(char *out);                      /* "9:41" / "21:41" */

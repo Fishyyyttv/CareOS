@@ -49,7 +49,7 @@ static void session_doc_open(window_t *w, const char *doc) {
 }
 
 static bool saveable(const window_t *w) {
-    return w && w->active && session_app_ok(w->app) && w->desktop != 0xFF && w->anim_kind != WM_ANIM_CLOSE;
+    return w && w->active && session_app_ok(w->app) && (w->desktop != 0xFF || w->pinned) && w->anim_kind != WM_ANIM_CLOSE;
 }
 
 /* The saveable windows (of one Flow, or all with flow < 0), bottom of the stack first. */
@@ -74,8 +74,11 @@ static void to_record(window_t *w, fsv_win_t *r) {
              : (w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect);
     if (w->anim_kind == WM_ANIM_MINIMIZE || w->anim_kind == WM_ANIM_RESTORE || w->anim_kind == WM_ANIM_OPEN)
         if (!w->maximized && !w->snap) g = w->target_rect;
-    r->app = (u16)w->app; r->flow = (u8)w->desktop;
-    r->x = g.x; r->y = g.y; r->w = g.w; r->h = g.h;
+    /* Places are kept as seen from the Flow's corner, with or without the canvas. */
+    i32 ox, oy; u32 flow = w->pinned ? g_current_desktop : w->desktop;
+    canvas_region(flow, &ox, &oy);
+    r->app = (u16)w->app; r->flow = (u8)flow;
+    r->x = g.x - ox; r->y = g.y - oy; r->w = g.w; r->h = g.h;
     r->flags = (u8)((w->minimized || w->anim_kind == WM_ANIM_MINIMIZE ? FSV_MIN : 0) |
                     (w->maximized ? FSV_MAX : 0) | (w->focused ? FSV_FOCUS : 0));
     r->snap = w->maximized ? 0 : w->snap;
@@ -103,6 +106,8 @@ static rect_t fit_rect(app_id_t app, i32 x, i32 y, i32 w, i32 h) {
  * being rearranged); otherwise it is there at once (a window just reopened). */
 static void apply_record(window_t *w, const fsv_win_t *r, bool animate) {
     rect_t g = fit_rect(w->app, r->x, r->y, r->w, r->h);
+    i32 ox, oy; canvas_region(w->desktop, &ox, &oy);
+    g.x += ox; g.y += oy;
     if (w->fullscreen) wm_set_fullscreen(w, false);
     w->maximized = false;
     w->snap = 0;

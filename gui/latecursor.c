@@ -2,6 +2,7 @@
 #include "latecursor.h"
 #include "hang.h"
 #include "a11y.h"
+#include "careshell.h"
 
 #define BOX_MAX 80
 static u32 s_under[BOX_MAX * BOX_MAX];      /* what is under the arrow, as presented */
@@ -71,7 +72,7 @@ static void move_to(i32 x, i32 y) {
 static void compositor_task(void) {
     for (;;) {
         task_sleep_until((timer_ms() / GUI_FRAME_MIN_MS + 1) * GUI_FRAME_MIN_MS);
-        if (!s_valid || !hang_in_app() || mouse_is_relative()) continue;
+        if (!s_valid || !(hang_in_app() || careshell_busy()) || mouse_is_relative()) continue;
         i32 x, y;
         mouse_peek(&x, &y);
         if (x != s_x || y != s_y) move_to(x, y);

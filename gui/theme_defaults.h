@@ -31,6 +31,13 @@
 #define CD_DAY_INK2            0x555B6Eu
 #define CD_DAY_EDGE            0xC9CDD8u
 
+/* The coloured backgrounds, as they are in Daylight. */
+static const struct { const char *name; unsigned color; } CD_WALLS[12] __attribute__((unused)) = {
+    { "Red", 0xE5484D }, { "Orange", 0xF2762E }, { "Yellow", 0xF5C33B }, { "Lime", 0x9CCB3B },
+    { "Green", 0x3DAF5C }, { "Teal", 0x17A398 }, { "Cyan", 0x2BB5E0 }, { "Blue", 0x3B7BF0 },
+    { "Indigo", 0x4F49D8 }, { "Purple", 0x8E4EE0 }, { "Magenta", 0xD633B8 }, { "Pink", 0xF472A8 },
+};
+
 /* Panels that stand apart from the windows. Use them through theme_neutral(), which follows the wallpaper. */
 #define CD_VEIL                0x050814u
 #define CD_VEIL_LIGHT          0x161A2Bu
@@ -47,8 +54,12 @@
 #define CD_CARE_INK            0x2A120Au
 #define CD_CARE_FILL           0xFF8562u
 #define CD_CARE_FILL_INK       0x2E1108u
-#define CD_BOOT_BG             0x07090Fu
-#define CD_BOOT_TRACK          0x24272Eu
+#define CD_BOOT_BG             0x05070Bu
+#define CD_BOOT_INK3           0x6B7186u
+#define CD_BOOT_OK             0x4CC38Au
+#define CD_CURTAIN_MID   0xFF2A3042u      /* the Flow switch: the bands behind the accent one */
+#define CD_CURTAIN_DARK  0xFF05070Bu
+#define CD_BOOT_TRACK          0x1C2130u
 #define CD_NIGHT               0x0B1020u
 #define CD_PAPER               0xE9ECF7u
 #define CD_NIGHT_INK           0xEEF1FAu

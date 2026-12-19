@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "fassoc.h"
 #include "ui.h"
+#include "careshell.h"
 
 enum { UI_NONE = 0, UI_CHOOSER, UI_DEFAULTS };
 
@@ -49,7 +50,8 @@ static rect_t panel(void) {
     if (s_mode == UI_CHOOSER) h = 96 + (i32)s_ncand * 46 + 44;
     else h = 96 + DEF_ROWS * 38 + 36;
     i32 x = ((i32)SCREEN_W - w) / 2;
-    i32 y = ((i32)SCREEN_H - TASKBAR_H - h) / 2;
+    rect_t f = shell_free();
+    i32 y = f.y + (f.h - h) / 2;
     if (y < TOPBAR_H + 8) y = TOPBAR_H + 8;
     return rect_make(x, y, w, h);
 }

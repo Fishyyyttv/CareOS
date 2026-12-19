@@ -8,6 +8,8 @@
 #include "pip/pip.h"
 #include "kernel.h"
 #include "audio_mixer.h"
+#include "canvas.h"
+#include "careshell.h"
 #include "gui.h"
 #include "ui.h"
 #include "shellext.h"
@@ -440,6 +442,8 @@ static void draw_card(const note_t *n, rect_t r, const mouse_t *m) {
 }
 
 /* Click on a card: an action runs its callback; anywhere else dismisses it. */
+static void (*s_cb)(u32);
+static void call_back(u32 a, u32 b) { (void)b; s_cb(a); }
 static bool click_card(note_t *n, rect_t r, const mouse_t *m) {
     if (!rect_contains(r, m->x, m->y)) return false;
     bool two = n->act[1][0] != '\0';
@@ -452,7 +456,7 @@ static bool click_card(note_t *n, rect_t r, const mouse_t *m) {
         if (a == 0 && n->snooze_ms)      /* reminder: "Snooze" re-posts it */
             sched_add(n->id, n->snooze_ms, n->app, n->app_name, n->title, n->body,
                       n->act[0], n->act[1], n->snooze_ms);
-        if (cb) cb(a);
+        if (cb) { s_cb = cb; careshell_post(call_back, a, 0); }
         return true;
     }
     n->active = false;
@@ -479,7 +483,7 @@ void notify_draw(void) {
     if (s_center_visible) return;
     note_t *list[TOAST_MAX];
     u32 n = ordered(list, TOAST_MAX, true);
-    i32 y = (i32)SCREEN_H - TASKBAR_H - 12;
+    i32 y = (i32)SCREEN_H - (canvas_on() ? 0 : TASKBAR_H) - 12;
     mouse_t m; kmemset(&m, 0, sizeof m); m.x = s_toast_mx; m.y = s_toast_my;
     for (u32 i = 0; i < n; i++) {
         i32 h = card_h(list[i]);
@@ -502,7 +506,7 @@ bool notify_handle_mouse(mouse_t *m) {
     if (s_center_visible || !m->left_clicked) return false;
     note_t *list[TOAST_MAX];
     u32 n = ordered(list, TOAST_MAX, true);
-    i32 y = (i32)SCREEN_H - TASKBAR_H - 12;
+    i32 y = (i32)SCREEN_H - (canvas_on() ? 0 : TASKBAR_H) - 12;
     for (u32 i = 0; i < n; i++) {
         i32 h = card_h(list[i]);
         y -= h;
@@ -573,7 +577,7 @@ void notify_center_draw(i32 x, const mouse_t *m) {
                      g_theme->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         return;
     }
-    i32 bottom = (i32)SCREEN_H - TASKBAR_H - 12;
+    i32 bottom = (i32)SCREEN_H - (canvas_on() ? 0 : TASKBAR_H) - 12;
     for (u32 i = 0; i < n; i++) {
         rect_t r = rect_make(x, y, CARD_W, card_h(list[i]));
         if (r.y + r.h > bottom) break;
@@ -589,7 +593,7 @@ bool notify_center_click(i32 x, mouse_t *m) {
     u32 n = ordered(list, NOTE_MAX, false);
     if (n && rect_contains(clear_rect(x), m->x, m->y)) { notify_clear_all(); return true; }
     i32 y = TOPBAR_H + 12 + HEADER_H + 10;
-    i32 bottom = (i32)SCREEN_H - TASKBAR_H - 12;
+    i32 bottom = (i32)SCREEN_H - (canvas_on() ? 0 : TASKBAR_H) - 12;
     for (u32 i = 0; i < n; i++) {
         rect_t r = rect_make(x, y, CARD_W, card_h(list[i]));
         if (r.y + r.h > bottom) break;

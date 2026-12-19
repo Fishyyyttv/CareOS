@@ -11,6 +11,7 @@
 #include "alttab.h"
 #include "canvas.h"
 #include "ui.h"
+#include "careshell.h"
 #include "tokens.h"
 #include "damage.h"
 
@@ -47,7 +48,8 @@ static void at_layout(at_layout_t *L) {
     i32 rows = (n + per - 1) / per;
     i32 pw = 2 * AT_PAD + cols * AT_CARD_W + (cols - 1) * AT_GAP;
     i32 ph = 2 * AT_PAD + rows * AT_CARD_H + (rows - 1) * AT_GAP;
-    L->panel = rect_make((sw - pw) / 2, (sh - (i32)TASKBAR_H - ph) / 2, pw, ph);
+    rect_t f = shell_free();
+    L->panel = rect_make((sw - pw) / 2, f.y + (f.h - ph) / 2, pw, ph);
     L->n = S.n;
     for (i32 i = 0; i < n; i++) {
         i32 row = i / per, col = i % per;

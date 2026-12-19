@@ -12,6 +12,7 @@
  * frame (apps/files_jobs.c) with a progress row and Stop. Right-click opens
  * a menu; every action has a key. Draw records every clickable rect per
  * window, and clicks look the point up there. */
+#include "../gui/wallpics.h"
 #include "apps_common.h"
 #include "appdb.h"
 #include "image.h"
@@ -58,7 +59,7 @@ typedef struct {
 enum {
     MA_OPEN = 1, MA_OPEN_WITH, MA_OPEN_TAB, MA_RUN, MA_CUT, MA_COPY, MA_PASTE, MA_PASTE_INTO, MA_RENAME,
     MA_PIN, MA_UNPIN, MA_TRASH, MA_DELETE, MA_PROPS, MA_NEW_FOLDER, MA_NEW_FILE, MA_SELECT_ALL,
-    MA_VIEW, MA_PREVIEW, MA_EMPTY_TRASH, MA_RESTORE, MA_SHOW_IN_FOLDER, MA_UNDO
+    MA_VIEW, MA_PREVIEW, MA_EMPTY_TRASH, MA_RESTORE, MA_SHOW_IN_FOLDER, MA_UNDO, MA_WALL
 };
 typedef struct { u8 act; bool sep; ui_glyph_t g; const char *label; const char *key; } fmenu_item_t;
 #define FMENU_MAX 16
@@ -1456,6 +1457,7 @@ static void ctx_open_items(window_t *w, fstate_t *s, i32 x, i32 y) {
         if (dir) ctx_add(s, MA_OPEN_TAB, UI_GLYPH_PLUS, "Open in a new tab", NULL, false);
         if (n && !dir && ns == 1) ctx_add(s, MA_OPEN_WITH, UI_GLYPH_MORE, "Open with...", NULL, false);
         if (n && !dir && ns == 1 && care_syntax_lang(n->name) == CS_LANG_CARE) ctx_add(s, MA_RUN, UI_GLYPH_TERM, "Run in Terminal", NULL, false);
+        if (n && !dir && ns == 1 && wallpics_is_image(n->name)) ctx_add(s, MA_WALL, UI_GLYPH_IMAGE, "Set as background", NULL, false);
         ctx_add(s, MA_CUT, UI_GLYPH_EDIT, "Cut", "Ctrl+X", true);
         ctx_add(s, MA_COPY, UI_GLYPH_COPY, "Copy", "Ctrl+C", false);
         if (dir && clip_kind() == CLIP_FILE) ctx_add(s, MA_PASTE_INTO, UI_GLYPH_DOWNLOAD, "Paste into folder", NULL, false);
@@ -1494,6 +1496,7 @@ static void ctx_open_path(fstate_t *s, const char *path, bool result, i32 x, i32
     if (!n) return;
     ctx_add(s, MA_OPEN, n->type == FS_DIR ? UI_GLYPH_FOLDER : UI_GLYPH_FILE, "Open", NULL, false);
     if (n->type == FS_DIR) ctx_add(s, MA_OPEN_TAB, UI_GLYPH_PLUS, "Open in a new tab", NULL, false);
+    else if (wallpics_is_image(n->name)) ctx_add(s, MA_WALL, UI_GLYPH_IMAGE, "Set as background", NULL, false);
     if (result) ctx_add(s, MA_SHOW_IN_FOLDER, UI_GLYPH_FOLDER, "Show in its folder", NULL, false);
     if (n->type == FS_DIR && !result && kstrcmp(path, "/")) {
         bool pinned = fplaces_is_pinned(path);
@@ -1538,6 +1541,14 @@ static void ctx_run(window_t *w, fstate_t *s, u8 act) {
         if (w->fm_sel < w->fm_dir->child_count) { char op[FS_PATH_MAX]; node_path(w->fm_dir->children[w->fm_sel], op); fassoc_chooser_open(op); }
         break;
     case MA_RUN: if (w->fm_sel < w->fm_dir->child_count) fm_run_node(w->fm_dir->children[w->fm_sel]); break;
+    case MA_WALL: {
+        char wp[FS_PATH_MAX];
+        if (by_path) kstrcpy(wp, s->ctx_path);
+        else if (w->fm_sel < w->fm_dir->child_count) node_path(w->fm_dir->children[w->fm_sel], wp);
+        else break;
+        if (!wallpics_use(wp)) notify_push("Files", "That picture can't be used as a background", g_theme->warning);
+        break;
+    }
     case MA_CUT: fm_copy_sel(w, s, true); break;
     case MA_COPY: fm_copy_sel(w, s, false); break;
     case MA_PASTE: fm_paste(w, NULL); break;

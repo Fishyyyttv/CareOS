@@ -249,70 +249,18 @@ void icon_draw_app(app_id_t app, i32 x, i32 y, i32 size, u32 fallback_color) {
  * trade in both directions. */
 static image_t *wallpaper_img  = NULL;
 static u32      s_wall_gen;            /* a new number for every picture */
-static i32      wallpaper_slot = -1;   /* which slot wallpaper_img holds; -1 = none loaded */
-
-/* "/system/wallpapers/<slot>.cri", or the "-thumb" variant. */
-static bool wallpaper_path(char *buf, u32 max, u32 slot, bool thumb) {
-    pathbuf_t p; pb_init(&p, buf, max);
-    pb_str(&p, WALLPAPER_DIR "/");
-    pb_u32(&p, slot);
-    if (thumb) pb_str(&p, "-thumb");
-    pb_str(&p, ".cri");
-    return p.ok;
-}
-
-static image_t *wallpaper_load(u32 slot) {
-    char buf[FS_PATH_MAX];
-
-    if (wallpaper_path(buf, sizeof(buf), slot, false)) {
-        image_t *img = res_image(buf);
-        if (img) return img;
-    }
-
-    /* Slot has no artwork of its own. Try a loose "default" file first -- that
-     * is the drop-in override a user can write into /system/wallpapers without
-     * rebuilding anything. */
-    for (u32 i = 0; i < ICON_EXT_COUNT; i++) {
-        pathbuf_t p; pb_init(&p, buf, sizeof(buf));
-        pb_str(&p, WALLPAPER_DIR "/default");
-        pb_str(&p, icon_exts[i]);
-        if (!p.ok) continue;
-        image_t *img = res_image(buf);
-        if (img) return img;
-    }
-
-    /* Then slot 0, the shipped default, so a build that bakes only one
-     * background shows it in every slot rather than dropping five of the six to
-     * the procedural gradient. Slot 0 used to be duplicated into the archive
-     * under the name "default.cri" purely to serve this fallback; at 2.1 MB a
-     * copy that was a real cost in the kernel image, so it points here instead. */
-    if (slot != 0 && wallpaper_path(buf, sizeof(buf), 0, false))
-        return res_image(buf);
-
-    return NULL;
-}
-
 /* -- Care background ----------------------------------------------------------
  * Rendering it is a few hundred ms under emulation, so keep one full-size copy
  * (the login and lock screens redraw their backdrop every frame) and one small
  * copy for the Settings swatch. Each is keyed by size and theme. */
-_Static_assert(WALLPAPER_CARE == WALLPAPER_SLOTS, "Care background follows the photo slots");
 typedef struct { u32 *px; i32 w, h; bool dark; u32 accent, style; } care_cache_t;
 static care_cache_t care_full, care_small[CARE_WALL_COUNT];
 
-/* Drawn, not a picture: one of the Care wallpapers, or wallpaper.mode=procedural. */
-bool wallpaper_is_care(void) {
-    const careos_settings_t *cfg = settings_get();
-    if (theme_num(LK_WALL_MODE) == 3) return true;
-    return cfg && cfg->wallpaper >= WALLPAPER_CARE && !theme_text(LK_WALL_PATH)[0];
-}
-
-/* Arc, Dunes or Plain: the settings value past the photo slots. */
-static u32 care_style(void) {
-    const careos_settings_t *cfg = settings_get();
-    u32 s = (cfg && cfg->wallpaper >= WALLPAPER_CARE) ? cfg->wallpaper - WALLPAPER_CARE : 0u;
-    return s < CARE_WALL_COUNT ? s : CARE_WALL_ARC;
-}
+static image_t *wallpaper_current(void);
+/* Drawn: none of the user's own pictures is chosen, or it cannot be read. */
+bool wallpaper_is_care(void) { return !wallpaper_current(); }
+u32 wallpaper_style(void) { const careos_settings_t *cfg = settings_get(); return care_wallpaper_style(cfg ? cfg->wallpaper : WALLPAPER_CARE); }
+bool wallpaper_is_quiet(void) { return wallpaper_is_care() && !care_wallpaper_color(wallpaper_style()); }
 
 static const u32 *care_render_cached(care_cache_t *c, i32 w, i32 h, u32 style) {
     bool dark = g_theme->is_dark;
@@ -337,7 +285,7 @@ static bool care_draw(care_cache_t *c, i32 x, i32 y, i32 w, i32 h, u32 style) {
 }
 
 void wallpaper_care_draw(i32 x, i32 y, i32 w, i32 h) {
-    if (!care_draw(&care_full, x, y, w, h, care_style()))
+    if (!care_draw(&care_full, x, y, w, h, wallpaper_style()))
         gfx_rect(x, y, w, h, g_theme->ground);
 }
 
@@ -348,33 +296,23 @@ void wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h, u32 style) {
         gfx_rect(x, y, w, h, g_theme->ground);
 }
 
-/* The active picture, loaded and pinned; NULL for a drawn wallpaper, or when
- * there is none. The user's own file (wallpaper.path) comes before the slots. */
+/* The user's own picture (wallpaper.path), loaded and pinned; NULL when there is
+ * none or wallpaper.mode says to draw one. Only one is ever held. */
 static image_t *wallpaper_current(void) {
-    const careos_settings_t *cfg = settings_get();
     static char from[LOOK_TEXT_MAX];
-    if (wallpaper_is_care()) {
-        if (wallpaper_img) { res_release(wallpaper_img); wallpaper_img = NULL; }
-        wallpaper_slot = -1;
-        return NULL;
-    }
-    const char *own = theme_text(LK_WALL_PATH);
-    i32 slot = cfg ? (i32)cfg->wallpaper : 0;
-    if (slot < 0 || slot >= WALLPAPER_SLOTS) slot = 0;
-    if (slot != wallpaper_slot || kstrcmp(own, from)) {
-        /* Unpin the outgoing background before loading the new one, so only one
-         * full-size image is ever held. The old one becomes an ordinary cache
-         * entry and is evicted in turn. */
-        if (wallpaper_img) res_release(wallpaper_img);
+    const char *own = theme_num(LK_WALL_MODE) == 3 ? "" : theme_text(LK_WALL_PATH);
+    if (kstrcmp(own, from)) {
+        if (wallpaper_img) res_release(wallpaper_img);    /* an ordinary cache entry again */
         wallpaper_img = own[0] ? res_image(own) : NULL;
-        if (!wallpaper_img) wallpaper_img = wallpaper_load((u32)slot);
-        wallpaper_slot = slot;
         kstrncpy(from, own, sizeof from - 1);
+        if (wallpaper_img && (!wallpaper_img->pixels || !wallpaper_img->width || !wallpaper_img->height)) wallpaper_img = NULL;
         if (wallpaper_img) res_retain(wallpaper_img);
         s_wall_gen++;
     }
     return wallpaper_img;
 }
+
+void wallpaper_warm(i32 w, i32 h) { if (!wallpaper_current()) care_render_cached(&care_full, w, h, wallpaper_style()); }
 
 /* All of it, centred, on the ground colour. */
 static void wallpaper_fit(image_t *img, i32 x, i32 y, i32 w, i32 h) {
@@ -390,7 +328,7 @@ static void wallpaper_tile(image_t *img, i32 x, i32 y, i32 w, i32 h) {
 }
 
 bool wallpaper_draw(i32 x, i32 y, i32 w, i32 h) {
-    if (wallpaper_is_care()) { wallpaper_current(); return care_draw(&care_full, x, y, w, h, care_style()); }
+    if (wallpaper_is_care()) { wallpaper_current(); return care_draw(&care_full, x, y, w, h, wallpaper_style()); }
     image_t *img = wallpaper_current();
     if (!img || !img->width || !img->height) return false;
     switch (theme_num(LK_WALL_MODE)) {
@@ -405,16 +343,19 @@ bool wallpaper_draw(i32 x, i32 y, i32 w, i32 h) {
 bool wallpaper_palette(palette_t *out, u32 *us) {
     static palette_t p; static u32 of, took; static bool ok;
     image_t *img = wallpaper_current();
-    if (!img || !img->pixels || !img->width || !img->height) return false;
-    if (of != s_wall_gen) {
+    u32 style = wallpaper_style();
+    if (!img && !care_wallpaper_color(style)) return false;               /* drawn from the accent itself */
+    u32 key = s_wall_gen << 8 | (img ? 0u : style + 1u);
+    if (of != key) {
         u32 *small = (u32 *)kmalloc(PALETTE_SIDE * PALETTE_SIDE * 4u);
         if (!small) return false;
         u64 t0 = perf_now_us();
-        palette_shrink(img->pixels, img->width, img->height, img->width, small);
+        if (img) palette_shrink(img->pixels, img->width, img->height, img->width, small);
+        else care_wallpaper_render(small, PALETTE_SIDE, PALETTE_SIDE, PALETTE_SIDE, false, 0, style);
         ok = palette_extract(small, PALETTE_SIDE * PALETTE_SIDE, &p);
         took = (u32)(perf_now_us() - t0);
         kfree(small);
-        of = s_wall_gen;
+        of = key;
     }
     *out = p; if (us) *us = took;
     return ok;
@@ -427,8 +368,9 @@ bool wallpaper_palette(palette_t *out, u32 *us) {
  * the single most-vivid sample so the result stays punchy. Integer only. */
 bool wallpaper_dominant_color(u32 *out_rgb) {
     if (!out_rgb) return false;
-    /* A drawn background is built from the accent itself: no colour to find in it. */
     image_t *img = wallpaper_current();
+    if (!img && care_wallpaper_color(wallpaper_style())) { *out_rgb = care_wallpaper_color(wallpaper_style()); return true; }
+    /* The others are built from the accent itself: no colour to find in them. */
     if (!img || !img->pixels || !img->width || !img->height) return false;
 
     u32 n = img->width * img->height;
@@ -460,15 +402,6 @@ bool wallpaper_dominant_color(u32 *out_rgb) {
     ab = (ab * 55 + bb * 45) / 100;
     *out_rgb = (ar << 16) | (ag << 8) | ab;
     return true;
-}
-
-image_t *wallpaper_thumb(u32 slot) {
-    if (slot >= WALLPAPER_SLOTS) return NULL;
-    char buf[FS_PATH_MAX];
-    if (!wallpaper_path(buf, sizeof(buf), slot, true)) return NULL;
-    /* Baked at exactly the swatch size, so res_image() -- not res_image_sized()
-     * -- is the right call; see the note above try_path(). */
-    return res_image(buf);
 }
 
 /* -- `res` diagnostic ------------------------------------------------------

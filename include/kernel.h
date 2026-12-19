@@ -202,6 +202,9 @@ char keyboard_getchar(void);
 bool keyboard_haschar(void);
 char keyboard_peekchar(void);   /* 0 if empty; does not consume */
 void keyboard_flush(void);
+void  keyboard_with_key(void);      /* before reading a key: the next one's modifiers count as held ... */
+void  keyboard_keys_done(void);     /* ... until here */
+bool  vfs_home_on_disk(void);       /* /home is kept on the disk, ext2 or not */
 bool keyboard_ctrl_held(void);
 bool keyboard_alt_held(void);
 bool keyboard_shift_held(void);
@@ -353,6 +356,9 @@ void task_block_unless(volatile bool *flag);  /* sleep until task_wake unless *f
 void task_wake(int idx);                      /* idx as returned by task_create */
 bool sched_other_ready(void);
 void task_set_timeslice(int idx, u32 ticks);
+void task_set_high(int idx, bool on);
+bool task_restart(int idx, task_func_t fn);   /* a dead kernel task, from the top */
+u64  task_stack_top(int idx);
 void task_set_high_priority(int idx);   /* runs the moment it is ready; must sleep most of the time */
 void task_sleep_until(u32 ms);          /* block until timer_ms() reaches ms */
 bool net_trylock(void);

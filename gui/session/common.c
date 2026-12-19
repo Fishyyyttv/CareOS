@@ -63,6 +63,17 @@ void session_avatar(i32 cx, i32 cy, i32 r, u32 color_idx, const char *name, bool
 /* Pip's cameo: 0 lock (asleep), 1 power menu (worried). Phase 4. */
 void session_pet_slot(rect_t r, u32 mood) { pip_cameo(r, mood); }
 
+u32 *session_snapshot(void (*draw)(void)) {
+    u32 *px = (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u);
+    if (!px) return NULL;
+    gfx_buffer_t off = { px, SCREEN_W, SCREEN_H, SCREEN_W * 4u };
+    gfx_buffer_t *prev = g_target;
+    gfx_set_target(&off);
+    draw();
+    gfx_set_target(prev);
+    return px;
+}
+
 void session_frame_end(const mouse_t *m) {
     /* These screens repaint everything each pass. One pass per interrupt meant
      * hundreds of full-screen presents a second; about sixty is plenty, and a key

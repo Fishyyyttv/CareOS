@@ -15,6 +15,7 @@
 #include "widgets.h"
 #include "ui.h"
 #include "perf.h"
+#include "careshell.h"
 #include "../kernel/ext2.h"
 
 /* -- Layout constants (all padding is a multiple of CDL_SP = 8) ------------ */
@@ -114,7 +115,8 @@ static i32 glance_h(u32 meters) {
 
 static rect_t glance_rect(void) {
     u32 dp;
-    return rect_make((i32)SCREEN_W - 16 - GL_W, 16, GL_W, glance_h(disk_pct(&dp) ? 3 : 2));
+    rect_t f = shell_free();
+    return rect_make(f.x + f.w - 16 - GL_W, f.y + 16, GL_W, glance_h(disk_pct(&dp) ? 3 : 2));
 }
 
 void widgets_init(void) {

@@ -15,7 +15,7 @@ if (Test-Path $serial) { Remove-Item $serial -Force }
 & $vb storageattach $vm --storagectl IDE --port 1 --device 0 --type dvddrive --medium $Iso | Out-Null
 & $vb modifyvm $vm --uartmode1 file $serial | Out-Null
 & $vb startvm $vm --type headless | Out-Null
-$codes = @{ ret = "1c 9c"; esc = "01 81"; space = "39 b9"; tab = "0f 8f"; bs = "0e 8e"; super = "e0 5b e0 db"; k = "25 a5"; f = "21 a1"; m = "32 b2"; ctrlspace = "1d 39 b9 9d"; ctrll = "1d 26 a6 9d"; kk = "25 a5"; max = "e0 5b e0 48 e0 c8 e0 db" }
+$codes = @{ ret = "1c 9c"; esc = "01 81"; space = "39 b9"; tab = "0f 8f"; bs = "0e 8e"; super = "e0 5b e0 db"; k = "25 a5"; f = "21 a1"; m = "32 b2"; ctrlspace = "1d 39 b9 9d"; ctrll = "1d 26 a6 9d"; ctrlright = "1d e0 4d e0 cd 9d"; ctrlleft = "1d e0 4b e0 cb 9d"; kk = "25 a5"; max = "e0 5b e0 48 e0 c8 e0 db" }
 try {
   foreach ($s in ($Steps -split ";")) {
     $k, $v = $s -split ":", 2

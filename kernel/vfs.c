@@ -209,6 +209,7 @@ static u32 homefs_lba(void) {
 static bool homefs_available(void) {
     return ata_is_present() && homefs_lba() != 0;
 }
+bool vfs_home_on_disk(void) { return homefs_available(); }
 
 static u32 homefs_checksum(const u8 *p, u32 len) {
     u32 h = 2166136261u;

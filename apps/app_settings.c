@@ -33,6 +33,8 @@
 #include "../kernel/recovery.h"
 #include "../gui/a11y.h"         /* trust: high contrast, text size, bigger pointer */
 #include "../gui/userprefs.h"
+#include "../gui/wallpics.h"
+#include "../gui/careflow/careflow_runner.h"
 
 extern void term_ip_to_str(u32 ip, char *out);
 
@@ -45,7 +47,7 @@ enum {
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
     A_NOTE_APP,
-    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS
+    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -240,7 +242,7 @@ static const i16 TZ_LIST[] = { -600,-540,-480,-420,-360,-300,-240,-180,-120,-60,
                                240,300,330,360,420,480,540,570,600,660,720,780 };
 #define TZ_N ((i32)(sizeof TZ_LIST / sizeof TZ_LIST[0]))
 
-static void cpu_brand(char *out) {
+void cpu_brand(char *out) {
     static char cached[52];          /* CPUID is a VM exit under virtualisation: once */
     if (cached[0]) { kstrcpy(out, cached); return; }
     u32 r[12];
@@ -453,6 +455,11 @@ static void mini_desktop(i32 x, i32 y, i32 w, i32 h, bool dark) {
     gfx_set_clip(s_view.x, s_view.y, s_view.w, s_view.h);
 }
 
+static void wall_ring(i32 x, i32 y, i32 w, i32 h) {
+    gfx_rect_rounded_outline(x - 3, y - 3, w + 6, h + 6, TK_R_BUTTON + 3, g_theme->ac);
+    gfx_rect_rounded_outline(x - 2, y - 2, w + 4, h + 4, TK_R_BUTTON + 2, g_theme->ac);
+}
+
 static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     i32 y0 = y;
@@ -487,36 +494,62 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     }
     y += th + 16;
 
-    /* Wallpaper strip: Arc, Dunes and Plain (drawn from the theme and the Flow
-     * accent), then installed photo wallpapers. */
-    heading(p, x, y, "Wallpaper"); y += lh(1) + 10;
+    /* Backgrounds: Arc, Dunes and Plain (drawn from the theme and the Flow's
+     * accent), the colours, then the user's own pictures. */
+    bool own = !wallpaper_is_care();
+    heading(p, x, y, "Wallpaper");
+    {
+        const char *nm = own ? "Your picture" : care_wallpaper_name(wallpaper_style());
+        txt(x + cw - gfx_str_role_width(nm, FONT_ROLE_UI, 1, FONT_W_REGULAR), y, nm, p->muted, 1, false);
+    }
+    y += lh(1) + 10;
     {
         i32 ww = 132, wh = 64, gap = 10, cols = (cw + gap) / (ww + gap);
         if (cols < 1) cols = 1;
         i32 n = 0;
-        for (u32 t = 0; t < CARE_WALL_COUNT + WALLPAPER_SLOTS; t++) {
-            bool care = t < CARE_WALL_COUNT;
-            u32 value = care ? WALLPAPER_CARE + t : t - CARE_WALL_COUNT;
-            image_t *thumb = care ? NULL : wallpaper_thumb(value);
-            if (!care && !thumb) continue;                            /* empty slot: hide */
+        for (u32 t = 0; t < CARE_WALL_COUNT; t++) {
             i32 wx = x + (n % cols) * (ww + gap), wy = y + (n / cols) * (wh + gap);
-            if (care) { wallpaper_care_preview(wx, wy, ww, wh, t); gfx_rect_outline(wx, wy, ww, wh, g_theme->line); }
-            else gfx_blit_argb_rounded(wx, wy, thumb->pixels, ww, wh, TK_R_BUTTON);
-            if (cfg->wallpaper == value) {
-                gfx_rect_rounded_outline(wx - 3, wy - 3, ww + 6, wh + 6, TK_R_BUTTON + 3, g_theme->ac);
-                gfx_rect_rounded_outline(wx - 2, wy - 2, ww + 4, wh + 4, TK_R_BUTTON + 2, g_theme->ac);
-            }
-            hit(rect_make(wx, wy, ww, wh), A_WALL, (i16)value, true);
+            wallpaper_care_preview(wx, wy, ww, wh, t); gfx_rect_outline(wx, wy, ww, wh, g_theme->line);
+            if (!own && wallpaper_style() == t) wall_ring(wx, wy, ww, wh);
+            hit(rect_make(wx, wy, ww, wh), A_WALL, (i16)(WALLPAPER_CARE + t), true);
             n++;
         }
         y += ((n + cols - 1) / cols) * (wh + gap) + 6;
+
+        heading(p, x, y, "Your pictures"); y += lh(1) + 10;
+        u32 np = wallpics_scan();
+        for (n = 0; n <= (i32)np; n++) {
+            i32 wx = x + (n % cols) * (ww + gap), wy = y + (n / cols) * (wh + gap);
+            rect_t r = rect_make(wx, wy, ww, wh);
+            if (n == (i32)np) {                                       /* the last one: look in the folders */
+                gfx_rect_rounded(wx, wy, ww, wh, TK_R_BUTTON, p->card);
+                gfx_rect_rounded_outline(wx, wy, ww, wh, TK_R_BUTTON, p->line);
+                ui_glyph(UI_GLYPH_FOLDER, wx + (ww - 20) / 2, wy + 12, 20, p->muted);
+                i32 tw = gfx_str_role_width("Downloads", FONT_ROLE_UI, 0, FONT_W_REGULAR);
+                txt(wx + (ww - tw) / 2, wy + 38, "Downloads", p->muted, 0, false);
+                hit(r, A_OWNDIR, 0, true);
+                break;
+            }
+            const u32 *px = wy + wh > s_view.y && wy < s_view.y + s_view.h ? wallpics_thumb((u32)n, ww, wh) : NULL;
+            if (px) gfx_blit_argb_rounded(wx, wy, px, ww, wh, TK_R_BUTTON);
+            else {
+                gfx_rect_rounded(wx, wy, ww, wh, TK_R_BUTTON, p->card);
+                ui_glyph(wallpics_bad((u32)n) ? UI_GLYPH_WARN : UI_GLYPH_IMAGE, wx + (ww - 20) / 2, wy + (wh - 20) / 2, 20, p->muted);
+            }
+            if (own && !kstrcmp(theme_text(LK_WALL_PATH), wallpics_path((u32)n))) wall_ring(wx, wy, ww, wh);
+            if (!wallpics_bad((u32)n)) hit(r, A_OWNPIC, (i16)n, true);
+        }
+        y += ((i32)np / cols + 1) * (wh + gap) + 2;
+        txt(x, y, np ? "From Downloads, Pictures and your home folder. In Files, right-click a picture to use it here."
+                     : "Download or save a picture and it shows up here.", p->muted, 0, false);
+        y += gfx_role_line_h(FONT_ROLE_UI, 0) + 14;
     }
 
     if (canvas_on()) {
         card(p, x, y, cw, SR);
         row_label(p, x + SP, y, cw - 120, "Colors from wallpaper",
                   theme_custom_active() ? "Your own theme is in use. Theme Studio can reset it." :
-                  wallpaper_is_care() ? "Pick a photo above: this wallpaper is drawn from the accent" : "Windows, panels and the accent match the picture");
+                  wallpaper_is_quiet() ? "Pick a colour or a picture above: this one is drawn from the accent" : "Windows, panels and the accent match the picture");
         toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, shellprefs_wall_colors(), A_WALLCOLORS, true);
         y += SR + 16;
     }
@@ -1370,10 +1403,13 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_ACCOUNT: w->settings_tab = SET_ACCOUNTS; w->scroll = 0; break;
     case A_THEME:   apply_theme_mode((u32)h->arg); break;
     case A_WALL:
-        if (theme_changed("wallpaper.path")) theme_unset("wallpaper.path");       /* a picture of their own comes first otherwise */
-        if (theme_num(LK_WALL_MODE) == 3) theme_unset("wallpaper.mode");
+        wallpics_none();                                  /* a picture of their own comes first otherwise */
         settings_set_wallpaper((u32)h->arg);
         break;
+    case A_OWNPIC:
+        if (!wallpics_use(wallpics_path((u32)h->arg))) settings_set_status(w, "That picture can't be opened", g_theme->error);
+        break;
+    case A_OWNDIR: { char dl[96]; careflow_downloads_path(dl); app_files_open_path(dl); } break;
     case A_WALLCOLORS: shellprefs_set_wall_colors(!shellprefs_wall_colors()); break;
     case A_ACCENT:
         if (wm_flow_follow()) wm_flow_set_accent(g_current_desktop, (u32)h->arg);

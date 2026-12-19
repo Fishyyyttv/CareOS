@@ -13,6 +13,7 @@
  * State lives in w->app_state (ph_t). The image is always drawn fit-to-view, so
  * every mouse point is mapped screen -> image through ph_view().
  */
+#include "../gui/wallpics.h"
 #include "apps_common.h"
 #include "ui.h"
 #include "tokens.h"
@@ -226,24 +227,12 @@ static bool ph_load(window_t *w, ph_t *s, const char *path) {
 
 /* -- Library --------------------------------------------------------------- */
 
-static bool ph_is_image_name(const char *name) {
-    const char *dot = kstrrchr(name, '.');
-    if (!dot || dot == name) return false;
-    char e[8]; u32 i = 0;
-    for (dot++; *dot && i < 7; dot++, i++) e[i] = (*dot >= 'A' && *dot <= 'Z') ? (char)(*dot + 32) : *dot;
-    e[i] = '\0';
-    static const char *const ex[] = { "bmp", "tga", "cri", "qoi", "png", "jpg", "jpeg", "gif" };
-    for (u32 k = 0; k < sizeof ex / sizeof ex[0]; k++)
-        if (!kstrcmp(e, ex[k])) return true;
-    return false;
-}
-
 static void ph_scan_dir(ph_t *s, const char *dir) {
     fs_node_t *d = vfs_resolve_path(dir);
     if (!d || d->type != FS_DIR) return;
     for (u32 i = 0; i < d->child_count && s->lib_n < PH_LIB_MAX; i++) {
         fs_node_t *c = d->children[i];
-        if (c->type != FS_FILE || !ph_is_image_name(c->name)) continue;
+        if (c->type != FS_FILE || !wallpics_is_image(c->name)) continue;
         char *out = s->lib[s->lib_n];
         kstrncpy(out, dir, FS_PATH_MAX - 2);
         out[FS_PATH_MAX - 2] = '\0';

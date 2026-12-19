@@ -204,7 +204,12 @@ static void set_open(bool open) {
     gui_damage_full();
 }
 
-void overview_toggle(void) { set_open(!s_open); }
+void overview_toggle(void) {
+    if (canvas_on()) { canvas_see_all(); return; }       /* there the camera steps back instead */
+    set_open(!s_open);
+}
+/* Gone at once: something covers the screen. */
+void overview_drop(void) { if (s_ready) { s_open = false; fade_free(); motion_init(&s_sp, 0, MOTION_SPATIAL); } }
 void overview_close(void)  { if (s_ready) set_open(false); }
 bool overview_open(void)   { return s_open; }
 bool overview_visible(void) { return s_open || (s_ready && (s_sp.pos > 0 || !spring_settled(&s_sp))); }

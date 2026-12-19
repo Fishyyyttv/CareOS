@@ -116,6 +116,9 @@ static void mouse_try_intellimouse(void) {
     }
 }
 
+static bool s_present;
+bool mouse_present(void) { return s_present; }
+
 void mouse_init(void) {
     ps2w(); outb(0x64, 0xA8);
     ps2w(); outb(0x64, 0x20); ps2r();
@@ -136,7 +139,7 @@ void mouse_init(void) {
     /* Sample rate */
     mwrite(0xF3); mread(); mwrite(MOUSE_SAMPLE_HZ); mread();
 
-    mwrite(0xF4); mread();  /* enable */
+    mwrite(0xF4); s_present = mread() == 0xFA;  /* enable; one that is there acknowledges */
 
     register_interrupt_handler(MOUSE_IRQ, mouse_irq);
     outb(0xA1, inb(0xA1) & ~(1 << 4));

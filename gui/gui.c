@@ -41,6 +41,9 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "appguard.h"       /* trust: crash dialog, panic note, QA fault keys */
 #include "userprefs.h"
 #include "a11y.h"
+#include "careshell.h"
+#include "curtain.h"
+#include "wallpics.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -113,6 +116,7 @@ bool shelf_key(char c);
  * single KEY_NAV_* code. The driver pushes all three bytes from one IRQ, so if
  * '[' is not already queued behind the ESC it was a genuine Escape press. */
 char gui_read_key(void) {
+    keyboard_with_key();
     char c = keyboard_getchar();
     if (c != 0x1B || keyboard_peekchar() != '[') return c;
     keyboard_getchar();                               /* '[' */
@@ -132,6 +136,7 @@ char gui_read_key(void) {
 
 /* Honoured by the desktop loop: lock the session on the next iteration. */
 volatile bool g_lock_request = false;
+static void shell_draw_all(mouse_t *mouse);
 void gui_desktop_fade_in(mouse_t *m);
 static void desktop_fade_in(mouse_t *mouse) { gui_desktop_fade_in(mouse); }
 void gui_desktop_fade_in(mouse_t *mouse) {
@@ -139,7 +144,7 @@ void gui_desktop_fade_in(mouse_t *mouse) {
         gui_wallpaper_draw();
         desktop_draw();
         wm_draw_all();
-        taskbar_draw();
+        shell_draw_all(mouse);
         gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, COL_BLACK, (u8)(step * 22));
         mouse_draw_cursor(mouse->x, mouse->y);
         gfx_flip();
@@ -249,14 +254,6 @@ static void render_scene(mouse_t *mouse, u32 now) {
     wm_draw_all();
 }
 
-/* -- Desktop slide -------------------------------------------------------------
- * Switching desktops renders the old and the new scene into two snapshots, then
- * slides them sideways on a timed ease (motion_ease, SLIDE_MS). The clock starts
- * after the snapshots and each frame advances it by at most MOTION_STEP_MAX_MS,
- * so the expensive first frame never makes the slide jump, and the frame-pressure
- * governor is not used here: it played slow-looking slides faster, i.e. in fewer
- * frames, which read as ~5 fps. With Overview open the slide is skipped (Overview
- * crossfades its own content). The snapshots live only for the slide. */
 /* -- Theme fade ------------------------------------------------------------------
  * A new theme, wallpaper or token: the finished picture on the screen is kept,
  * everything is drawn once in its new colours, and the old picture melts away
@@ -305,8 +302,10 @@ static void fade_note(u64 us) {
     fade_end();
 }
 
-#define SLIDE_MS 340u
-static struct { bool active; u32 *from, *to; i32 dir; u32 t, last_ms; } s_slide;
+/* -- The Flow switch --------------------------------------------------------------
+ * Three bands sweep over the old Flow and leave the new one (gui/curtain.h), from
+ * the side the new one lies on. Both are pictures, taken before the first frame. */
+static struct { bool active; u32 *from, *to; bool back; u32 band[3], t, last_ms, frames, sum_us, worst_us; } s_slide;
 
 static void slide_end(void) {
     if (s_slide.from) kfree(s_slide.from);
@@ -328,21 +327,34 @@ static void scene_slide_begin(mouse_t *mouse, u32 now) {
     u32 from, to = g_current_desktop;
     if (!wm_desktop_switch_pending(&from)) return;
     if (s_slide.active) slide_end();
-    if (overview_open() || motion_reduced()) {      /* no slide: just the new desktop's backdrop */
+    if (motion_reduced()) {                         /* no curtain: just the new Flow */
         gfx_wallpaper_cache_invalidate();
         gfx_desktop_cache_invalidate();
         return;
     }
-    g_current_desktop = from;                       /* old scene, from its still-valid caches */
-    u32 *a = scene_snapshot(mouse, now);
+    bool ov = overview_visible();                   /* a card there was clicked: it sweeps over Overview too */
+    /* The old Flow leaves in its own colour; the switch has already put on the new one. */
+    u32 ac = theme_get_accent(), ac_was = wm_flow_follow() ? wm_flow_accent(from) : ac;
+    bool dye = !ov && ac_was != ac;
+    if (dye) { theme_set_accent(ac_was); gfx_wallpaper_cache_invalidate(); gfx_desktop_cache_invalidate(); }
+    g_current_desktop = from;
+    canvas_flow_swap();                             /* the camera is already there */
+    u32 *a = ov ? (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u) : scene_snapshot(mouse, now);
+    if (ov && a) { gfx_screen_copy(a); latecursor_lift(a); }
+    canvas_flow_swap();
     g_current_desktop = to;
+    if (dye) theme_set_accent(ac);
     gfx_wallpaper_cache_invalidate();               /* the new desktop has its own tint */
     gfx_desktop_cache_invalidate();
+    if (ov) overview_drop();
     u32 *b = scene_snapshot(mouse, now);            /* leaves the new scene drawn and cached */
     if (!a || !b) { if (a) kfree(a); if (b) kfree(b); return; }   /* no memory: switch without sliding */
     s_slide.from = a; s_slide.to = b;
-    s_slide.dir = to > from ? 1 : -1;
-    s_slide.t = 0;
+    s_slide.back = to < from;
+    s_slide.band[0] = theme_accent_color(wm_flow_accent(to), g_theme->is_dark);      /* the Flow it goes to */
+    s_slide.band[1] = theme_neutral(CD_CURTAIN_MID);
+    s_slide.band[2] = theme_neutral(CD_CURTAIN_DARK);
+    s_slide.t = s_slide.frames = s_slide.sum_us = s_slide.worst_us = 0;
     s_slide.last_ms = timer_ms();                   /* after the snapshots: they are not motion time */
     s_slide.active = true;
     (void)now;
@@ -352,16 +364,24 @@ static bool scene_slide_active(void) { return s_slide.active; }
 
 static void scene_slide_draw(void) {
     u32 now = timer_ms();
+    u64 t0 = perf_now_us();
     s_slide.t += motion_step_dt(now - s_slide.last_ms);
     s_slide.last_ms = now;
-    i32 p = motion_ease(s_slide.t, SLIDE_MS);
     i32 w = (i32)SCREEN_W, h = (i32)SCREEN_H;
-    i32 off = (i32)(((i64)w * p) / SPRING_ONE);
-    i32 ax = s_slide.dir > 0 ? -off : off;
-    i32 bx = s_slide.dir > 0 ? w - off : off - w;
-    gfx_blit_argb(ax, 0, s_slide.from, w, h, 0, 0, w, h);
-    gfx_blit_argb(bx, 0, s_slide.to, w, h, 0, 0, w, h);
-    if (p >= SPRING_ONE) slide_end();
+    curtain_t c;
+    curtain_at(&c, s_slide.t, w, h);
+    for (i32 y = 0; y < h; y++)
+        curtain_paint(&c, y, 0, w, s_slide.back, s_slide.from + (size_t)(u32)y * SCREEN_W, s_slide.to + (size_t)(u32)y * SCREEN_W,
+                      s_slide.band, gfx_tpx(0, y));
+    gfx_dirty(0, 0, w, h);
+    u32 us = (u32)(perf_now_us() - t0);
+    s_slide.frames++; s_slide.sum_us += us;
+    if (us > s_slide.worst_us) s_slide.worst_us = us;
+    if (s_slide.t < CURTAIN_MS) return;
+    char b[120];
+    ksprintf(b, "[flow] curtain: %u frames, mean %u us, worst %u us\n", s_slide.frames, s_slide.sum_us / s_slide.frames, s_slide.worst_us);
+    serial_write(b);
+    slide_end();
 }
 
 /* The Care key. Super, or for a virtual machine whose host keeps Super, Ctrl+Space
@@ -473,16 +493,40 @@ static void enter_desktop(mouse_t *mouse) {
 
 /* Compose one frame, or one partial-frame pass (the frame clip is set), into
  * the back buffer, bottom layer first. */
+/* The desktop's own UI, drawn by CareShell. Should it die here it is started again
+ * and draws this frame after all; if it may not start yet, its last bars stay up. */
+static void shell_draw(void *mouse) {
+    launcher_draw(mouse);               /* Home: dims and blurs what is above; also plays its exit */
+    taskbar_draw();                     /* the bars stay put and crisp */
+    notify_draw();                      /* toasts rise from the status corner */
+    shelf_popovers_draw();              /* Flow menu, Panel */
+}
+static void shell_draw_all(mouse_t *mouse) {
+    if (!careshell_call(shell_draw, mouse) && !careshell_call(shell_draw, mouse)) shell_bars_show();
+}
+
+/* Input goes there first; what it decided is then done here. */
+typedef struct { mouse_t *m; char c; bool hit; } shell_in_t;
+static void in_shelf_mouse(void *a)  { shell_in_t *i = a; i->hit = shelf_handle_mouse(i->m); }
+static void in_notify_mouse(void *a) { shell_in_t *i = a; i->hit = notify_handle_mouse(i->m); }
+static void in_home_mouse(void *a)   { shell_in_t *i = a; launcher_handle_mouse(i->m); i->hit = true; }
+static void in_shelf_key(void *a)    { shell_in_t *i = a; i->hit = shelf_key(i->c); }
+static void in_home_key(void *a)     { shell_in_t *i = a; launcher_handle_key(i->c); i->hit = true; }
+static void in_stale(void *a)        { shell_in_t *i = a; i->hit = shell_bars_stale(); }
+static bool shell_in(void (*fn)(void *), mouse_t *m, char c, bool if_down) {
+    shell_in_t in = { m, c, false };
+    if (!careshell_call(fn, &in)) return if_down;
+    careshell_flush();
+    return in.hit;
+}
+
 static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     scene_slide_begin(mouse, now);                       /* a desktop switch starts its slide here */
     if (scene_slide_active()) scene_slide_draw();
     else if (overview_covers_scene()) render_backdrop(mouse, now, NULL);   /* windows are thumbnails there */
     else render_scene(mouse, now);
     overview_draw(mouse);               /* above the scene, below Home and the Shelf */
-    launcher_draw(mouse);               /* Home: dims and blurs what is above; also plays its exit */
-    taskbar_draw();                     /* the Shelf stays put and crisp */
-    notify_draw();                      /* toasts rise from the status corner */
-    shelf_popovers_draw();              /* Flow menu, Panel */
+    shell_draw_all(mouse);
     alttab_draw();                      /* Alt+Tab switcher */
 
     clip_popup_draw(mouse);
@@ -497,7 +541,6 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     }
 
     if (full) shell_ext_post_frame();   /* screenshots read the finished scene (full frames only) */
-    gfx_ripples_draw();
     inspect_draw(mouse);                /* Care+Shift+G: grid, boxes, the box under the pointer */
     perf_hud_draw();
     u32 nl = nightlight_active_now() ? nightlight_strength() : 0;
@@ -511,6 +554,7 @@ void gui_run(void) {
     bool fast_boot = cfg && cfg->boot_fast;
     mouse_t mouse;
 
+    perf_init();
     serial_write("  [gui_run] splash start\n");
     session_boot(fast_boot);
     serial_write("  [gui_run] splash done\n");
@@ -532,8 +576,8 @@ void gui_run(void) {
     serial_write("  [gui_run] entering main loop\n");
 
     widgets_init();
-    perf_init();
     latecursor_start();
+    careshell_start();
     s_desktop_up = true;
 #ifdef CAREOS_PERF_HUD_AT_BOOT
     perf_hud_set(true);                     /* make PERF_HUD=1: HUD + 1 Hz serial frame log */
@@ -555,6 +599,12 @@ void gui_run(void) {
     while (1) {
             klog_poll();
             if (appguard_poll()) needs_redraw = true;   /* trust: "<App> quit unexpectedly" */
+            {   /* CareShell died or came back: everything it drew is drawn again. */
+                static u32 s_deaths; static bool s_up = true;
+                bool up = careshell_up();
+                if (careshell_deaths() != s_deaths) launcher_crashed();
+                if (careshell_deaths() != s_deaths || up != s_up) { s_deaths = careshell_deaths(); s_up = up; needs_redraw = true; }
+            }
             userprefs_tick();                            /* trust: keep ~/.prefs current */
             { extern void browser_cookies_tick(void); browser_cookies_tick(); }
             if (g_session_action != SESSION_ACT_NONE) {
@@ -600,6 +650,7 @@ void gui_run(void) {
             bool hover_motion = false;     /* only the pointer moved: the router decides how much to redraw */
 
             bool keyed = false;
+            keyboard_keys_done();
             while (keyboard_haschar()) {
                 activity = keyed = true; g_redraw_why |= 1u << 16;
                 char c = gui_read_key();
@@ -616,15 +667,16 @@ void gui_run(void) {
                     continue;
                 }
                 if ((keyboard_ctrl_held() || keyboard_super_held()) && c == ' ') {
-                    launcher_open = !launcher_open;
-                    shelf_close_popovers();
+                    if (canvas_on() && !launcher_open) shelf_toggle_command();          /* it closes the others itself */
+                    else { launcher_open = !launcher_open; shelf_close_popovers(); }
                     activity = true;
                     continue;
                 }
                 /* Alt+Tab switcher and Snap Assist take keys while they are open (daily/flows). */
                 if (alttab_active() && !(keyboard_alt_held() && c == '\t')) { alttab_key(c); activity = true; continue; }
                 if (snap_assist_key(c)) { activity = true; continue; }
-                if (shelf_key(c)) { activity = true; continue; }          /* Esc closes the Flow menu / Panel */
+                if (careshell_qa_key(c)) { activity = true; continue; }                 /* QA builds only */
+                if (shell_in(in_shelf_key, NULL, c, false)) { activity = true; continue; }   /* Esc closes the Flow menu / Panel */
 
                 /* Global Hotkeys */
                 /* Pixel inspector: Care+Shift+G, or Ctrl+Alt+I where the host keeps
@@ -655,7 +707,7 @@ void gui_run(void) {
                         if (dir >= 0 && !keyboard_shift_held()) { canvas_next(dir); activity = true; continue; }
                         if (c == '0') { canvas_unzoom(); continue; }
                         if (c == '\n' || c == '\r') { canvas_show(fw); continue; }
-                        if (kl == keymap_get(KM_OVERVIEW)) { canvas_fit(); continue; }
+                        if (kl == keymap_get(KM_OVERVIEW)) { canvas_see_all(); continue; }
                     }
                     /* The letters come from the user's map (Settings, Keyboard). */
                     if (kl == keymap_get(KM_LOCK)) { g_session_action = SESSION_ACT_LOCK; continue; }
@@ -737,14 +789,15 @@ void gui_run(void) {
                 if (dnd_handle_key(c)) continue;
                 if (clip_popup_visible()) { clip_popup_handle_key(c); activity = true; continue; }
                 if (fassoc_ui_visible()) { fassoc_ui_handle_key(c); activity = true; continue; }
-                if (launcher_open) launcher_handle_key(c);
+                if (launcher_open) shell_in(in_home_key, NULL, c, true);
                 else {
                     window_t *fw = wm_focused();
                     if (fw) wm_handle_key(c, fw);
-                    else if (c == 0x1B) canvas_fit();        /* Esc on the bare canvas: the overview */
+                    else if (c == 0x1B) canvas_see_all();    /* Esc on the bare canvas: the overview */
                 }
             }
 
+            keyboard_keys_done();
             if (keyed) wm_touch_input(true);
 
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
@@ -753,8 +806,8 @@ void gui_run(void) {
             bool care_tap = keyboard_super_tapped();
             if (s_care_armed && !keyboard_key_held(0x39)) { s_care_armed = false; care_tap |= !s_care_used; }
             if (care_tap) {
-                launcher_open = !launcher_open;
-                shelf_close_popovers();
+                if (canvas_on() && !launcher_open) shelf_toggle_command();      /* the command bar at the bottom */
+                else { launcher_open = !launcher_open; shelf_close_popovers(); }
                 g_last_activity_tick = timer_ms();
                 activity = true;
             }
@@ -777,10 +830,7 @@ void gui_run(void) {
                 lx = mouse.x; ly = mouse.y; lb = mouse.left;
                 g_last_activity_tick = timer_ms();
             }
-            /* A left click ripples out from the cursor, everywhere. */
-            if (mouse.left_clicked && !mouse_is_relative()) { gfx_ripple(mouse.x, mouse.y, COL_ACCENT); activity = true; }
-            /* Keep redrawing while any ripple is still blooming. */
-            if (gfx_ripples_active()) activity = true;
+            if (mouse.left_clicked && !mouse_is_relative()) activity = true;
 
             /* Explicit lock request (Spotlight "Lock Screen", a power menu, ...). */
             if (g_lock_request) {
@@ -820,6 +870,7 @@ void gui_run(void) {
             if (wm_ring_tick()) { partial_req = true; g_redraw_why |= 1u << 24; }   /* a focus ring fades */
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
+            if (wallpics_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }       /* a thumbnail for Settings > Appearance */
             { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }
@@ -883,9 +934,8 @@ void gui_run(void) {
                 /* Every fourth beat (1 Hz) stays whole: apps whose content changes
                  * without asking (Terminal output, downloads) still show it. */
                 static u32 s_beat;
-                rect_t bar;
-                if ((++s_beat & 3u) != 0 && !launcher_open && !shelf_popover_open() && !overview_visible() && shelf_bar_rect(&bar)) {
-                    gui_damage(bar.x, bar.y, bar.w, bar.h); partial_req = true;
+                if ((++s_beat & 3u) != 0 && !launcher_open && !shelf_popover_open() && !overview_visible()) {
+                    if (shell_in(in_stale, NULL, 0, false)) partial_req = true;
                 } else activity = true;
             }
             {   /* Save the session 5 s after the last window change. */
@@ -991,20 +1041,19 @@ void gui_run(void) {
                 if (mouse_changed) needs_redraw = true;
             } else if (overview_visible() && overview_handle_mouse(&mouse)) {
                 if (mouse_changed) needs_redraw = true;
-            } else if (shelf_handle_mouse(&mouse)) {        /* the Shelf, or an open Flow menu / Panel */
+            } else if (shell_in(in_shelf_mouse, &mouse, 0, taskbar_contains(mouse.x, mouse.y))) {   /* the bars, or an open Flow menu / Panel */
                 desktop_clear_hover();
                 /* Hovering along the Shelf changes only the bar and the tooltip
                  * above it (v0.10). Entering it may clear hover elsewhere: whole. */
-                rect_t bar;
-                if (hover_motion && s_hover_on_shelf && !shelf_popover_open() && !launcher_open && shelf_bar_rect(&bar)) {
-                    gui_damage(bar.x, bar.y - 40, bar.w, bar.h + 40); partial_req = true; hover_motion = false;
+                if (hover_motion && s_hover_on_shelf && !shelf_popover_open() && !launcher_open) {
+                    shell_hover_damage(); partial_req = true; hover_motion = false;
                     g_redraw_why |= 1u << 20;
                 } else if (mouse_changed) needs_redraw = true;
                 hover_on_shelf_now = true;
-            } else if (notify_handle_mouse(&mouse)) {       /* toasts sit above Home and the windows */
+            } else if (shell_in(in_notify_mouse, &mouse, 0, false)) {   /* toasts sit above Home and the windows */
                 if (mouse_changed) needs_redraw = true;
             } else if (launcher_open) {
-                launcher_handle_mouse(&mouse);
+                shell_in(in_home_mouse, &mouse, 0, true);
                 if (mouse_changed) needs_redraw = true;   /* was every iteration: an idle Home ran at 60 fps */
             } else if (widgets_dragging()) {
                 widgets_handle_mouse(&mouse);

@@ -35,7 +35,6 @@
 /* Where res_mount_archive() publishes the baked theme, and where a user can
  * drop loose files. Both are ordinary VFS paths -- nothing here is special. */
 #define ICON_THEME_DIR   "/system/icons"
-#define WALLPAPER_DIR    "/system/wallpapers"
 #define ICON_NAME_MAX    64u
 
 /* Sizes tools/gen-icons.py bakes. Lookup snaps to one of these before falling
@@ -87,25 +86,16 @@ void     icon_draw_app(app_id_t app, i32 x, i32 y, i32 size, u32 fallback_color)
 const char *icon_name_for_app(app_id_t app);
 
 /* -- Wallpaper -------------------------------------------------------------
- * Six slots, matching the six swatches the Settings picker has always drawn.
- * The active one comes from settings_get()->wallpaper, so choosing a different
- * background in Settings changes the desktop with no further plumbing.
- *
- * Only the ACTIVE background is ever decoded at full size, and it is pinned --
- * a 1280x720 decode is 3.5 MB and far too expensive to redo on eviction.
- * Switching slots releases the previous one. Six full-size backgrounds resident
- * at once would be ~21 MB against an 8 MB cache budget, which is why the picker
- * uses separate baked thumbnails instead of scaling the real thing. */
-#define WALLPAPER_SLOTS 6
+ * One the system draws (care_wallpaper.h; settings_get()->wallpaper says which),
+ * or a picture of the user's own (wallpaper.path in the theme, gui/wallpics.h).
+ * No pictures come with the system. Only the active one is decoded at full size,
+ * and it is pinned: far too expensive to redo on eviction. */
 
-/* Cover-fits the active slot's image over the rectangle. Returns false when
- * that slot has no image and no default is installed, which is the caller's cue
- * to draw a procedural gradient instead. */
+/* Covers the rectangle. False when there is no memory to draw it. */
 bool     wallpaper_draw(i32 x, i32 y, i32 w, i32 h);
-
-/* The picker's preview: a pre-baked 132x64 image for `slot`, or NULL when that
- * slot ships no artwork. Cache-owned; safe to draw in the same frame. */
-image_t *wallpaper_thumb(u32 slot);
+void     wallpaper_warm(i32 w, i32 h);   /* makes it ready without drawing it; any task */
+u32      wallpaper_style(void);          /* CARE_WALL_* */
+bool     wallpaper_is_quiet(void);       /* close to the theme's ground: its ink reads well on it */
 
 /* The v10 Care background (settings value WALLPAPER_CARE, care_wallpaper.h):
  * procedural, so it has no archive image. The full-size render is cached per

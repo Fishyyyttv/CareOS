@@ -72,6 +72,7 @@ typedef struct {
     char category[APPDB_CATEGORY_MAX];
     char permissions[APPDB_PERM_MAX];   /* comma list: gui,net,fs.read,fs.write */
 } app_entry_t;
+void home_open_entry(const app_entry_t *entry);      /* gui/launcher.c: as a click on it in Home */
 
 /* -- Lifecycle ------------------------------------------------------------- */
 

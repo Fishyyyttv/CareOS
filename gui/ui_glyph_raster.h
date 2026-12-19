@@ -4,7 +4,7 @@
 #define CAREOS_UI_GLYPH_RASTER_H
 #include "pure.h"
 
-#define UI_GLYPH_MAX_SIZE 72
+#define UI_GLYPH_MAX_SIZE 96
 #define UI_ICON_MAX_SIZE  128
 
 u32  ui_glyph_raster_count(void);

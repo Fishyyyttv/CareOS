@@ -9,11 +9,17 @@
 #include "pure.h"
 
 /* Settings wallpaper index of the first Care background. 0..5 are the baked
- * photo slots (WALLPAPER_SLOTS in icon.h); the procedural ones sit after them
- * so saved photo choices keep their meaning: 6 Arc, 7 Dunes, 8 Plain. */
+ * photos of earlier versions; the drawn ones keep their numbers: 6 Arc, 7 Dunes,
+ * 8 Plain, then the colours. */
 #define WALLPAPER_CARE 6u
 
-enum { CARE_WALL_ARC = 0, CARE_WALL_DUNES, CARE_WALL_PLAIN, CARE_WALL_COUNT };
+enum { CARE_WALL_ARC = 0, CARE_WALL_DUNES, CARE_WALL_PLAIN,
+       CARE_WALL_COLORS,                                     /* the first colour: CD_WALLS, theme_defaults.h */
+       CARE_WALL_COUNT = CARE_WALL_COLORS + 12 };
+
+const char *care_wallpaper_name(u32 style);
+u32 care_wallpaper_style(u32 setting);          /* what the saved number means; Arc for one of the old photos */
+u32 care_wallpaper_color(u32 style);            /* 0 for the three that take the Flow's accent */
 
 /* Fill dst (w x h, row stride `stride` pixels, 0xRRGGBB) with a Next
  * background: dark = Dusk, otherwise Daylight; accent = the Flow accent the

@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "clipboard.h"
 #include "image.h"
+#include "careshell.h"
 #include "keychord.h"
 
 /* -- State ----------------------------------------------------------------- */
@@ -249,7 +250,8 @@ static rect_t pop_rect(void) {
     i32 rows = s_count < POP_ROWS ? (s_count ? (i32)s_count : 1) : POP_ROWS;
     i32 h = POP_HEAD_H + rows * POP_ROW_H + POP_FOOT_H;
     i32 x = ((i32)SCREEN_W - w) / 2;
-    i32 y = ((i32)SCREEN_H - TASKBAR_H - h) / 2;
+    rect_t f = shell_free();
+    i32 y = f.y + (f.h - h) / 2;
     if (y < TOPBAR_H + 8) y = TOPBAR_H + 8;
     return rect_make(x, y, w, h);
 }

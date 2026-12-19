@@ -15,6 +15,13 @@ static char kb_buf[KB_BUF_SIZE];
 static u32  kb_head = 0;
 static u32  kb_tail = 0;
 static bool shift_down   = false;
+/* What was held when each key went down. The desktop reads its keys once a frame,
+ * and by then a quick Ctrl+Right has let go of Ctrl: while it works on a key,
+ * "held" also means held with that key. */
+static u8   kb_mods[KB_BUF_SIZE];
+static u8   key_mods;
+void keyboard_with_key(void)  { key_mods = kb_head != kb_tail ? kb_mods[kb_tail] : 0; }
+void keyboard_keys_done(void) { key_mods = 0; }
 static bool ctrl_down    = false;
 static bool alt_down     = false;
 static bool caps_lock    = false;
@@ -60,7 +67,7 @@ static const char sc_shifted[128] = {
 void kb_push_char(char c) {
     u32 next = (kb_head + 1) % KB_BUF_SIZE;
     if (next != kb_tail) {
-        kb_buf[kb_head] = c;
+        kb_buf[kb_head] = c; kb_mods[kb_head] = (u8)((ctrl_down ? 1 : 0) | (alt_down ? 2 : 0) | (shift_down ? 4 : 0) | (super_down ? 8 : 0));
         kb_head = next;
     }
 }
@@ -165,10 +172,10 @@ char keyboard_peekchar(void) {
 void keyboard_flush(void) { kb_head = kb_tail = 0; }
 
 
-bool keyboard_ctrl_held(void) { return ctrl_down; }
-bool keyboard_alt_held(void) { return alt_down; }
-bool keyboard_shift_held(void) { return shift_down; }
-bool keyboard_super_held(void) { return super_down; }
+bool keyboard_ctrl_held(void) { return ctrl_down || (key_mods & 1); }
+bool keyboard_alt_held(void) { return alt_down || (key_mods & 2); }
+bool keyboard_shift_held(void) { return shift_down || (key_mods & 4); }
+bool keyboard_super_held(void) { return super_down || (key_mods & 8); }
 /* The pointer did something with Super held: letting go is not a tap. */
 void keyboard_super_use(void) { super_used = true; }
 bool keyboard_key_held(u8 code) { return key_held[code]; }

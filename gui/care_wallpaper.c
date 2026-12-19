@@ -34,6 +34,22 @@ static const ell_t DUNE_B = { 1200, 1040, 900, 400 };
 #define GLOW_CY 20
 #define GLOW_R  540
 
+/* -- Colours ----------------------------------------------------------------------- */
+const char *care_wallpaper_name(u32 s) {
+    static const char *const N[CARE_WALL_COLORS] = { "Arc", "Dunes", "Plain" };
+    return s < CARE_WALL_COLORS ? N[s] : s < CARE_WALL_COUNT ? CD_WALLS[s - CARE_WALL_COLORS].name : N[0];
+}
+u32 care_wallpaper_style(u32 setting) {
+    return setting >= WALLPAPER_CARE && setting - WALLPAPER_CARE < CARE_WALL_COUNT ? setting - WALLPAPER_CARE : CARE_WALL_ARC;
+}
+u32 care_wallpaper_color(u32 s) { return s >= CARE_WALL_COLORS && s < CARE_WALL_COUNT ? CD_WALLS[s - CARE_WALL_COLORS].color : 0; }
+
+static u32 mix256(u32 a, u32 b, u32 t) {
+    u32 out = 0;
+    for (u32 k = 0; k < 24; k += 8) out |= (((a >> k & 255u) * (256u - t) + (b >> k & 255u) * t) >> 8) << k;
+    return out;
+}
+
 static const u8 BAYER[4][4] = {
     {   8, 136,  40, 168 }, { 200,  72, 232, 104 },
     {  56, 184,  24, 152 }, { 248, 120, 216,  88 },
@@ -121,6 +137,16 @@ void care_wallpaper_render(u32 *dst, u32 w, u32 h, u32 stride, bool dark, u32 ac
     u32 ground = dark ? CD_DUSK_BG : CD_DAY_BG;       /* --bg    */
     u32 wb     = dark ? CD_DUSK_WB : CD_DAY_WB;       /* --wb    */
     u32 wring_a = dark ? 2294u : 36044u;             /* --wring: white at 3.5 % / 55 % */
+
+    /* A colour: the Arc shapes in steps of it, deeper in Dusk. */
+    u32 color = care_wallpaper_color(style);
+    if (color) {
+        ground = dark ? mix256(color, CD_DUSK_BG, 60) : color;
+        wb = mix256(ground, CD_WHITE, dark ? 18 : 34);
+        wring_a = dark ? 3900u : 9200u;
+        accent = mix256(color, CD_WHITE, 150);
+        style = CARE_WALL_ARC;
+    }
 
     glow_prepare(&g_glow, sx, sy, sr);
     i32 rcx = (i32)(((i64)RING_CX * sx) >> 16), rcy = (i32)(((i64)RING_CY * sy) >> 16);

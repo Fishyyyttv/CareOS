@@ -6,6 +6,8 @@
  * bootstrap password, the guest session and account creation (Sign up). Only
  * the presentation is new. */
 #include "kernel.h"
+#include "bootline.h"
+#include "motion.h"
 #include "session/session.h"
 #include "glass.h"
 #include "tokens.h"
@@ -323,6 +325,34 @@ static void draw_signin(login_t *L, const llayout_t *o, const mouse_t *m) {
     round_button(o->power, UI_GLYPH_POWER, m && rect_contains(o->power, m->x, m->y));
 }
 
+/* After the start screen: the parts come up one after the other over the
+ * wallpaper that is already there. A key ends it at once. */
+static login_t *s_in; static const llayout_t *s_in_o;
+static void in_draw(void) { draw_signin(s_in, s_in_o, NULL); }
+
+static void arrive(login_t *L, const llayout_t *o) {
+    if (motion_reduced()) return;
+    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
+    s_in = L; s_in_o = o;
+    u32 *wall = session_snapshot(gui_wallpaper_draw), *all = wall ? session_snapshot(in_draw) : NULL;
+    if (all) {
+        i32 edge[5] = { 0, (o->name_y < o->avatar.y ? o->name_y : o->avatar.y) - 12, o->chip_y - 10, sh - 24 - LG_PILL_H - 12, sh };
+        u32 t0 = timer_ms();
+        for (u32 ms = 0; ms < 3 * 80 + 420 && !keyboard_haschar(); ms = timer_ms() - t0) {
+            for (u32 g = 0; g < 4; g++) {
+                i32 t = ms <= g * 80 ? 0 : bootline_bezier(20, 80, 20, 100, (i32)((ms - g * 80 >= 420 ? 420 : ms - g * 80) * 65536u / 420u));
+                i32 dy = (i32)((i64)sy(14) * (65536 - t) / 65536);
+                for (i32 y = edge[g]; y < edge[g + 1]; y++)
+                    bootline_mix(gfx_tpx(0, y), wall + y * sw, y - dy >= edge[g] ? all + (y - dy) * sw : wall + y * sw, (u32)sw, (u32)(t >> 8));
+            }
+            gfx_dirty(0, 0, sw, sh);
+            session_frame_end(NULL);
+        }
+    }
+    if (all) kfree(all);
+    if (wall) kfree(wall);
+}
+
 /* ---- Lock face -------------------------------------------------------------------
  * The clock and date on the plain wallpaper (no blur), the newest notification
  * titles, and a hint. Any key or click moves on to the password. */
@@ -486,6 +516,12 @@ bool session_login(mouse_t *m, bool lock_mode, bool *created) {
     m->x = (i32)SCREEN_W / 2;
     m->y = (i32)SCREEN_H / 2;
     serial_write("[login] login screen ready\n");
+    if (!lock_mode) {
+        static bool seen;
+        llayout_t o; layout(&L, &o);
+        if (!seen) arrive(&L, &o);
+        seen = true;
+    }
 
     while (1) {
         llayout_t o;

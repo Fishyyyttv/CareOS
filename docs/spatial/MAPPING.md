@@ -353,12 +353,63 @@ Fixed on the way: a theme package of one user no longer stays on for the next on
 - The shipped archive holds three photos, each used for two of the six slots. That is older than this phase.
 - Host tests: 79 of 81 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 
-### Phases 6 to 10
+### Phase 6: CareShell
+
+Try it: turn on Spatial in Settings. The top bar, the tool rail and the command bar are CareShell's. Ctrl+Right goes to the next Flow.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 6 CareShell | **Missing** | The Shelf (`gui/taskbar.c`), Home (`gui/launcher.c`), toasts and panel are called directly by the main loop. They become layer surfaces first, a separate task second. Surviving a crash can build on `gui/appguard.c` and `gui/hang.c`, which do this for apps. |
-| 6 Flows as regions | **Partial** | Up to six saved Flows (`gui/flows.c`, `gui/desktops.c`). Each gets a canvas region; session files need world positions. |
+| 6.1 A separate task | **Done** | `gui/careshell.c`. A kernel task, not a user process: user programs cannot open windows yet. |
+| 6.2 Layer surfaces | **Done** | `gui/layers.c`: role, anchor, margins, exclusive zone, input. The camera never moves them. Background and bottom are supported but nothing uses them until Phases 7 and 8. |
+| 6.3 Spatial layout | **Done** | Top bar, left rail (overview, add, tidy, pin) and command bar. The big clock and the visualizer wait for Phase 8. |
+| 6.4 Flows as regions | **Done, another way** | `gui/flowmap.c`. See below. |
+| 6.5 Surviving a crash | **Done** | `gui/shellguard.c`: the shell is restarted, the desktop and the windows stay. A hang is only caught while the shell is the running task. |
+
+Differences from the plan:
+
+- **The camera does not fly between Flows.** It is placed at the new region at once, behind the curtain animation the
+  developer asked for (`gui/curtain.c`). Zooming out still shows all regions, with their names.
+- Classic keeps the opaque Shelf. It is drawn by the same CareShell task.
+
+Asked for along with this phase:
+
+- **Start screen** (`gui/session/boot.c`, `gui/bootline.c`), after the "Everyday" design. Every row shows a real result:
+  processor, memory, disk, network, Flows. The hardware rows replay results found before the screen exists.
+- **Twelve background colours** (`gui/care_wallpaper.c`). The three test pictures are gone from the system, but not from the git history.
+- **Own pictures** (`gui/wallpics.c`) from Downloads, Pictures or the home folder: Settings, or "Set as background" in Files.
+- **The colour ring on a click is gone.**
+
+Fixed on the way:
+
+- The scheduler never woke the desktop (task 0) from a timed sleep.
+- A key now carries the modifiers held when it was pressed (`drivers/keyboard.c`). Before, a quick Ctrl+Right could reach the desktop after Ctrl was let go.
+
+**Results.** VirtualBox, 1920x1080, one boot of the final code, nothing else running:
+
+| Run | Mean / p95 in ms |
+|---|---|
+| Moving at 75% zoom | 3.7 / 6.9 |
+| Zooming | 4.1 / 6.6 |
+| Flying | 9.2 / 12.3 |
+| Windows opening and closing | 7.5 / 11.1 |
+
+- All runs 61 to 62 fps and PASS. Not comparable with the Phase 5 table: the test machine's stored session differs. An earlier
+  Phase 6 boot flew in 5.7 / 7.9; Phase 5, measured the same day, in 6.2 / 9.2.
+- Flow curtain: 1.4 to 1.9 ms a frame in VirtualBox, worst 5.3. In QEMU about 10 ms, worst 22.
+- Start screen in VirtualBox: 2.5 ms a frame, worst 13.4, finished after 2.3 s.
+- Classic against Phase 5: desktop and Files identical, Home differs by the blinking cursor, Settings by the new background page.
+  Terminal and the side panel were not compared again.
+- Host tests: 85 of 87 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
+- Not looked at: the pin button, moving a window between regions, a session restored in both modes, the start screen in
+  Daylight, a hanging shell, real hardware.
+
+Known and older than this phase: the network address, router and DNS are fixed values, `net_dhcp_renew` in `net/net.c` asks nobody.
+Files, Settings (Storage) and About say nothing is kept when there is no ext2 disk, although the home folder is.
+
+### Phases 7 to 10
+
+| Item | Status | Where, and what is left |
+|---|---|---|
 | 7 Widgets | **Missing** | Three built-in desktop cards (`gui/widgets.c`). No file format. The Care language interpreter (`kernel/care_lang.c`) may serve as the script part. Hot reload needs file-change notice. |
 | 8 Images | **Done, elsewhere** | `stb_image` and WebP are in `web/` and used by Photos. Wallpapers only load CareOS's own format, BMP and TGA: connect the two. |
 | 8 Fonts | **Partial** | UI fonts are pre-rendered antialiased sizes. `stb_truetype` with a glyph cache runs in the browser engine and can serve new sizes such as the big clock. |

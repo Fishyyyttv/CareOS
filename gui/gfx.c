@@ -282,6 +282,8 @@ static bool wallpaper_cache_ok  = false;
 static u32 *FROST;
 static bool s_frost_ok;
 static u32  s_frost_us;
+static u32 s_frost_gen;
+u32  gfx_frost_gen(void) { return s_frost_gen; }          /* a new number for every new picture */
 void gfx_frost_drop(void) { s_frost_ok = false; }
 u32  gfx_frost_us(void) { return s_frost_us; }
 const u32 *gfx_frost(void) {
@@ -293,6 +295,7 @@ const u32 *gfx_frost(void) {
     s_frost_us = (u32)(perf_now_us() - t0);
     FROST = px;
     s_frost_ok = px != NULL;
+    s_frost_gen++;
     return FROST;
 }
 
@@ -412,11 +415,14 @@ void gfx_set_target(gfx_buffer_t *target) {
 }
 
 static void clip_apply_frame(void);
-void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *s) {
+void gfx_ctx_save(gfx_ctx_t *s) {
     s->target = g_target;
     s->clip[0] = clip_x; s->clip[1] = clip_y; s->clip[2] = clip_w; s->clip[3] = clip_h; s->clip_on = clip_active;
     s->base[0] = cb_x; s->base[1] = cb_y; s->base[2] = cb_w; s->base[3] = cb_h; s->base_on = clip_base_active;
     s->box[0] = fc_x; s->box[1] = fc_y; s->box[2] = fc_w; s->box[3] = fc_h; s->box_on = fc_on;
+}
+void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *s) {
+    gfx_ctx_save(s);
     clip_active = clip_base_active = fc_on = false;
     g_target = t;
 }
@@ -856,6 +862,16 @@ static i32 fit_radius(i32 w, i32 h, i32 r) {
     if (r * 2 > h) r = h / 2;
     return r > AA_MAX_R ? AA_MAX_R : r;
 }
+/* The ground of a bar that is kept as a picture: as gfx_glass_rect, square, into any buffer. */
+bool gfx_glass_ground(i32 x, i32 y, i32 w, i32 h, u32 tint, u8 alpha) {
+    const u32 *under = glass_on() ? gfx_frost() : NULL;
+    i32 x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y, x1 = x + w > (i32)SCREEN_W ? (i32)SCREEN_W : x + w, y1 = y + h > (i32)SCREEN_H ? (i32)SCREEN_H : y + h;
+    if (!under || !g_target || !g_target->pixels) return false;
+    if (!target_cut(&x0, &y0, &x1, &y1)) return true;
+    for (i32 yy = y0; yy < y1; yy++)
+        frost_fill(gfx_tpx(x0, yy), under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0), tint, alpha);
+    return true;
+}
 static bool on_screen_target(void) { return g_target == &g_screen_buf && g_target->pixels; }
 
 void gfx_blit_window(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
@@ -981,57 +997,6 @@ u32 cdl_ease_out(u32 elapsed_ms, u32 duration_ms) {
 
 i32 cdl_lerp(i32 a, i32 b, u32 t256) {
     return a + (i32)(((i64)(b - a) * (i32)t256) / 256);
-}
-
-/* ── Click ripples ─────────────────────────────────────────────────────────
- * A Material-style splash: a translucent disc that blooms out from the click
- * point and fades. Spawned centrally on every left-click (gui.c) so the whole
- * UI reacts without each widget having to opt in. */
-#define MAX_RIPPLES 6
-typedef struct { i32 x, y; u32 born; u32 color; bool active; } ripple_t;
-static ripple_t ripples[MAX_RIPPLES];
-
-void gfx_ripple(i32 x, i32 y, u32 color) {
-    u32 now = timer_ms();
-    int slot = 0; u32 oldest = 0xFFFFFFFFu;
-    for (int i = 0; i < MAX_RIPPLES; i++) {
-        if (!ripples[i].active) { slot = i; break; }
-        if (ripples[i].born < oldest) { oldest = ripples[i].born; slot = i; }
-    }
-    ripples[slot].x = x; ripples[slot].y = y; ripples[slot].born = now;
-    ripples[slot].color = color ? color : COL_ACCENT; ripples[slot].active = true;
-}
-
-static void circle_blend(i32 cx, i32 cy, i32 r, u32 color, u32 a) {
-    if (r <= 0 || a == 0) return;
-    for (i32 dy = -r; dy <= r; dy++) {
-        i32 dx = (i32)gfx_isqrt((u32)(r * r - dy * dy));
-        blend_span(cx - dx, cy + dy, 2 * dx + 1, color, a);
-    }
-}
-
-void gfx_ripples_draw(void) {
-    u32 now = timer_ms();
-    const u32 life = 300, R = 48;
-    for (int i = 0; i < MAX_RIPPLES; i++) {
-        if (!ripples[i].active) continue;
-        u32 age = now - ripples[i].born;
-        if (age >= life) { ripples[i].active = false; continue; }
-        u32 t = age * 256u / life;              /* 0..256 eased-out radius */
-        u32 er = 256u - (256u - t) * (256u - t) / 256u;
-        i32 r = (i32)(R * er / 256u);
-        u32 a = 80u - 80u * t / 256u;           /* fade with expansion */
-        if (a < 2) continue;
-        circle_blend(ripples[i].x, ripples[i].y, r, ripples[i].color, a);
-        gfx_dirty(ripples[i].x - r, ripples[i].y - r, 2 * r + 1, 2 * r + 1);
-    }
-}
-
-/* True while any ripple is still animating, so the main loop knows to keep
- * redrawing until they settle (like the smoothed cursor). */
-bool gfx_ripples_active(void) {
-    for (int i = 0; i < MAX_RIPPLES; i++) if (ripples[i].active) return true;
-    return false;
 }
 
 void gfx_rect_rounded(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color) {

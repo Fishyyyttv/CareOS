@@ -31,6 +31,7 @@ u32  flows_default_accent(u32 i);               /* accent a new Flow at index i 
  * one "accent focus name" line per Flow. */
 u32  flows_serialize(const flows_t *f, char *out, u32 cap);
 void flows_parse(flows_t *f, const char *text, u32 len);   /* bad or empty input leaves the defaults */
+bool wm_flows_peek(const char *user, flows_t *out);        /* gui/wm.c: someone's list before they sign in; false: none kept */
 #define FLOWS_FILE_MAX (DESK_MAX * (DESK_NAME_MAX + 8) + 64)
 
 #endif

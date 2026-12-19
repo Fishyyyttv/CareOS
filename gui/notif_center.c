@@ -18,6 +18,7 @@
 #include "tokens.h"
 #include "../apps/notif_prefs.h"
 #include "../apps/settings_index.h"
+#include "careshell.h"
 
 void shell_launch(app_id_t app, const char *name);       /* gui/taskbar.c */
 const char *shell_app_name(app_id_t app);
@@ -107,7 +108,7 @@ static void layout(rect_t bell, i32 rise, nc_layout_t *L) {
     collect();
     L->content_h = list_content_h();
     i32 fixed = NC_PAD + NC_HEAD_H + 8 + NC_DND_H + 12 + 1 + 12 + 12 + NC_FOOT_H + NC_PAD;
-    i32 maxh = (i32)SCREEN_H - TK_SHELF_H - 8 - 16;
+    i32 maxh = shelf_pop_room() - 16;
     i32 lh = L->content_h;
     if (fixed + lh > maxh) lh = maxh - fixed;
     if (lh < 80) lh = 80;
@@ -115,7 +116,7 @@ static void layout(rect_t bell, i32 rise, nc_layout_t *L) {
     i32 x = bell.x + bell.w - NC_W;
     if (x + NC_W > (i32)SCREEN_W - 8) x = (i32)SCREEN_W - 8 - NC_W;
     if (x < 8) x = 8;
-    i32 y = (i32)SCREEN_H - TK_SHELF_H - 8 - h + rise;
+    i32 y = shelf_pop_y(h, rise);
     L->panel = rect_make(x, y, NC_W, h);
     L->list = rect_make(x + NC_PAD, y + NC_PAD + NC_HEAD_H + 8 + NC_DND_H + 12 + 1 + 12, NC_W - 2 * NC_PAD, lh);
     i32 maxs = L->content_h - lh;
@@ -271,6 +272,12 @@ void notif_center_draw(rect_t bell, i32 rise, i32 mx, i32 my) {
     }
 }
 
+static void open_settings(u32 a, u32 b) {
+    (void)a; (void)b;
+    shell_launch(APP_SETTINGS, shell_app_name(APP_SETTINGS));
+    window_t *w = wm_find_app(APP_SETTINGS);
+    if (w) { w->settings_tab = SET_NOTIFY; w->scroll = 0; w->input_buf[0] = 0; w->input_len = 0; }
+}
 /* 0: not ours, 1: handled, 2: handled, close the popover. */
 int notif_center_mouse(rect_t bell, i32 rise, mouse_t *m) {
     nc_layout_t L; layout(bell, rise, &L);
@@ -297,9 +304,7 @@ int notif_center_mouse(rect_t bell, i32 rise, mouse_t *m) {
             return 1;
         }
         case NH_SETTINGS: {
-            shell_launch(APP_SETTINGS, shell_app_name(APP_SETTINGS));
-            window_t *w = wm_find_app(APP_SETTINGS);
-            if (w) { w->settings_tab = SET_NOTIFY; w->scroll = 0; w->input_buf[0] = 0; w->input_len = 0; }
+            careshell_post(open_settings, 0, 0);
             return 2;
         }
         default: return 1;

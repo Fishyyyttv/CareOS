@@ -15,6 +15,8 @@
  */
 #include "kernel.h"
 #include "appdb.h"
+#include "canvas.h"
+#include "careshell.h"
 #include "gui.h"
 #include "ui.h"
 #include "tokens.h"
@@ -374,7 +376,7 @@ u32 shell_recent_paths(const char **out, u32 max) {
 }
 
 /* ---- Launching --------------------------------------------------------------------------- */
-static void home_open_entry(const app_entry_t *entry) {
+void home_open_entry(const app_entry_t *entry) {
     if (!entry) return;
     home_close();
     app_id_t app = launcher_app_id(entry);
@@ -438,8 +440,9 @@ static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
 static i32 tw(const char *s, u32 slot, font_weight_t w) { return gfx_str_role_width(s, FONT_ROLE_UI, slot, w); }
 
 /* ---- Backdrop -------------------------------------------------------------------------------- */
+static i32 home_foot(void) { return canvas_on() ? 0 : TASKBAR_H; }      /* what the Shelf keeps at the bottom */
 static void build_backdrop(void) {
-    i32 sw = (i32)SCREEN_W, h = (i32)SCREEN_H - TASKBAR_H;
+    i32 sw = (i32)SCREEN_W, h = (i32)SCREEN_H - home_foot();
     if (!s_backdrop || s_backdrop_w != sw || s_backdrop_h != h) {
         if (s_backdrop) kfree(s_backdrop);
         s_backdrop = (u32 *)kmalloc((size_t)sw * (size_t)h * 4u);
@@ -539,7 +542,7 @@ static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
         return;
     }
     /* Rows under group headers; drop rows from the end until it all fits above the Shelf. */
-    i32 room = (i32)SCREEN_H - TASKBAR_H - 40 - y;
+    i32 room = (i32)SCREEN_H - home_foot() - 40 - y;
     for (;;) {
         u32 heads = 0;
         for (u32 g = 0; g < s_ngrp; g++) if (s_grp[g].first < shown) heads++;
@@ -609,7 +612,8 @@ static void draw_flow_card(rect_t r, u32 flow, const mouse_t *m) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
         if (!w || !w->active || w->minimized || w->desktop != flow) continue;
-        i32 x = mini.x + w->rect.x * mini.w / sw, y = mini.y + w->rect.y * (mini.h - 7) / uh;
+        i32 ox, oy; canvas_region(flow, &ox, &oy);
+        i32 x = mini.x + (w->rect.x - ox) * mini.w / sw, y = mini.y + (w->rect.y - oy) * (mini.h - 7) / uh;
         i32 ww = w->rect.w * mini.w / sw, wh = w->rect.h * (mini.h - 7) / uh;
         if (ww < 6) ww = 6;
         if (wh < 5) wh = 5;
@@ -651,7 +655,7 @@ static void row_meta(rect_t row, const char *title, const char *flow, const char
 }
 
 static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
-    i32 bottom = (i32)SCREEN_H - TASKBAR_H - 16;
+    i32 bottom = (i32)SCREEN_H - home_foot() - 16;
 
     /* Greeting + Resume. */
     {
@@ -821,12 +825,12 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
     }
 }
 
+static i32 home_top(void) { return ((i32)SCREEN_H < 800 ? 24 : 44) + (canvas_on() ? shell_free().y : 0); }
 static void draw_content(const mouse_t *m, i32 rise) {
     s_nhits = 0;
     i32 sw = (i32)SCREEN_W;
     i32 w = sw - 48 < TK_HOME_W ? sw - 48 : TK_HOME_W;
-    i32 x = (sw - w) / 2, y = 44 + rise;
-    if ((i32)SCREEN_H < 800) y = 24 + rise;
+    i32 x = (sw - w) / 2, y = home_top() + rise;
     rect_t find = rect_make(x, y, w, TK_FIND_H);
     draw_find(find);
     y += TK_FIND_H + 22;
@@ -855,6 +859,8 @@ bool launcher_caret_tick(void) {
     else gui_damage_full();
     return true;
 }
+
+void launcher_crashed(void) { launcher_open = false; s_anim_ready = false; s_backdrop_ok = false; }
 
 void launcher_draw(mouse_t *m) {
     u32 now = timer_ms();
@@ -889,9 +895,35 @@ void launcher_draw(mouse_t *m) {
         gfx_blend_image(0, 0, s_backdrop, s_backdrop_w, s_backdrop_h, (u8)((u32)p * 255u / SPRING_ONE));
     /* The sheet rises 14 px as it arrives; on the way out only the dimming fades. */
     if (launcher_open) {
-        gfx_set_clip(0, 0, (i32)SCREEN_W, (i32)SCREEN_H - TASKBAR_H);
+        gfx_set_clip(0, 0, (i32)SCREEN_W, (i32)SCREEN_H - home_foot());
         draw_content(m, (i32)(((i64)(SPRING_ONE - p) * 14) / SPRING_ONE));
         gfx_clear_clip();
+    }
+}
+
+/* What a click in Home does: the desktop's work (careshell_post). */
+static void home_act(u32 kind, u32 arg) {
+    switch (kind) {
+    case H_RESULT: activate_result(arg); return;
+    case H_RESUME: home_close(); return;
+    case H_FLOW:   home_close(); wm_switch_desktop(arg); return;
+    case H_ADD_FLOW: wm_desktop_new(); return;
+    case H_WINDOW: {
+        window_t *w = wm_find_instance(arg);
+        home_close();
+        if (w) shell_launch(w->app, w->title);
+        return;
+    }
+    case H_APP:    home_open_app(arg); return;
+    case H_RECENT:
+        home_close();
+        if (arg < s_nrecent) {
+            char path[112];
+            kstrcpy(path, s_recent[arg].path);
+            if (!fassoc_open(path)) notify_push("Jump back in", "That file is not there any more.", COL_RED);
+        }
+        return;
+    default: return;
     }
 }
 
@@ -900,41 +932,21 @@ void launcher_handle_mouse(mouse_t *m) {
     if (!m->left_clicked) return;
     for (u32 i = 0; i < s_nhits; i++) {
         if (!rect_contains(s_hits[i].r, m->x, m->y)) continue;
-        u32 arg = s_hits[i].arg;
-        switch (s_hits[i].kind) {
-        case H_RESULT: activate_result(arg); return;
-        case H_RESUME: home_close(); return;
-        case H_FLOW:   home_close(); wm_switch_desktop(arg); return;
-        case H_ADD_FLOW: wm_desktop_new(); return;
-        case H_WINDOW: {
-            window_t *w = wm_find_instance(arg);
-            home_close();
-            if (w) shell_launch(w->app, w->title);
-            return;
-        }
-        case H_APP:    home_open_app(arg); return;
-        case H_RECENT:
-            home_close();
-            if (arg < s_nrecent) {
-                char path[112];
-                kstrcpy(path, s_recent[arg].path);
-                if (!fassoc_open(path)) notify_push("Jump back in", "That file is not there any more.", COL_RED);
-            }
-            return;
-        default: break;
-        }
+        if (s_hits[i].kind == H_NONE) continue;
+        careshell_post(home_act, s_hits[i].kind, s_hits[i].arg);
+        return;
     }
     /* The find field keeps Home open; a click on the dimmed desktop closes it. */
     i32 sw = (i32)SCREEN_W, w = sw - 48 < TK_HOME_W ? sw - 48 : TK_HOME_W;
-    if (rect_contains(rect_make((sw - w) / 2, 0, w, 44 + TK_FIND_H + 8), m->x, m->y)) return;
-    if (m->y < (i32)SCREEN_H - TASKBAR_H) home_close();
+    if (rect_contains(rect_make((sw - w) / 2, 0, w, home_top() + TK_FIND_H + 8), m->x, m->y)) return;
+    if (m->y < (i32)SCREEN_H - home_foot()) home_close();
 }
 
 void launcher_handle_key(char c) {
     if (!launcher_open) return;
     u8 k = (u8)c;
     if (c == 27) { home_close(); return; }
-    if (c == '\n' || c == 13) { if (s_qlen && s_nres) activate_result((u32)s_sel); return; }
+    if (c == '\n' || c == 13) { if (s_qlen && s_nres) careshell_post(home_act, H_RESULT, (u32)s_sel); return; }
     if (s_nres) {
         u32 lim = s_shown ? s_shown : HOME_ROWS;
         int n = (int)(s_nres > lim ? lim : s_nres);

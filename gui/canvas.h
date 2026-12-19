@@ -18,7 +18,16 @@ void canvas_look(i64 x, i64 y, u32 zoom);     /* at once; world point for the mi
 /* These fly there (gui/flight.h), or go at once with Reduce motion. */
 void canvas_unzoom(void);                     /* zoom 1 around the same point */
 void canvas_show(const window_t *w);          /* zoom 1, w in the middle */
-void canvas_fit(void);                        /* the overview: every window of this Flow in view */
+void canvas_fit(void);                        /* every window of this Flow in view */
+void canvas_see_all(void);                    /* the overview: this Flow, and from there all of them */
+void canvas_tidy(void);                       /* lays this Flow's windows out without overlaps and shows them */
+
+/* Each Flow is a region of the canvas (gui/flowmap.h). Where it starts; (0, 0) when the canvas is off. */
+void canvas_region(u32 flow, i32 *x, i32 *y);
+void canvas_flow_go(u32 from, u32 to);        /* the camera is at once where it last was in Flow to */
+void canvas_flow_swap(void);                  /* back to what it showed before that, and again */
+void canvas_flow_removed(u32 flow);
+void canvas_draw_regions(void);               /* their names and borders, from far enough away */
 void canvas_next(int dir);                    /* focus the nearest window to the left 0, right 1, up 2, down 3 */
 void canvas_reveal(const window_t *w);        /* canvas_show, unless it is already well in view */
 void canvas_zoom(i32 notches, i32 sx, i32 sy);/* > 0 closer; the point under (sx, sy) stays put */

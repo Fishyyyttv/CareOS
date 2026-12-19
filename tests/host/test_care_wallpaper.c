@@ -67,6 +67,42 @@ int main(void) {
     near_rgb(buf[700 * w + 100], 0x0F, 0x13, 0x1D, 1);
     near_rgb(buf[390 * w + 760], 0x0F, 0x13, 0x1D, 1);
 
+    /* Colours: each is clearly its own, Daylight brighter than Dusk, the same for
+     * every accent, with the shapes visible on the ground. */
+    {
+        static const struct { const char *name; int hi, lo; } HUE[] = {      /* strongest and weakest channel: 16 red, 8 green, 0 blue */
+            { "Red", 16, 8 }, { "Orange", 16, 0 }, { "Yellow", 16, 0 }, { "Lime", 8, 0 }, { "Green", 8, 16 }, { "Teal", 8, 16 },
+            { "Cyan", 0, 16 }, { "Blue", 0, 16 }, { "Indigo", 0, 8 }, { "Purple", 0, 8 }, { "Magenta", 16, 8 }, { "Pink", 16, 8 },
+        };
+        u32 seen[2][16];
+        assert(CARE_WALL_COUNT - CARE_WALL_COLORS == 12);
+        for (u32 k = 0; k < 12; k++) {
+            u32 st = CARE_WALL_COLORS + k;
+            assert(!strcmp(care_wallpaper_name(st), HUE[k].name));
+            for (int dark = 0; dark < 2; dark++) {
+                care_wallpaper_render(buf, w, h, w, dark, coral, st);
+                u32 g = buf[0], disc = buf[700 * w + 100], glow = buf[20 * w + 1300];
+                assert(ch(g, HUE[k].hi) - ch(g, HUE[k].lo) > 60);
+                for (int c = 0; c <= 16; c += 8) assert(ch(g, HUE[k].hi) >= ch(g, c) && ch(g, HUE[k].lo) <= ch(g, c));
+                assert(g != disc && glow != g);
+                for (u32 j = 0; j < k; j++) {
+                    int d = 0;
+                    for (int c = 0; c <= 16; c += 8) d += abs(ch(g, c) - ch(seen[dark][j], c));
+                    assert(d > 40);
+                }
+                seen[dark][k] = g;
+                care_wallpaper_render(buf, w, h, w, dark, indigo, st);
+                assert(buf[0] == g && buf[700 * w + 100] == disc && buf[20 * w + 1300] == glow);
+            }
+            assert(ch(seen[0][k], 16) + ch(seen[0][k], 8) + ch(seen[0][k], 0) > ch(seen[1][k], 16) + ch(seen[1][k], 8) + ch(seen[1][k], 0) + 60);
+        }
+        assert(!strcmp(care_wallpaper_name(CARE_WALL_ARC), "Arc") && !strcmp(care_wallpaper_name(CARE_WALL_COUNT), "Arc"));
+        /* What was saved: the old photos and anything unknown are Arc now. */
+        assert(care_wallpaper_style(0) == CARE_WALL_ARC && care_wallpaper_style(5) == CARE_WALL_ARC);
+        assert(care_wallpaper_style(WALLPAPER_CARE + 1) == CARE_WALL_DUNES && care_wallpaper_style(WALLPAPER_CARE + CARE_WALL_COUNT) == CARE_WALL_ARC);
+        assert(care_wallpaper_style(WALLPAPER_CARE + CARE_WALL_COLORS) == CARE_WALL_COLORS);
+    }
+
     /* Odd sizes and a stride wider than the width must not write past rows. */
     u32 sw = 1366, sh = 768, stride = 1400;
     u32 *big = malloc((size_t)stride * sh * 4);

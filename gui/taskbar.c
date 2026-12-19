@@ -17,6 +17,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "theme.h"
 #include "canvas.h"
 #include "ui.h"
 #include "tokens.h"
@@ -32,6 +33,10 @@
 #include "../apps/clock_tools.h"
 #include "../apps/usearch.h"
 #include "../apps/search_core.h"
+#include "careshell.h"
+#include "surface.h"
+#include "inspect.h"
+#include "appdb.h"
 
 void usearch_register(void);              /* gui/usearch_ui.c: the built-in search providers */
 
@@ -47,9 +52,13 @@ void usearch_register(void);              /* gui/usearch_ui.c: the built-in sear
 #define POP_GAP     8          /* popovers float 8 px above the Shelf */
 
 static i32 s_mx = -10000, s_my = -10000;
+static void pop_open(int which);
+static i32  pop_rise(void);
+static u32  mix_key(u32 k, u32 v);
+static u32  mix_text(u32 k, const char *t);
 static bool s_pressed = false;
 
-enum { POP_NONE = 0, POP_FLOW, POP_PANEL, POP_PIP, POP_CLOCK, POP_NOTES };
+enum { POP_NONE = 0, POP_FLOW, POP_PANEL, POP_PIP, POP_CLOCK, POP_NOTES, POP_CMD };
 /* The Notification Center popover (gui/notif_center.c). */
 rect_t notif_center_rect(rect_t bell, i32 rise);
 void   notif_center_draw(rect_t bell, i32 rise, i32 mx, i32 my);
@@ -115,7 +124,8 @@ void shell_launch(app_id_t app, const char *name) {
     }
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);
-    wm_open(app, name ? name : shell_app_name(app), (sw - ww) / 2, (sh - SH_H - wh) / 2, ww, wh);
+    rect_t f = shell_free();
+    wm_open(app, name ? name : shell_app_name(app), f.x + (f.w - ww) / 2, f.y + (f.h - wh) / 2, ww, wh);
 }
 
 /* A further window of an app that can have several (Files, Notes). */
@@ -130,7 +140,41 @@ void shell_launch_new(app_id_t app) {
         if (o && o->active && o->app == app && wm_on_current_desktop(o)) step += 32;
     }
     if (step > 160) step = 160;
-    wm_open_new(app, shell_app_name(app), (sw - ww) / 2 + step, (sh - SH_H - wh) / 2 + step, ww, wh);
+    rect_t f = shell_free();
+    wm_open_new(app, shell_app_name(app), f.x + (f.w - ww) / 2 + step, f.y + (f.h - wh) / 2 + step, ww, wh);
+}
+
+/* What a click in the shell asks the desktop to do (careshell_post). */
+static void do_launch(u32 app, u32 b)     { (void)b; shell_launch((app_id_t)app, shell_app_name((app_id_t)app)); }
+static void do_launch_new(u32 app, u32 b) { (void)b; shell_launch_new((app_id_t)app); }
+static void do_flow(u32 d, u32 b)         { (void)b; wm_switch_desktop(d); }
+static void do_flow_new(u32 a, u32 b)     { (void)a; (void)b; wm_desktop_new(); }
+static void do_flow_layout(u32 d, u32 save) { wm_flow_layout_cmd(d, save != 0); }
+static void do_focus_mode(u32 d, u32 on)  { wm_flow_set_focus(d, on != 0); }
+static void do_theme(u32 mode, u32 b)     { (void)b; app_settings_apply_theme(mode); }
+static void do_night(u32 on, u32 b)       { (void)b; nightlight_set(on != 0, nightlight_strength(), nightlight_scheduled()); }
+static void do_shot(u32 kind, u32 b)      { (void)b; screenshot_request((int)kind); }
+static void do_overview(u32 a, u32 b)     { (void)a; (void)b; overview_toggle(); }
+static void do_pin_app(u32 d, u32 app);
+static void do_pip_shown(u32 on, u32 b) {
+    (void)b;
+    pip_brain_t *p = pip_brain();
+    if (on) p->enabled = true;
+    p->show = on != 0;
+    pip_mark_dirty(); pip_save_now();
+}
+static void do_power(u32 a, u32 b) {
+    (void)a; (void)b;
+    mouse_t m; kmemset(&m, 0, sizeof m);
+    mouse_peek(&m.x, &m.y);
+    if (session_power_menu(&m, false) == POWER_LOGOUT) g_session_action = SESSION_ACT_LOGOUT;
+}
+/* A window by its id: bring it to the front, or (toggle) tuck it away and back. */
+static void do_window(u32 inst, u32 toggle) {
+    window_t *w = wm_find_instance(inst);
+    if (!w) return;
+    if (toggle || w->minimized) wm_minimize(w);
+    else { wm_focus(w); canvas_reveal(w); }
 }
 
 /* Pinned apps differ per Flow, so the bar stays short. */
@@ -143,11 +187,46 @@ typedef struct { rect_t rect; app_id_t app; window_t *win; } shelf_slot_t;
 typedef struct {
     rect_t bar, home, overview, pill, status, clock, focus, later, pip, bell;
     bool   has_focus, has_later, has_pip, net, sound, night;
+    bool   spatial;
+    rect_t rail, add, tidy, pin, cmd, field;      /* the spatial desktop's other two bars */
     i32    vr_x;
     shelf_slot_t slots[SLOT_MAX];
     i32    n;
     char   time_s[16], date_s[16], later_s[16];
 } shelf_t;
+
+/* ---- The bars are layers ---------------------------------------------------------------
+ * Classic: the Shelf, held at the bottom edge, which no window covers. Spatial: a
+ * bar along the top, a rail of tools on the left and the command bar, with this
+ * Flow's apps, at the bottom: they float over the canvas, and windows may pass
+ * under them; what they keep clear is where a window is filled, snapped or shown. */
+#define TOP_H    48
+#define TOP_M    10
+#define RAIL_W   52
+#define RAIL_N   4
+#define CMD_H    56
+#define CMD_FIELD 300
+static i32 s_cmd_w = CMD_FIELD + 16;
+
+static u32 bar_layers(layer_t l[SHELL_BARS]) {
+    kmemset(l, 0, sizeof(layer_t) * SHELL_BARS);
+    if (!canvas_on()) {
+        l[SHELL_BAR] = (layer_t){ .on = true, .input = true, .role = LAYER_TOP, .anchor = LAYER_AT_LEFT | LAYER_AT_RIGHT | LAYER_AT_BOTTOM, .h = SH_H, .exclusive = SH_H };
+        return 1;
+    }
+    bool home = launcher_visible();                       /* Home brings its own field */
+    l[SHELL_BAR]  = (layer_t){ .on = true, .input = true, .role = LAYER_TOP, .anchor = LAYER_AT_LEFT | LAYER_AT_RIGHT | LAYER_AT_TOP, .h = TOP_H, .mt = TOP_M, .ml = TOP_M, .mr = TOP_M, .exclusive = TOP_M + TOP_H + SH_GAP };
+    l[SHELL_RAIL] = (layer_t){ .on = !home, .input = true, .role = LAYER_TOP, .anchor = LAYER_AT_LEFT, .w = RAIL_W, .h = RAIL_N * (SH_HOME + SH_GAP) - SH_GAP + 12, .ml = TOP_M, .exclusive = TOP_M + RAIL_W + SH_GAP };
+    l[SHELL_CMD]  = (layer_t){ .on = !home, .input = true, .role = LAYER_TOP, .anchor = LAYER_AT_BOTTOM, .w = s_cmd_w, .h = CMD_H, .mb = TOP_M, .exclusive = TOP_M + CMD_H + SH_GAP };
+    return SHELL_BARS;
+}
+rect_t shell_free(void) {
+    layer_t l[SHELL_BARS];
+    u32 n = bar_layers(l);
+    for (u32 i = 0; i < n; i++) l[i].on = true;           /* the room stays the same while Home covers it */
+    layer_rect_t r = layers_free(l, n, (i32)SCREEN_W, (i32)SCREEN_H);
+    return rect_make(r.x, r.y, r.w, r.h);
+}
 
 static bool shelf_hidden(void) { return wm_chrome_hidden() && !launcher_open; }
 
@@ -190,10 +269,22 @@ static void str_dotted(i32 x, i32 y, const char *a, const char *b, u32 fg, u32 s
 static void shelf_layout(shelf_t *L) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     kmemset(L, 0, sizeof *L);
-    L->bar = rect_make(0, sh - SH_H, sw, SH_H);
-    i32 x = SH_PAD, cy = L->bar.y + SH_H / 2;
+    layer_t ly[SHELL_BARS];
+    bar_layers(ly);
+    layer_rect_t at = layer_place(&ly[SHELL_BAR], sw, sh);
+    L->bar = rect_make(at.x, at.y, at.w, at.h);
+    L->spatial = canvas_on();
+    i32 x = L->bar.x + (L->spatial ? 4 : SH_PAD), cy = L->bar.y + L->bar.h / 2;
     L->home = rect_make(x, cy - SH_HOME / 2, SH_HOME, SH_HOME);       x += SH_HOME + SH_GAP;
-    L->overview = rect_make(x, cy - SH_HOME / 2, SH_HOME, SH_HOME);   x += SH_HOME + SH_GAP;
+    if (L->spatial) {                                     /* the rail: see all, add, tidy, pin */
+        at = layer_place(&ly[SHELL_RAIL], sw, sh);
+        if (ly[SHELL_RAIL].on) L->rail = rect_make(at.x, at.y, at.w, at.h);
+        rect_t *b[RAIL_N] = { &L->overview, &L->add, &L->tidy, &L->pin };
+        for (int i = 0; i < RAIL_N && L->rail.w; i++)
+            *b[i] = rect_make(L->rail.x + (RAIL_W - SH_HOME) / 2, L->rail.y + 6 + i * (SH_HOME + SH_GAP), SH_HOME, SH_HOME);
+    } else {
+        L->overview = rect_make(x, cy - SH_HOME / 2, SH_HOME, SH_HOME);   x += SH_HOME + SH_GAP;
+    }
     L->pill = rect_make(x, cy - SH_PILL_H / 2, SH_PILL_W, SH_PILL_H); x += SH_PILL_W + SH_GAP;
     L->vr_x = x;                                                       x += 1 + SH_GAP;
 
@@ -215,8 +306,21 @@ static void shelf_layout(shelf_t *L) {
         L->slots[L->n].win = w;
         L->n++;
     }
+    i32 acy = cy;
+    if (L->spatial) {                                     /* the apps sit beside the command field */
+        s_cmd_w = 8 + CMD_FIELD + (L->n ? 13 + L->n * (SH_APP + SH_GAP + 2) - 2 : 0) + 8;
+        ly[SHELL_CMD].w = s_cmd_w;
+        at = layer_place(&ly[SHELL_CMD], sw, sh);
+        if (ly[SHELL_CMD].on) {
+            L->cmd = rect_make(at.x, at.y, at.w, at.h);
+            L->field = rect_make(at.x + 8, at.y + (CMD_H - 40) / 2, CMD_FIELD, 40);
+        }
+        acy = at.y + CMD_H / 2;
+        L->vr_x = at.x + 8 + CMD_FIELD + 6;
+        x = L->vr_x + 7;
+    }
     for (int i = 0; i < L->n; i++) {
-        L->slots[i].rect = rect_make(x, cy - SH_APP / 2, SH_APP, SH_APP);
+        L->slots[i].rect = rect_make(x, acy - SH_APP / 2, L->spatial && !L->cmd.w ? 0 : SH_APP, SH_APP);
         x += SH_APP + SH_GAP + 2;
     }
 
@@ -236,7 +340,7 @@ static void shelf_layout(shelf_t *L) {
     L->night = nightlight_active_now();
     i32 cw = text_w(L->time_s, 1, FONT_W_BOLD), dw = text_w(L->date_s, 0, FONT_W_REGULAR);
     if (dw > cw) cw = dw;
-    i32 rx = sw - SH_PAD - (cw + 20);
+    i32 rx = L->bar.x + L->bar.w - (L->spatial ? 4 : SH_PAD) - (cw + 20);
     L->clock = rect_make(rx, cy - SH_STATUS_H / 2, cw + 20, SH_STATUS_H);
     i32 ng = (L->net ? 1 : 0) + (L->sound ? 1 : 0) + (L->night ? 1 : 0);
     if (ng == 0) ng = 1;                                   /* the Panel stays reachable: a sliders glyph */
@@ -271,6 +375,93 @@ static void shelf_layout(shelf_t *L) {
 
 static bool over(rect_t r) { return rect_contains(r, s_mx, s_my); }
 
+/* ---- The command bar (spatial) --------------------------------------------------------------
+ * One field for Pip and for launching: what is typed goes, locally, to the same
+ * ranked list Home and Pip use. The answers stand above it. */
+#define CMD_ROWS 5
+static char s_cmd_q[64];
+static u32  s_cmd_len;
+static us_result_t s_cmd_res[CMD_ROWS];
+static u32  s_cmd_n, s_cmd_sel;
+
+static void do_see_all(u32 a, u32 b)    { (void)a; (void)b; canvas_see_all(); }
+static void do_tidy(u32 a, u32 b)       { (void)a; (void)b; canvas_tidy(); }
+static void do_pin_window(u32 a, u32 b) {
+    (void)a; (void)b;
+    window_t *w = wm_focused();
+    if (!w) { notify_push("Canvas", "Click a window first, then pin it.", g_theme->ac); return; }
+    wm_pin(w, !w->pinned);
+}
+static void do_cmd(u32 i, u32 b) {
+    (void)b;
+    if (i >= s_cmd_n) return;
+    us_result_t pick = s_cmd_res[i];
+    s_pop = POP_NONE; s_cmd_len = 0; s_cmd_q[0] = 0; s_cmd_n = 0;
+    if (pick.kind == US_K_APP) {
+        const app_entry_t *e = appdb_find(pick.payload);
+        if (e) { home_open_entry(e); return; }
+    }
+    us_activate(&pick, 0);                                /* asks by itself before a restart or a shut down */
+}
+static void cmd_search(void) {
+    us_query_t q;
+    usearch_register();
+    s_cmd_sel = 0;
+    s_cmd_n = s_cmd_len ? us_search(s_cmd_q, s_cmd_res, CMD_ROWS, &q) : 0;
+}
+static void cmd_open(void) { s_cmd_len = 0; s_cmd_q[0] = 0; s_cmd_n = 0; pop_open(POP_CMD); }
+void shelf_toggle_command(void) { if (s_pop == POP_CMD) s_pop = POP_NONE; else cmd_open(); }
+
+static bool cmd_typed(char c) {
+    u8 k = (u8)c;
+    if (c == 27) s_pop = POP_NONE;
+    else if (c == '\n' || c == 13) { if (s_cmd_n) careshell_post(do_cmd, s_cmd_sel, 0); }
+    else if (k == KEY_NAV_DOWN || c == '\t') { if (s_cmd_n) s_cmd_sel = (s_cmd_sel + 1) % s_cmd_n; }
+    else if (k == KEY_NAV_UP) { if (s_cmd_n) s_cmd_sel = (s_cmd_sel + s_cmd_n - 1) % s_cmd_n; }
+    else if (c == '\b') { if (s_cmd_len) { s_cmd_q[--s_cmd_len] = 0; cmd_search(); } }
+    else if (c >= 32 && c <= 126 && s_cmd_len < sizeof s_cmd_q - 1) { s_cmd_q[s_cmd_len++] = c; s_cmd_q[s_cmd_len] = 0; cmd_search(); }
+    return true;
+}
+static u32 cmd_key(u32 k) { return mix_key(mix_text(k, s_cmd_q), s_pop == POP_CMD ? 1u + (timer_ms() / 500u) % 2u : 0u); }
+
+static void cmd_field_paint(rect_t r) {
+    if (!r.w) return;
+    bool on = s_pop == POP_CMD;
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, on || over(r) ? g_theme->hover2 : g_theme->card);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_TILE, on ? g_theme->ac : tk_hair(g_theme->shelf));
+    ui_glyph(UI_GLYPH_SEARCH, r.x + 12, r.y + (r.h - 16) / 2, 16, on ? g_theme->ac_tx : g_theme->dim);
+    i32 tx = r.x + 12 + 16 + 10, ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), tw = r.x + r.w - 12 - tx;
+    if (s_cmd_len) gfx_str_role_fit(tx, ty, tw, s_cmd_q, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    else gfx_str_role_fit(tx + (on ? 4 : 0), ty, tw, "Try 'terminal'", g_theme->tx3, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+    if (on && (timer_ms() / 500) % 2 == 0) {
+        i32 cw = s_cmd_len ? text_w(s_cmd_q, 1, FONT_W_REGULAR) : 0;
+        if (cw < tw) gfx_rect(tx + cw + 1, ty + 1, 2, line_h(1) - 2, g_theme->ac);
+    }
+}
+
+static rect_t cmdpop_rect(const shelf_t *L) {
+    i32 h = 12 + (i32)(s_cmd_n ? s_cmd_n : 1) * TK_ROW_H, w = 420;
+    return rect_make(L->field.x, L->cmd.y - POP_GAP - h + pop_rise(), w, h);
+}
+static rect_t cmdpop_row(rect_t p, u32 i) { return rect_make(p.x + 6, p.y + 6 + (i32)i * TK_ROW_H, p.w - 12, TK_ROW_H); }
+static void cmdpop_draw(const shelf_t *L) {
+    if (!L->cmd.w) return;
+    rect_t p = cmdpop_rect(L);
+    ui_pop(p);
+    if (!s_cmd_len) { ui_row(cmdpop_row(p, 0), UI_GLYPH_GRID, "All apps, Flows and recent files", over(cmdpop_row(p, 0)), false, g_theme->pop); return; }
+    if (!s_cmd_n) { str_box(p.x + 18, p.y + 6, TK_ROW_H, p.w - 36, "Nothing found. Try an app, \"tile\" or \"dark\".", g_theme->tx3, 1, FONT_W_REGULAR); return; }
+    for (u32 i = 0; i < s_cmd_n; i++) {
+        const us_result_t *r = &s_cmd_res[i];
+        ui_glyph_t g = r->kind == US_K_APP ? UI_GLYPH_GRID : r->kind == US_K_FILE ? UI_GLYPH_DOC : r->kind == US_K_SETTING ? UI_GLYPH_SLIDERS : UI_GLYPH_ARROW_R;
+        ui_row(cmdpop_row(p, i), g, r->title, over(cmdpop_row(p, i)) || i == s_cmd_sel, i == s_cmd_sel, g_theme->pop);
+    }
+}
+static void cmdpop_click(const shelf_t *L) {
+    rect_t p = cmdpop_rect(L);
+    if (!s_cmd_len) { s_pop = POP_NONE; launcher_open = true; return; }
+    for (u32 i = 0; i < s_cmd_n; i++) if (over(cmdpop_row(p, i))) { careshell_post(do_cmd, i, 0); return; }
+}
+
 /* ---- Drawing: the bar ------------------------------------------------------------------ */
 static void draw_chip(rect_t r, ui_glyph_t g, const char *label, bool accent) {
     /* .chip: 28 tall, 14 radius, --card on a --line edge, 12.5 px semibold --tx2;
@@ -284,15 +475,18 @@ static void draw_chip(rect_t r, ui_glyph_t g, const char *label, bool accent) {
     gfx_str_role(r.x + 10 + 13 + 6, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
-void taskbar_draw(void) {
-    if (shelf_hidden()) return;
-    shelf_t L;
-    shelf_layout(&L);
+/* Everything on the bars except Pip, at its place on the screen. */
+static void bars_paint(const shelf_t *LP) {
+    shelf_t L = *LP;
     u32 shelf = g_theme->shelf;
-
-    if (!gfx_glass_rect(L.bar.x, L.bar.y, L.bar.w, L.bar.h, 0, shelf, theme_glass().panel))
-        gfx_rect(L.bar.x, L.bar.y, L.bar.w, L.bar.h, shelf);
-    gfx_hline(L.bar.x, L.bar.y, L.bar.w, tk_hair(shelf));
+    rect_t all[SHELL_BARS] = { L.bar, L.rail, L.cmd };
+    for (int i = 0; i < SHELL_BARS; i++) {
+        rect_t b = all[i];
+        if (!b.w) continue;
+        if (!gfx_glass_ground(b.x, b.y, b.w, b.h, shelf, theme_glass().panel)) gfx_rect(b.x, b.y, b.w, b.h, shelf);
+        if (L.spatial) gfx_rect_rounded_outline(b.x, b.y, b.w, b.h, TK_R_POP, tk_hair(shelf));
+        else gfx_hline(b.x, b.y, b.w, tk_hair(shelf));
+    }
 
     /* Home: the CareOS mark in the Flow accent. */
     if (launcher_open)       gfx_rect_rounded(L.home.x, L.home.y, L.home.w, L.home.h, TK_R_SHELF, tk_soft(shelf));
@@ -320,7 +514,20 @@ void taskbar_draw(void) {
                          wm_desktop_name(g_current_desktop), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         ui_glyph(UI_GLYPH_CHEVRON_U, r.x + r.w - 10 - 14, r.y + (r.h - 14) / 2, 14, g_theme->ink);
     }
-    gfx_rect(L.vr_x, L.bar.y + (SH_H - 24) / 2, 1, 24, tk_hair(shelf));
+    if (!L.spatial) gfx_rect(L.vr_x, L.bar.y + (SH_H - 24) / 2, 1, 24, tk_hair(shelf));
+    else {
+        if (L.n) gfx_rect(L.vr_x, L.cmd.y + (CMD_H - 24) / 2, 1, 24, tk_hair(shelf));
+        const window_t *f = wm_focused();
+        const struct { rect_t r; ui_glyph_t g; bool on; } B[3] = {
+            { L.add, UI_GLYPH_PLUS, false }, { L.tidy, UI_GLYPH_ARRANGE, false }, { L.pin, UI_GLYPH_PIN, f && f->pinned } };
+        for (int i = 0; i < 3; i++) {
+            rect_t r = B[i].r;
+            if (B[i].on)      gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_SHELF, tk_soft(shelf));
+            else if (over(r)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_SHELF, tk_hover(shelf));
+            ui_glyph(B[i].g, r.x + (r.w - 20) / 2, r.y + (r.h - 20) / 2, 20, B[i].on ? g_theme->ac_tx : g_theme->dim);
+        }
+        cmd_field_paint(L.field);
+    }
 
     /* This Flow's apps. */
     for (int i = 0; i < L.n; i++) {
@@ -347,7 +554,6 @@ void taskbar_draw(void) {
     if (L.has_later) draw_chip(L.later, UI_GLYPH_BELL, L.later_s, false);
     if (L.has_pip) {
         if (over(L.pip) || s_pop == POP_PIP) gfx_rect_rounded(L.pip.x, L.pip.y, L.pip.w, L.pip.h, TK_R_SHELF, tk_hover(shelf));
-        pip_draw(L.pip.x + 4, L.pip.y + 4, 36, (u32)pip_mood(), !pip_brain()->anim);
     }
     {   /* The bell: a moon while Do Not Disturb is on; an accent dot for unread. */
         rect_t r = L.bell;
@@ -381,6 +587,107 @@ void taskbar_draw(void) {
                      FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
 
+}
+
+/* ---- The pictures of the bars ------------------------------------------------------------
+ * Each bar is painted once into a surface and shown from there until something on
+ * it changes. The camera and the windows never make it out of date. */
+static struct { u32 surf, key; rect_t at; bool on; } s_bar[SHELL_BARS];
+
+static u32 mix_key(u32 k, u32 v) { return (k ^ v) * 16777619u; }
+static u32 mix_rect(u32 k, rect_t r) { return mix_key(mix_key(mix_key(mix_key(mix_key(k, (u32)r.x), (u32)r.y), (u32)r.w), (u32)r.h), over(r)); }
+static u32 mix_text(u32 k, const char *t) { while (*t) k = mix_key(k, (u8)*t++); return mix_key(k, 0); }
+
+/* A number for all that the bars show. */
+static u32 bars_key(const shelf_t *L) {
+    (void)gfx_frost();                                    /* brings the blurred wallpaper up to date */
+    const rect_t R[] = { L->bar, L->home, L->overview, L->pill, L->status, L->clock, L->focus, L->later, L->pip, L->bell,
+                         L->rail, L->add, L->tidy, L->pin, L->cmd, L->field };
+    u32 k = 2166136261u;
+    for (u32 i = 0; i < sizeof R / sizeof *R; i++) k = mix_rect(k, R[i]);
+    const window_t *f = wm_focused();
+    k = mix_key(k, theme_generation());
+    k = mix_key(k, gfx_frost_gen());
+    k = mix_key(k, (u32)glass_on() | (u32)theme_glass().panel << 1);
+    k = mix_key(k, (u32)s_pop | (u32)s_pressed << 4 | (u32)launcher_open << 5 | (u32)overview_open() << 6 | (u32)L->net << 7 |
+                   (u32)L->sound << 8 | (u32)L->night << 9 | (u32)(L->sound && mixer_master_muted()) << 10 | (u32)notify_dnd() << 11 |
+                   (u32)(notify_unread_count() != 0) << 12 | (u32)(f && f->pinned) << 13 | (u32)L->spatial << 14);
+    k = mix_text(mix_text(mix_text(mix_text(k, L->time_s), L->date_s), L->later_s), wm_desktop_name(g_current_desktop));
+    for (int i = 0; i < L->n; i++) {
+        const window_t *w = L->slots[i].win;
+        k = mix_rect(mix_key(k, (u32)L->slots[i].app | (w ? 1u << 16 : 0u) | (w && w->focused ? 1u << 17 : 0u) | (w && w->minimized ? 1u << 18 : 0u)), L->slots[i].rect);
+    }
+    return L->spatial ? cmd_key(k) : k;
+}
+
+static void bars_refresh(const shelf_t *L) {
+    u32 key = bars_key(L);
+    rect_t all[SHELL_BARS] = { L->bar, L->rail, L->cmd };
+    for (int i = 0; i < SHELL_BARS; i++) {
+        rect_t b = all[i];
+        bool was = s_bar[i].on;
+        s_bar[i].on = b.w > 0;
+        if (!s_bar[i].on || (was && s_bar[i].key == key && !g_inspect_on)) continue;
+        if (s_bar[i].surf && (s_bar[i].at.w != b.w || s_bar[i].at.h != b.h)) surface_resize(s_bar[i].surf, b.w, b.h);
+        if (!s_bar[i].surf) s_bar[i].surf = surface_create(b.w, b.h, SURFACE_XRGB8888);
+        u32 stride;
+        u32 *px = s_bar[i].surf ? surface_map(s_bar[i].surf, false, &stride) : NULL;
+        if (!px) { s_bar[i].on = false; continue; }
+        gfx_buffer_t to = { px, (u32)b.w, (u32)b.h, stride * 4u, b.x, b.y };
+        gfx_ctx_t saved;
+        gfx_target_begin(&to, &saved);
+        bars_paint(L);
+        gfx_target_end(&saved);
+        damage_rect_t box;
+        surface_commit(s_bar[i].surf, NULL, 0, &box);
+        s_bar[i].key = key; s_bar[i].at = b;
+    }
+}
+
+/* Puts the pictures up; also what the compositor does by itself while the shell is down. */
+void shell_bars_show(void) {
+    for (int i = 0; i < SHELL_BARS; i++) {
+        if (!s_bar[i].on || (wm_chrome_hidden() && !launcher_open)) continue;
+        i32 w, h; u32 stride;
+        const u32 *px = surface_front(s_bar[i].surf, &w, &h, &stride);
+        if (!px) continue;
+        rect_t a = s_bar[i].at;
+        if (!canvas_on()) { gfx_blit_surface(a.x, a.y, px, w, h, stride, 0); continue; }
+        ui_shadow(a, TK_R_POP, false);
+        gfx_blit_window(a.x, a.y, w, h, px, w, h, stride, 0, 0, 65536u, TK_R_POP, false, NULL, 255);
+    }
+}
+
+/* Called between frames: damages the bars that will look different. */
+bool shell_bars_stale(void) {
+    if (shelf_hidden()) return false;
+    shelf_t L; shelf_layout(&L);
+    u32 key = bars_key(&L);
+    bool any = false;
+    for (int i = 0; i < SHELL_BARS; i++)
+        if (s_bar[i].on && s_bar[i].key != key) { rect_t b = s_bar[i].at; gui_damage(b.x, b.y, b.w, b.h); any = true; }
+    return any;
+}
+
+void shell_hover_damage(void) {
+    for (int i = 0; i < SHELL_BARS; i++) {
+        if (!s_bar[i].on) continue;
+        rect_t b = s_bar[i].at;
+        if (!canvas_on()) gui_damage(b.x, b.y - 40, b.w, b.h + 40);              /* the tooltip is above it, */
+        else if (i == SHELL_BAR) gui_damage(b.x - 8, b.y - 8, b.w + 16, b.h + 52);     /* below, */
+        else if (i == SHELL_RAIL) gui_damage(b.x - 8, b.y - 8, b.w + 260, b.h + 24);   /* or beside it */
+        else gui_damage(b.x - 40, b.y - 44, b.w + 80, b.h + 60);
+    }
+}
+
+void taskbar_draw(void) {
+    if (shelf_hidden()) return;
+    shelf_t L;
+    shelf_layout(&L);
+    bars_refresh(&L);
+    shell_bars_show();
+    if (L.has_pip) pip_draw(L.pip.x + 4, L.pip.y + 4, 36, (u32)pip_mood(), !pip_brain()->anim);
+
     /* Tooltip: the app's name, 8 px above its target. */
     /* [data-tip]: 8 px above the target, padding 5 / 9, 7 radius, --pop on --line2,
      * --sh2, 12 px semibold. */
@@ -390,9 +697,17 @@ void taskbar_draw(void) {
         if (over(L.bell)) { tip = notify_dnd() ? "Notifications (Do Not Disturb)" : "Notifications"; at = L.bell; }
         for (int i = 0; i < L.n && !tip; i++)
             if (over(L.slots[i].rect)) { tip = shell_app_name(L.slots[i].app); at = L.slots[i].rect; }
+        if (L.spatial) {
+            if (over(L.add))  { tip = "Add a window"; at = L.add; }
+            if (over(L.tidy)) { tip = "Tidy up"; at = L.tidy; }
+            if (over(L.pin))  { tip = "Keep the window in view"; at = L.pin; }
+        }
         if (tip) {
             i32 tw = text_w(tip, 0, FONT_W_BOLD) + 18 + 2, th = 26;
             rect_t t = rect_make(at.x + at.w / 2 - tw / 2, at.y - 8 - th, tw, th);
+            if (L.spatial && at.y < L.bar.y + L.bar.h) t.y = at.y + at.h + 10;
+            if (L.spatial && L.rail.w && rect_contains(L.rail, at.x, at.y)) { t.x = at.x + at.w + 12; t.y = at.y + (at.h - th) / 2; }
+            if (t.x + t.w > (i32)SCREEN_W - 4 && L.spatial) t.x = (i32)SCREEN_W - 4 - t.w;
             if (t.x < 4) t.x = 4;
             ui_shadow(t, 7, false);
             gfx_rect_rounded(t.x, t.y, t.w, t.h, TK_R(7), g_theme->pop);
@@ -420,6 +735,12 @@ void shelf_toggle_panel(void)   { pop_open(POP_PANEL); }
 void shelf_toggle_flow_menu(void) { pop_open(POP_FLOW); }
 void shelf_open_notifications(void) { if (s_pop != POP_NOTES) pop_open(POP_NOTES); }
 
+/* Popovers stand on the Shelf, or hang from the spatial desktop's top bar. */
+i32 shelf_pop_room(void) { return canvas_on() ? (i32)SCREEN_H - TOP_M - TOP_H - POP_GAP : (i32)SCREEN_H - SH_H - POP_GAP; }
+i32 shelf_pop_y(i32 h, i32 rise) {
+    return canvas_on() ? TOP_M + TOP_H + POP_GAP - rise : (i32)SCREEN_H - SH_H - POP_GAP - h + rise;
+}
+static i32 pop_y(i32 h) { return shelf_pop_y(h, pop_rise()); }
 static i32 pop_rise(void) {
     if (!s_pop_ready) return 0;
     i32 p = s_pop_sp.pos < 0 ? 0 : s_pop_sp.pos > SPRING_ONE ? SPRING_ONE : s_pop_sp.pos;
@@ -449,7 +770,7 @@ static void pippop_layout(pippop_t *P) {
     P->has_reply = s_pip_reply[0] != 0;
     /* right: 240px; bottom: 60px; width 316; padding 14; gap 12; rows 2 px apart. */
     i32 h = PP_PAD + 64 + 12 + (P->has_reply ? 40 + 12 : 0) + 3 * TK_ROW_H + 2 * 2 + 12 + TK_FIELD_H + 12 + 28 + PP_PAD;
-    i32 x = (i32)SCREEN_W - 240 - PP_W, y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();
+    i32 x = (i32)SCREEN_W - 240 - PP_W, y = pop_y(h);
     if (x < 8) x = 8;
     P->panel = rect_make(x, y, PP_W, h);
     i32 cy = y + PP_PAD + 64 + 12, ix = x + PP_PAD, iw = PP_W - 2 * PP_PAD;
@@ -517,10 +838,9 @@ static void pippop_draw(void) {
 static void pippop_click(void) {
     pippop_t P;
     pippop_layout(&P);
-    for (int i = 0; i < 3; i++) if (over(P.sugg[i])) { pip_run(PIP_SUGG_CMD[i]); return; }
+    for (int i = 0; i < 3; i++) if (over(P.sugg[i])) { careshell_post_text(pip_run, PIP_SUGG_CMD[i]); return; }
     if (over(P.hide)) {
-        pip_brain()->show = false;
-        pip_mark_dirty(); pip_save_now();
+        careshell_post(do_pip_shown, 0, 0);
         s_pop = POP_NONE;
         notify_push_ex(APP_PIP, "Pip is hidden", "Bring Pip back in Settings, under Pip.", NULL, NULL, NULL);
     }
@@ -542,7 +862,8 @@ static void flowmenu_layout(flowmenu_t *F) {
     F->has_layout = wm_flow_layout_exists(g_current_desktop);       /* daily/flows: saved layouts */
     i32 h = FM_PAD + FM_HEAD + (i32)F->n * FM_ROW + 11 + TK_ROW_H + (F->can_add ? TK_ROW_H : 0) + FM_PAD;
     h += TK_ROW_H + (F->has_layout ? TK_ROW_H : 0);
-    i32 x = SH_PAD + 2 * (SH_HOME + SH_GAP), y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();   /* left: 100px, over the pill */
+    shelf_t L; shelf_layout(&L);
+    i32 x = L.pill.x, y = pop_y(h);                                     /* left: 100px, over the pill */
     F->panel = rect_make(x, y, FM_W, h);
     i32 ry = y + FM_PAD + FM_HEAD;
     for (u32 i = 0; i < F->n; i++) { F->flows[i] = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, FM_ROW); ry += FM_ROW; }
@@ -612,11 +933,11 @@ static void flowmenu_click(void) {
     flowmenu_t F;
     flowmenu_layout(&F);
     for (u32 i = 0; i < F.n; i++)
-        if (over(F.flows[i])) { wm_switch_desktop(i); s_pop = POP_NONE; return; }
-    if (over(F.focus)) { wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop)); return; }
-    if (over(F.lsave)) { wm_flow_layout_cmd(g_current_desktop, true); s_pop = POP_NONE; return; }
-    if (F.has_layout && over(F.lrestore)) { wm_flow_layout_cmd(g_current_desktop, false); s_pop = POP_NONE; return; }
-    if (F.can_add && over(F.add)) { wm_desktop_new(); s_pop = POP_NONE; return; }
+        if (over(F.flows[i])) { careshell_post(do_flow, i, 0); s_pop = POP_NONE; return; }
+    if (over(F.focus)) { careshell_post(do_focus_mode, g_current_desktop, !wm_flow_focus(g_current_desktop)); return; }
+    if (over(F.lsave)) { careshell_post(do_flow_layout, g_current_desktop, true); s_pop = POP_NONE; return; }
+    if (F.has_layout && over(F.lrestore)) { careshell_post(do_flow_layout, g_current_desktop, false); s_pop = POP_NONE; return; }
+    if (F.can_add && over(F.add)) { careshell_post(do_flow_new, 0, 0); s_pop = POP_NONE; return; }
 }
 
 /* ---- Panel: quick settings + notifications ---------------------------------------------------
@@ -690,7 +1011,7 @@ static void panel_layout(panel_t *P) {
     i32 inner = PN_W - 2 * PN_PAD, tw = inner - 24 - 10 - 24;
     i32 fixed = PN_PAD + 3 * PN_TILE + 2 * 8 + PN_GAP + (P->has_vol ? PN_VOL_H + PN_GAP : 0)
               + 1 + PN_GAP + TK_BTN_SM_H + PN_GAP + PN_GAP + 1 + PN_GAP + TK_IB + PN_PAD;
-    i32 room = (i32)SCREEN_H - SH_H - POP_GAP - 8 - fixed;
+    i32 room = shelf_pop_room() - 8 - fixed;
 
     /* Group the store by app, in order of each app's newest note; stop at the screen. */
     notify_item_t raw[PN_NOTE_MAX];
@@ -723,7 +1044,7 @@ static void panel_layout(panel_t *P) {
     i32 x = L.status.x + L.status.w - PN_W;
     if (x + PN_W > (i32)SCREEN_W - 8) x = (i32)SCREEN_W - 8 - PN_W;
     if (x < 8) x = 8;
-    i32 y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();
+    i32 y = pop_y(h);
     P->panel = rect_make(x, y, PN_W, h);
 
     i32 ix = x + PN_PAD, cy = y + PN_PAD, cw = (inner - 8) / 2;
@@ -880,32 +1201,29 @@ static void panel_mouse(mouse_t *m) {
 
     if (over(P.tile[0])) {
         s_pop = POP_NONE;
-        shell_launch(APP_SETTINGS, "Settings");
+        careshell_post(do_launch, APP_SETTINGS, 0);
     } else if (over(P.tile[1])) {
-        wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop));
+        careshell_post(do_focus_mode, g_current_desktop, !wm_flow_focus(g_current_desktop));
     } else if (over(P.tile[2])) {
-        app_settings_apply_theme(g_theme->is_dark ? 1u : 0u);
+        careshell_post(do_theme, g_theme->is_dark ? 1u : 0u, 0);
     } else if (over(P.tile[3])) {
-        nightlight_set(!nightlight_enabled(), nightlight_strength(), nightlight_scheduled());
+        careshell_post(do_night, !nightlight_enabled(), 0);
     } else if (over(P.tile[4])) {
         s_pop = POP_NONE;
-        screenshot_request(SHOT_FULL);
+        careshell_post(do_shot, SHOT_FULL, 0);
     } else if (over(P.tile[5])) {                 /* Pip: in the Shelf, or hidden */
-        pip_brain_t *b = pip_brain();
-        if (pip_on()) b->show = false;
-        else { b->enabled = true; b->show = true; }
-        pip_mark_dirty(); pip_save_now();
+        careshell_post(do_pip_shown, !pip_on(), 0);
     } else if (P.n && over(P.clear)) {
         notify_clear_all();
     } else if (over(P.settings)) {
         s_pop = POP_NONE;
-        shell_launch(APP_SETTINGS, "Settings");
+        careshell_post(do_launch, APP_SETTINGS, 0);
     } else if (over(P.lock)) {
         s_pop = POP_NONE;
         g_lock_request = true;
     } else if (over(P.power)) {
         s_pop = POP_NONE;
-        if (session_power_menu(m, false) == POWER_LOGOUT) g_session_action = SESSION_ACT_LOGOUT;
+        careshell_post(do_power, 0, 0);
     } else {
         for (u32 i = 0; i < P.n; i++)
             if (over(P.note_x[i])) { notify_dismiss(P.items[i].id); return; }
@@ -966,7 +1284,7 @@ static void clockpop_layout(clockpop_t *C) {
     i32 grid_h = CP_WD_H + 2 + C->rows * CP_CELL_H + (C->rows - 1) * 2;
     i32 ag_h = C->nev ? (i32)C->nev * CP_AG_H + ((i32)C->nev - 1) * 2 : 29;
     i32 h = CP_PAD + CP_HEAD + 12 + grid_h + 12 + 1 + 12 + CP_LBL_H + 8 + ag_h + 12 + TK_BTN_SM_H + CP_PAD;
-    i32 x = (i32)SCREEN_W - 8 - CP_W, y = (i32)SCREEN_H - SH_H - POP_GAP - h + pop_rise();   /* right: 8px, bottom: 60px */
+    i32 x = (i32)SCREEN_W - 8 - CP_W, y = pop_y(h);   /* right: 8px, bottom: 60px */
     C->panel = rect_make(x, y, CP_W, h);
     i32 ix = x + CP_PAD, inner = CP_W - 2 * CP_PAD;
     C->cw = (inner - 6 * 2) / 7;
@@ -1059,7 +1377,7 @@ static void clockpop_click(void) {
     bool hit = over(C.open);
     for (u32 i = 0; i < C.nev && !hit; i++) hit = over(C.ag[i]);
     for (i32 k = 0; k < C.rows * 7 && !hit; k++) hit = over(clockpop_cell(&C, k));
-    if (hit) { s_pop = POP_NONE; shell_launch(APP_CALENDAR, "Calendar"); }
+    if (hit) { s_pop = POP_NONE; careshell_post(do_launch, APP_CALENDAR, 0); }
 }
 
 void shelf_popovers_draw(void) {
@@ -1067,8 +1385,21 @@ void shelf_popovers_draw(void) {
     else if (s_pop == POP_PANEL) panel_draw();
     else if (s_pop == POP_PIP) pippop_draw();
     else if (s_pop == POP_CLOCK) clockpop_draw();
+    else if (s_pop == POP_CMD) { shelf_t L; shelf_layout(&L); cmdpop_draw(&L); }
     else if (s_pop == POP_NOTES) { shelf_t L; shelf_layout(&L); notif_center_draw(L.bell, pop_rise(), s_mx, s_my); }
     notif_center_frame(s_pop == POP_NOTES);
+}
+
+static void do_pin_app(u32 d, u32 a) {
+    char msg[112];
+    app_id_t app = (app_id_t)a;
+    const char *flow = wm_desktop_name(d);
+    if (app == APP_SCRIPT) { notify_push("Shelf", "Installed apps open from Home and cannot be pinned yet.", g_theme->ac); return; }
+    int r = pins_toggle(d, app);
+    if (r < 0) ksprintf(msg, "%s already has %u pinned apps. Unpin one first.", flow, (u32)SP_PIN_MAX);
+    else if (r) ksprintf(msg, "%s is pinned to %s.", shell_app_name(app), flow);
+    else ksprintf(msg, "%s is unpinned from %s.", shell_app_name(app), flow);
+    notify_push("Shelf", msg, g_theme->ac);
 }
 
 /* Tracks the pointer and handles the Shelf and its popovers. Returns true when
@@ -1080,7 +1411,7 @@ bool shelf_handle_mouse(mouse_t *m) {
     if (shelf_hidden()) { s_pop = POP_NONE; return false; }
     shelf_t L;
     shelf_layout(&L);
-    bool on_bar = rect_contains(L.bar, m->x, m->y);
+    bool on_bar = over(L.bar) || over(L.rail) || over(L.cmd);
 
     if (s_pop != POP_NONE) {
         rect_t pr;
@@ -1088,11 +1419,13 @@ bool shelf_handle_mouse(mouse_t *m) {
         else if (s_pop == POP_PIP) { pippop_t P; pippop_layout(&P); pr = P.panel; }
         else if (s_pop == POP_CLOCK) { clockpop_t C; clockpop_layout(&C); pr = C.panel; }
         else if (s_pop == POP_NOTES) pr = notif_center_rect(L.bell, pop_rise());
+        else if (s_pop == POP_CMD) pr = cmdpop_rect(&L);
         else                       { panel_t P; panel_layout(&P); pr = P.panel; }
         if (s_drag || rect_contains(pr, m->x, m->y)) {
             if (s_pop == POP_FLOW) { if (m->left_clicked) flowmenu_click(); }
             else if (s_pop == POP_PIP) { if (m->left_clicked) pippop_click(); }
             else if (s_pop == POP_CLOCK) { if (m->left_clicked) clockpop_click(); }
+            else if (s_pop == POP_CMD) { if (m->left_clicked) cmdpop_click(&L); }
             else if (s_pop == POP_NOTES) { if (notif_center_mouse(L.bell, pop_rise(), m) == 2) s_pop = POP_NONE; }
             else panel_mouse(m);
             return true;
@@ -1107,14 +1440,7 @@ bool shelf_handle_mouse(mouse_t *m) {
         for (int i = 0; i < L.n; i++) {
             if (!over(L.slots[i].rect)) continue;
             app_id_t app = L.slots[i].app;
-            char msg[112];
-            const char *flow = wm_desktop_name(g_current_desktop);
-            if (app == APP_SCRIPT) { notify_push("Shelf", "Installed apps open from Home and cannot be pinned yet.", g_theme->ac); return true; }
-            int r = pins_toggle(g_current_desktop, app);
-            if (r < 0) ksprintf(msg, "%s already has %u pinned apps. Unpin one first.", flow, (u32)SP_PIN_MAX);
-            else if (r) ksprintf(msg, "%s is pinned to %s.", shell_app_name(app), flow);
-            else ksprintf(msg, "%s is unpinned from %s.", shell_app_name(app), flow);
-            notify_push("Shelf", msg, g_theme->ac);
+            careshell_post(do_pin_app, g_current_desktop, app);
             return true;
         }
         return true;
@@ -1123,13 +1449,23 @@ bool shelf_handle_mouse(mouse_t *m) {
 
     if (over(L.home))   { s_pop = POP_NONE; launcher_open = !launcher_open; return true; }
     if (over(L.pill))   { pop_open(POP_FLOW); return true; }
-    if (over(L.overview)) { s_pop = POP_NONE; launcher_open = false; overview_toggle(); return true; }
+    if (over(L.overview)) {
+        s_pop = POP_NONE; launcher_open = false;
+        if (L.spatial) careshell_post(do_see_all, 0, 0); else careshell_post(do_overview, 0, 0);
+        return true;
+    }
+    if (L.spatial) {
+        if (over(L.add))   { s_pop = POP_NONE; launcher_open = true; return true; }
+        if (over(L.tidy))  { s_pop = POP_NONE; careshell_post(do_tidy, 0, 0); return true; }
+        if (over(L.pin))   { s_pop = POP_NONE; careshell_post(do_pin_window, 0, 0); return true; }
+        if (over(L.field)) { if (s_pop != POP_CMD) cmd_open(); return true; }
+    }
     if (over(L.clock))  { pop_open(POP_CLOCK); return true; }
     if (over(L.status)) { pop_open(POP_PANEL); return true; }
     if (over(L.bell))   { pop_open(POP_NOTES); return true; }
     if (L.has_later && over(L.later)) { pop_open(POP_NOTES); return true; }
     if (L.has_pip && over(L.pip)) { s_pip_len = 0; s_pip_q[0] = 0; s_pip_reply[0] = 0; pop_open(POP_PIP); return true; }
-    if (L.has_focus && over(L.focus)) { wm_flow_set_focus(g_current_desktop, false); return true; }
+    if (L.has_focus && over(L.focus)) { careshell_post(do_focus_mode, g_current_desktop, false); return true; }
     for (int i = 0; i < L.n; i++) {
         if (!over(L.slots[i].rect)) continue;
         window_t *w = L.slots[i].win;
@@ -1139,7 +1475,7 @@ bool shelf_handle_mouse(mouse_t *m) {
          * of an app that can have several; with several open, a click on the
          * one in front moves to the next. */
         app_id_t app = L.slots[i].app;
-        if (keyboard_shift_held() && wm_app_multi(app)) { shell_launch_new(app); return true; }
+        if (keyboard_shift_held() && wm_app_multi(app)) { careshell_post(do_launch_new, app, 0); return true; }
         window_t *front = NULL, *next = NULL; u32 count = 0;
         for (int k = 0; k < MAX_WINDOWS; k++) {
             window_t *o = wm_get_window(k);
@@ -1155,11 +1491,11 @@ bool shelf_handle_mouse(mouse_t *m) {
                     if (o == front) { after = true; continue; }
                     if (after && o && o->active && o->app == app && wm_on_current_desktop(o)) { next = o; break; }
                 }
-            if (next) { if (next->minimized) wm_minimize(next); else { wm_focus(next); canvas_reveal(next); } return true; }
+            if (next) { careshell_post(do_window, next->instance_id, 0); return true; }
         }
-        if (front) wm_minimize(front);
-        else if (w) { if (w->minimized) wm_minimize(w); else { wm_focus(w); canvas_reveal(w); } }
-        else shell_launch(app, shell_app_name(app));
+        if (front) careshell_post(do_window, front->instance_id, 1);
+        else if (w) careshell_post(do_window, w->instance_id, 0);
+        else careshell_post(do_launch, app, 0);
         return true;
     }
     s_pop = POP_NONE;
@@ -1188,7 +1524,11 @@ bool shelf_pip_rect(rect_t *out) {
 }
 
 bool taskbar_contains(i32 x, i32 y) {
-    return !shelf_hidden() && y >= (i32)SCREEN_H - SH_H && x >= 0 && x < (i32)SCREEN_W;
+    if (shelf_hidden()) return false;
+    if (!canvas_on()) return y >= (i32)SCREEN_H - SH_H && x >= 0 && x < (i32)SCREEN_W;
+    layer_t l[SHELL_BARS];
+    u32 n = bar_layers(l);
+    return layer_at(l, n, (i32)SCREEN_W, (i32)SCREEN_H, x, y) >= 0;
 }
 
 /* Steps the popover's arrival; true while it is still moving. The Shelf itself
@@ -1199,7 +1539,7 @@ bool taskbar_animate(const mouse_t *m) {
     u32 now = timer_ms();
     spring_step(&s_pop_sp, motion_scale(now - s_pop_ms));
     s_pop_ms = now;
-    return !spring_settled(&s_pop_sp) || s_pop == POP_PIP;      /* Pip's caret blinks */
+    return !spring_settled(&s_pop_sp) || s_pop == POP_PIP || s_pop == POP_CMD;      /* their carets blink */
 }
 
 /* Where an app's Shelf icon is right now: the point its window travels to when
@@ -1209,14 +1549,21 @@ bool taskbar_slot_rect(app_id_t app, rect_t *out) {
     shelf_t L;
     shelf_layout(&L);
     for (int i = 0; i < L.n; i++)
-        if (L.slots[i].app == app) { *out = L.slots[i].rect; return true; }
+        if (L.slots[i].app == app && L.slots[i].rect.w) { *out = L.slots[i].rect; return true; }
     return false;
 }
 
+void shelf_reset(void) {
+    s_pop = POP_NONE; s_drag = 0; s_pressed = false;
+    s_pip_len = 0; s_pip_q[0] = s_pip_reply[0] = 0;
+    s_cmd_len = 0; s_cmd_q[0] = 0; s_cmd_n = 0;
+}
+
 bool shelf_key(char c) {
+    if (s_pop == POP_CMD) return cmd_typed(c);
     if (s_pop != POP_NONE && c == 27) { s_pop = POP_NONE; return true; }
     if (s_pop == POP_PIP) {                    /* the popover's field has the keyboard */
-        if (c == '\n' || c == 13) { if (s_pip_len) { pip_run(s_pip_q); s_pip_len = 0; s_pip_q[0] = 0; } }
+        if (c == '\n' || c == 13) { if (s_pip_len) { careshell_post_text(pip_run, s_pip_q); s_pip_len = 0; s_pip_q[0] = 0; } }
         else if (c == '\b') { if (s_pip_len) s_pip_q[--s_pip_len] = 0; }
         else if (c >= 32 && c <= 126 && s_pip_len < sizeof s_pip_q - 1) { s_pip_q[s_pip_len++] = c; s_pip_q[s_pip_len] = 0; }
         return true;

@@ -437,6 +437,7 @@ typedef struct window {
     u8     opacity;       /* 0-255 */
     u8     anim_kind;     /* WM_ANIM_* : open / close / minimise transition */
     rect_t anim_from;     /* where the transition starts: dock slot or a scaled-down copy */
+    bool   pinned;        /* on the canvas: it travels with the camera */
     glide_t glide;        /* on the canvas: moving to target_rect (gui/flight.h) */
     bool   glide_hand;    /* ... because it is dragged or resized */
     spring_t anim_sp;     /* transition progress, Q16: 0 = at anim_from, 1 = at target_rect (home) */
@@ -654,10 +655,6 @@ void gfx_glass_panel_ex(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha, i
 u32  cdl_ease_out(u32 elapsed_ms, u32 duration_ms);
 i32  cdl_lerp(i32 a, i32 b, u32 t256);
 
-/* Click ripples: spawn one at a point, draw+decay all, query if any animating. */
-void gfx_ripple(i32 x, i32 y, u32 color);
-void gfx_ripples_draw(void);
-bool gfx_ripples_active(void);
 
 /* ── Accent colour engine (drives primary/accent/selection theme-wide) ───── */
 void        theme_set_accent(u32 idx);
@@ -686,6 +683,7 @@ u32  widgets_layer_key(void);           /* changes when the widgets would look d
 bool widgets_dragging(void);
 u32  desktop_layer_key(void);           /* shortcut hover + hero visibility */
 bool widgets_handle_mouse(mouse_t *m);  /* true if a widget consumed the click/drag */
+void cpu_brand(char *out);             /* 52 bytes (apps/app_settings.c) */
 void clock_read_local(rtc_time_t *out); /* RTC + desktop timezone, date-normalised */
 i32  clock_day_of_week(i32 y, i32 m, i32 d);  /* 0 = Sunday */
 
@@ -934,6 +932,7 @@ rect_t wm_client_rect(window_t *w);
 
 /* -- Mouse driver --------------------------------------------------------- */
 void mouse_init(void);
+bool mouse_present(void);                      /* a PS/2 mouse answered */
 void mouse_update(mouse_t *m);
 void mouse_peek(i32 *x, i32 *y);                /* where the pointer will be once the waiting events are read */
 u64  mouse_take_oldest(void);                   /* TSC of the first event since the last call, 0 = none */
@@ -965,6 +964,7 @@ typedef struct {
 } gfx_ctx_t;
 void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *saved);
 void gfx_target_end(const gfx_ctx_t *saved);
+void gfx_ctx_save(gfx_ctx_t *saved);                     /* as they are now, for a later gfx_target_end */
 u32 gfx_getpixel(i32 x, i32 y);
 void gfx_read_clipped(i32 x, i32 y, i32 w, i32 h, u32 *dst);
 void gfx_present_now(rect_t a, rect_t b);
@@ -983,6 +983,8 @@ void gfx_blit_window(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh,
                      i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under, u8 alpha);
 /* A panel of glass. False, with nothing drawn, when there is no glass to draw. */
 bool gfx_glass_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha);
+bool gfx_glass_ground(i32 x, i32 y, i32 w, i32 h, u32 tint, u8 alpha);
+u32  gfx_frost_gen(void);
 /* Turn what is already drawn there in one of the key colours into glass. */
 void gfx_glass_keyed(i32 x, i32 y, i32 w, i32 h, const u32 key[4], u8 alpha);
 /* t around body (x, y, w, h), zoom Q16. hollow: nothing under the body. */
@@ -1026,6 +1028,8 @@ char gui_read_key(void);      /* keyboard_getchar() + sequence collapsing */
 /* -- Launcher ------------------------------------------------------------- */
 extern bool launcher_open;
 void launcher_draw(mouse_t *m);
+void launcher_crashed(void);                   /* CareShell died in it, maybe: closed, its picture made anew */
+void overview_drop(void);
 bool launcher_visible(void);     /* open, or still animating closed */
 bool launcher_animating(void);
 bool launcher_caret_tick(void);             /* caret phase flipped: field damaged, partial frame */
@@ -1073,6 +1077,11 @@ void app_terminal_close(window_t *w);
 void app_terminal_set_cwd(window_t *w, const char *path);   /* start a session in a folder */
 void app_min_size(app_id_t app, i32 *w, i32 *h);   /* smallest usable window */
 bool wm_on_current_desktop(const window_t *w);
+bool wm_shown(const window_t *w);             /* to be seen: on the canvas, the other Flows' windows too */
+void wm_set_flow(window_t *w, u32 d);         /* at the same place within the other Flow */
+void wm_shift(window_t *w, i32 dx, i32 dy);
+void wm_arrive_flow(u32 d);                   /* the camera came to rest there */
+void wm_pin(window_t *w, bool on);            /* it stays in view, in every Flow */
 void wm_switch_desktop(u32 d);          /* 0..wm_desktop_count()-1 */
 u32  wm_desktop_count(void);
 const char *wm_desktop_name(u32 d);

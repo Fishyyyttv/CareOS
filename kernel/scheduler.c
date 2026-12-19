@@ -170,10 +170,11 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     if (hardware_tick) { cur->total_ticks++; cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
 
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
-     * and wake timed sleepers whose deadline has passed. */
-    for (u32 i = 1; i < task_count; i++) {
+     * and wake timed sleepers whose deadline has passed. Task 0 is the desktop:
+     * no signal ends it, but it may sleep. */
+    for (u32 i = 0; i < task_count; i++) {
         tcb_t *t = &tasks[i];
-        if (t->state != TASK_DEAD && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
+        if (i && t->state != TASK_DEAD && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
             t->task_killed     = true;
             t->pending_signals = 0;
             ipc_task_exit((int)i);
@@ -223,9 +224,11 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
 }
 
 void hang_irq(registers_t *r);          /* gui/hang.c: interrupts an app call that stopped answering */
+void careshell_irq(registers_t *r);     /* gui/careshell.c: the same for the desktop's own UI */
 void scheduler_tick(registers_t *r) {
     timer_tick_advance();
     hang_irq(r);
+    careshell_irq(r);
     scheduler_run(r, true);
 }
 
@@ -371,8 +374,38 @@ void task_block_unless(volatile bool *flag) {
     task_yield();
 }
 
-void task_set_high_priority(int idx) {
-    if (idx >= 0 && (u32)idx < task_count) tasks[idx].high = true;
+void task_set_high_priority(int idx) { task_set_high(idx, true); }
+void task_set_high(int idx, bool on) {
+    if (idx >= 0 && (u32)idx < task_count) tasks[idx].high = on;
+}
+
+static void fresh_stack(tcb_t *t) {
+    u64 *sp = (u64 *)(t->kstack + TASK_STACK_SIZE);
+    *--sp = (u64)task_trampoline;
+    *--sp = 0x202; /* RFLAGS */
+    for (int i = 0; i < 15; i++) *--sp = 0; /* 15 registers */
+    t->rsp = (u64)sp;
+}
+u64 task_stack_top(int idx) { return (u64)(uintptr_t)tasks[idx].kstack + TASK_STACK_SIZE; }
+
+/* A kernel task that has died begins again, in its slot and on its stack. */
+bool task_restart(int idx, task_func_t fn) {
+    if (idx <= 0 || (u32)idx >= task_count || (u32)idx == current_task) return false;
+    tcb_t *t = &tasks[idx];
+    if (t->state != TASK_DEAD || t->is_user) return false;
+    if (!t->kstack && !(t->kstack = (u8 *)kmalloc(TASK_STACK_SIZE))) return false;
+    u64 f;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    fresh_stack(t);
+    __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
+    t->entry = (u64)fn;
+    t->pending_signals = t->wake_at = 0;
+    t->task_killed = t->cleaned = false;
+    t->exit_signal = t->exit_code = 0;
+    t->ticks_remaining = t->timeslice;
+    t->state = TASK_READY;
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    return true;
 }
 
 void task_sleep_until(u32 ms) {
@@ -382,6 +415,10 @@ void task_sleep_until(u32 ms) {
     tasks[current_task].state   = TASK_BLOCKED;
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     task_yield();
+    /* Nobody else could run: the yield came straight back, so wait here. */
+    volatile tcb_t *me = &tasks[current_task];
+    while (me->state == TASK_BLOCKED) __asm__ volatile ("sti; hlt");
+    me->state = TASK_RUNNING;
 }
 
 /* Make a blocked task (by task_create index) runnable again. */
@@ -429,7 +466,7 @@ __attribute__((noreturn)) void task_exit(void) {
         tasks[pid - 1].pending_signals |= (1u << CRASH_SIGCHLD);
     tasks[current_task].state = TASK_DEAD;
     task_yield();
-    while (1) { __asm__ volatile ("hlt"); }
+    while (1) { __asm__ volatile ("sti; hlt"); }   /* everyone else may be asleep: the timer has to get through to wake them */
 }
 
 __attribute__((noreturn)) void task_exit_with_status(int status) {

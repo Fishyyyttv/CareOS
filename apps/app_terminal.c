@@ -779,7 +779,7 @@ static void term_exec(window_t *w,char *line){
             else if(!kstrcmp(argv[2],"mouse")) settings_set_mouse_sensitivity((u32)katoi(argv[3]));
             else if(!kstrcmp(argv[2],"boot_fast")) settings_set_boot_fast(!kstrcmp(argv[3],"1")||!kstrcmp(argv[3],"on")||!kstrcmp(argv[3],"true"));
             else if(!kstrcmp(argv[2],"clock24")) settings_set_clock_24h(!kstrcmp(argv[3],"1")||!kstrcmp(argv[3],"on")||!kstrcmp(argv[3],"true"));
-            else if(!kstrcmp(argv[2],"wallpaper")) settings_set_wallpaper((u32)katoi(argv[3]));
+            else if(!kstrcmp(argv[2],"wallpaper")) { void wallpics_none(void); wallpics_none(); settings_set_wallpaper((u32)katoi(argv[3])); }
             else if(!kstrcmp(argv[2],"dns")){
                 u32 dns=0;
                 if(term_parse_ipv4(argv[3],&dns)!=0){ term_out(w,"settings: invalid IPv4\n"); return; }
