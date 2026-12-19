@@ -162,7 +162,7 @@ Off by default. Until it has its own controls (Phase 4) and a Settings switch, t
 | 2.1 World and camera | **Done** | `gui/camera.c` (host-tested both ways, with round trips): position and zoom in Q16 fixed point, zoom 1/16 to 4. `window_t.rect` is the world position. With the canvas off the camera stays home, so world and screen are the same. `gui/canvas.c` holds the one camera. Its target and velocity come with the springs in Phase 4. |
 | 2.2 Layers | **Partial** | Backdrop, then windows through the camera, then the shell, which never moves. Desktop shortcuts and widgets are still part of the backdrop picture, so they stay on the screen too. They are separated in Phases 3 and 6. |
 | 2.3 Mipmaps | **Done** | `gui/mip.c` (SSE2, host-tested): 1/2 to 1/16, made when first needed, and only the changed part is made again. Overview still makes its own thumbnails. |
-| 2.4 Blits | **Partial** | Row copy at zoom 1, bilinear while moving, four samples per pixel once at rest (`gui/scale.c`), visible parts only. No premultiplied-alpha blend: no window has an alpha channel yet. |
+| 2.4 Blits | **Partial** | Row copy at zoom 1, bilinear while moving, four samples per pixel once at rest (`gui/scale.c`), visible parts only. The premultiplied-alpha blend came with glass in Phase 3. |
 | 2.5 Snapping to 1:1 | **Done** | `camera_snap()`, 100 ms after the last camera change. |
 | 2.6 Culling and occlusion | **Done** | `gui/region.c` (host-tested) and `wm_plan_frame()`: covered windows, shadows and backdrop are not drawn. Used by the classic desktop too. |
 | 2.7 Throttling | **Done** | Windows off the screen are not refreshed. Below 35% zoom a window refreshes at most 20 times a second. The optional `surface_hint` was not added. |
@@ -207,10 +207,46 @@ actual size instead.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 3.1 Blurred wallpaper | **Partial** | `glass_blur()` (`gui/glass.c`, host-tested) is the blur. `ui_glass()` is still called by the shell but draws an opaque panel (`gui/ui.c:54`), so it is the place to turn glass back on. |
-| 3.2 Shadows | **Partial** | `gui/shadow.c` computes shadows every frame. A pre-rendered 9-slice is new. |
-| 3.3 Corners | **Partial** | `gui/aa.c` has cached antialiased masks per radius. Reuse for surfaces. |
-| 3.4 Borders, focus ring | **Done** | Accent outline on the focused window. The fade is new. |
+| 3.1 Blurred wallpaper | **Done** | `frost_blur()` (`gui/frost.c`, SSE2, host-tested): quarter size, three box passes, scaled back up. Made when the wallpaper changes. The blurred copy is kept at full size (8 MB), because scaling it up in every frame costs about five times a copy. |
+| 3.2 Shadows | **Done** | `gui/shadow9.c` (host-tested): one tile for a resting and one for a focused window, stretched and zoomed. The tiles do not depend on the theme, only the strength does. |
+| 3.3 Corners | **Done** | `gfx_blit_window()`: the four corner squares are kept, the window is drawn, and the mask from `gui/aa.c` puts them back. |
+| 3.4 Borders, focus ring | **Done** | `draw_edge()`: border, a light line inside it on glass, and the accent ring, which fades in 160 ms together with the shadow (at once with Reduce motion). |
+
+Glass is on whenever the canvas is on. "Reduce transparency" and high contrast make everything solid. Classic is not
+changed. How it works:
+
+- Apps still paint solid colours. When a window's picture is finished, `frost_key()` makes the pixels in the theme's
+  window, side pane and Terminal background colours see-through (premultiplied, so zoom filters them correctly). Text,
+  buttons, cards and pictures stay solid.
+- Only the title bar becomes glass in Browser, Paint, Photos, DOOM, Maze and 3D, where such a colour may be content.
+- Glass always shows the blurred wallpaper, also where another window lies below. That is the plan's "tint only" case,
+  and it keeps covered windows out of the drawing.
+- The blurred wallpaper's brightness is limited (at most 120 of 255 in Dusk, at least 160 in Daylight) and the tint is
+  84% solid for windows and 80% for panels. Without this, quiet text fell to a contrast of 2.6 over a white wallpaper.
+  Now the worst case in windows is 4.2 to 4.5 in Dusk and 3.9 to 4.3 in Daylight (solid: 4.4 to 5.3).
+- `theme_glass()` holds the values. They move into the theme files in Phase 5.
+
+**Results.** VirtualBox, as in Phase 2, two boots of each build in turn.
+
+| Run | Phase 2 mean / p95 | Phase 3 mean / p95 |
+|---|---|---|
+| Pan at 100% | 4.2 to 4.3 / 6.4 to 6.5 ms | 5.1 to 5.2 / 7.5 to 7.8 ms |
+| Pan at 75% | 6.2 to 6.5 / 9.2 ms | 7.4 to 7.6 / 10.0 to 11.0 ms |
+| Pan at 50% | 5.1 to 5.2 / 8.1 to 8.6 ms | 6.2 to 7.2 / 9.1 to 11.0 ms |
+| Pan at 25% | 5.1 to 5.2 / 7.4 to 7.7 ms | 6.2 to 6.6 / 9.1 to 10.3 ms |
+| All windows, 16% | 5.1 / 7.3 to 7.7 ms | 5.9 / 8.3 to 8.9 ms |
+| Zoom 100% to 12% and back | 6.2 to 6.4 / 9.0 ms | 7.3 to 8.0 / 10.5 to 11.6 ms |
+| Classic, whole-screen redraw | 3.6 to 3.8 / 5.5 to 6.0 ms | 3.8 / 6.2 to 6.4 ms |
+
+- 62 fps in every run. An earlier Phase 3 build, run once and not in turn, was slower: up to 8.2 ms mean, 12.1 ms p95.
+- The wallpaper blur takes 4.9 ms, once per change. A focused window's shadow takes 0.26 to 0.29 ms from the tile and
+  0.65 to 0.71 ms the classic way (`[glass-bench]`).
+- Classic screens: pixel for pixel the same as in Phase 0, on the same five screens.
+- Looked at by eye in QEMU: Dusk and Daylight, dark and bright wallpapers, 27%, 60% and 100%, Home, Overview, the clock
+  panel, dragging a window, switching the canvas off.
+- Not looked at: the fade of the focus ring in motion, opening and closing windows on glass, and other screen sizes.
+  Plain QEMU's frame rate was not measured again. Nothing was run on real hardware.
+- Host tests: 75 of 77 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 
 ### Phase 4: motion and controls
 

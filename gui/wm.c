@@ -38,6 +38,8 @@
 #include "snap_assist.h"
 #include "canvas.h"
 #include "perf.h"
+#include "frost.h"
+#include "motion.h"
 #include "hang.h"
 _Static_assert(SNAP_LEFT == SNAPM_LEFT && SNAP_BR == SNAPM_BR && SNAP_FULL == SNAPM_FULL, "snap ids");
 #include "appguard.h"      /* trust: a faulting app closes, the desktop stays */
@@ -108,13 +110,53 @@ void wm_touch_app(app_id_t app) {
     for (int i = 0; i < MAX_WINDOWS; i++) if (windows[i].active && windows[i].app == app) windows[i].touch++;
 }
 
+/* -- The spatial look: glass, smooth corners, a ring that fades in -------------- */
+#define RING_MS 160
+/* How solid a window's background is; 255: no glass. */
+static u8 glass_alpha(void) { return glass_on() && gfx_frost() ? theme_glass().window : 255; }
+
+/* Apps that show pictures: there a background colour is part of the content. */
+static bool shows_pictures(const window_t *w) {
+    switch (w->app) {
+    case APP_BROWSER: case APP_PAINT: case APP_PHOTOS: case APP_DOOM: case APP_MAZE: case APP_3D: return true;
+    default: return false;
+    }
+}
+u32 app_terminal_ground(void);
+static void glass_keys(u32 key[FROST_KEYS]) {
+    key[0] = g_theme->surface; key[1] = g_theme->pane; key[2] = app_terminal_ground(); key[3] = key[0];
+}
+
+bool wm_ring_tick(void) {
+    bool moved = false;
+    u32 now = timer_ms();
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (!w->active) continue;
+        u8 to = w->focused ? 255 : 0;
+        u32 dt = now - w->ring_ms;
+        if (dt > 33) dt = 33;
+        if (w->ring == to || !canvas_on() || motion_reduced()) {
+            if (w->ring != to && canvas_on()) { wm_damage_window(w); moved = true; }
+            w->ring = to; w->ring_ms = now;
+            continue;
+        }
+        i32 step = (i32)(dt * 255 / RING_MS);
+        if (!step) continue;
+        i32 v = to ? w->ring + step : w->ring - step;
+        w->ring = (u8)(v < 0 ? 0 : v > 255 ? 255 : v); w->ring_ms = now;
+        wm_damage_window(w); moved = true;
+    }
+    return moved;
+}
+
 static void wm_surface_query(const window_t *w, wcache_query_t *q) {
     kmemset(q, 0, sizeof *q);
     q->focused  = w->focused;
     q->live     = wm_app_always_live(w) || g_inspect_on;
     q->w = w->rect.w; q->h = w->rect.h;
     q->now_ms   = timer_ms();
-    q->theme_id = wm_theme_id();
+    q->theme_id = wm_theme_id() ^ (canvas_on() ? 0x01000000u + glass_alpha() : 0u);
     q->font_id  = font_active_index();
     /* Being dragged changes where a window is, not what is in it. */
     q->touch    = w->dragging && w->wcache.valid ? w->wcache.touch : w->touch;
@@ -1131,6 +1173,14 @@ static bool window_render(window_t *w) {
     gfx_target_begin(&t, &saved);
     window_paint(w, false);
     gfx_target_end(&saved);
+    u8 ga = glass_alpha();
+    if (ga < 255) {
+        u32 key[FROST_KEYS]; glass_keys(key);
+        bool bar_only = shows_pictures(w);
+        for (i32 i = 0; i < q.h; i++)
+            frost_key(px + (u32)i * st, (u32)q.w, key, bar_only && i >= TITLEBAR_H ? 255 : ga);
+    }
+    w->glass = ga < 255;
     damage_rect_t d;
     if (surface_commit(w->surface, NULL, 0, &d)) {
         mip_damage(&w->mips, d.x, d.y, d.w, d.h);
@@ -1165,7 +1215,13 @@ bool wm_window_pixels(window_t *w, u32 *dst) {
         if (!rr_row_span(0, 0, ww, hh, CDL_R_WINDOW, r, &x0, &x1)) x0 = x1 = 0;
         const u32 *from = px + (u32)r * st;
         u32 *row = dst + (u32)r * (u32)ww;
-        for (i32 i = 0; i < ww; i++) row[i] = i >= x0 && i < x1 ? (from[i] | 0xFF000000u) : 0;
+        kmemcpy(row, from, (size_t)ww * 4u);
+        if (w->glass) {                        /* a thumbnail has no wallpaper behind it: its own tint */
+            u32 flat[64];
+            for (int i = 0; i < 64; i++) flat[i] = g_theme->surface;
+            for (i32 i = 0; i < ww; i += 64) frost_under(row + i, flat, (u32)(ww - i < 64 ? ww - i : 64));
+        }
+        for (i32 i = 0; i < ww; i++) row[i] = i >= x0 && i < x1 ? (row[i] | 0xFF000000u) : 0;
     }
     return true;
 }
@@ -1204,8 +1260,28 @@ void wm_plan_frame(void) {
 const blit_region_t *wm_plan_backdrop(void) { return &s_plan.backdrop; }
 u32 wm_plan_drawn(void) { return s_plan.drawn; }
 
+/* The two shadows of the spatial look, --sh2 and --sh3 in one tile each. */
+static const shadow9_t *shadow_tile(bool focused) {
+    static shadow9_t tile[2]; static bool made[2];
+    shadow9_t *t = &tile[focused];
+    i32 reach = focused ? 40 : 20;
+    if (!made[focused]) {
+        u16 *scratch = (u16 *)kmalloc(shadow9_scratch(CDL_R_WINDOW, reach));
+        made[focused] = scratch && shadow9_make(t, CDL_R_WINDOW, reach, scratch);
+        if (scratch) kfree(scratch);
+    }
+    return made[focused] ? t : NULL;
+}
+
 static void draw_shadow(const window_t *w, rect_t a, bool hollow) {
     bool d = g_theme->is_dark;
+    const shadow9_t *rest = canvas_on() ? shadow_tile(false) : NULL, *high = canvas_on() ? shadow_tile(true) : NULL;
+    if (rest && high) {                        /* one turns into the other as the focus ring fades */
+        u32 z = canvas_camera()->zoom; i32 r = scaled(CDL_R_WINDOW);
+        gfx_shadow9(a.x, a.y, a.w, a.h, r, rest, z, (u8)((d ? 110 : 44) * (255 - w->ring) / 255), scaled(d ? 6 : 4), hollow);
+        gfx_shadow9(a.x, a.y, a.w, a.h, r, high, z, (u8)((d ? 165 : 78) * w->ring / 255), scaled(d ? 18 : 14), hollow);
+        return;
+    }
     i32 blur = scaled(w->focused ? 40 : 20), dy = scaled(w->focused ? (d ? 20 : 16) : (d ? 6 : 4));
     u8 alpha = (u8)(w->focused ? (d ? 128 : 56) : (d ? 82 : 31));
     if (blur < 3) return;                      /* too small to see */
@@ -1217,13 +1293,24 @@ static void draw_shadow(const window_t *w, rect_t a, bool hollow) {
 static void draw_picture(window_t *w, rect_t a, const u32 *px, u32 stride) {
     const camera_t *c = canvas_camera();
     i32 sw = w->rect.w, sh = w->rect.h;
-    if (c->zoom == CAMERA_ONE) { gfx_blit_surface(a.x, a.y, px, sw, sh, stride, CDL_R_WINDOW); return; }
+    if (c->zoom == CAMERA_ONE && !canvas_on()) { gfx_blit_surface(a.x, a.y, px, sw, sh, stride, CDL_R_WINDOW); return; }
     u32 level = camera_mip_level(c->zoom), full = stride;
     const u32 *lp = mip_level(&w->mips, px, sw, sh, stride, level, &sw, &sh, &stride);
     if (!lp) { level = 0; lp = px; sw = w->rect.w; sh = w->rect.h; stride = full; }   /* no memory */
-    gfx_blit_surface_scaled(a.x, a.y, a.w, a.h, lp, sw, sh, stride, camera_u(c, w->rect.x, a.x, level),
-                            camera_v(c, w->rect.y, a.y, level), camera_sample_step(c, level),
-                            scaled(CDL_R_WINDOW), !canvas_moving() && c->zoom < CAMERA_ONE);
+    gfx_blit_window(a.x, a.y, a.w, a.h, lp, sw, sh, stride, camera_u(c, w->rect.x, a.x, level),
+                    camera_v(c, w->rect.y, a.y, level), camera_sample_step(c, level), scaled(CDL_R_WINDOW),
+                    !canvas_moving() && c->zoom < CAMERA_ONE, w->glass ? gfx_frost() : NULL);
+}
+
+/* The spatial look's edge: a quiet line, a light one inside it on glass, and
+ * the accent as far as the window has the focus. */
+static void draw_edge(const window_t *w, rect_t a) {
+    const wm_chrome_palette_t *chrome = theme_window_chrome();
+    i32 r = scaled(CDL_R_WINDOW);
+    gfx_ring_blend(a.x, a.y, a.w, a.h, r, chrome->border, 200);
+    if (w->glass && canvas_camera()->zoom >= CAMERA_ONE / 2)
+        gfx_ring_blend(a.x + 1, a.y + 1, a.w - 2, a.h - 2, r - 1, COL_WHITE, theme_glass().rim);
+    gfx_ring_blend(a.x, a.y, a.w, a.h, r, g_theme->ac, (u8)(w->ring * 3 / 4));
 }
 
 static void draw_window(int at) {
@@ -1260,9 +1347,10 @@ static void draw_window(int at) {
         for (u32 i = 0; i < vis->n; i++) {
             blit_box_t b = vis->box[i];
             gfx_set_clip_base(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
-            bool inside = b.x0 >= a.x && b.x1 <= a.x + a.w && b.y0 >= a.y + r && b.y1 <= a.y + a.h - r;
+            bool inside = b.x0 >= a.x + 2 * canvas_on() && b.x1 <= a.x + a.w - 2 * canvas_on() && b.y0 >= a.y + r && b.y1 <= a.y + a.h - r;
             if (shadow && !inside) draw_shadow(w, a, w->opacity == 255);
             draw_picture(w, a, px, st);
+            if (canvas_on() && !inside) draw_edge(w, a);
         }
         gfx_clear_clip_base();
     } else {                                   /* a transition's empty frame, or no memory */
@@ -1271,8 +1359,11 @@ static void draw_window(int at) {
         w->rect = a;                           /* the frame is drawn in screen pixels; on the canvas no app runs here */
         wm_corners(a.x, a.y, a.w, a.h, false);
         window_paint(w, frame_only);
+        u8 ga = glass_alpha();
+        if (ga < 255) { u32 key[FROST_KEYS]; glass_keys(key); gfx_glass_keyed(a.x, a.y, a.w, a.h, key, ga); }
         wm_corners(a.x, a.y, a.w, a.h, true);
         w->rect = world;
+        if (canvas_on()) draw_edge(w, a);
     }
 
     /* The arrange menu hangs below the bar and may pass the window's edge, so
@@ -1382,8 +1473,8 @@ static void window_paint(window_t *w, bool transition) {
     gfx_clear_clip_base();
     }
 
-    /* The focused window's edge carries the Flow accent. */
-    gfx_rect_rounded_outline(wx, wy, wd, ht, CDL_R_WINDOW, w->focused ? chrome->border_focus : chrome->border);
+    /* The focused window's edge carries the Flow accent (drawn by draw_edge on the canvas). */
+    if (!canvas_on()) gfx_rect_rounded_outline(wx, wy, wd, ht, CDL_R_WINDOW, w->focused ? chrome->border_focus : chrome->border);
 }
 
 /* Where the pointer is, for apps that draw hover states in their content. */

@@ -289,7 +289,8 @@ void taskbar_draw(void) {
     shelf_layout(&L);
     u32 shelf = g_theme->shelf;
 
-    gfx_rect(L.bar.x, L.bar.y, L.bar.w, L.bar.h, shelf);
+    if (!gfx_glass_rect(L.bar.x, L.bar.y, L.bar.w, L.bar.h, 0, shelf, theme_glass().panel))
+        gfx_rect(L.bar.x, L.bar.y, L.bar.w, L.bar.h, shelf);
     gfx_hline(L.bar.x, L.bar.y, L.bar.w, tk_hair(shelf));
 
     /* Home: the CareOS mark in the Flow accent. */

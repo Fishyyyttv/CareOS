@@ -143,7 +143,7 @@ void widgets_draw(mouse_t *m) {
     s_widget[0].rect = r;
     if (s_hover) r.y -= 1;                                  /* hover lifts it 1 px */
     ui_shadow(r, TK_R_POP, false);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->surface);
+    ui_surface(r, TK_R_POP, g_theme->surface);
     gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->line);
 
     rtc_time_t t;

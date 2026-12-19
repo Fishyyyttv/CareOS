@@ -3,8 +3,7 @@
  * Everything reads the theme tokens (gui/tokens.h, theme_t); nothing here
  * hard-codes a palette colour except the white switch knob. Depth without
  * glass: surfaces are opaque, Dusk lifts them by lightness and Daylight by
- * shadow. ui_glass() is kept as the entry point older shell code calls for a
- * floating panel; it now draws an opaque popover surface. */
+ * shadow. With the spatial look on, the shell's panels are glass instead. */
 #include "kernel.h"
 #include "gui.h"
 #include "ui.h"
@@ -48,6 +47,14 @@ void ui_damage_all(void) {}
 void ui_glass_forget(u32 id) { (void)id; }
 void ui_set_reduce_transparency(bool on) { g_reduce_transparency = on; }
 bool ui_glass_tint_only(void) { return true; }
+
+/* A floating panel's surface: glass in the spatial look, else solid. */
+void ui_surface(rect_t r, i32 radius, u32 tint) {
+    theme_glass_t g = theme_glass();
+    if (gfx_glass_rect(r.x, r.y, r.w, r.h, radius, tint, g.panel))
+        gfx_ring_blend(r.x + 1, r.y + 1, r.w - 2, r.h - 2, radius - 1, WHITE, g.rim);
+    else gfx_rect_rounded(r.x, r.y, r.w, r.h, radius, tint);
+}
 bool ui_reduce_transparency(void) { return g_reduce_transparency; }
 
 /* ---- Surfaces ------------------------------------------------------------------ */
@@ -55,7 +62,7 @@ void ui_glass(u32 id, rect_t r, i32 radius, u32 tint, u8 alpha, i32 blur, u32 fl
     (void)id; (void)alpha; (void)blur;
     if (r.w <= 0 || r.h <= 0) return;
     shadow_for(r, radius, flags);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, radius, tint);
+    ui_surface(r, radius, tint);
     if (flags & UI_GLASS_HAIRLINE) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, radius, tk_hair2(tint));
 }
 
@@ -68,7 +75,7 @@ void ui_panel(rect_t r, i32 radius, u32 fill, u32 flags) {
 /* A popover: --pop surface, 14 radius, stronger hairline, --sh3. */
 void ui_pop(rect_t r) {
     ui_shadow(r, TK_R_POP, true);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->pop);
+    ui_surface(r, TK_R_POP, g_theme->pop);
     gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_POP, tk_hair2(g_theme->pop));
 }
 

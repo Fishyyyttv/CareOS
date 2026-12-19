@@ -364,6 +364,7 @@ void perf_bench_start(const char *url) {
 bool perf_bench_active(void) { return s_bench || s_bench_closing; }
 
 static void bench_canvas_begin(void);
+static void bench_glass_report(void);
 static bool bench_canvas_step(void);
 
 void perf_bench_step(void) {
@@ -455,6 +456,7 @@ void perf_bench_step(void) {
         bench_copy_report();
         bench_scale_report();
         bench_canvas_begin();
+        bench_glass_report();
         return;
     }
     window_t *browser = bench_valid_window(3);
@@ -612,4 +614,27 @@ static bool bench_canvas_step(void) {
     }
     canvas_look(cx + (i64)bench_wave(ran, 3000, 1500) * 65536, cy + (i64)bench_wave(ran, 2300, 800) * 65536, zoom);
     return true;
+}
+
+/* What glass costs by itself: blurring the wallpaper, and one focused window's
+ * shadow drawn the classic way and from the tile. */
+static void bench_glass_report(void) {
+    static shadow9_t tile; char line[160];
+    u16 *scratch = (u16 *)kmalloc(shadow9_scratch(12, 40));
+    if (!scratch) return;
+    u64 t0 = perf_now_us();
+    bool ok = shadow9_make(&tile, 12, 40, scratch);
+    u32 make = (u32)(perf_now_us() - t0);
+    kfree(scratch);
+    gfx_frost_drop(); (void)gfx_frost();
+    t0 = perf_now_us();
+    for (int i = 0; i < 20; i++) gfx_shadow_soft_hollow(300, 120, 1080, 740, 12, 40, 128, 20);
+    u32 old = (u32)(perf_now_us() - t0) / 20u;
+    t0 = perf_now_us();
+    for (int i = 0; i < 20 && ok; i++) gfx_shadow9(300, 120, 1080, 740, 12, &tile, 65536, 165, 18, true);
+    u32 new = (u32)(perf_now_us() - t0) / 20u;
+    gui_damage_full();
+    ksprintf(line, "[glass-bench] blur_us=%d tile_us=%d shadow_classic_us=%d shadow_tile_us=%d\n",
+             (int)gfx_frost_us(), (int)make, (int)old, (int)new);
+    serial_write(line);
 }

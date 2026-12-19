@@ -321,6 +321,8 @@ C_SRC     := kernel/kernel.c       \
              gui/screenshot.c \
              gui/shellext.c   \
              gui/glass.c           \
+             gui/frost.c           \
+             gui/shadow9.c         \
              gui/spring.c          \
              gui/motion.c          \
              gui/desktops.c        \
@@ -463,7 +465,7 @@ STORE_BUNDLE := store/catalog.bundle
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
-gui/scale.o gui/mip.o: CFLAGS := $(FP_CFLAGS)
+gui/scale.o gui/mip.o gui/frost.o: CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG $(if $(filter 1,$(QA_SLOWJS)),-DWEB_SLOW_CPU=20,)
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
@@ -736,7 +738,7 @@ HT_SRC_surface := gui/surface.c
 HT_SRC_camera := gui/camera.c
 HT_SRC_region := gui/region.c
 HT_SRC_mip := gui/mip.c
-HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c
+HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
 $(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
 HT_SRC_inputq := gui/inputq.c
 HOST_TESTS += sched_pick
@@ -848,6 +850,11 @@ $(HOST_TEST_DIR)/test_hue: gui/hue.h
 $(HOST_TEST_DIR)/test_desktops: gui/desktops.h
 $(HOST_TEST_DIR)/test_motion: gui/motion.h
 HT_SRC_glass := gui/glass.c
+HOST_TESTS    += frost shadow9
+HT_SRC_frost := gui/frost.c gui/glass.c gui/mip.c gui/scale.c
+HT_SRC_shadow9 := gui/shadow9.c
+$(HOST_TEST_DIR)/test_frost: gui/frost.h
+$(HOST_TEST_DIR)/test_shadow9: gui/shadow9.h
 HT_SRC_care_wallpaper := gui/care_wallpaper.c
 HT_SRC_font_roles := gui/font_roles.c
 HT_SRC_ui_icons := gui/ui_icons.c

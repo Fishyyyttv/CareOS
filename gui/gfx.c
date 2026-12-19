@@ -13,6 +13,7 @@
 #include "font.h"
 #include "blit.h"
 #include "shadow.h"
+#include "frost.h"
 #include "perf.h"
 #define GFX_TRANSPARENT 0xFFFFFFFF  /* internal skip-pixel sentinel */
 
@@ -274,6 +275,26 @@ void gfx_snapshot_rect(i32 x, i32 y, i32 w, i32 h, u32 *dst) {
 static u32 *WALLPAPER_CACHE     = (u32*)0;
 static bool wallpaper_cache_ok  = false;
 
+/* The same wallpaper, blurred: what glass shows (gui/frost.h). It is as large as
+ * the screen because copying is several times faster than scaling a small one up
+ * in every frame. Made when glass first asks for it after a change. */
+static u32 *FROST;
+static bool s_frost_ok;
+static u32  s_frost_us;
+void gfx_frost_drop(void) { s_frost_ok = false; }
+u32  gfx_frost_us(void) { return s_frost_us; }
+const u32 *gfx_frost(void) {
+    if (s_frost_ok || !wallpaper_cache_ok || !WALLPAPER_CACHE) return FROST;    /* until the new one is drawn: the old */
+    u32 *px = FROST ? FROST : (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u);
+    u64 t0 = perf_now_us();
+    bool d = g_theme->is_dark;                              /* a theme change redraws the wallpaper, so this follows */
+    if (px && !frost_blur(px, WALLPAPER_CACHE, (i32)SCREEN_W, (i32)SCREEN_H, d ? 0 : 160, d ? 120 : 255)) { kfree(px); px = NULL; }
+    s_frost_us = (u32)(perf_now_us() - t0);
+    FROST = px;
+    s_frost_ok = px != NULL;
+    return FROST;
+}
+
 void gfx_wallpaper_cache_invalidate(void) {
     wallpaper_cache_ok = false;
     gfx_desktop_cache_invalidate();  /* chrome sits on the wallpaper */
@@ -310,6 +331,7 @@ void gfx_wallpaper_cache_capture(void) {
     if (fc_on) { wallpaper_cache_ok = false; gfx_desktop_cache_invalidate(); return; }
     kmemcpy(WALLPAPER_CACHE, BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4);
     wallpaper_cache_ok = true;
+    s_frost_ok = false;
 }
 
 /* Blit the cached backdrop shifted a few pixels opposite the cursor so the
@@ -427,6 +449,8 @@ void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch) {
     if (BACKBUFFER && !gfx_direct_mode) kfree(BACKBUFFER);
     if (WALLPAPER_CACHE) kfree(WALLPAPER_CACHE);
     if (DESKTOP_CACHE)   kfree(DESKTOP_CACHE);
+    if (FROST)           kfree(FROST);
+    FROST = NULL; s_frost_ok = false;
     BACKBUFFER = WALLPAPER_CACHE = DESKTOP_CACHE = (u32*)0;
     gfx_direct_mode = false;
 
@@ -795,6 +819,126 @@ void gfx_blit_surface_scaled(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 s
         y = next;
     }
     gfx_dirty(bx0, by0, bx1 - bx0, by1 - by0);
+}
+
+/* -- The spatial look ----------------------------------------------------------- */
+static u32 s_below[4][AA_MAX_R * AA_MAX_R];          /* what the four corners cover */
+
+/* Keep (put false), or put back through the coverage mask, what is under the
+ * corners of box (x,y,w,h), as far as [x0,x1) x [y0,y1) reaches. */
+static void soft_corners(i32 x, i32 y, i32 w, i32 h, i32 r, i32 x0, i32 y0, i32 x1, i32 y1, bool put) {
+    const u8 *m = aa_mask(r, false);
+    if (!m) return;
+    for (i32 k = 0; k < 4; k++) {
+        i32 cx = k & 1 ? x + w - r : x, cy = k & 2 ? y + h - r : y;
+        i32 ax = cx > x0 ? cx : x0, bx = cx + r < x1 ? cx + r : x1;
+        i32 ay = cy > y0 ? cy : y0, by = cy + r < y1 ? cy + r : y1;
+        for (i32 yy = ay; yy < by; yy++) {
+            u32 *p = gfx_tpx(0, yy), *b = s_below[k] + (yy - cy) * r;
+            i32 j = k & 2 ? r - 1 - (yy - cy) : yy - cy;
+            for (i32 xx = ax; xx < bx; xx++) {
+                if (!put) { b[xx - cx] = p[xx]; continue; }
+                u32 a = m[j * r + (k & 1 ? r - 1 - (xx - cx) : xx - cx)], o = b[xx - cx], n = p[xx];
+                if (a == 255) continue;
+                u32 rb = ((n & 0xFF00FFu) * a + (o & 0xFF00FFu) * (255u - a) + 0x800080u) >> 8 & 0xFF00FFu;
+                u32 g  = ((n & 0x00FF00u) * a + (o & 0x00FF00u) * (255u - a) + 0x008000u) >> 8 & 0x00FF00u;
+                p[xx] = a ? rb | g : o;
+            }
+        }
+    }
+}
+static i32 fit_radius(i32 w, i32 h, i32 r) {
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    return r > AA_MAX_R ? AA_MAX_R : r;
+}
+static bool on_screen_target(void) { return g_target == &g_screen_buf && g_target->pixels; }
+
+void gfx_blit_window(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
+                     i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under) {
+    i32 x0 = dx, y0 = dy, x1 = dx + w, y1 = dy + h;
+    if (!on_screen_target() || !src || w <= 0 || h <= 0 || !target_cut(&x0, &y0, &x1, &y1)) return;
+    r = fit_radius(w, h, r);
+    soft_corners(dx, dy, w, h, r, x0, y0, x1, y1, false);
+    bool copy = du == 65536u && !((u | v) & 0xFFFF) && w == sw && h == sh;
+    u32 *to = g_target->pixels, st = g_target->pitch / 4u;
+    i64 u0 = u - (i64)dx * du, v0 = v - (i64)dy * du;
+    for (i32 y = y0; y < y1; y += 16) {                      /* few rows at a time: they stay in the cache */
+        i32 e = y + 16 < y1 ? y + 16 : y1;
+        blit_box_t b = { x0, y, x1, e };
+        if (!copy && (!smooth || !scale_smooth(to, st, b, src, sw, sh, stride, u0, v0, du, du)))
+            scale_bilinear(to, st, b, src, sw, sh, stride, u0, v0, du, du);
+        for (i32 yy = y; yy < e && (copy || under); yy++) {
+            u32 *p = to + (size_t)(u32)yy * st + x0;
+            if (copy) kmemcpy(p, src + (size_t)(u32)(yy - dy) * stride + (x0 - dx), (size_t)(x1 - x0) * 4u);
+            if (under) frost_under(p, under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0));
+        }
+    }
+    soft_corners(dx, dy, w, h, r, x0, y0, x1, y1, true);
+    gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+}
+
+bool gfx_glass_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha) {
+    const u32 *under = on_screen_target() && glass_on() ? gfx_frost() : NULL;
+    if (!under) return false;
+    i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (w <= 0 || h <= 0 || !target_cut(&x0, &y0, &x1, &y1)) return true;
+    r = fit_radius(w, h, r);
+    soft_corners(x, y, w, h, r, x0, y0, x1, y1, false);
+    for (i32 yy = y0; yy < y1; yy++)
+        frost_fill(gfx_tpx(x0, yy), under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0), tint, alpha);
+    soft_corners(x, y, w, h, r, x0, y0, x1, y1, true);
+    gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+    return true;
+}
+
+void gfx_glass_keyed(i32 x, i32 y, i32 w, i32 h, const u32 key[4], u8 alpha) {
+    const u32 *under = on_screen_target() ? gfx_frost() : NULL;
+    i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (!under || !target_cut(&x0, &y0, &x1, &y1)) return;
+    for (i32 yy = y0; yy < y1; yy++) {
+        frost_key(gfx_tpx(x0, yy), (u32)(x1 - x0), key, alpha);
+        frost_under(gfx_tpx(x0, yy), under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0));
+    }
+}
+
+void gfx_shadow9(i32 x, i32 y, i32 w, i32 h, i32 r, const shadow9_t *t, u32 zoom, u8 alpha, i32 dy, bool hollow) {
+    static u8 row[SCALE_MAX_W];
+    i32 reach = (i32)(((i64)t->reach * zoom + 32768) >> 16);
+    if (!on_screen_target() || w <= 0 || h <= 0 || reach < 1 || !alpha) return;
+    i32 sx = x - reach, sy = y - reach + dy, sw = w + 2 * reach, sh = h + 2 * reach;
+    i32 x0 = sx, y0 = sy, x1 = sx + sw, y1 = sy + sh;
+    if (!target_cut(&x0, &y0, &x1, &y1) || x1 - x0 > SCALE_MAX_W) return;
+    u32 step = (u32)(((u64)1 << 32) / zoom);
+    i32 flat = shadow9_flat(t, step); bool mid = false;      /* row[] holds the stretched part's alphas */
+    for (i32 yy = y0; yy < y1; yy++) {
+        i32 at = yy - sy, a = x1, b = x1;
+        bool same = at >= flat && at < sh - flat;
+        if (hollow && rr_row_span(x, y, w, h, r, yy, &a, &b)) {
+            if (yy < y + r || yy >= y + h - r) { a += 2; b -= 2; }       /* below the corners' soft edge */
+            if (a < x0) a = x0;
+            if (b > x1) b = x1;
+            if (a >= b) a = b = x1;
+        } else a = b = x1;
+        if (!(same && mid)) shadow9_row(t, sw, sh, at, step, alpha, x0 - sx, x1 - sx, row);
+        mid = same;
+        frost_darken(gfx_tpx(x0, yy), row, (u32)(a - x0));
+        if (b < x1) frost_darken(gfx_tpx(b, yy), row + (b - x0), (u32)(x1 - b));
+    }
+    gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+}
+
+void gfx_ring_blend(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, u8 alpha) {
+    if (w <= 2 || h <= 2 || !alpha) return;
+    r = fit_radius(w, h, r);
+    const u8 *m = aa_mask(r, true);
+    if (!m) r = 0;
+    gfx_rect_blend(x + r, y, w - 2 * r, 1, color, alpha);
+    gfx_rect_blend(x + r, y + h - 1, w - 2 * r, 1, color, alpha);
+    gfx_rect_blend(x, y + r, 1, h - 2 * r, color, alpha);
+    gfx_rect_blend(x + w - 1, y + r, 1, h - 2 * r, color, alpha);
+    if (m) aa_corners(x, y, w, h, r, m, color, alpha);
+    gfx_dirty(x, y, w, h);
 }
 
 void gfx_blit_argb_rounded(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh, i32 r) {

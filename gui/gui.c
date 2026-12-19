@@ -213,7 +213,7 @@ static u32 s_bd_last_ms = 0, s_bd_instant = 0xFFFFFFFFu, s_bd_slow = 0xFFFFFFFFu
 /* Would the backdrop be rebuilt this frame? A rebuild has to be a whole frame:
  * the cache is captured from it (v0.10 partial frames ask before composing). */
 static bool backdrop_rebuild_due(u32 now) {
-    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
+    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u) ^ (glass_on() ? 0x40000000u : 0u);
     return widgets_dragging() || instant != s_bd_instant ||
            (widgets_layer_key() != s_bd_slow && now - s_bd_last_ms >= 1000);
 }
@@ -222,7 +222,7 @@ static bool backdrop_rebuild_due(u32 now) {
  * thumbnails, so while it is up only this layer is needed underneath.
  * shows: the parts to paint when the cached picture is used, or NULL for all. */
 static void render_backdrop(mouse_t *mouse, u32 now, const blit_region_t *shows) {
-    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u);
+    u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u) ^ (glass_on() ? 0x40000000u : 0u);
     u32 slow = widgets_layer_key();
     /* A partial pass never rebuilds (the frame decision upgrades to a whole
      * frame when a rebuild is due), and leaves the keys for that frame. */
@@ -735,6 +735,7 @@ void gui_run(void) {
             if (canvas_tick()) { activity = true; g_redraw_why |= 1u << 23; }   /* the camera moved */
             if (wm_animate_all()) { activity = true; g_redraw_why |= 1u << 1; }
             if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
+            if (wm_ring_tick()) { partial_req = true; g_redraw_why |= 1u << 24; }   /* a focus ring fades */
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
             { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */

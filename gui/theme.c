@@ -8,6 +8,7 @@
  * The legacy fields (surface, primary, ink, care, ...) are mapped onto the Next
  * roles so every app that still reads COL_* or a v10 token takes on the new
  * palette before its own restyle. */
+#include "canvas.h"
 #include "kernel.h"
 #include "gui.h"
 #include "window_chrome.h"
@@ -101,12 +102,20 @@ const wm_chrome_palette_t *theme_window_chrome(void) {
     return &p;
 }
 
-/* Next has no glass (blur is used in one place: behind Home). The Settings
- * control is kept for stored settings; it now only carries "reduce". */
+/* Next has no glass (blur is used in one place: behind Home); the spatial look
+ * does. pct (40..100) thins its tint, "reduce" makes everything solid. */
+static u32 s_glass_pct = 100;
 void theme_set_glass(u32 pct, bool reduce) {
-    (void)pct;
+    s_glass_pct = pct < 40 ? 40 : pct > 100 ? 100 : pct;
     ui_set_reduce_transparency(reduce);
 }
+theme_glass_t theme_glass(void) {
+    bool d = g_theme->is_dark;
+    theme_glass_t g = { 214, 204, d ? 26 : 140 };
+    g.window = (u8)(g.window * s_glass_pct / 100); g.panel = (u8)(g.panel * s_glass_pct / 100);
+    return g;
+}
+bool glass_on(void) { return canvas_on() && !ui_reduce_transparency() && !s_hc; }
 
 void theme_switch(bool dark) {
     if (!theme_dark.ac) theme_set_accent(g_accent_idx);   /* first use: fill the accent roles */

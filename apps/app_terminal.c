@@ -1112,6 +1112,9 @@ static i32 term_pill(const term_metrics_t *m, i32 x, i32 y, const char *s, u32 b
 }
 
 /* User and cwd pills on the row at y; returns where the command starts. */
+/* What Terminal fills its window with: the canvas turns it into glass. */
+u32 app_terminal_ground(void) { return term_pal().bg; }
+
 static i32 term_draw_pills(const term_metrics_t *m, const term_pal_t *p, i32 y,
                            const char *user, const char *cwd) {
     i32 sc = (i32)GFX_FONT_SCALE;
@@ -1291,7 +1294,7 @@ static void term_draw_impl(window_t *w){
     i32 sc = (i32)GFX_FONT_SCALE;
 
     /* Body with configurable transparency (92 % by default). */
-    if (g_term_opacity >= 253) gfx_rect(cr.x, cr.y, cr.w, cr.h, p.bg);
+    if (g_term_opacity >= 253 || glass_on()) gfx_rect(cr.x, cr.y, cr.w, cr.h, p.bg);
     else if (g_term_opacity > 0) gfx_rect_blend(cr.x, cr.y, cr.w, cr.h, p.bg, g_term_opacity);
 
     term_state_t *st = term_st(w);
@@ -1362,7 +1365,7 @@ static void term_draw_impl(window_t *w){
     /* Status bar */
     if (m.status_h) {
         i32 sy = cr.y + cr.h - m.status_h;
-        if (g_term_opacity >= 253) gfx_rect(cr.x, sy, cr.w, m.status_h, p.status);
+        if (g_term_opacity >= 253 || glass_on()) gfx_rect(cr.x, sy, cr.w, m.status_h, p.status);
         else gfx_rect_blend(cr.x, sy, cr.w, m.status_h, p.status, g_term_opacity);
         gfx_hline(cr.x, sy, cr.w, p.line);
         i32 ty = gfx_role_label_y(sy, m.status_h, FONT_ROLE_UI, 0, FONT_W_REGULAR);

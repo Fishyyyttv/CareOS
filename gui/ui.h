@@ -69,6 +69,7 @@ void ui_damage_all(void);
 /* Surfaces */
 void ui_glass(u32 id, rect_t r, i32 radius, u32 tint, u8 alpha, i32 blur, u32 flags);
 void ui_glass_forget(u32 id);
+void ui_surface(rect_t r, i32 radius, u32 tint);       /* glass in the spatial look, else a solid fill */
 void ui_panel(rect_t r, i32 radius, u32 fill, u32 flags);
 
 /* Controls */

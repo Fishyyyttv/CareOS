@@ -320,6 +320,7 @@ void gfx_draw_icon(app_id_t app, i32 x, i32 y, i32 size, u32 color);
 #include "surface.h"
 #include "region.h"
 #include "mip.h"
+#include "shadow9.h"
 #include "textbuf.h"
 
 /* -- Window --------------------------------------------------------------- */
@@ -479,6 +480,9 @@ typedef struct window {
     u32            touch;        /* counts what may have changed the content: wm_touch */
     wcache_state_t wcache;
     mip_chain_t    mips;       /* smaller copies of the surface, for the zoomed-out canvas */
+    bool           glass;      /* the surface has see-through pixels (gui/frost.h) */
+    u8             ring;       /* the focus ring as drawn now, 0..255: it fades in and out */
+    u32            ring_ms;
 } window_t;
 
 /* Window transition kinds (window_t.anim_kind) */
@@ -572,6 +576,11 @@ void textinput_handle_mouse(textinput_t *t, const mouse_t *m);
 /* -- GFX API -------------------------------------------------------------- */
 void theme_switch(bool dark);
 void theme_set_glass(u32 pct, bool reduce);   /* Settings > Appearance */
+/* Glass, the spatial look's material: how solid the tint is (0..255) for windows
+ * and for the shell's panels, and the light line along the inner edge. */
+typedef struct { u8 window, panel, rim; } theme_glass_t;
+theme_glass_t theme_glass(void);
+bool glass_on(void);                          /* the canvas is on, and nothing asks for solid surfaces */
 void gui_set_brightness_live(u32 pct);         /* software dim, not saved */
 void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch);
 extern bool gfx_gpu_present;                        /* present via VMSVGA when up */
@@ -754,6 +763,7 @@ const blit_region_t *wm_plan_backdrop(void);    /* what no window covers */
 u32  wm_plan_drawn(void);                  /* windows with something to show in the last pass */
 void wm_bring_home(void);                  /* every window back within reach on the screen */
 bool wm_direct_active(void);               /* a window fills the screen */
+bool wm_ring_tick(void);                   /* focus rings on the canvas fade: true while one does */
 bool wm_pointer_owner(i32 x, i32 y);       /* busy, or a visible window is under (x,y) */
 void desktop_clear_hover(void);
 
@@ -974,6 +984,20 @@ void gfx_blit_surface(i32 x, i32 y, const u32 *src, i32 w, i32 h, u32 stride, i3
  * it at (u, v), Q16, with du per pixel. smooth: four samples per pixel. */
 void gfx_blit_surface_scaled(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
                              i64 u, i64 v, u32 du, i32 r, bool smooth);
+/* -- The spatial look (gui/frost.h, gui/shadow9.h). Screen only, not surfaces. -- */
+const u32 *gfx_frost(void);                   /* the wallpaper, blurred, one pixel per screen pixel; NULL: none */
+u32  gfx_frost_us(void);                      /* what the last blur took */
+void gfx_frost_drop(void);                    /* blur it again when next asked for */
+/* gfx_blit_surface_scaled with smooth corners, over `under` where it is see-through. */
+void gfx_blit_window(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
+                     i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under);
+/* A panel of glass. False, with nothing drawn, when there is no glass to draw. */
+bool gfx_glass_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha);
+/* Turn what is already drawn there in one of the key colours into glass. */
+void gfx_glass_keyed(i32 x, i32 y, i32 w, i32 h, const u32 key[4], u8 alpha);
+/* t around body (x, y, w, h), zoom Q16. hollow: nothing under the body. */
+void gfx_shadow9(i32 x, i32 y, i32 w, i32 h, i32 r, const shadow9_t *t, u32 zoom, u8 alpha, i32 dy, bool hollow);
+void gfx_ring_blend(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, u8 alpha);
 void gfx_blit(gfx_buffer_t *src, i32 dx, i32 dy);
 /* Row-copy an ARGB image into the target, clipped to (clip_*) and the gfx clip. */
 void gfx_blit_argb(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh,
