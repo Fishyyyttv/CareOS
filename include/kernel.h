@@ -366,6 +366,7 @@ void net_count_tx(u32 len);
 void net_get_counters(u32 *rx_bytes, u32 *tx_bytes);
 void net_lock(void);
 void net_unlock(void);
+void net_lock_drop(void);   /* lets go of it if this task has it */
 __attribute__((noreturn)) void task_exit(void);
 task_t *task_current(void);
 void task_list(void);
@@ -690,7 +691,15 @@ void sock_close(int fd);
 bool sock_alive(int fd);                  /* TCP: open at both ends */
 int  sock_wait(int fd, u32 ms);           /* 1 data, 0 not yet, -1 ended */
 int  dns_resolve(const char *host, u32 *out);
-int  net_dhcp_renew(void);
+int  net_dhcp_renew(void);                /* asks now; 0 asked (see net_status), -1 no link */
+typedef enum { NET_NO_ADAPTER = 0, NET_NO_LINK, NET_ASKING, NET_DHCP, NET_FALLBACK, NET_MANUAL } net_how_t;
+typedef struct {
+    net_how_t how;                        /* where the address is from; FALLBACK: no DHCP server answers */
+    u32 ip, mask, gateway, dns;           /* 0: none */
+    u32 left_s;                           /* of the DHCP lease */
+} net_status_t;
+void net_status(net_status_t *s);
+u32  net_changes(void);                   /* another number whenever the status changed */
 void net_set_dns_server(u32 ip);
 u32  net_get_dns_server(void);
 u32  net_get_gateway(void);

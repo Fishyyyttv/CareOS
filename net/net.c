@@ -1,5 +1,6 @@
 /* CareOS v9 - net/net.c - TCP/IP networking stack */
 #include "kernel.h"
+#include "dhcp.h"
 void *memmove(void *dest, const void *src, size_t n);   /* kernel/libc_shim.c */
 
 /* Protocol numbers */
@@ -51,6 +52,8 @@ typedef struct {
     u16 urgent;
 } __attribute__((packed)) tcp_header_t;
 
+static void udp_send(u32 dst, u16 sp, u16 dp, const u8 *data, u32 dlen);
+void arp_request(u32 tgt);
 static u8   nic_mac[6] = {0x52,0x54,0x00,0x12,0x34,0x56};
 static u32  nic_ip = 0;
 static u32  nic_netmask = 0;
@@ -127,83 +130,123 @@ static u16 pseudo_csum(u32 sip, u32 dip, u8 proto, const void *data, u16 dlen){
     return htons16((u16)~s);   /* stored network-order into the checksum field */
 }
 
-void net_set_ip(u32 ip, u32 nm, u32 gw){
-    nic_ip = ip;
-    nic_netmask = nm;
-    nic_gateway = gw;
+/* ---- The address: from DHCP (net/dhcp.c), asked for in the background ----------
+ * Nothing waits for it. A task of its own asks, renews, and asks again whenever
+ * the link comes up; everybody else sees the result through net_status(). Only
+ * with the network lock held may s_dhcp and the address change. */
+#define LOOPBACK   0x7F000001u
+/* Used while the link is up and no DHCP server answers: what QEMU's user
+ * network expects. The task goes on asking. */
+#define FALL_IP    0x0A00020Fu                  /* 10.0.2.15 */
+#define FALL_MASK  0xFFFFFF00u
+#define FALL_GW    0x0A000202u
+#define FALL_DNS   0x0A000203u
+static dhcp_t     s_dhcp;
+static net_how_t  s_how = NET_NO_ADAPTER;
+static u32        s_dns_user;                   /* set by hand: goes before the one of the lease */
+static volatile u32 s_changes;
+
+static void net_use(net_how_t how, u32 ip, u32 mask, u32 gw, u32 dns) {
+    if (s_dns_user) dns = s_dns_user;
+    if (how == s_how && ip == nic_ip && mask == nic_netmask && gw == nic_gateway && dns == dns_server) return;
+    if (ip != nic_ip || gw != nic_gateway) kmemset(arp_cache, 0, sizeof arp_cache);      /* maybe another network */
+    s_how = how;
+    nic_ip = ip; nic_netmask = mask; nic_gateway = gw; dns_server = dns;
+    nic_up = ip >> 24 != 127;
+    s_changes++;
+    static const char *const HOW[] = { "no adapter", "no link", "asking for an address", "DHCP", "no DHCP answer, default address", "set by hand" };
+    char b[160];
+    ksprintf(b, "[NET] %s: %u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u at %u ms\n", HOW[how],
+             ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255, gw >> 24, gw >> 16 & 255, gw >> 8 & 255, gw & 255,
+             dns >> 24, dns >> 16 & 255, dns >> 8 & 255, dns & 255, timer_ms());
+    serial_write(b);
+    if (nic_up && gw) arp_request(gw);          /* it will be needed; the start screen asks whether it is there */
 }
 
+/* One round, with the lock held: what came in, what is due, what it means. */
+static void net_service(void) {
+    net_poll();
+    if (s_how == NET_MANUAL) return;
+    static u8 msg[DHCP_MSG_MAX], frame[DHCP_FRAME_MAX];
+    static u8 was;
+    bool link = e1000_link_mbps() != 0;
+    u32 dst = 0, now = timer_ms(), n = dhcp_poll(&s_dhcp, now, link, msg, &dst);
+    /* The address first: one that has run out must not be used to send. */
+    const dhcp_lease_t *l = &s_dhcp.lease;
+    if (s_dhcp.have) net_use(NET_DHCP, l->ip, l->mask, l->router, l->dns);
+    else if (!link) net_use(NET_NO_LINK, LOOPBACK, 0xFF000000u, 0, 0);
+    else if (dhcp_silent(&s_dhcp, now)) net_use(NET_FALLBACK, FALL_IP, FALL_MASK, FALL_GW, FALL_DNS);
+    else net_use(NET_ASKING, LOOPBACK, 0xFF000000u, 0, 0);
+    if (n && dst == DHCP_BROADCAST) net_send_frame(frame, dhcp_frame(frame, nic_mac, s_dhcp.have ? nic_ip : 0, msg, n));
+    else if (n) udp_send(dst, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, msg, n);
+    if (s_dhcp.state != was) {
+        static const char *const ST[] = { "no link", "discover", "request", "bound", "renewing", "rebinding" };
+        char b[96];
+        was = s_dhcp.state;
+        ksprintf(b, "[DHCP] %s at %u ms, %u s left\n", ST[was], now, dhcp_left_s(&s_dhcp, now));
+        serial_write(b);
+    }
+}
+
+static void net_task(void) {
+    for (u32 missed = 0;;) {
+        bool settled = s_dhcp.state == DHCP_BOUND || s_dhcp.state == DHCP_NO_LINK;
+        task_sleep_until(timer_ms() + (settled ? 250u : 50u));
+        /* Whoever has the network polls the adapter too, and lets go of it while
+         * it waits. Only when that takes long, stand in line. */
+        if (!net_trylock()) { if (++missed < 20) continue; net_lock(); }
+        missed = 0;
+        net_service();
+        net_unlock();
+    }
+}
+
+void net_status(net_status_t *s) {
+    s->how = s_how;
+    s->ip = nic_up ? nic_ip : 0; s->mask = nic_netmask; s->gateway = nic_gateway; s->dns = dns_server;
+    s->left_s = s_how == NET_DHCP ? dhcp_left_s(&s_dhcp, timer_ms()) : 0;
+}
+u32 net_changes(void) { return s_changes; }
+
+/* By hand: DHCP keeps out of it until net_dhcp_renew(). */
+void net_set_ip(u32 ip, u32 nm, u32 gw) { net_use(NET_MANUAL, ip, nm, gw, 0); }
+void net_configure(u32 ip, u32 netmask, u32 gateway, const u8 *mac) {
+    if (mac) kmemcpy(nic_mac, mac, 6);
+    net_set_ip(ip ? ip : LOOPBACK, netmask, gateway);
+}
 u32 net_get_gateway(void) { return nic_gateway; }
 
-void net_configure(u32 ip, u32 netmask, u32 gateway, const u8 *mac){
-    nic_ip = ip;
-    nic_netmask = netmask;
-    nic_gateway = gateway;
-    if (mac) kmemcpy(nic_mac, mac, 6);
-    nic_up = (ip != 0);
-}
-
-int net_dhcp_renew(void){
-    bool have_link = e1000_is_up();
-    const careos_settings_t *cfg = settings_get();
-    bool wifi_sim = cfg && cfg->wifi_connected;
-
-    if (!have_link && !wifi_sim) {
-        nic_up = false;
-        nic_ip = (127u<<24)|(0u<<16)|(0u<<8)|1u;
-        nic_netmask = (255u<<24)|(0u<<16)|(0u<<8)|0u;
-        nic_gateway = 0;
-        dns_server = 0;
-        serial_write("[NET] DHCP failed: no active link\n");
-        return -1;
-    }
-
-    nic_up = true;
-    nic_ip = (10u<<24)|(0u<<16)|(2u<<8)|15u;
-    nic_netmask = (255u<<24)|(255u<<16)|(255u<<8)|0u;
-    nic_gateway = (10u<<24)|(0u<<16)|(2u<<8)|2u;
-    if (dns_server == 0) dns_server = (10u<<24)|(0u<<16)|(2u<<8)|3u;
-    serial_write("[NET] DHCP lease renewed: 10.0.2.15/24 gw 10.0.2.2\n");
+/* Ask again now. 0: asked, the answer comes later (net_status); -1: no link. */
+int net_dhcp_renew(void) {
+    if (s_how == NET_MANUAL) s_how = NET_ASKING;
+    if (!e1000_link_mbps()) return -1;
+    dhcp_renew(&s_dhcp, timer_ms());
     return 0;
 }
 
-void net_set_dns_server(u32 ip){ dns_server = ip; }
+void net_set_dns_server(u32 ip) {
+    s_dns_user = ip;
+    dns_server = ip ? ip : s_dhcp.have && s_how == NET_DHCP ? s_dhcp.lease.dns : 0;
+    s_changes++;
+}
 u32 net_get_dns_server(void){ return dns_server; }
 
 void net_init(void){
     kmemset(arp_cache, 0, sizeof(arp_cache));
     kmemset(sockets, 0, sizeof(sockets));
-
-    if (e1000_is_up()) {
-        nic_up = true;
-        kmemcpy(nic_mac, (void*)e1000_get_mac(), 6);
-        nic_ip = (10u<<24)|(0u<<16)|(2u<<8)|15u;
-        nic_netmask = (255u<<24)|(255u<<16)|(255u<<8)|0u;
-        nic_gateway = (10u<<24)|(0u<<16)|(2u<<8)|2u;
-        dns_server = (10u<<24)|(0u<<16)|(2u<<8)|3u;
-        serial_write("[NET] e1000 up, IP=10.0.2.15\n");
-    } else {
-        nic_up = false;
-        nic_ip = (127u<<24)|(0u<<16)|(0u<<8)|1u;
-        nic_netmask = (255u<<24)|(0u<<16)|(0u<<8)|0u;
-        nic_gateway = 0;
-        dns_server = 0;
-        serial_write("[NET] No NIC, loopback only\n");
-    }
-
-    for (int i = 0; i < ARP_CACHE_SZ; i++) arp_cache[i].valid = false;
-
-    /* Auto-restore user Wi-Fi profile if marked connected. */
-    {
-        const careos_settings_t *cfg = settings_get();
-        if (cfg && cfg->wifi_connected) {
-            (void)net_dhcp_renew();
-        }
-    }
+    nic_up = false;
+    nic_ip = LOOPBACK;
+    nic_netmask = 0xFF000000u;
+    if (!e1000_is_up()) { serial_write("[NET] No NIC, loopback only\n"); return; }
+    kmemcpy(nic_mac, (void*)e1000_get_mac(), 6);
+    s_how = NET_NO_LINK;
+    u32 seed; net_random((u8 *)&seed, sizeof seed);
+    dhcp_init(&s_dhcp, nic_mac, seed);
+    if (task_create("network", net_task) < 0) serial_write("[NET] no task for DHCP\n");
 }
 
 void net_get_mac(u8 mac[6]){ kmemcpy(mac, nic_mac, 6); }
-void net_poll(void){ if (nic_up) e1000_poll(); }
+void net_poll(void){ if (e1000_is_up()) e1000_poll(); }      /* also without an address: DHCP is how one comes */
 
 /* One network user at a time. The browser fetch worker holds this for a
  * whole request; GUI-thread callers use net_trylock() and back off rather
@@ -217,6 +260,10 @@ bool net_trylock(void) {
 }
 void net_lock(void)    { while (__sync_lock_test_and_set(&s_net_lock, 1)) task_yield(); s_net_owner = task_current(); }
 void net_unlock(void)  { s_net_owner = NULL; __sync_lock_release(&s_net_lock); }
+/* This task was torn out of what it did (gui/hang.c): nobody else would ever let
+ * go of the network for it, and DHCP could not renew. */
+static bool s_arp_wait;
+void net_lock_drop(void) { if (s_net_lock && s_net_owner == task_current()) { s_arp_wait = false; net_unlock(); } }
 
 /* Inside a socket wait: if this task holds the lock, let others use the network
  * until it is our turn again (their packets for our socket are still filed by
@@ -308,9 +355,8 @@ void ip_send(u32 dst, u8 proto, const u8 *data, u32 dlen){
          * wait -- otherwise the first packet to any next-hop, e.g. the gateway
          * for an outbound TCP SYN, is silently dropped. The guard avoids
          * re-entering net_poll if we were called from inside RX processing. */
-        static bool in_arp_wait = false;
-        if (in_arp_wait) { arp_request(nexthop); return; }
-        in_arp_wait = true;
+        if (s_arp_wait) { arp_request(nexthop); return; }
+        s_arp_wait = true;
         arp_request(nexthop);
         for (int t = 0; t < 40 && !dst_mac; t++) {
             net_poll();
@@ -319,7 +365,7 @@ void ip_send(u32 dst, u8 proto, const u8 *data, u32 dlen){
             if ((t & 7) == 7) arp_request(nexthop);
             timer_wait(5);
         }
-        in_arp_wait = false;
+        s_arp_wait = false;
         if (!dst_mac) {
             return;   /* ARP unresolved, drop */
         }
@@ -587,7 +633,7 @@ void net_handle_frame(const u8 *frame, u32 len){
         u16 op = ntohs16(a->opcode);
         u32 sender_ip = ntohl32(a->sender_ip);
         u32 target_ip = ntohl32(a->target_ip);
-        arp_set(sender_ip, a->sender_mac);
+        if (sender_ip) arp_set(sender_ip, a->sender_mac);     /* 0: somebody only looks whether an address is free */
         if (op == 1 && target_ip == nic_ip) arp_reply(a);
         return;
     }
@@ -600,8 +646,14 @@ void net_handle_frame(const u8 *frame, u32 len){
     u32 total_len = ntohs16(iph->total_len);
     u32 dst_ip = ntohl32(iph->dst_ip);
     if (ihl < 20 || total_len < ihl || len < 14 + total_len) return;
-    if (dst_ip != nic_ip && dst_ip != 0xffffffffu) return;
     u32 plen = total_len - ihl;
+    /* DHCP: some servers send to the address they are about to give. */
+    if (iph->protocol == IP_PROTO_UDP && plen >= 8 && be16(pl) == DHCP_SERVER_PORT && be16(pl + 2) == DHCP_CLIENT_PORT) {
+        u32 n = be16(pl + 4);
+        if (n >= 8 && n <= plen) dhcp_input(&s_dhcp, timer_ms(), pl + 8, n - 8);
+        return;
+    }
+    if (dst_ip != nic_ip && dst_ip != 0xffffffffu) return;
 
     if (iph->protocol == IP_PROTO_UDP && plen >= 8) {
         const udp_header_t *u = (const udp_header_t*)pl;
@@ -739,12 +791,15 @@ static int dns_query_a(const char *host, u32 *out){
      * ARP miss). Without a resend the first lookup after boot always fails --
      * which surfaced as intermittent "DNS lookup failed" in the browser even
      * though the network was fine. TCP already survives this via its SYN
-     * retransmit; give DNS the same resilience. ~700 ms per try, up to 5 tries. */
+     * retransmit; give DNS the same resilience. ~700 ms per try, up to 5 tries,
+     * fewer when each has to look for the server first: the desktop may be
+     * waiting, and it gives up on an app after 6 s. */
+    u32 t0 = timer_ms();
     if (sock_send(fd, req, qoff + 4) <= 0) { sock_close(fd); return -1; }
 
     u8 resp[512];
     int n = -1;
-    for (int attempt = 0; attempt < 5; attempt++) {
+    for (int attempt = 0; attempt < 5 && timer_ms() - t0 < 3500; attempt++) {
         if (attempt > 0 && sock_send(fd, req, qoff + 4) <= 0) break;
         u32 deadline = timer_ms() + 700;
         while (timer_ms() < deadline) {
@@ -895,13 +950,17 @@ void http_decode_chunked(char *buf, u32 len, u32 *out_len) {
 }
 
 #ifdef CAREOS_BLK_SELFTEST
-/* Boot-time NIC self-test: ping the QEMU user-net gateway (forces ARP + ICMP
- * through whichever NIC driver is active) and report RX growth + ARP result. */
+/* Boot-time NIC self-test: wait for an address, ping the gateway (forces ARP +
+ * ICMP through whichever NIC driver is active), report RX growth + ARP result. */
 void net_selftest(void){
     u32 rx0 = s_rx_bytes;
-    icmp_ping(0x0a000202u, 1);
+    for (int i = 0; i < 600 && !nic_up; i++) { task_yield(); timer_wait(5); }
+    net_lock();
+    icmp_ping(nic_gateway, 1);
     for (int i = 0; i < 20; i++) { net_poll(); timer_wait(5); }
-    serial_write(arp_lookup(0x0a000202u) ? "[net-test] ARP resolved gateway\n" : "[net-test] ARP FAILED\n");
+    bool there = arp_lookup(nic_gateway) != NULL;
+    net_unlock();
+    serial_write(there ? "[net-test] ARP resolved gateway\n" : "[net-test] ARP FAILED\n");
     serial_write(s_rx_bytes > rx0 ? "[net-test] RX frames received OK\n" : "[net-test] NO RX\n");
 }
 #endif

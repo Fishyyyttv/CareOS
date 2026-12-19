@@ -4,7 +4,7 @@
  * starts. Nothing in the list is written down here: each row shows what that
  * part of the system answers, and is OK only when it is. Most of the hardware
  * is up before there is a screen to say so (kernel.c), so those rows tell the
- * result; the gateway, the wallpaper, the icons and the Flows are still under
+ * result; the network is looked at and never waited for; the wallpaper, the icons and the Flows are still under
  * way and hold the list until they are done (gui/bootline.h has the timing).
  * At the end the mark's ring grows into the ring of the wallpaper. */
 #include "kernel.h"
@@ -26,7 +26,9 @@ void arp_request(u32 tgt);
 #define FRAME_MS   16u
 #define HANDOFF_MS 1000u
 #define FADE_MS    260u
-#define GATEWAY_MS 1500u         /* a router that has not answered by then is called silent */
+/* The network row is on time, answer or not: nothing waits for a server. What
+ * comes later still appears in it, as long as the list is there. */
+#define NET_MS     (BOOT_FIRST_MS + BOOT_ROW_MS * (BOOT_NET + 1u))
 #define ASK_MS     150u          /* asked again this often: the first question is lost while the link comes up */
 
 static struct {
@@ -39,7 +41,7 @@ static struct {
     u32  t0, took_ms;
     u32  icons_ms;
     u32  arp_ms;
-    bool arp_wait, locked;
+    bool net_done;
     u32  s;                      /* screen units per artboard unit (1440 x 900), Q8 */
     i32  ox, oy;
 } B;
@@ -64,11 +66,6 @@ static void ask_hardware(void) {
     if (ext2_space(&total, &avail) && total) { gb(avail, a); gb(total, b); ksprintf(v, "%s free of %s", a, b); say(BOOT_DISK, BOOT_OK, v); }
     else if (vfs_home_on_disk()) say(BOOT_DISK, BOOT_OK, "home folders are kept on it");
     else say(BOOT_DISK, BOOT_NONE, "none: files last until shutdown");
-    if (net_is_up()) {
-        term_ip_to_str(net_get_ip(), B.value[BOOT_NET]);
-        B.arp_wait = true;                                        /* ask_gateway() has the rest */
-    } else if (e1000_is_up()) say(BOOT_NET, BOOT_BAD, "no address");
-    else say(BOOT_NET, BOOT_NONE, "no adapter");
     u32 usb = usb_available() ? usb_device_count() : 0;
     kstrcpy(v, mouse_present() ? "mouse" : "no mouse");
     if (usb) ksprintf(v + kstrlen(v), ", %u USB device%s", usb, usb == 1 ? "" : "s");
@@ -80,23 +77,26 @@ static void ask_hardware(void) {
     if (t.year < 2024) say(BOOT_CLOCK, BOOT_BAD, "not set"); else say(BOOT_CLOCK, BOOT_OK, v);
 }
 
-/* Is the router there? Asked beside the animation and given up in time: nothing
- * needs the answer, the row just says what came of it. */
-static void ask_gateway(u32 ms) {
-    if (!B.arp_wait) return;
-    u32 gw = net_get_gateway();
-    if (gw && !B.locked) B.locked = net_trylock();
+/* The address comes from DHCP in a task of its own (net/net.c); here is only
+ * looked at what it has so far, and whether the router answers. */
+static void ask_network(u32 ms, bool quick) {
+    if (B.net_done) return;
+    u8 pending = quick || ms >= NET_MS ? BOOT_NONE : BOOT_WAIT;
+    net_status_t n; net_status(&n);
+    if (n.how == NET_NO_ADAPTER) { say(BOOT_NET, BOOT_NONE, "no adapter"); B.net_done = true; return; }
+    if (!n.ip) { say(BOOT_NET, pending, n.how == NET_NO_LINK ? "no cable or no link" : "asking for an address"); return; }
     bool there = false;
-    if (B.locked) {
+    if (n.gateway && net_trylock()) {
         net_poll();
-        there = arp_lookup(gw) != NULL;
-        if (!there && ms - B.arp_ms >= ASK_MS) { arp_request(gw); B.arp_ms = ms; }
+        there = arp_lookup(n.gateway) != NULL;
+        if (!there && ms - B.arp_ms >= ASK_MS) { arp_request(n.gateway); B.arp_ms = ms; }
+        net_unlock();
     }
-    if (!there && gw && ms < GATEWAY_MS) return;
-    if (B.locked) net_unlock();
-    B.arp_wait = B.locked = false;
-    kstrcat(B.value[BOOT_NET], there ? ", router answers" : gw ? ", no router yet" : ", no router");
-    B.state[BOOT_NET] = there ? BOOT_OK : BOOT_NONE;       /* a link may come up later than this */
+    char v[64]; term_ip_to_str(n.ip, v);
+    if (n.how == NET_FALLBACK) kstrcat(v, ", no DHCP answer");
+    kstrcat(v, there ? ", router answers" : n.gateway ? ", no router yet" : ", no router");
+    B.net_done = there || !n.gateway;
+    say(BOOT_NET, n.how == NET_FALLBACK ? BOOT_BAD : there ? BOOT_OK : n.gateway ? pending : BOOT_NONE, v);
 }
 
 /* ---- What is still to be made --------------------------------------------- */
@@ -126,7 +126,7 @@ static void one_icon(u32 i) {
 /* A little of the work each frame, so that the picture keeps moving. */
 static void work(u32 ms, bool quick) {
     static u32 icon;
-    ask_gateway(ms);
+    ask_network(ms, quick);
     do {
         if (icon >= ICON_N) break;
         u32 t = timer_ms();

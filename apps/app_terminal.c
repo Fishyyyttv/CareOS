@@ -746,7 +746,16 @@ static void term_exec(window_t *w,char *line){
     }
     else if(!kstrcmp(cmd,"network")){
         if(argc>1 && !kstrcmp(argv[1],"--status")){
-            term_out(w,net_is_up()?"Network is UP\n":"Network is DOWN\n");
+            static const char *const HOW[]={"no adapter","no cable or no link","asking for an address","address from DHCP","no DHCP answer, default address","set by hand"};
+            net_status_t n; net_status(&n);
+            char b[24];
+            term_out(w,net_is_up()?"Network is UP: ":"Network is DOWN: "); term_out(w,HOW[n.how]); term_out(w,"\n");
+            if(n.ip){
+                term_ip_to_str(n.ip,b);      term_out(w,"address "); term_out(w,b);
+                term_ip_to_str(n.gateway,b); term_out(w,"  gateway "); term_out(w,b);
+                term_ip_to_str(n.dns,b);     term_out(w,"  dns "); term_out(w,b); term_out(w,"\n");
+            }
+            if(n.how==NET_DHCP){ kutoa(n.left_s,b,10); term_out(w,"lease: "); term_out(w,b); term_out(w," s left\n"); }
         } else if(argc>1 && !kstrcmp(argv[1],"--ip")){
             if(net_is_up()){
                 char ip[24]; term_ip_to_str(net_get_ip(),ip);
@@ -813,7 +822,7 @@ static void term_exec(window_t *w,char *line){
             settings_set_wifi_profile(argv[2],pw,true);
             if(!net_trylock()){ term_out(w,"network busy (page loading) - try again\n"); return; }
             int rc=net_dhcp_renew(); net_unlock();
-            if(rc==0){ term_out(w,"wifi connected\n"); }
+            if(rc==0){ term_out(w,"wifi profile saved; asking for an address\n"); }
             else term_out(w,"wifi profile saved; no link now\n");
             return;
         }
