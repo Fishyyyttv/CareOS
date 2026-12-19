@@ -10,7 +10,7 @@
 #include "ui_icons.h"
 #include "ui_glyph_raster.h"
 
-#define WHITE 0xFFFFFFu
+#define WHITE CD_WHITE
 
 u32 ui_mix(u32 bg, u32 fg, u8 alpha) {
     u32 a = alpha, ia = 255u - a;
@@ -116,7 +116,7 @@ void ui_button(rect_t r, const char *label, ui_button_kind_t kind, ui_state_t st
     bool fill = true, border = true;
     switch (kind) {
     case UI_BTN_PRIMARY:    bg = g_theme->ac;    fg = g_theme->ac_ink; border = false; break;
-    case UI_BTN_DANGER:     bg = g_theme->error; fg = g_theme->is_dark ? 0x2A0C0Au : WHITE; border = false; break;
+    case UI_BTN_DANGER:     bg = g_theme->error; fg = g_theme->is_dark ? CD_DANGER_INK : WHITE; border = false; break;
     case UI_BTN_PILL_LIGHT: bg = g_theme->ink;   fg = g_theme->ground; border = false; break;
     case UI_BTN_GHOST:      fill = hot; border = false; bg = g_theme->hover2; break;
     default: break;
@@ -254,8 +254,8 @@ void ui_seg(rect_t r, const char *const *labels, u32 n, u32 sel, const mouse_t *
         rect_t b = rect_make(r.x + 3 + (i32)i * (bw + 2), r.y + 3, bw, r.h - 6);
         bool hov = m && rect_contains(b, m->x, m->y);
         if (i == sel) {
-            gfx_rect_rounded(b.x, b.y, b.w, b.h, 7, g_theme->surface);
-            gfx_rect_rounded_outline(b.x, b.y, b.w, b.h, 7, tk_hair(g_theme->surface));
+            gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R(7), g_theme->surface);
+            gfx_rect_rounded_outline(b.x, b.y, b.w, b.h, TK_R(7), tk_hair(g_theme->surface));
         }
         label_centered(b, labels[i], (i == sel || hov) ? g_theme->ink : g_theme->dim, FONT_W_BOLD);
     }

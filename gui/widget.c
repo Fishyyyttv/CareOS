@@ -57,7 +57,7 @@ void widget_draw_recursive(widget_t *wi, gfx_buffer_t *target) {
     /* Draw self */
     switch (wi->type) {
         case WIDGET_PANEL:
-            gfx_rect_rounded(wi->abs_rect.x, wi->abs_rect.y, wi->abs_rect.w, wi->abs_rect.h, 8, wi->bg_color);
+            gfx_rect_rounded(wi->abs_rect.x, wi->abs_rect.y, wi->abs_rect.w, wi->abs_rect.h, TK_R(8), wi->bg_color);
             break;
         case WIDGET_BUTTON: {
             button_t b;

@@ -110,9 +110,9 @@ static void caps(i32 x, i32 y, const char *s) {
 }
 
 static void btn(rect_t r, const char *s, bool primary, bool arrow, bool hover) {
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, primary ? g_theme->ac : (hover ? g_theme->hover2 : raised()));
-    if (!primary) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, tk_hair(raised()));
-    else if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 12, 0xFFFFFF, 30);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(12), primary ? g_theme->ac : (hover ? g_theme->hover2 : raised()));
+    if (!primary) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(12), tk_hair(raised()));
+    else if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R(12), CD_WHITE, 30);
     u32 fg = primary ? g_theme->ac_ink : g_theme->ink;
     i32 sl = primary ? 3 : 2;
     i32 tw = gfx_str_role_width(s, FONT_ROLE_UI, (u32)sl, FONT_W_BOLD);
@@ -122,8 +122,8 @@ static void btn(rect_t r, const char *s, bool primary, bool arrow, bool hover) {
 }
 
 static void select_box(rect_t r, const char *s, bool chevron, bool hover) {
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, raised());
-    if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, 14, 0xFFFFFF, 14);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(14), raised());
+    if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R(14), CD_WHITE, 14);
     ui_hairline(r, 14, raised());
     gfx_str_role_fit(r.x + 12, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), r.w - (chevron ? 40 : 24), s,
                      g_theme->ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
@@ -137,15 +137,15 @@ static u32 *s_mini[3];
 static i32  s_mini_w, s_mini_h;
 
 static void mini_paint(u32 *px, i32 w, i32 h, bool light) {
-    for (i32 i = 0; i < w * h; i++) px[i] = light ? 0xE9ECF7u : 0x0B1020u;
+    for (i32 i = 0; i < w * h; i++) px[i] = light ? CD_PAPER : CD_NIGHT;
     gfx_buffer_t off = { px, (u32)w, (u32)h, (u32)w * 4u };
     gfx_buffer_t *prev = g_target;
     gfx_set_target(&off);
-    if (light) gfx_circle_fill(40, 20, 70, 0xD5DCFF);
-    else { gfx_circle_fill(40, h, 70, 0x1C2A78); gfx_circle_fill(w - 20, 10, 50, 0x5A3438); }
-    gfx_rect(0, 0, w, 12, light ? 0xFAFAFDu : 0x0E1328u);
-    gfx_rect_rounded(34, 34, w * 52 / 100, 84, 10, light ? 0xFFFFFFu : 0x1A2038u);
-    gfx_rect_rounded(w / 2 - 55, h - 24, 110, 16, 8, light ? 0xF2F4FBu : 0x1C2440u);
+    if (light) gfx_circle_fill(40, 20, 70, CD_OB_GLOW_L);
+    else { gfx_circle_fill(40, h, 70, CD_OB_GLOW_D); gfx_circle_fill(w - 20, 10, 50, CD_OB_EMBER); }
+    gfx_rect(0, 0, w, 12, light ? CD_OB_BAR_L : CD_OB_BAR_D);
+    gfx_rect_rounded(34, 34, w * 52 / 100, 84, TK_R(10), light ? CD_WHITE : CD_OB_WIN_D);
+    gfx_rect_rounded(w / 2 - 55, h - 24, 110, 16, 8, light ? CD_OB_DOCK_L : CD_PANEL_MENU);
     gfx_set_target(prev);
 }
 
@@ -158,7 +158,7 @@ static void mini_desktop(rect_t r, int kind) {
     if (!s_mini[kind]) {
         s_mini_w = r.w; s_mini_h = r.h;
         s_mini[kind] = (u32 *)kmalloc((size_t)r.w * (size_t)r.h * 4u);
-        if (!s_mini[kind]) { gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, kind == 0 ? 0xE9ECF7u : 0x0B1020u); return; }
+        if (!s_mini[kind]) { gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(14), kind == 0 ? CD_PAPER : CD_NIGHT); return; }
         if (kind < 2) mini_paint(s_mini[kind], r.w, r.h, kind == 0);
         else {
             u32 *d = (u32 *)kmalloc((size_t)r.w * (size_t)r.h * 4u);
@@ -186,8 +186,8 @@ static void draw_step0(const ob_t *O, const olayout_t *o, const mouse_t *m) {
 
     caps(o->lang.x, o->body_y, "LANGUAGE");
     rect_t l = o->lang;
-    gfx_rect_rounded(l.x, l.y, l.w, l.h, 16, g_theme->care);
-    gfx_rect_rounded(l.x + 2, l.y + 2, l.w - 4, l.h - 4, 14, ui_mix(g_theme->panel_tint, g_theme->care, 36));
+    gfx_rect_rounded(l.x, l.y, l.w, l.h, TK_R(16), g_theme->care);
+    gfx_rect_rounded(l.x + 2, l.y + 2, l.w - 4, l.h - 4, TK_R(14), ui_mix(g_theme->panel_tint, g_theme->care, 36));
     gfx_str_role(l.x + 16, gfx_role_label_y(l.y, 52, FONT_ROLE_UI, 2, FONT_W_REGULAR), "English (United States)", g_theme->ink,
                  FONT_ROLE_UI, 2, FONT_W_BOLD);
     ui_glyph(UI_GLYPH_CHECK, l.x + l.w - 34, l.y + 16, 20, g_theme->care);
@@ -208,19 +208,19 @@ static void draw_step1(const olayout_t *o) {
     gfx_str_role_wrap(x, y, lw, "CareOS connects to the network on its own. Here's how it looks right now.",
                       g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR, 6);
     rect_t tip = rect_make(x, o->back.y - 24 - 96, lw, 96);
-    gfx_rect_rounded(tip.x, tip.y, tip.w, tip.h, 18, raised());
+    gfx_rect_rounded(tip.x, tip.y, tip.w, tip.h, TK_R(18), raised());
     ui_glyph(UI_GLYPH_WIRED, tip.x + 16, tip.y + 18, 20, g_theme->ink2);
     gfx_str_role_wrap(tip.x + 48, tip.y + 16, lw - 64,
                       "Plugged into a cable? CareOS uses Ethernet automatically, so you can skip this.",
-                      g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 4);
+                      g_theme->is_dark ? CD_PANEL_INK2 : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 4);
 
     i32 rx = x + lw + 48, rw = o->w - lw - 48, ry = o->body_y;
     caps(rx, ry, "NETWORK");
     ry += gfx_role_line_h(FONT_ROLE_UI, 1) + 8;
     bool up = net_is_up();
     rect_t c = rect_make(rx, ry, rw, 76);
-    gfx_rect_rounded(c.x, c.y, c.w, c.h, 18, up ? g_theme->care : raised());
-    if (up) gfx_rect_rounded(c.x + 2, c.y + 2, c.w - 4, c.h - 4, 16, ui_mix(g_theme->panel_tint, g_theme->care, 26));
+    gfx_rect_rounded(c.x, c.y, c.w, c.h, TK_R(18), up ? g_theme->care : raised());
+    if (up) gfx_rect_rounded(c.x + 2, c.y + 2, c.w - 4, c.h - 4, TK_R(16), ui_mix(g_theme->panel_tint, g_theme->care, 26));
     gfx_circle_fill(c.x + 16 + 20, c.y + 38, 20, up ? g_theme->care : g_theme->track);
     ui_glyph(UI_GLYPH_WIRED, c.x + 16 + 10, c.y + 28, 20, up ? g_theme->on_care : g_theme->ink2);
     char sub[48];
@@ -253,9 +253,9 @@ static void draw_step2(const olayout_t *o, const mouse_t *m) {
     for (u32 i = 0; i < 3; i++) {
         rect_t r = o->vibe[i];
         bool sel = cur == MODE[i], hv = m && rect_contains(r, m->x, m->y);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 22, sel ? g_theme->care : ui_mix(raised(), g_theme->ink, 26));
-        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 20, sel ? ui_mix(raised(), g_theme->care, 30) : raised());
-        if (hv && !sel) gfx_rect_rounded_blend(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 20, 0xFFFFFF, 12);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(22), sel ? g_theme->care : ui_mix(raised(), g_theme->ink, 26));
+        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, TK_R(20), sel ? ui_mix(raised(), g_theme->care, 30) : raised());
+        if (hv && !sel) gfx_rect_rounded_blend(r.x + 2, r.y + 2, r.w - 4, r.h - 4, TK_R(20), CD_WHITE, 12);
         rect_t pv = rect_make(r.x + 10, r.y + 10, r.w - 20, 150);
         mini_desktop(pv, (int)i);
         gfx_str_role_fit(r.x + 16, pv.y + 150 + 12, r.w - 56, NAMES[i], g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
@@ -266,11 +266,11 @@ static void draw_step2(const olayout_t *o, const mouse_t *m) {
     u32 n = theme_accent_count(), sel = theme_get_accent();
     for (u32 i = 0; i < n && i < 8; i++) {
         rect_t r = o->accent[i];
-        if (i == sel) { gfx_circle_fill(r.x + 20, r.y + 20, 25, 0xFFFFFF); gfx_circle_fill(r.x + 20, r.y + 20, 23, g_theme->panel_tint); }
+        if (i == sel) { gfx_circle_fill(r.x + 20, r.y + 20, 25, CD_WHITE); gfx_circle_fill(r.x + 20, r.y + 20, 23, g_theme->panel_tint); }
         gfx_circle_fill(r.x + 20, r.y + 20, 20, theme_accent_swatch(i));
         if (i == n - 1) {   /* Auto: picks a colour from the wallpaper */
             i32 tw = gfx_str_role_width("A", FONT_ROLE_UI, 1, FONT_W_BOLD);
-            gfx_str_role(r.x + 20 - tw / 2, r.y + 20 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2, "A", 0xFFFFFF, FONT_ROLE_UI, 1, FONT_W_BOLD);
+            gfx_str_role(r.x + 20 - tw / 2, r.y + 20 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2, "A", CD_WHITE, FONT_ROLE_UI, 1, FONT_W_BOLD);
         }
     }
     gfx_str_role(o->accent[n - 1].x + 56, o->accent[0].y + 20 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2,
@@ -281,9 +281,9 @@ static void draw_step2(const olayout_t *o, const mouse_t *m) {
     for (u32 i = 0; i < font_choice_count() && i < 8; i++) {
         rect_t r = o->font[i];
         bool on = i == fsel, hv = m && rect_contains(r, m->x, m->y);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 18, on ? g_theme->care : ui_mix(raised(), g_theme->ink, 26));
-        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 16, on ? ui_mix(raised(), g_theme->care, 30) : raised());
-        if (hv && !on) gfx_rect_rounded_blend(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 16, 0xFFFFFF, 12);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(18), on ? g_theme->care : ui_mix(raised(), g_theme->ink, 26));
+        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, TK_R(16), on ? ui_mix(raised(), g_theme->care, 30) : raised());
+        if (hv && !on) gfx_rect_rounded_blend(r.x + 2, r.y + 2, r.w - 4, r.h - 4, TK_R(16), CD_WHITE, 12);
         i32 tw = gfx_str_role_width(font_choice_label(i), FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                      font_choice_label(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -293,7 +293,7 @@ static void draw_step2(const olayout_t *o, const mouse_t *m) {
 static void draw_step3(const ob_t *O, const olayout_t *o) {
     i32 x = o->x, y = o->body_y, cw = (o->w - 48) / 2;
     gfx_circle_fill(x + 36, y + 36, 36, g_theme->success);
-    ui_glyph(UI_GLYPH_CHECK, x + 36 - 17, y + 36 - 17, 34, 0x06281A);
+    ui_glyph(UI_GLYPH_CHECK, x + 36 - 17, y + 36 - 17, 34, CD_DONE_INK);
     y += 72 + 18;
     gfx_str_role(x, y, "You're all set.", g_theme->ink, FONT_ROLE_DISPLAY, 3, FONT_W_BOLD);
     y += gfx_role_line_h(FONT_ROLE_DISPLAY, 3) + 8;
@@ -334,7 +334,7 @@ static void draw_step3(const ob_t *O, const olayout_t *o) {
         ui_card(c);
         if (i == 0) ui_care_logo(c.x + 18, c.y + 24, 52);
         else {
-            gfx_rect_rounded(c.x + 18, c.y + 24, 52, 52, 12, g_theme->hover2);
+            gfx_rect_rounded(c.x + 18, c.y + 24, 52, 52, TK_R(12), g_theme->hover2);
             ui_glyph(i == 1 ? UI_GLYPH_SLIDERS : UI_GLYPH_GRID, c.x + 18 + 15, c.y + 24 + 15, 22, g_theme->ink);
         }
         gfx_str_role(c.x + 86, c.y + 22, TT[i], g_theme->ink, FONT_ROLE_UI, 3, FONT_W_BOLD);
@@ -371,7 +371,7 @@ static void draw(const ob_t *O, const olayout_t *o, const mouse_t *m) {
     btn(o->next, O->step == 3 ? "Go to my desktop" : "Continue", true, true, m && rect_contains(o->next, m->x, m->y));
 
     if (O->confirm_exit) {
-        gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, 0x050814, 120);
+        gfx_rect_blend(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, CD_VEIL, 120);
         rect_t b = o->confirm_box;
         ui_pop(b);
         gfx_str_role(b.x + 24, b.y + 24, "Finish setup later?", g_theme->ink, FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR);

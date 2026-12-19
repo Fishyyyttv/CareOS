@@ -149,8 +149,8 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
             i32 bx = m->pip ? conv.x + 8 : conv.x + conv.w - 8 - bw;
             u32 fill = m->pip ? g_theme->card : g_theme->ac;
             u32 ink = m->pip ? g_theme->ink : g_theme->ac_ink;
-            gfx_rect_rounded(bx, y, bw, bh, 14, fill);
-            if (m->pip) gfx_rect_rounded_outline(bx, y, bw, bh, 14, tk_hair(fill));
+            gfx_rect_rounded(bx, y, bw, bh, TK_R(14), fill);
+            if (m->pip) gfx_rect_rounded_outline(bx, y, bw, bh, TK_R(14), tk_hair(fill));
             for (u32 k = 0; k < nl; k++) {
                 char line[PIP_MSG_LEN]; u32 L = ln[k] < sizeof line - 1 ? ln[k] : sizeof line - 1;
                 kmemcpy(line, m->text + st[k], L); line[L] = '\0';
@@ -161,7 +161,7 @@ static void draw_chat(window_t *w, hstate_t *s, rect_t conv, rect_t chips_r, rec
     }
     if (pip_chat_busy()) {
         i32 bw = 56;
-        gfx_rect_rounded(conv.x + 8, y, bw, 34, 14, g_theme->card);
+        gfx_rect_rounded(conv.x + 8, y, bw, 34, TK_R(14), g_theme->card);
         typing_dots(conv.x + 8 + 8, y);
     }
     gfx_clear_clip();
@@ -220,19 +220,19 @@ void app_pip_draw(window_t *w) {
     i32 aw = cr.w >= 1100 ? 400 : 340;
     rect_t room = rect_make(cr.x, cr.y, cr.w - aw, cr.h);
     /* the room: sky gradient, window, floor */
-    gfx_gradient_rect(room.x, room.y, room.w, room.h * 3 / 4, rgb(0x24, 0x2C, 0x5A), rgb(0x3B, 0x2F, 0x6E));
-    gfx_rect(room.x, room.y + room.h * 3 / 4, room.w, room.h - room.h * 3 / 4, rgb(0x2A, 0x22, 0x4A));
-    gfx_rect_rounded(room.x + room.w - 220, room.y + 40, 150, 120, 14, rgb(0x16, 0x1C, 0x40));
-    gfx_rect_rounded_outline(room.x + room.w - 220, room.y + 40, 150, 120, 14, rgb(0x5A, 0x63, 0x95));
-    gfx_circle_fill(room.x + room.w - 120, room.y + 80, 14, rgb(0xFF, 0xE0, 0x8A));
+    gfx_gradient_rect(room.x, room.y, room.w, room.h * 3 / 4, CD_ROOM_TOP, CD_ROOM_LOW);
+    gfx_rect(room.x, room.y + room.h * 3 / 4, room.w, room.h - room.h * 3 / 4, CD_ROOM_FLOOR);
+    gfx_rect_rounded(room.x + room.w - 220, room.y + 40, 150, 120, TK_R(14), CD_ROOM_WINDOW);
+    gfx_rect_rounded_outline(room.x + room.w - 220, room.y + 40, 150, 120, TK_R(14), CD_ROOM_FRAME);
+    gfx_circle_fill(room.x + room.w - 120, room.y + 80, 14, CD_ROOM_MOON);
     /* name card */
     pip_draw(room.x + 24, room.y + 20, 70, PM_HAPPY, true);
     char age[48]; kutoa(pip_brain_age_days(b, pip_today()), age, 10);
     char line[64]; kstrcpy(line, b->name); kstrcat(line, ", age "); kstrcat(line, age); kstrcat(line, pip_brain_age_days(b, pip_today()) == 1 ? " day" : " days");
-    gfx_str_role(room.x + 104, room.y + 44, line, rgb(0xEE, 0xF1, 0xFA), FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+    gfx_str_role(room.x + 104, room.y + 44, line, CD_NIGHT_INK, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     if (!pip_saved()) {
         char gs[72]; kstrcpy(gs, "Guest session -- "); kstrcat(gs, b->name); kstrcat(gs, " won't remember this visit");
-        gfx_str_role(room.x + 104, room.y + 44 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1), gs, rgb(0xFF, 0xC2, 0x4B), FONT_ROLE_UI, 0, FONT_W_REGULAR);
+        gfx_str_role(room.x + 104, room.y + 44 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1), gs, CD_PIP_GOLD, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     }
     /* stats panel geometry; big Pip stands just above it */
     const i32 ph = 240;
@@ -268,9 +268,9 @@ void app_pip_draw(window_t *w) {
     /* actions */
     i32 ay = py + ph - 44, ax = px + 18;
     gfx_hline(px + 18, ay - 10, pw - 36, g_theme->line);
-    ax += chip(s, ax, ay, "Pat", 0xFF8EC4, false, HA_PAT, 0) + 8;
-    ax += chip(s, ax, ay, "Tuck in", 0xB7C1FF, false, HA_TUCK, 0) + 8;
-    ax += chip(s, ax, ay, "Surprise me", 0xFFC24B, false, HA_SURPRISE, 0) + 8;
+    ax += chip(s, ax, ay, "Pat", CD_PIP_PAT, false, HA_PAT, 0) + 8;
+    ax += chip(s, ax, ay, "Tuck in", CD_PIP_TUCK, false, HA_TUCK, 0) + 8;
+    ax += chip(s, ax, ay, "Surprise me", CD_PIP_GOLD, false, HA_SURPRISE, 0) + 8;
     char out[32]; kstrcpy(out, "Let "); kstrcat(out, b->name); kstrcat(out, " out");
     i32 ow = gfx_str_role_width(out, FONT_ROLE_UI, 1, FONT_W_BOLD) + 30;
     {
@@ -340,8 +340,8 @@ void app_pip_draw(window_t *w) {
         pip_look_t l = b->look;
         *look_field(&l, s->tab) = (u8)i;
         bool on = *look_field(&b->look, s->tab) == i;
-        gfx_rect_rounded(ox, oy, tile, tile + 18, 12, g_theme->card);
-        gfx_rect_rounded_outline(ox, oy, tile, tile + 18, 12, on ? g_theme->ac : tk_hair(g_theme->card));
+        gfx_rect_rounded(ox, oy, tile, tile + 18, TK_R(12), g_theme->card);
+        gfx_rect_rounded_outline(ox, oy, tile, tile + 18, TK_R(12), on ? g_theme->ac : tk_hair(g_theme->card));
         pip_brain_t saved = *b;
         b->look = l;                                   /* preview this choice */
         pip_draw(ox + (tile - 64) / 2, oy + 4, 64, PM_IDLE, true);

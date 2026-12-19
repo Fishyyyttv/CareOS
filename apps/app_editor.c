@@ -99,11 +99,11 @@ static epal_t epal(void) {
     p.sel = g_theme->ac_soft; p.card = g_theme->card;
     p.syn[CS_TEXT] = g_theme->ink; p.syn[CS_PUNCT] = g_theme->ink;
     if (p.dark) {
-        p.syn[CS_KEYWORD] = 0xB9A6FF; p.syn[CS_STRING] = 0x86DDB0; p.syn[CS_NUMBER] = 0xF0C674;
-        p.syn[CS_COMMENT] = 0x6F768C; p.builtin = 0x7FB4FF;
+        p.syn[CS_KEYWORD] = CD_SYN_KEYWORD_D; p.syn[CS_STRING] = CD_SYN_STRING_D; p.syn[CS_NUMBER] = CD_SYN_NUMBER_D;
+        p.syn[CS_COMMENT] = CD_SYN_COMMENT_D; p.builtin = CD_SYN_BUILTIN_D;
     } else {
-        p.syn[CS_KEYWORD] = 0x6B46D6; p.syn[CS_STRING] = 0x17794B; p.syn[CS_NUMBER] = 0x9A5B00;
-        p.syn[CS_COMMENT] = 0x7B8194; p.builtin = 0x2563C9;
+        p.syn[CS_KEYWORD] = CD_SYN_KEYWORD_L; p.syn[CS_STRING] = CD_SYN_STRING_L; p.syn[CS_NUMBER] = CD_SYN_NUMBER_L;
+        p.syn[CS_COMMENT] = CD_SYN_COMMENT_L; p.builtin = CD_SYN_BUILTIN_L;
     }
     return p;
 }
@@ -553,7 +553,7 @@ bool app_editor_toolbar(window_t *w, rect_t bar) {
         i32 rw = 10 + 12 + 6 + gfx_str_role_width("Run", FONT_ROLE_UI, 1, FONT_W_BOLD) + 10;
         rect_t r = rect_make(rx - rw, y, rw, h);
         gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, g_theme->ac);
-        if (rect_contains(r, pmx, pmy)) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_CONTROL, 0xFFFFFF, 20);
+        if (rect_contains(r, pmx, pmy)) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_CONTROL, CD_WHITE, 20);
         ui_glyph(UI_GLYPH_PLAY, r.x + 10, r.y + (h - 12) / 2, 12, g_theme->ac_ink);
         gfx_str_role(r.x + 28, gfx_role_label_y(r.y, h, FONT_ROLE_UI, 1, FONT_W_BOLD), "Run", g_theme->ac_ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         s->tb[s->ntb].r = r; s->tb[s->ntb].act = EA_RUN; s->ntb++;
@@ -618,7 +618,7 @@ static void draw_explorer(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 
             if ((pass == 0) == dir) continue;
             char cp[FS_PATH_MAX]; vfs_get_path(c, cp, sizeof cp);
             bool on = !dir && !kstrcmp(cp, cur);
-            if (on) gfx_rect_rounded(ix, iy, iw, 32, 8, p->sel);
+            if (on) gfx_rect_rounded(ix, iy, iw, 32, TK_R(8), p->sel);
             if (dir) {
                 ui_glyph(UI_GLYPH_CHEVRON_R, ix + 6, iy + 8, 16, p->ink2);
                 gfx_str_role_fit(ix + 28, gfx_role_label_y(iy, 32, FONT_ROLE_UI, 2, FONT_W_REGULAR), iw - 36, c->name, p->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
@@ -626,8 +626,8 @@ static void draw_explorer(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 
             } else {
                 cs_lang_t lg = care_syntax_lang(c->name);
                 const char *dot = kstrrchr(c->name, '.');
-                u32 dc = lg == CS_LANG_CARE ? rgb(0xff, 0x7a, 0x59) : lg == CS_LANG_C ? rgb(0x6c, 0xb8, 0xff)
-                       : (dot && !kstrcmp(dot, ".md")) ? rgb(0xff, 0xc2, 0x4b) : p->muted;
+                u32 dc = lg == CS_LANG_CARE ? CD_CARE : lg == CS_LANG_C ? CD_KIND_C
+                       : (dot && !kstrcmp(dot, ".md")) ? CD_KIND_NOTE : p->muted;
                 gfx_rect_rounded(ix + 26, iy + 11, 10, 10, 3, dc);
                 gfx_str_role_fit(ix + 44, gfx_role_label_y(iy, 32, FONT_ROLE_UI, 2, FONT_W_REGULAR), iw - 52, c->name, on ? p->ink : p->ink2, FONT_ROLE_UI, 2, on ? FONT_W_BOLD : FONT_W_REGULAR);
                 hit(s, rect_make(ix, iy, iw, 32), EA_FILE, (i32)i);
@@ -637,7 +637,7 @@ static void draw_explorer(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 
     }
     /* Problems: from the last Run of this file */
     i32 py = y + h - problems_h - 12;
-    gfx_rect_rounded(ix, py, iw, problems_h, 14, p->card);
+    gfx_rect_rounded(ix, py, iw, problems_h, TK_R(14), p->card);
     gfx_str_role(ix + 12, py + 12, "Problems", p->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
     i32 ly = py + 12 + lh(1) + 6;
     bool this_file = s->ran && !kstrcmp(s->ran_path, s->tabs[s->cur].path);
@@ -699,7 +699,7 @@ static void draw_docs(estate_t *s, const epal_t *p, i32 x, i32 y, i32 wd, i32 h)
             lines = (u32)kstrlen(ntext) / per + 1;
         }
         i32 chh = 14 + lh(2) + 6 + (i32)lines * mlh + 12;
-        gfx_rect_rounded(ix, iy, iw, chh, 14, p->card);
+        gfx_rect_rounded(ix, iy, iw, chh, TK_R(14), p->card);
         gfx_str_role(ix + 14, iy + 14, !names ? cards[c][0] : (c == 5 ? "Inside an app window" : "Built-ins"), p->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         i32 ty = iy + 14 + lh(2) + 6;
         if (!names) {

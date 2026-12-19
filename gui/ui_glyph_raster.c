@@ -7,6 +7,7 @@
  * edge, the same look as a browser's 2 px SVG stroke. Fills use 4x4
  * supersampling with the even-odd rule. */
 #include "ui_glyph_raster.h"
+#include "theme_defaults.h"
 #include "ui_glyph_data.h"
 
 #define HALF_W 256            /* stroke half-width: 1 viewbox unit, Q8 */
@@ -159,10 +160,10 @@ bool ui_icon_raster(u32 icon, u32 size, u32 *argb) {
             u32 col = lerp_rgb(c0, c1, (u32)t);
             /* inset 0 1px 0 white 30 %: the top 1 px band inside the shape */
             u32 up = flat ? cov : tile_cov(x, y - 1, s, r);
-            if (up < cov) col = lerp_rgb(col, 0xFFFFFF, (cov - up) * 77 / 256);
+            if (up < cov) col = lerp_rgb(col, CD_WHITE, (cov - up) * 77 / 256);
             /* inset 0 -2px 0 black 12 %: the bottom 2 px band */
             u32 dn = flat ? cov : tile_cov(x, y + 2, s, r);
-            if (dn < cov) col = lerp_rgb(col, 0x000000, (cov - dn) * 31 / 256);
+            if (dn < cov) col = lerp_rgb(col, CD_BLACK, (cov - dn) * 31 / 256);
             /* glyph */
             i32 gx = x - go, gy = y - go;
             if (gx >= 0 && gy >= 0 && gx < g && gy < g) {

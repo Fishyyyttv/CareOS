@@ -16,6 +16,7 @@
 #include "prefs_codec.h"
 #include "a11y.h"
 #include "userprefs.h"
+#include "theme.h"
 
 static uprefs_t s_up;
 static bool     s_have;            /* s_up reflects this user's file */
@@ -46,7 +47,7 @@ void userprefs_apply(const uprefs_t *p) {
     if (c->theme_mode != p->theme_mode) {
         settings_set_theme_mode(p->theme_mode);
         bool dark = p->theme_mode == 0;
-        if (p->theme_mode == 2) { rtc_time_t t; clock_read_local(&t); dark = settings_auto_theme_dark(t.hour); }
+        if (p->theme_mode == 2) dark = theme_auto_dark();
         theme_switch(dark);
     }
     if ((c->reduce_transparency != 0) != (p->reduce_transparency != 0)) {

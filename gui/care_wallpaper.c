@@ -5,6 +5,7 @@
  * sqrt out of the loop. Channels accumulate at 8.8 fixed point and an ordered
  * dither on the way out stops the long gradients from banding. */
 #include "care_wallpaper.h"
+#include "theme_defaults.h"
 
 #define ART_W 1440
 #define ART_H 900
@@ -117,8 +118,8 @@ void care_wallpaper_render(u32 *dst, u32 w, u32 h, u32 stride, bool dark, u32 ac
     u32 sy = (u32)(((u64)h << 16) / ART_H);
     u32 sr = (sx + sy) / 2;
 
-    u32 ground = dark ? 0x0F131Du : 0xDDE2ECu;       /* --bg    */
-    u32 wb     = dark ? 0x141A28u : 0xD2D9E7u;       /* --wb    */
+    u32 ground = dark ? CD_DUSK_BG : CD_DAY_BG;       /* --bg    */
+    u32 wb     = dark ? CD_DUSK_WB : CD_DAY_WB;       /* --wb    */
     u32 wring_a = dark ? 2294u : 36044u;             /* --wring: white at 3.5 % / 55 % */
 
     glow_prepare(&g_glow, sx, sy, sr);
@@ -157,12 +158,12 @@ void care_wallpaper_render(u32 *dst, u32 w, u32 h, u32 stride, bool dark, u32 ac
                         if (c <= 0) continue;
                         if (c < 256) a = (u32)(wring_a * (u32)c) >> 8;
                     }
-                    mix_px((u32)x, 0xFFFFFFu, a);
+                    mix_px((u32)x, CD_WHITE, a);
                 }
             }
         } else if (style == CARE_WALL_DUNES) {
             ellipse_row(&DUNE_A, sx, sy, sr, y, w, wb, 65535);
-            ellipse_row(&DUNE_B, sx, sy, sr, y, w, 0xFFFFFFu, wring_a);
+            ellipse_row(&DUNE_B, sx, sy, sr, y, w, CD_WHITE, wring_a);
         }
 
         /* Accent glow, over the shapes. */

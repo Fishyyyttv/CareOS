@@ -53,7 +53,7 @@ static void btn(rect_t r, bsize_t s, ui_glyph_t g, const char *label, bool prima
     u32 fg = g_theme->ink;
     if (primary) {
         gfx_rect_rounded(r.x, r.y, r.w, r.h, rad, g_theme->ac);
-        if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, rad, 0xFFFFFF, 20);
+        if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, rad, CD_WHITE, 20);
         fg = g_theme->ac_ink;
     } else {
         u32 bg = h ? g_theme->hover2 : g_theme->card;
@@ -164,8 +164,8 @@ static void draw_focus(rect_t cr) {
             rect_t b = rect_make(x, y + 3, bw[i], 24);
             bool on = tot == PRE[i] * 60000u;
             if (on) {
-                gfx_rect_rounded(b.x, b.y + 1, b.w, b.h, 7, ui_mix(g_theme->card, 0x000000, 46));
-                gfx_rect_rounded(b.x, b.y, b.w, b.h, 7, g_theme->window_body);
+                gfx_rect_rounded(b.x, b.y + 1, b.w, b.h, TK_R(7), ui_mix(g_theme->card, CD_BLACK, 46));
+                gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R(7), g_theme->window_body);
             }
             gfx_str_role(b.x + 10, gfx_role_label_y(b.y, b.h, FONT_ROLE_UI, 1, FONT_W_BOLD), lb[i],
                          on || hov(b) ? g_theme->ink : g_theme->dim, FONT_ROLE_UI, 1, FONT_W_BOLD);

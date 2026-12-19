@@ -107,9 +107,9 @@ void app_maze_draw(window_t *w) {
     if (maze_won) {
         const char *t1 = "Level cleared", *t2 = "Press Enter for the next level";
         i32 dl = gfx_role_line_h(FONT_ROLE_DISPLAY, 1);
-        gfx_rect_blend(cr.x, cr.y, cr.w, cr.h, 0x000000, 150);
-        gfx_str_role(cr.x + (cr.w - gfx_str_role_width(t1, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD)) / 2, cr.y + cr.h/2 - dl, t1, 0xFFFFFF, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
-        gfx_str_role(cr.x + (cr.w - gfx_str_role_width(t2, FONT_ROLE_UI, 1, FONT_W_REGULAR)) / 2, cr.y + cr.h/2 + 6, t2, 0xD8DCE8, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_rect_blend(cr.x, cr.y, cr.w, cr.h, CD_BLACK, 150);
+        gfx_str_role(cr.x + (cr.w - gfx_str_role_width(t1, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD)) / 2, cr.y + cr.h/2 - dl, t1, CD_WHITE, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+        gfx_str_role(cr.x + (cr.w - gfx_str_role_width(t2, FONT_ROLE_UI, 1, FONT_W_REGULAR)) / 2, cr.y + cr.h/2 + 6, t2, CD_MAZE_NOTE, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
 }
 

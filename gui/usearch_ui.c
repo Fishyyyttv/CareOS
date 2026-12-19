@@ -406,12 +406,12 @@ void usearch_draw(mouse_t *m) {
     up_layout_t L; up_layout(&L);
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     u32 ink = g_theme->ink, ink2 = g_theme->ink2;
-    u32 over = g_theme->is_dark ? 0xFFFFFFu : g_theme->ink;
+    u32 over = g_theme->is_dark ? CD_WHITE : g_theme->ink;
 
-    gfx_rect_blend(0, TOPBAR_H, sw, sh - TOPBAR_H, g_theme->is_dark ? 0x05070Fu : 0x30364Au, 120);
+    gfx_rect_blend(0, TOPBAR_H, sw, sh - TOPBAR_H, g_theme->is_dark ? theme_neutral(CD_SEARCH_VEIL) : theme_neutral(CD_SEARCH_VEIL_LIGHT), 120);
     gfx_shadow_soft_ex(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 20, 36, 90, 10);
-    gfx_rect_rounded(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 20, g_theme->raised);
-    gfx_rect_rounded_outline(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 20,
+    gfx_rect_rounded(L.panel.x, L.panel.y, L.panel.w, L.panel.h, TK_R(20), g_theme->raised);
+    gfx_rect_rounded_outline(L.panel.x, L.panel.y, L.panel.w, L.panel.h, TK_R(20),
                              ui_mix(g_theme->raised, over, g_theme->is_dark ? 48 : 40));
 
     /* field */
@@ -438,9 +438,9 @@ void usearch_draw(mouse_t *m) {
         rect_t rr = rect_make(L.list.x + 8, L.list.y + i * UP_ROW_H + 2, L.list.w - 16, UP_ROW_H - 4);
         bool sel = idx == s_sel;
         bool hov = m && rect_contains(rr, m->x, m->y);
-        if (sel) gfx_rect_rounded(rr.x, rr.y, rr.w, rr.h, 12, ui_mix(g_theme->raised, g_theme->care, g_theme->is_dark ? 70 : 52));
-        else if (hov) gfx_rect_rounded_blend(rr.x, rr.y, rr.w, rr.h, 12, over, g_theme->is_dark ? 20 : 13);
-        u32 fg = sel ? (g_theme->is_dark ? 0xFFFFFFu : g_theme->ink) : ink;
+        if (sel) gfx_rect_rounded(rr.x, rr.y, rr.w, rr.h, TK_R(12), ui_mix(g_theme->raised, g_theme->care, g_theme->is_dark ? 70 : 52));
+        else if (hov) gfx_rect_rounded_blend(rr.x, rr.y, rr.w, rr.h, TK_R(12), over, g_theme->is_dark ? 20 : 13);
+        u32 fg = sel ? (g_theme->is_dark ? CD_WHITE : g_theme->ink) : ink;
         i32 ix = rr.x + 10, iy = rr.y + (rr.h - 28) / 2;
         if (r->kind == US_K_APP && r->id) ui_app_icon(ui_icon_for_app((app_id_t)(r->id - 1)), ix, iy, 28);
         else ui_glyph(kind_glyph(r), ix + 2, iy + 2, 24, sel ? fg : ink2);

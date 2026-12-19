@@ -41,10 +41,7 @@ static const char *const ph_btn_label[B_COUNT] = {
     "Library", "Select", "Pen", "Line", "Box", "Crop", "Rotate", "Flip", "Undo", "Save"
 };
 
-static const u32 ph_palette[PH_PAL_N] = {
-    0xff000000, 0xffffffff, 0xffff3030, 0xff22cc55,
-    0xff4a6fff, 0xfffbba00, 0xff22d3ee, 0xffa78bfa
-};
+static const u32 ph_palette[PH_PAL_N] = CD_PENS;
 
 typedef struct {
     image_t *img;                 /* working copy; NULL = library view */
@@ -736,8 +733,8 @@ static void ph_draw_library(window_t *w, ph_t *s, rect_t cr) {
         }
         if (h || !cov) {   /* the name: a caption over a dark fade (always, when there is no picture) */
             i32 lh = gfx_role_line_h(FONT_ROLE_UI, 0), ch = 16 + lh + 6;
-            if (cov) for (i32 yy = 0; yy < ch; yy++) gfx_rect_alpha(t.x + (yy > ch - 4 ? 3 : 0), t.y + t.h - ch + yy, t.w - (yy > ch - 4 ? 6 : 0), 1, 0x000000, (u8)(115 * yy / ch));
-            gfx_str_role_fit(t.x + 8, t.y + t.h - 6 - lh, t.w - 16, ph_base(s->lib[i]), cov ? 0xFFFFFF : g_theme->dim,
+            if (cov) for (i32 yy = 0; yy < ch; yy++) gfx_rect_alpha(t.x + (yy > ch - 4 ? 3 : 0), t.y + t.h - ch + yy, t.w - (yy > ch - 4 ? 6 : 0), 1, CD_BLACK, (u8)(115 * yy / ch));
+            gfx_str_role_fit(t.x + 8, t.y + t.h - 6 - lh, t.w - 16, ph_base(s->lib[i]), cov ? CD_WHITE : g_theme->dim,
                              FONT_ROLE_UI, 0, FONT_W_BOLD);
         }
         ph_lhit(t, PL_TILE, (i32)i);
@@ -756,7 +753,7 @@ static void ph_draw_overlay(const ph_t *s, i32 ox, i32 oy, i32 dw, i32 dh) {
         if (sy1 < oy + dh)      gfx_rect_alpha(ox, sy1, dw, oy + dh - sy1, COL_BLACK, 140);
         if (sx0 > ox)           gfx_rect_alpha(ox, sy0, sx0 - ox, sy1 - sy0, COL_BLACK, 140);
         if (sx1 < ox + dw)      gfx_rect_alpha(sx1, sy0, ox + dw - sx1, sy1 - sy0, COL_BLACK, 140);
-        gfx_rect_outline(sx0, sy0, sx1 - sx0, sy1 - sy0, 0xFFFFFF);
+        gfx_rect_outline(sx0, sy0, sx1 - sx0, sy1 - sy0, CD_WHITE);
         if (sx1 - sx0 > 4 && sy1 - sy0 > 4)
             gfx_rect_outline(sx0 + 1, sy0 + 1, sx1 - sx0 - 2, sy1 - sy0 - 2, g_theme->ac);
     } else if (s->dragging && (s->tool == PH_LINE || s->tool == PH_BOX)) {
@@ -823,7 +820,7 @@ void app_photos_draw(window_t *w) {
     ph_view(s, c, &ox, &oy, &dw, &dh);
     gfx_set_clip(c.x, c.y, c.w, c.h);
     gfx_rect(ox - 1, oy - 1, dw + 2, dh + 2, g_theme->line2);
-    gfx_rect(ox, oy, dw, dh, 0xffffff);                 /* under transparent pixels */
+    gfx_rect(ox, oy, dw, dh, CD_WHITE);                 /* under transparent pixels */
     gfx_draw_image_scaled(s->img, ox, oy, dw, dh);
     ph_draw_overlay(s, ox, oy, dw, dh);
     gfx_clear_clip();

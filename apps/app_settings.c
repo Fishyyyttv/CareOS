@@ -7,6 +7,7 @@
  * Draw registers every clickable rect in a hit list; click and drag look the
  * point up there, so the two can never drift apart (the old code kept two
  * hand-maintained copies of every offset). */
+#include "theme.h"
 #include "apps_common.h"
 #include "version.h"
 #include "pkgrepo.h"
@@ -44,7 +45,7 @@ enum {
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
     A_NOTE_APP,
-    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM
+    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -200,8 +201,8 @@ static i32 segmented(const spal_t *p, i32 x, i32 y, const char *const *labels, u
     i32 bx = x + pad;
     for (u32 i = 0; i < n && i < 8; i++) {
         if (i == sel) {
-            gfx_rect_rounded(bx, ty + pad, ws[i], h - 2 * pad, 7, g_theme->surface);
-            gfx_rect_rounded_outline(bx, ty + pad, ws[i], h - 2 * pad, 7, tk_hair(g_theme->surface));
+            gfx_rect_rounded(bx, ty + pad, ws[i], h - 2 * pad, TK_R(7), g_theme->surface);
+            gfx_rect_rounded_outline(bx, ty + pad, ws[i], h - 2 * pad, TK_R(7), tk_hair(g_theme->surface));
         }
         i32 lw = txt_w(labels[i], 1, true);
         txt(bx + (ws[i] - lw) / 2, gfx_role_label_y(ty, h, FONT_ROLE_UI, 1, FONT_W_BOLD), labels[i], i == sel ? p->ink : p->ink2, 1, true);
@@ -279,7 +280,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     /* Wired: icon tile, adapter, status; then address and gateway rows. */
     i32 gh = 64 + 40 + 40;
     card(p, x, y, cw, gh);
-    gfx_rect_rounded(x + SP, y + 12, 40, 40, 11, nic ? g_theme->ac_soft : g_theme->card);
+    gfx_rect_rounded(x + SP, y + 12, 40, 40, TK_R(11), nic ? g_theme->ac_soft : g_theme->card);
     ui_glyph(UI_GLYPH_WIRED, x + SP + 10, y + 22, 20, nic ? g_theme->ac_tx : p->ink2);
     const char *st = up ? "Connected" : (nic && mbps) ? "No address" : "Not connected";
     u32 sc = up ? g_theme->success : (nic && mbps) ? g_theme->warning : g_theme->tx3;
@@ -324,7 +325,7 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 
     /* Wi-Fi: there is no wireless driver, and the page says so. */
     card(p, x, y, cw, 56);
-    gfx_rect_rounded(x + SP, y + 8, 40, 40, 11, g_theme->card);
+    gfx_rect_rounded(x + SP, y + 8, 40, 40, TK_R(11), g_theme->card);
     ui_glyph(UI_GLYPH_WIFI, x + SP + 10, y + 18, 20, p->ink2);
     row_label_h(p, x + SP + 40 + 14, y, 56, cw - 2 * SP - 54, "Wi-Fi",
                 "No wireless hardware found. CareOS has no Wi-Fi driver yet, so this stays off.");
@@ -443,11 +444,11 @@ static void mini_desktop(i32 x, i32 y, i32 w, i32 h, bool dark) {
     if (cx1 <= cx0 || cy1 <= cy0) return;
     gfx_set_clip(cx0, cy0, cx1 - cx0, cy1 - cy0);
     /* Dusk or Daylight in miniature: the ground, one window, the Shelf. */
-    gfx_rect_rounded(x, y, w, h, TK_R_CONTROL, dark ? 0x0F131Du : 0xDDE2ECu);
+    gfx_rect_rounded(x, y, w, h, TK_R_CONTROL, dark ? CD_DUSK_BG : CD_DAY_BG);
     i32 iw = w >= 100 ? 70 : w * 6 / 10, ix = x + 14;
-    gfx_rect_rounded(ix, y + 12, iw, 40, 5, dark ? 0x171B26u : 0xFFFFFFu);
-    gfx_rect_rounded_outline(ix, y + 12, iw, 40, 5, dark ? 0x2E323Cu : 0xC9CDD8u);
-    gfx_rect(x + 1, y + h - 10, w - 2, 9, dark ? 0x12151Eu : 0xF7F8FAu);
+    gfx_rect_rounded(ix, y + 12, iw, 40, TK_R(5), dark ? CD_DUSK_WIN : CD_WHITE);
+    gfx_rect_rounded_outline(ix, y + 12, iw, 40, TK_R(5), dark ? CD_DUSK_EDGE : CD_DAY_EDGE);
+    gfx_rect(x + 1, y + h - 10, w - 2, 9, dark ? CD_DUSK_PANE : CD_DAY_SHELF);
     gfx_rect_rounded_outline(x, y, w, h, TK_R_CONTROL, g_theme->line);
     gfx_set_clip(s_view.x, s_view.y, s_view.w, s_view.h);
 }
@@ -473,12 +474,12 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         if (modes[i] == 2) {
             /* Auto: day on the left, night on the right (the canvas split). */
             i32 hw = pw / 2;
-            gfx_rect_rounded(px, py, pw, PH, TK_R_CONTROL, 0xDDE2ECu);
-            gfx_rect_rounded(px + hw - 12, py, pw - hw + 12, PH, TK_R_CONTROL, 0x0F131Du);
-            gfx_rect(px + hw, py, 12, PH, 0x0F131Du);
-            gfx_rect(px + hw - 12, py, 12, PH, 0xDDE2ECu);
-            ui_glyph(UI_GLYPH_SUN, px + hw / 2 - 11, py + (PH - 22) / 2, 22, 0x555B6Eu);
-            ui_glyph(UI_GLYPH_MOON, px + hw + (pw - hw) / 2 - 11, py + (PH - 22) / 2, 22, 0xA7ADC0u);
+            gfx_rect_rounded(px, py, pw, PH, TK_R_CONTROL, CD_DAY_BG);
+            gfx_rect_rounded(px + hw - 12, py, pw - hw + 12, PH, TK_R_CONTROL, CD_DUSK_BG);
+            gfx_rect(px + hw, py, 12, PH, CD_DUSK_BG);
+            gfx_rect(px + hw - 12, py, 12, PH, CD_DAY_BG);
+            ui_glyph(UI_GLYPH_SUN, px + hw / 2 - 11, py + (PH - 22) / 2, 22, CD_DAY_INK2);
+            ui_glyph(UI_GLYPH_MOON, px + hw + (pw - hw) / 2 - 11, py + (PH - 22) / 2, 22, CD_DUSK_INK2);
             gfx_rect_rounded_outline(px, py, pw, PH, TK_R_CONTROL, g_theme->line);
         } else mini_desktop(px, py, pw, PH, modes[i] == 0);
         txt(tx + 8, py + PH + 8, names[i], p->ink, 1, true);
@@ -511,6 +512,15 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         y += ((n + cols - 1) / cols) * (wh + gap) + 6;
     }
 
+    if (canvas_on()) {
+        card(p, x, y, cw, SR);
+        row_label(p, x + SP, y, cw - 120, "Colors from wallpaper",
+                  theme_custom_active() ? "Your own theme is in use. Theme Studio can reset it." :
+                  wallpaper_is_care() ? "Pick a photo above: this wallpaper is drawn from the accent" : "Windows, panels and the accent match the picture");
+        toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, shellprefs_wall_colors(), A_WALLCOLORS, true);
+        y += SR + 16;
+    }
+
     /* Accent, "follows the Flow", font. The swatches drop to a second line
      * when the row is too narrow to hold them beside the label. With "Accent
      * follows the Flow" on, a swatch recolours the Flow in front. */
@@ -521,7 +531,9 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     {
         i32 step = 38, first, cy;
         char sub[64];
-        if (wm_flow_follow()) ksprintf(sub, "The colour of %s", wm_desktop_name(g_current_desktop));
+        bool taken = theme_palette() != NULL;                     /* the picture decides: the swatches rest */
+        if (taken) kstrcpy(sub, "Taken from the wallpaper");
+        else if (wm_flow_follow()) ksprintf(sub, "The colour of %s", wm_desktop_name(g_current_desktop));
         else kstrcpy(sub, "Shelf, focus edge, selection and main buttons");
         if (wrap) {
             step = (cw - 36 - 34) / (i32)(na > 1 ? na - 1 : 1);
@@ -535,6 +547,7 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         }
         for (u32 i = 0; i < na; i++) {
             i32 cx = first + (i32)i * step;
+            if (taken) { gfx_circle_fill(cx, cy, 15, ui_mix(p->card, theme_accent_swatch(i), 90)); continue; }
             if (theme_get_accent() == i) gfx_circle_fill(cx, cy, 19, p->ink);
             if (theme_get_accent() == i) gfx_circle_fill(cx, cy, 17, p->card);
             gfx_circle_fill(cx, cy, 15, theme_accent_swatch(i));
@@ -731,10 +744,10 @@ static i32 sec_accounts(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 window_t *app_files_open_path(const char *path);     /* apps/app_files.c */
 
 /* Canvas storage colours (NxOS "stor"); the same in Dusk and Daylight. */
-#define STOR_SYSTEM 0x8B9BFFu
-#define STOR_FILES  0xE9B04Fu
-#define STOR_PICS   0xEE82AAu
-#define STOR_TRASH  0x838AA0u
+#define STOR_SYSTEM CD_STOR_SYSTEM
+#define STOR_FILES  CD_STOR_FILES
+#define STOR_PICS   CD_STOR_PICS
+#define STOR_TRASH  CD_STOR_TRASH
 static bool s_stor_valid;
 static u64  s_stor_home, s_stor_pics, s_stor_trash;
 static u32  s_stor_npics, s_stor_ntrash;
@@ -917,7 +930,7 @@ static i32 sec_updates(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     }
     i32 gh = 18 + 48 + 18;
     card(p, x, y, cw, gh);
-    gfx_rect_rounded(x + 18, y + 18, 48, 48, 14, s_upd_state == UPD_ERROR ? g_theme->error : g_theme->ac);
+    gfx_rect_rounded(x + 18, y + 18, 48, 48, TK_R(14), s_upd_state == UPD_ERROR ? g_theme->error : g_theme->ac);
     ui_glyph(g, x + 18 + 12, y + 18 + 12, 24, s_upd_state == UPD_ERROR ? g_theme->on_care : g_theme->ac_ink);
     i32 bw = gfx_str_role_width(btn, FONT_ROLE_UI, 1, FONT_W_BOLD) + 28;
     rect_t br = rect_make(x + cw - 18 - bw, y + 18 + (48 - TK_BTN_H) / 2, bw, TK_BTN_H);
@@ -1247,7 +1260,7 @@ void app_settings_draw(window_t *w){
 static void apply_theme_mode(u32 mode) {
     settings_set_theme_mode(mode);
     bool dark = mode == 0;
-    if (mode == 2) { rtc_time_t t; clock_read_local(&t); dark = settings_auto_theme_dark(t.hour); }
+    if (mode == 2) dark = theme_auto_dark();
     if (mode <= 1) user_set_current_theme_preference(mode);
     theme_switch(dark);
     gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
@@ -1356,7 +1369,12 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_SEARCH:  w->settings_field = F_SEARCH; break;
     case A_ACCOUNT: w->settings_tab = SET_ACCOUNTS; w->scroll = 0; break;
     case A_THEME:   apply_theme_mode((u32)h->arg); break;
-    case A_WALL:    settings_set_wallpaper((u32)h->arg); break;
+    case A_WALL:
+        if (theme_changed("wallpaper.path")) theme_unset("wallpaper.path");       /* a picture of their own comes first otherwise */
+        if (theme_num(LK_WALL_MODE) == 3) theme_unset("wallpaper.mode");
+        settings_set_wallpaper((u32)h->arg);
+        break;
+    case A_WALLCOLORS: shellprefs_set_wall_colors(!shellprefs_wall_colors()); break;
     case A_ACCENT:
         if (wm_flow_follow()) wm_flow_set_accent(g_current_desktop, (u32)h->arg);
         else settings_set_accent((u32)h->arg);

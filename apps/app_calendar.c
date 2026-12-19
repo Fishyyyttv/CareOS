@@ -183,7 +183,7 @@ static void btn_draw(rect_t r, ui_glyph_t g, const char *label, int kind, u32 gh
     u32 fg = g_theme->ink;
     if (kind == 1) {
         gfx_rect_rounded(r.x, r.y, r.w, r.h, rad, g_theme->ac);
-        if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, rad, 0xFFFFFF, 20);
+        if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, rad, CD_WHITE, 20);
         fg = g_theme->ac_ink;
     } else if (kind == 2) {
         if (h) gfx_rect_rounded(r.x, r.y, r.w, r.h, rad, g_theme->hover);
@@ -216,8 +216,8 @@ static i32 seg_draw(i32 x, i32 y, const char *const *labels, u32 n, u32 sel, u8 
         i32 bw = 20 + gfx_str_role_width(labels[i], FONT_ROLE_UI, 1, FONT_W_BOLD);
         rect_t b = rect_make(bx, y + 3, bw, 24);
         if (i == sel) {
-            gfx_rect_rounded(b.x, b.y + 1, b.w, b.h, 7, ui_mix(g_theme->card, 0x000000, 46));   /* 0 1px 2px rgba(0,0,0,.18) */
-            gfx_rect_rounded(b.x, b.y, b.w, b.h, 7, g_theme->window_body);
+            gfx_rect_rounded(b.x, b.y + 1, b.w, b.h, TK_R(7), ui_mix(g_theme->card, CD_BLACK, 46));   /* 0 1px 2px rgba(0,0,0,.18) */
+            gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R(7), g_theme->window_body);
         }
         gfx_str_role(b.x + 10, gfx_role_label_y(b.y, b.h, FONT_ROLE_UI, 1, FONT_W_BOLD), labels[i],
                      (i == sel || hov(b)) ? g_theme->ink : g_theme->dim, FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -286,8 +286,8 @@ static void draw_side(const cal_view_t *v, rect_t s) {
         rect_t b = rect_make(x + c * (w + 2) / 7, y + r * 28, (w + 2) / 7 - 2, 26);
         bool today = n == tn, inwk = !v->month && n >= v->week && n < v->week + 7;
         bool has = cal_day_has_events(&g_cal, cy, cm, cd);
-        if (today) gfx_rect_rounded(b.x, b.y, b.w, b.h, 7, g_theme->ac);
-        else if (inwk || hov(b)) gfx_rect_rounded(b.x, b.y, b.w, b.h, 7, tk_hover(g_theme->pane));
+        if (today) gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R(7), g_theme->ac);
+        else if (inwk || hov(b)) gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R(7), tk_hover(g_theme->pane));
         char t[4]; ksprintf(t, "%d", (int)cd);
         font_weight_t fw = today ? FONT_W_BOLD : FONT_W_REGULAR;
         u32 fg = today ? g_theme->ac_ink : (cm != mm ? g_theme->tx3 : g_theme->ink);
@@ -388,8 +388,8 @@ static void ev_block(rect_t r, const cal_event_t *e, bool on) {
     u32 c = cal_color(e->cal);
     bool h = hov(r);
     if (on || h) ui_shadow(r, 8, false);
-    if (on) gfx_rect_rounded(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 10, c);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, ev_fill(c));
+    if (on) gfx_rect_rounded(r.x - 2, r.y - 2, r.w + 4, r.h + 4, TK_R(10), c);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(8), ev_fill(c));
     for (i32 k = 0; k < r.h; k++) {                    /* 3 px left border inside the rounded shape */
         i32 dy = k < 8 ? 7 - k : (k >= r.h - 8 ? k - (r.h - 8) : -1);
         i32 in = dy >= 0 ? 8 - (i32)gfx_isqrt((u32)(64 - dy * dy)) : 0;
@@ -471,7 +471,7 @@ static void draw_week(const cal_view_t *v, rect_t m) {
         u32 under = v->week + i == tn ? today_tint() : g_theme->window_body;
         for (i32 r = 0; r < nrows && fh + r < 24; r++) {
             rect_t s = rect_make(cx + 1, g.y + r * C_ROW, cw - 1, C_ROW);
-            if (hov(s)) gfx_rect_rounded(s.x, s.y, s.w, s.h, 6, tk_hover(under));
+            if (hov(s)) gfx_rect_rounded(s.x, s.y, s.w, s.h, TK_R(6), tk_hover(under));
             hit(s, H_SLOT, i * 100 + fh + r);
         }
     }
@@ -569,8 +569,8 @@ static void draw_month(const cal_view_t *v, rect_t m) {
             }
             rect_t rr = rect_make(cx + 4, ey, cw - 8, chh);
             u32 col = cal_color(e->cal);
-            if ((i32)idx[k] == v->sel) gfx_rect_rounded(rr.x - 2, rr.y - 2, rr.w + 4, rr.h + 4, 7, col);
-            gfx_rect_rounded(rr.x, rr.y, rr.w, rr.h, 5, hov(rr) ? ui_mix(g_theme->window_body, col, 70) : ev_fill(col));
+            if ((i32)idx[k] == v->sel) gfx_rect_rounded(rr.x - 2, rr.y - 2, rr.w + 4, rr.h + 4, TK_R(7), col);
+            gfx_rect_rounded(rr.x, rr.y, rr.w, rr.h, TK_R(5), hov(rr) ? ui_mix(g_theme->window_body, col, 70) : ev_fill(col));
             gfx_rect(rr.x, rr.y + 2, 3, rr.h - 4, col);
             gfx_str_role_fit(rr.x + 8, rr.y + 3, rr.w - 12, e->title, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
             hit(rr, H_EVENT, (i32)idx[k]);

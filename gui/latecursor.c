@@ -16,6 +16,13 @@ rect_t pointer_box(i32 x, i32 y) {
 }
 
 void latecursor_drop(void) { s_valid = false; }
+void latecursor_lift(u32 *px) {
+    if (!s_valid) return;
+    for (i32 r = 0; r < s_box.h; r++) for (i32 c = 0; c < s_box.w; c++) {
+        i32 x = s_box.x + c, y = s_box.y + r;
+        if (x >= 0 && y >= 0 && x < (i32)SCREEN_W && y < (i32)SCREEN_H) px[(size_t)y * SCREEN_W + (u32)x] = s_under[r * s_box.w + c];
+    }
+}
 u32  latecursor_moves(void) { return s_moves; }
 bool latecursor_pos(i32 *x, i32 *y) { if (!s_valid) return false; *x = s_x; *y = s_y; return true; }
 

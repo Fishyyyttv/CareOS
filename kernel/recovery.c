@@ -13,6 +13,7 @@
  *                      recovery mode additionally resets settings to defaults.
  * ============================================================================= */
 #include "kernel.h"
+#include "../gui/theme_defaults.h"
 #include "ext2.h"
 #include "fsck.h"
 #include "recovery.h"
@@ -130,14 +131,14 @@ void recovery_post_boot_notice(void) {
     if (g_recovery_mode) {
         ksprintf(msg, "Recovery mode: disk %s, settings reset.",
                  g_fsck_rc == 0 ? "checked" : "has unresolved errors");
-        notify_push("Recovery", msg, 0xF5AE2E);
+        notify_push("Recovery", msg, CD_CAUTION);
     } else if (g_ran_fsck) {
         if (g_rep.errors_found == 0)
             ksprintf(msg, "Unclean shutdown: disk checked, no problems.");
         else
             ksprintf(msg, "Unclean shutdown: repaired %u of %u disk problems.",
                      g_rep.errors_fixed, g_rep.errors_found);
-        notify_push("Disk check", msg, 0xF5AE2E);
+        notify_push("Disk check", msg, CD_CAUTION);
     }
 }
 

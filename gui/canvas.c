@@ -1,4 +1,5 @@
 /* gui/canvas.c -- the spatial canvas: where the desktop's camera looks. */
+#include "theme.h"
 #include "canvas.h"
 #include "flight.h"
 #include "perf.h"
@@ -196,6 +197,7 @@ void canvas_enable(bool on) {
     flight_stop(&s_fly);
     s_on = on; s_pan = s_moving = false; s_changed = true;
     if (!on) wm_bring_home();
+    theme_refresh();                                /* its colours may come from the wallpaper */
 }
 
 #define DEMO_COLS 5

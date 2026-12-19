@@ -56,8 +56,8 @@ static void playout(playout_t *P, bool from_login) {
 /* A power action: --card tile, 13 radius, glyph over label. */
 static void tile(rect_t r, ui_glyph_t g, const char *label, bool hover) {
     u32 bg = hover ? g_theme->hover2 : g_theme->card;
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 13, bg);
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 13, tk_hair(bg));
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(13), bg);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(13), tk_hair(bg));
     i32 lh = gfx_role_line_h(FONT_ROLE_UI, 1), top = r.y + (r.h - 20 - 8 - lh) / 2;
     ui_glyph(g, r.x + (r.w - 20) / 2, top, 20, g_theme->ink);
     i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);

@@ -147,7 +147,21 @@ static void windows_glide(void) {
     to[0] = 0; to[2] = 800; glide_step(&g, e, to, GLIDE_DRAG, 16000);
     e[0] = 5000; e[2] = 5800; glide_step(&g, e, to, GLIDE_DRAG, 1000); assert(e[0] > 4900);
 }
+static int flight_frames(u32 omega) {
+    flight_t f; memset(&f, 0, sizeof f);
+    camera_t c = cam(0, 0, 1), to = cam(3000, 0, 1); int n = 0;
+    flight_set_omega(omega); flight_go(&f, &c, &to);
+    while (flight_step(&f, &c, 16000)) assert(++n < 5000);
+    assert(c.x == to.x && c.zoom == to.zoom);
+    return n;
+}
+static void the_spring_token_sets_the_pace(void) {
+    int slow = flight_frames(6000), usual = flight_frames(12000), fast = flight_frames(24000);
+    assert(slow > usual * 3 / 2 && usual > fast * 3 / 2);
+    flight_set_omega(12000);
+}
 int main(void) {
+    the_spring_token_sets_the_pace();
     at_rest_nothing_moves(); lands_exactly_without_overshoot(); same_speed_at_any_frame_rate();
     in_and_out_take_equally_long(); the_point_under_the_pointer_stays(); zoom_steps_and_limits();
     a_flight_is_straight_on_the_screen(); a_new_target_keeps_the_speed(); panning_follows_the_hand();

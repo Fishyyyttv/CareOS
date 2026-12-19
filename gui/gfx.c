@@ -2,6 +2,7 @@
  * CareOS gui/gfx.c  --  buffered framebuffer renderer
  * Draw into a 32-bpp backbuffer, then copy once per frame to the real FB.
  * ============================================================================= */
+#include "theme.h"
 #include "scale.h"
 #include "kernel.h"
 #include "gui.h"
@@ -288,12 +289,15 @@ const u32 *gfx_frost(void) {
     u32 *px = FROST ? FROST : (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u);
     u64 t0 = perf_now_us();
     bool d = g_theme->is_dark;                              /* a theme change redraws the wallpaper, so this follows */
-    if (px && !frost_blur(px, WALLPAPER_CACHE, (i32)SCREEN_W, (i32)SCREEN_H, d ? 0 : 160, d ? 120 : 255)) { kfree(px); px = NULL; }
+    if (px && !frost_blur(px, WALLPAPER_CACHE, (i32)SCREEN_W, (i32)SCREEN_H, d ? 0 : 160, d ? 120 : 255, (u32)theme_num(LK_BLUR))) { kfree(px); px = NULL; }
     s_frost_us = (u32)(perf_now_us() - t0);
     FROST = px;
     s_frost_ok = px != NULL;
     return FROST;
 }
+
+void gfx_screen_copy(u32 *px) { kmemcpy(px, BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4u); }
+void gfx_fade_from(const u32 *old, u8 done) { frost_mix(BACKBUFFER, old, SCREEN_W * SCREEN_H, done); }
 
 void gfx_wallpaper_cache_invalidate(void) {
     wallpaper_cache_ok = false;
@@ -840,8 +844,8 @@ static void soft_corners(i32 x, i32 y, i32 w, i32 h, i32 r, i32 x0, i32 y0, i32 
                 if (!put) { b[xx - cx] = p[xx]; continue; }
                 u32 a = m[j * r + (k & 1 ? r - 1 - (xx - cx) : xx - cx)], o = b[xx - cx], n = p[xx];
                 if (a == 255) continue;
-                u32 rb = ((n & 0xFF00FFu) * a + (o & 0xFF00FFu) * (255u - a) + 0x800080u) >> 8 & 0xFF00FFu;
-                u32 g  = ((n & 0x00FF00u) * a + (o & 0x00FF00u) * (255u - a) + 0x008000u) >> 8 & 0x00FF00u;
+                u32 rb = ((n & 0xFF00FFu) * a + (o & 0xFF00FFu) * (255u - a) + 0x800080u) >> 8 & 0xFF00FFu;          /* not a colour: rounding */
+                u32 g  = ((n & 0x00FF00u) * a + (o & 0x00FF00u) * (255u - a) + 0x008000u) >> 8 & 0x00FF00u;          /* not a colour */
                 p[xx] = a ? rb | g : o;
             }
         }

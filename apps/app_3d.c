@@ -46,8 +46,8 @@ void app_3d_draw(window_t *w) {
     rect_t cr = wm_client_rect(w);
     i32 sw = cr.w, sh = cr.h;
     
-    gfx_rect(cr.x, cr.y, sw, sh / 2, rgb(30, 30, 40)); /* Ceiling */
-    gfx_rect(cr.x, cr.y + sh / 2, sw, sh / 2, rgb(60, 60, 70)); /* Floor */
+    gfx_rect(cr.x, cr.y, sw, sh / 2, CD_MAZE_CEILING); /* Ceiling */
+    gfx_rect(cr.x, cr.y + sh / 2, sw, sh / 2, CD_MAZE_FLOOR); /* Floor */
     
     i32 fov = 60;
     i32 half_fov = fov / 2;
@@ -98,8 +98,8 @@ void app_3d_draw(window_t *w) {
     {
         const char *t = "W A S D to move";
         i32 tw = gfx_str_role_width(t, FONT_ROLE_UI, 0, FONT_W_BOLD);
-        gfx_rect_rounded_blend(cr.x + (cr.w - tw) / 2 - 10, cr.y + 8, tw + 20, 24, 12, 0x000000, 120);
-        gfx_str_role(cr.x + (cr.w - tw) / 2, gfx_role_label_y(cr.y + 8, 24, FONT_ROLE_UI, 0, FONT_W_BOLD), t, 0xFFFFFF, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_rect_rounded_blend(cr.x + (cr.w - tw) / 2 - 10, cr.y + 8, tw + 20, 24, 12, CD_BLACK, 120);
+        gfx_str_role(cr.x + (cr.w - tw) / 2, gfx_role_label_y(cr.y + 8, 24, FONT_ROLE_UI, 0, FONT_W_BOLD), t, CD_WHITE, FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
 }
 

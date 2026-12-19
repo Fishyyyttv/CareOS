@@ -28,12 +28,7 @@ enum { E_TOOL0 = 0,
 
 static const char *const pnt_tool_name[T_COUNT] = { "Pen", "Eraser", "Line", "Rect", "Oval", "Fill", "Pick" };
 
-static const u32 pnt_palette[16] = {
-    0xFF000000, 0xFF5A6178, 0xFFB4BBD2, 0xFFFFFFFF,
-    0xFFFF5F57, 0xFFFF7A59, 0xFFF5B83D, 0xFFFFE066,
-    0xFF3DD68C, 0xFF1FA562, 0xFF22D3EE, 0xFF559AFF,
-    0xFF4F5EF2, 0xFFA855F7, 0xFFFF7EB6, 0xFF8B5A2B
-};
+static const u32 pnt_palette[16] = CD_PAINTS;
 
 typedef struct {
     image_t *img;                       /* the canvas */
@@ -398,7 +393,7 @@ static bool pnt_to_canvas(rect_t a, i32 sx, i32 sy, bool clamp, i32 *cx, i32 *cy
 static void button(rect_t r, const char *label, bool sel, bool enabled) {
     u32 bg = sel ? g_theme->care : g_theme->raised;
     u32 fg = sel ? g_theme->on_care : (enabled ? g_theme->ink : g_theme->muted);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 9, bg);
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(9), bg);
     i32 tw = gfx_str_role_width(label, FONT_ROLE_UI, 1, FONT_W_BOLD);
     gfx_str_role(r.x + (r.w - tw) / 2, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                  label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -449,8 +444,8 @@ void app_paint_draw(window_t *w) {
     }
     {   /* current colour well */
         rect_t r = L.r[E_WELL];
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, g_theme->ink2);
-        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 7, s->color & 0xFFFFFF);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(8), g_theme->ink2);
+        gfx_rect_rounded(r.x + 2, r.y + 2, r.w - 4, r.h - 4, TK_R(7), s->color & 0xFFFFFF);
     }
     for (u32 i = 0; i < 16; i++) {
         rect_t r = L.r[E_SWATCH0 + i];
@@ -463,7 +458,7 @@ void app_paint_draw(window_t *w) {
     {   /* hue strip and shade strip */
         rect_t r = L.r[E_HUE];
         gfx_set_clip(r.x, r.y, r.w, r.h);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 9, g_theme->border);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(9), g_theme->border);
         for (i32 px = 2; px < r.w - 2; px++)
             gfx_rect(r.x + px, r.y + 3, 1, r.h - 6, hue_rgb((u32)(px - 2) * 359 / (u32)(r.w - 5)) & 0xFFFFFF);
         i32 mx = r.x + 2 + (i32)(s->hue * (u32)(r.w - 5) / 359);
@@ -471,7 +466,7 @@ void app_paint_draw(window_t *w) {
         gfx_clear_clip();
         r = L.r[E_SHADE];
         gfx_set_clip(r.x, r.y, r.w, r.h);
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 9, g_theme->border);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(9), g_theme->border);
         for (i32 px = 2; px < r.w - 2; px++)
             gfx_rect(r.x + px, r.y + 3, 1, r.h - 6, shade_rgb(s->hue, (u32)(px - 2) * 255 / (u32)(r.w - 5)) & 0xFFFFFF);
         gfx_clear_clip();
@@ -483,7 +478,7 @@ void app_paint_draw(window_t *w) {
     i32 ox, oy, dw, dh;
     pnt_view(a, &ox, &oy, &dw, &dh);
     gfx_set_clip(a.x, a.y, a.w, a.h);
-    gfx_rect_alpha(ox - 2, oy - 2, dw + 4, dh + 6, 0x000000, 60);              /* soft drop shadow */
+    gfx_rect_alpha(ox - 2, oy - 2, dw + 4, dh + 6, CD_BLACK, 60);              /* soft drop shadow */
     gfx_rect(ox - 1, oy - 1, dw + 2, dh + 2, g_theme->border);
     gfx_draw_image_scaled(s->img, ox, oy, dw, dh);
     gfx_clear_clip();

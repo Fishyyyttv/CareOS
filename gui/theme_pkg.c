@@ -1,5 +1,6 @@
 /* gui/theme_pkg.c -- shareable theme packages (pure). See theme_pkg.h. */
 #include "theme_pkg.h"
+#include "theme_defaults.h"
 
 static u32 slen(const char *s) { u32 n = 0; while (s[n]) n++; return n; }
 static void scopy(char *d, u32 cap, const char *s) {
@@ -12,9 +13,9 @@ void theme_pkg_default(theme_pkg_t *t, bool dark) {
     for (u32 i = 0; i < sizeof *t; i++) ((char *)t)[i] = 0;
     scopy(t->name, sizeof t->name, "My theme");
     t->dark = dark;
-    t->primary = 0xFF7A59;
-    if (dark) { t->bg = 0x0B1020; t->surface = 0x151B2E; t->text = 0xEEF1FA; }
-    else      { t->bg = 0xE9ECF7; t->surface = 0xFFFFFF; t->text = 0x161A2B; }
+    t->primary = CD_CARE;
+    if (dark) { t->bg = CD_NIGHT; t->surface = CD_PANEL; t->text = CD_NIGHT_INK; }
+    else      { t->bg = CD_PAPER; t->surface = CD_WHITE; t->text = CD_PAPER_INK; }
     t->dock_pos = 0; t->dock_autohide = false; t->glass_pct = 100; t->widgets = THEME_WIDGET_ALL;
 }
 

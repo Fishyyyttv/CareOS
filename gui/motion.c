@@ -5,6 +5,8 @@
 static bool s_reduced = false;
 void motion_set_reduced(bool on) { s_reduced = on; }
 bool motion_reduced(void) { return s_reduced; }
+static u32 s_speed = 1000;
+void motion_set_speed(u32 milli) { s_speed = milli < 250 ? 250 : milli > 4000 ? 4000 : milli; }
 
 void motion_params(motion_preset_t p, i32 *k, i32 *c) {
     if (s_reduced) { *k = 10000; *c = 200; return; }
@@ -20,6 +22,11 @@ void motion_params(motion_preset_t p, i32 *k, i32 *c) {
     case MOTION_OPEN:     *k = 1038; *c =  64; break;  /* 180 ms: windows on the canvas    */
     case MOTION_EXIT:
     default:              *k = 1716; *c =  83; break;  /* 140 ms: leaving is always faster  */
+    }
+    if (s_speed != 1000) {                                  /* twice the speed: k x 4, c x 2 */
+        i64 nk = (i64)*k * s_speed / 1000 * s_speed / 1000, nc = (i64)*c * s_speed / 1000;
+        if (nk > 10000) { nk = 10000; nc = 200; }           /* as fast as a step of 16 ms can follow */
+        *k = (i32)nk; *c = (i32)nc;
     }
 }
 
@@ -73,6 +80,7 @@ static const i32 EASE_LUT[33] = {
 };
 
 i32 motion_ease(u32 elapsed_ms, u32 duration_ms) {
+    if (s_speed != 1000) elapsed_ms = (u32)((u64)elapsed_ms * s_speed / 1000u);
     if (s_reduced || duration_ms == 0 || elapsed_ms >= duration_ms) return SPRING_ONE;
     u32 x = (u32)(((u64)elapsed_ms << 16) / duration_ms);      /* Q16, < 1 */
     u32 i = x >> 11, f = x & 2047u;                             /* 32 segments of 2048 */

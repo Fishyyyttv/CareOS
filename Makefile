@@ -354,6 +354,7 @@ C_SRC     := kernel/kernel.c       \
              gui/session/onboarding.c \
              gui/theme.c           \
              gui/theme_pkg.c       \
+             gui/palette.c gui/look.c gui/theme_build.c \
              gui/timeline.c        \
             gui/care_wallpaper.c  \
              gui/launcher.c        \
@@ -466,7 +467,7 @@ STORE_BUNDLE := store/catalog.bundle
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
-gui/scale.o gui/mip.o gui/frost.o gui/flight.o: CFLAGS := $(FP_CFLAGS)
+gui/scale.o gui/mip.o gui/frost.o gui/flight.o gui/palette.o: CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG $(if $(filter 1,$(QA_SLOWJS)),-DWEB_SLOW_CPU=20,)
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
@@ -542,7 +543,12 @@ FORCE:
 DEP_FILES := $(ALL_OBJ:.o=.d)
 -include $(DEP_FILES)
 
-kernel/kernel.elf: $(ALL_OBJ)
+# The token rule: no colour is written down outside gui/theme_defaults.h.
+build/.colors-ok: $(wildcard gui/*.[ch] gui/*/*.[ch] apps/*.[ch] kernel/recovery.c kernel/care_lang.c) tools/check-colors.py
+	@$(PYTHON) tools/check-colors.py
+	@mkdir -p build && touch $@
+
+kernel/kernel.elf: build/.colors-ok $(ALL_OBJ)
 	@echo "  LD    kernel.elf"
 	$(LD) $(LDFLAGS) -o $@ $(ALL_OBJ) $(LIBGCC)
 	@echo "  Size: $$(du -h $@ | cut -f1)"
@@ -739,6 +745,9 @@ HT_SRC_surface := gui/surface.c
 HT_SRC_camera := gui/camera.c
 HT_SRC_flight := gui/flight.c gui/camera.c
 $(HOST_TEST_DIR)/test_flight: HOST_LIBS := -lm
+HT_SRC_palette := gui/palette.c
+HT_SRC_look := gui/look.c gui/theme_pkg.c
+HT_SRC_theme_build := gui/theme_build.c gui/palette.c gui/look.c gui/theme_pkg.c
 HT_SRC_region := gui/region.c
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
@@ -761,7 +770,7 @@ HT_SRC_netrate :=
 HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap textbuf mb2mmap term_layout http_parse fetch_token netrate
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
-HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip
+HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip palette look theme_build
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

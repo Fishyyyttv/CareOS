@@ -63,18 +63,18 @@ void inspect_draw(const mouse_t *m) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     /* The grid: 16 px lines everywhere, the 4 px grid around the pointer
      * (all of it every frame cost ~1 M blends). */
-    for (i32 x = 0; x < sw; x += 16) gfx_rect_blend(x, 0, 1, sh, 0x00E5FFu, 40);
-    for (i32 y = 0; y < sh; y += 16) gfx_rect_blend(0, y, sw, 1, 0x00E5FFu, 40);
+    for (i32 x = 0; x < sw; x += 16) gfx_rect_blend(x, 0, 1, sh, CD_GRID, 40);
+    for (i32 y = 0; y < sh; y += 16) gfx_rect_blend(0, y, sw, 1, CD_GRID, 40);
     if (m) {
         i32 gx0 = (m->x - 96) & ~3, gy0 = (m->y - 96) & ~3;
-        for (i32 x = gx0; x < gx0 + 192; x += 4) if (x & 15) gfx_rect_blend(x, gy0, 1, 192, 0x00E5FFu, 26);
-        for (i32 y = gy0; y < gy0 + 192; y += 4) if (y & 15) gfx_rect_blend(gx0, y, 192, 1, 0x00E5FFu, 26);
+        for (i32 x = gx0; x < gx0 + 192; x += 4) if (x & 15) gfx_rect_blend(x, gy0, 1, 192, CD_GRID, 26);
+        for (i32 y = gy0; y < gy0 + 192; y += 4) if (y & 15) gfx_rect_blend(gx0, y, 192, 1, CD_GRID, 26);
     }
     /* Every box, and the smallest one under the pointer. */
     i32 hit = -1; i64 best = 0;
     for (u32 i = 0; i < s_n; i++) {
         rect_t r = s_box[i];
-        gfx_rect_outline(r.x, r.y, r.w, r.h, on_grid_k(i) ? 0x00C8E0u : 0xFF3B5Cu);
+        gfx_rect_outline(r.x, r.y, r.w, r.h, on_grid_k(i) ? CD_ON_GRID : CD_OFF_GRID);
         if (m && rect_contains(r, m->x, m->y)) {
             i64 a = (i64)r.w * r.h;
             if (hit < 0 || a < best) { hit = (i32)i; best = a; }
@@ -82,8 +82,8 @@ void inspect_draw(const mouse_t *m) {
     }
     if (hit >= 0) {
         rect_t r = s_box[hit]; u32 i = (u32)hit;
-        gfx_rect_blend(r.x, r.y, r.w, r.h, 0xFFD400u, 60);
-        gfx_rect_outline(r.x - 1, r.y - 1, r.w + 2, r.h + 2, 0xFFD400u);
+        gfx_rect_blend(r.x, r.y, r.w, r.h, CD_PICKED, 60);
+        gfx_rect_outline(r.x - 1, r.y - 1, r.w + 2, r.h + 2, CD_PICKED);
         char t[80];
         i32 p = parent_of(i);
         i32 rx = p >= 0 ? r.x - s_box[p].x : r.x, ry = p >= 0 ? r.y - s_box[p].y : r.y;
@@ -91,15 +91,15 @@ void inspect_draw(const mouse_t *m) {
         i32 tw = gfx_str_width(t) + 16, tx = m->x + 16, ty = m->y + 20;
         if (tx + tw > sw) tx = sw - tw - 4;
         if (ty + 24 > sh) ty = m->y - 28;
-        gfx_rect(tx, ty, tw, 22, 0x101418u);
-        gfx_rect_outline(tx, ty, tw, 22, on_grid_k(i) ? 0x00C8E0u : 0xFF3B5Cu);
-        gfx_str(tx + 8, ty + 4, t, 0xFFFFFFu, COL_TRANSPARENT);
+        gfx_rect(tx, ty, tw, 22, CD_TAG);
+        gfx_rect_outline(tx, ty, tw, 22, on_grid_k(i) ? CD_ON_GRID : CD_OFF_GRID);
+        gfx_str(tx + 8, ty + 4, t, CD_WHITE, COL_TRANSPARENT);
     }
     {   /* legend */
         char t[64]; ksprintf(t, "Pixel inspector  %d boxes  (Care+Shift+G)", (int)s_n);
         i32 tw = gfx_str_width(t) + 16;
-        gfx_rect(12, 12, tw, 22, 0x101418u);
-        gfx_str(20, 16, t, 0xFFFFFFu, COL_TRANSPARENT);
+        gfx_rect(12, 12, tw, 22, CD_TAG);
+        gfx_str(20, 16, t, CD_WHITE, COL_TRANSPARENT);
     }
     s_drawing = false;
 }

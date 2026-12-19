@@ -84,32 +84,8 @@ struct widget_s {
     void     *data;      /* type-specific data */
 };
 
-typedef struct {
-    u32 bg, surface, surface2, surface3, border;
-    u32 primary, accent, hover, selection;
-    u32 text, dim, muted;
-    u32 success, warning, error, info;
-    u32 taskbar, winbar, shadow;
-    u32 input_bg, cursor, glass_tint;
-    u8  glass_alpha, shadow_alpha;
-    /* v10 design tokens (docs/superpowers/specs/2026-10-03-careos-visual-system-shell-design.md §1) */
-    u32 ground, surface_alt, raised, raised2, track;
-    u32 ink, ink2, care, on_care, care_soft, calm;
-    u32 hairline;         u8 hairline_alpha;
-    u32 menubar_tint;     u8 menubar_alpha;
-    u32 dock_tint;        u8 dock_alpha;
-    u32 panel_tint;       u8 panel_alpha;
-    u32 window_body;      u8 window_alpha;
-    u32 term_green;
-    /* CareOS Next roles (gui/tokens.h). Lines and accent tints are stored already
-     * composited over the window surface; tk_soft()/tk_line() recompose them. */
-    u32 pane, card, field, pop, shelf, hover2;
-    u32 line, line2, tx3;
-    u32 ac, ac_ink, ac_tx, ac_soft, ac_line;
-    u32 wb, wring;        u8 wring_alpha;
-    u32 term, scrim;      u8 scrim_alpha;
-    bool is_dark;
-} theme_t;
+#include "theme_types.h"
+#include "theme_defaults.h"
 
 extern theme_t *g_theme;
 
@@ -137,8 +113,8 @@ extern theme_t *g_theme;
 #define COL_SELECTION   (g_theme->selection)
 #define THEME_GLASS_ALPHA  (g_theme->glass_alpha)
 #define THEME_SHADOW_ALPHA (g_theme->shadow_alpha)
-#define COL_WHITE       rgb(0xff,0xff,0xff)
-#define COL_BLACK       rgb(0x00,0x00,0x00)
+#define COL_WHITE       CD_WHITE
+#define COL_BLACK       CD_BLACK
 
 /* -- Clipboard ------------------------------------------------------------ */
 #define CLIPBOARD_SIZE 4096
@@ -165,10 +141,10 @@ extern volatile bool g_lock_request;
 #define kabs(x) ((x) < 0 ? -(x) : (x))
 #define max(a,b) ((a) > (b) ? (a) : (b))
 
-#define COL_ORANGE      rgb(0xfb,0x92,0x3c)
-#define COL_CYAN        rgb(0x22,0xd3,0xee)
-#define COL_PURPLE      rgb(0x7c,0x3a,0xed)
-#define COL_TRANSPARENT 0xFF000001U
+#define COL_ORANGE      CD_ORANGE
+#define COL_CYAN        CD_CYAN
+#define COL_PURPLE      CD_PURPLE
+#define COL_TRANSPARENT 0xFF000001U       /* not a colour: draw no background */
 
 /* ── Care Design Language (CDL) tokens ─────────────────────────────────────
  * One source of truth for radii, shadows, glass, and animation timing so every
@@ -176,12 +152,12 @@ extern volatile bool g_lock_request;
  * individual widgets. Radii are the values from the CDL spec:
  *   buttons/inputs 10, menus 12, windows 22, cards 14, dock 24.               */
 #define CDL_SP            8       /* base spacing grid unit */
-#define CDL_R_BUTTON      9
-#define CDL_R_INPUT       9
-#define CDL_R_MENU        14
+#define CDL_R_BUTTON      TK_R_BUTTON
+#define CDL_R_INPUT       TK_R_BUTTON
+#define CDL_R_MENU        TK_R_POP
 #define CDL_R_WINDOW      WM_CHROME_RADIUS
-#define CDL_R_CARD        12
-#define CDL_R_DOCK        11
+#define CDL_R_CARD        TK_R_WINDOW
+#define CDL_R_DOCK        TK_R_SHELF
 
 /* Soft drop shadow: large, very soft, low opacity → surfaces feel like they
  * float. Approximated by stacked, growing rounded blends (no real Gaussian). */
@@ -578,6 +554,11 @@ void textinput_handle_mouse(textinput_t *t, const mouse_t *m);
 
 /* -- GFX API -------------------------------------------------------------- */
 void theme_switch(bool dark);
+/* Keep what is on the screen and fade to what is drawn next (the spatial look;
+ * the rest change at once). Safe to call several times for one change. */
+void gui_fade_begin(void);
+void gfx_fade_from(const u32 *old, u8 done);   /* 0: all old, 255: all new */
+void gfx_screen_copy(u32 *px);                 /* the last finished picture, SCREEN_W x SCREEN_H */
 void theme_set_glass(u32 pct, bool reduce);   /* Settings > Appearance */
 /* Glass, the spatial look's material: how solid the tint is (0..255) for windows
  * and for the shell's panels, and the light line along the inner edge. */
@@ -598,7 +579,8 @@ void gfx_nightlight_px(u32 *px, u32 n, u32 strength);
 void gfx_nightlight_pass(u32 strength);         /* warm the finished frame (Night light) */
 bool gfx_frame_partial(void);
 bool gfx_frame_box(rect_t *out);                   /* the box, when partial */
-#define WM_SHADOW_MARGIN 44                         /* window shadow reach past its rect (blur 40) */
+i32  wm_shadow_margin(void);
+#define WM_SHADOW_MARGIN wm_shadow_margin()                         /* window shadow reach past its rect (blur 40) */
 extern u32  gfx_last_present_px;                    /* pixels sent to the screen by the last flip */
 extern u64  gfx_present_px_total;                   /* since the last perf-bench reset */
 void gfx_set_pixel_format(u8 r_shift, u8 g_shift, u8 b_shift); /* B-01 */
@@ -688,11 +670,14 @@ u32         theme_accent_color(u32 idx, bool dark);   /* fill colour of an accen
 u32         tk_soft(u32 under);     /* accent tint: 15 % Dusk, 10 % Daylight */
 u32         tk_line(u32 under);     /* accent edge, 50 % */
 u32         tk_hover(u32 under);    /* neutral hover */
+u32         theme_neutral(u32 designed); /* one of the CD_PANEL / CD_VEIL colours, in the wallpaper's hue */
 u32         tk_hair(u32 under);     /* hairline */
 u32         tk_hair2(u32 under);    /* stronger hairline (fields, popovers) */
 /* Sample a vivid dominant colour from the active wallpaper (0xRRGGBB). Returns
  * false if no wallpaper is loaded. Backs the "Auto" (Material-You) accent. */
 bool        wallpaper_dominant_color(u32 *out_rgb);
+struct palette_s;
+bool        wallpaper_palette(struct palette_s *out, u32 *us);   /* false: a drawn wallpaper, or no picture */
 
 /* ── Desktop widgets (gui/widgets.c) ─────────────────────────────────────── */
 void widgets_init(void);

@@ -133,8 +133,8 @@ static void draw_bubble(const char *t, i32 x, i32 y) {
     if (bx + w > (i32)SCREEN_W - 8) bx = (i32)SCREEN_W - 8 - w;
     if (by < 48) by = 48;
     gfx_shadow_soft(bx, by, w, h, 18);
-    gfx_rect_rounded(bx, by, w, h, 18, rgb(0xFF, 0xFF, 0xFF));
-    gfx_str_role(bx + 14, gfx_role_label_y(by, h, FONT_ROLE_UI, 1, FONT_W_REGULAR), t, rgb(0x1A, 0x16, 0x30), FONT_ROLE_UI, 1, FONT_W_BOLD);
+    gfx_rect_rounded(bx, by, w, h, TK_R(18), CD_WHITE);
+    gfx_str_role(bx + 14, gfx_role_label_y(by, h, FONT_ROLE_UI, 1, FONT_W_REGULAR), t, CD_PIP_INK, FONT_ROLE_UI, 1, FONT_W_BOLD);
 }
 
 static const char *status_text(void) {
@@ -193,7 +193,7 @@ void pip_desktop_draw(void) {
     if (g_menu) {
         i32 mh = 8 + MENU_N * 38 + 8;
         gfx_shadow_soft(g_menu_x, g_menu_y, 240, mh, 16);
-        gfx_rect_rounded(g_menu_x, g_menu_y, 240, mh, 16, g_theme->is_dark ? rgb(0x1C, 0x24, 0x40) : rgb(0xFF, 0xFF, 0xFF));
+        gfx_rect_rounded(g_menu_x, g_menu_y, 240, mh, TK_R(16), g_theme->is_dark ? theme_neutral(CD_PANEL_MENU) : CD_WHITE);
         for (u32 i = 0; i < MENU_N; i++) {
             rect_t r = menu_item(i);
             const char *l = (i == 3 && pip_brain()->mode == PIP_ROAM) ? "Come back" : MENU_L[i];

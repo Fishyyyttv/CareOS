@@ -19,6 +19,8 @@
  * resolves to nothing costs four string compares per frame, not four VFS walks.
  * ============================================================================= */
 
+#include "theme.h"
+#include "perf.h"
 #include "kernel.h"
 #include "gui.h"
 #include "image.h"
@@ -246,6 +248,7 @@ void icon_draw_app(app_id_t app, i32 x, i32 y, i32 size, u32 fallback_color) {
  * 3.5 MB and re-doing it because a 48px icon wanted the slot would be a bad
  * trade in both directions. */
 static image_t *wallpaper_img  = NULL;
+static u32      s_wall_gen;            /* a new number for every picture */
 static i32      wallpaper_slot = -1;   /* which slot wallpaper_img holds; -1 = none loaded */
 
 /* "/system/wallpapers/<slot>.cri", or the "-thumb" variant. */
@@ -297,9 +300,11 @@ _Static_assert(WALLPAPER_CARE == WALLPAPER_SLOTS, "Care background follows the p
 typedef struct { u32 *px; i32 w, h; bool dark; u32 accent, style; } care_cache_t;
 static care_cache_t care_full, care_small[CARE_WALL_COUNT];
 
+/* Drawn, not a picture: one of the Care wallpapers, or wallpaper.mode=procedural. */
 bool wallpaper_is_care(void) {
     const careos_settings_t *cfg = settings_get();
-    return cfg && cfg->wallpaper >= WALLPAPER_CARE;
+    if (theme_num(LK_WALL_MODE) == 3) return true;
+    return cfg && cfg->wallpaper >= WALLPAPER_CARE && !theme_text(LK_WALL_PATH)[0];
 }
 
 /* Arc, Dunes or Plain: the settings value past the photo slots. */
@@ -343,30 +348,76 @@ void wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h, u32 style) {
         gfx_rect(x, y, w, h, g_theme->ground);
 }
 
-bool wallpaper_draw(i32 x, i32 y, i32 w, i32 h) {
+/* The active picture, loaded and pinned; NULL for a drawn wallpaper, or when
+ * there is none. The user's own file (wallpaper.path) comes before the slots. */
+static image_t *wallpaper_current(void) {
     const careos_settings_t *cfg = settings_get();
-    if (cfg && cfg->wallpaper >= WALLPAPER_CARE) {
-        /* Drop the pinned photo; the Care render replaces it. */
+    static char from[LOOK_TEXT_MAX];
+    if (wallpaper_is_care()) {
         if (wallpaper_img) { res_release(wallpaper_img); wallpaper_img = NULL; }
         wallpaper_slot = -1;
-        return care_draw(&care_full, x, y, w, h, care_style());
+        return NULL;
     }
+    const char *own = theme_text(LK_WALL_PATH);
     i32 slot = cfg ? (i32)cfg->wallpaper : 0;
     if (slot < 0 || slot >= WALLPAPER_SLOTS) slot = 0;
-
-    if (slot != wallpaper_slot) {
+    if (slot != wallpaper_slot || kstrcmp(own, from)) {
         /* Unpin the outgoing background before loading the new one, so only one
          * full-size image is ever held. The old one becomes an ordinary cache
          * entry and is evicted in turn. */
         if (wallpaper_img) res_release(wallpaper_img);
-        wallpaper_img  = wallpaper_load((u32)slot);
+        wallpaper_img = own[0] ? res_image(own) : NULL;
+        if (!wallpaper_img) wallpaper_img = wallpaper_load((u32)slot);
         wallpaper_slot = slot;
+        kstrncpy(from, own, sizeof from - 1);
         if (wallpaper_img) res_retain(wallpaper_img);
+        s_wall_gen++;
     }
-    if (!wallpaper_img) return false;
+    return wallpaper_img;
+}
 
-    gfx_draw_image_cover(wallpaper_img, x, y, w, h);
+/* All of it, centred, on the ground colour. */
+static void wallpaper_fit(image_t *img, i32 x, i32 y, i32 w, i32 h) {
+    i32 ow = w, oh = (i32)((u64)(u32)w * img->height / img->width);
+    if (oh > h) { oh = h; ow = (i32)((u64)(u32)h * img->width / img->height); }
+    gfx_rect(x, y, w, h, g_theme->ground);
+    if (ow > 0 && oh > 0) gfx_draw_image_scaled(img, x + (w - ow) / 2, y + (h - oh) / 2, ow, oh);
+}
+static void wallpaper_tile(image_t *img, i32 x, i32 y, i32 w, i32 h) {
+    if (img->width * img->height < 64) { gfx_draw_image_cover(img, x, y, w, h); return; }   /* too small a tile: a colour */
+    for (i32 ty = y; ty < y + h; ty += (i32)img->height)
+        for (i32 tx = x; tx < x + w; tx += (i32)img->width) gfx_draw_image(img, tx, ty);
+}
+
+bool wallpaper_draw(i32 x, i32 y, i32 w, i32 h) {
+    if (wallpaper_is_care()) { wallpaper_current(); return care_draw(&care_full, x, y, w, h, care_style()); }
+    image_t *img = wallpaper_current();
+    if (!img || !img->width || !img->height) return false;
+    switch (theme_num(LK_WALL_MODE)) {
+    case 1:  wallpaper_fit(img, x, y, w, h); break;
+    case 2:  wallpaper_tile(img, x, y, w, h); break;
+    default: gfx_draw_image_cover(img, x, y, w, h);
+    }
     return true;
+}
+
+/* The picture's colours, worked out once for each picture. */
+bool wallpaper_palette(palette_t *out, u32 *us) {
+    static palette_t p; static u32 of, took; static bool ok;
+    image_t *img = wallpaper_current();
+    if (!img || !img->pixels || !img->width || !img->height) return false;
+    if (of != s_wall_gen) {
+        u32 *small = (u32 *)kmalloc(PALETTE_SIDE * PALETTE_SIDE * 4u);
+        if (!small) return false;
+        u64 t0 = perf_now_us();
+        palette_shrink(img->pixels, img->width, img->height, img->width, small);
+        ok = palette_extract(small, PALETTE_SIDE * PALETTE_SIDE, &p);
+        took = (u32)(perf_now_us() - t0);
+        kfree(small);
+        of = s_wall_gen;
+    }
+    *out = p; if (us) *us = took;
+    return ok;
 }
 
 /* Pull a vivid, representative colour out of the active wallpaper for the "Auto"
@@ -376,14 +427,8 @@ bool wallpaper_draw(i32 x, i32 y, i32 w, i32 h) {
  * the single most-vivid sample so the result stays punchy. Integer only. */
 bool wallpaper_dominant_color(u32 *out_rgb) {
     if (!out_rgb) return false;
-    const careos_settings_t *cfg = settings_get();
-    /* The Care background is built from the Care accent; "Auto" lands there. */
-    if (cfg && cfg->wallpaper >= WALLPAPER_CARE) return false;
-    i32 slot = cfg ? (i32)cfg->wallpaper : 0;
-    if (slot < 0 || slot >= WALLPAPER_SLOTS) slot = 0;
-
-    image_t *img = (wallpaper_slot == slot && wallpaper_img)
-                 ? wallpaper_img : wallpaper_load((u32)slot);
+    /* A drawn background is built from the accent itself: no colour to find in it. */
+    image_t *img = wallpaper_current();
     if (!img || !img->pixels || !img->width || !img->height) return false;
 
     u32 n = img->width * img->height;

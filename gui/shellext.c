@@ -69,10 +69,10 @@ static int pct_at(rect_t s, i32 mx) {
 
 static void round_btn(rect_t r, ui_glyph_t g, bool active, const mouse_t *m) {
     bool hover = m && rect_contains(r, m->x, m->y);
-    u32 bg = active ? g_theme->care : (g_theme->is_dark ? 0x1A2140u : g_theme->raised2);
+    u32 bg = active ? g_theme->care : (g_theme->is_dark ? theme_neutral(CD_PANEL_FIELD) : g_theme->raised2);
     u32 fg = active ? g_theme->on_care : g_theme->ink;
     gfx_circle_fill(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, bg);
-    if (hover) gfx_circle_fill(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, ui_mix(bg, 0xFFFFFF, 30));
+    if (hover) gfx_circle_fill(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, ui_mix(bg, CD_WHITE, 30));
     i32 gs = r.w >= 40 ? 22 : 18;
     ui_glyph(g, r.x + (r.w - gs) / 2, r.y + (r.h - gs) / 2, gs, fg);
 }

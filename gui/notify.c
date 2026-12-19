@@ -550,7 +550,7 @@ void notify_center_draw(i32 x, const mouse_t *m) {
     i32 y = TOPBAR_H + 12;
     i32 dh = gfx_role_line_h(FONT_ROLE_DISPLAY, 0);
     if (g_theme->is_dark)
-        gfx_str_role(x + 6, y + (HEADER_H - dh) / 2 + 1, "Notifications", 0x000000, FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR);
+        gfx_str_role(x + 6, y + (HEADER_H - dh) / 2 + 1, "Notifications", CD_BLACK, FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR);
     gfx_str_role(x + 6, y + (HEADER_H - dh) / 2, "Notifications", g_theme->ink, FONT_ROLE_DISPLAY, 0, FONT_W_REGULAR);
 
     note_t *list[NOTE_MAX];
@@ -560,7 +560,7 @@ void notify_center_draw(i32 x, const mouse_t *m) {
         bool hover = m && rect_contains(c, m->x, m->y);
         gfx_rect_rounded_blend(c.x, c.y, c.w, c.h, c.h / 2, g_theme->panel_tint, hover ? 230 : 179);
         gfx_str_role(c.x + 12, gfx_role_label_y(c.y, c.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Clear all",
-                     g_theme->is_dark ? 0xD5DAEAu : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
+                     g_theme->is_dark ? theme_neutral(CD_PANEL_INK2) : g_theme->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
     y += HEADER_H + 10;
 

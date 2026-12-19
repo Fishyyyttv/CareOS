@@ -4,7 +4,7 @@
 const settings_section_t SETTINGS_SECTIONS[SET_COUNT] = {
     { "Network",       "wi-fi wifi ethernet internet ip address router gateway dns dhcp link speed diagnostics" },
     { "Display",       "resolution screen brightness dim pointer mouse speed sensitivity night light warm blue light sunset" },
-    { "Appearance",    "theme light dark auto dusk daylight wallpaper background accent colour color font" },
+    { "Appearance",    "theme light dark auto dusk daylight wallpaper background picture photo accent colour color colors font" },
     { "Sound",         "audio speaker beep volume mute system sounds effects" },
     { "Notifications", "do not disturb dnd focus alerts toasts clear" },
     { "Date & time",   "clock 24-hour hour time zone region utc" },

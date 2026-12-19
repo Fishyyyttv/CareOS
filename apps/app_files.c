@@ -199,28 +199,28 @@ static i32 sw_(const char *s, u32 slot, bool bold) { return gfx_str_role_width(s
 /* -- File kinds --------------------------------------------------------------- */
 typedef struct { const char *ext; const char *kind; u32 col, ink; bool text; } fkind_t;
 static const fkind_t KINDS[] = {
-    { ".cl",   "Care language script", rgb(0xff,0x7a,0x59), rgb(0x2a,0x12,0x0a), true  },
-    { ".asm",  "Assembly source",      rgb(0x8c,0x9b,0xff), rgb(0x14,0x1a,0x3a), true  },
-    { ".s",    "Assembly source",      rgb(0x8c,0x9b,0xff), rgb(0x14,0x1a,0x3a), true  },
-    { ".md",   "Markdown text",        rgb(0xff,0xc2,0x4b), rgb(0x3a,0x2a,0x05), true  },
-    { ".c",    "C source",             rgb(0x6c,0xb8,0xff), rgb(0x0a,0x24,0x40), true  },
-    { ".h",    "C header",             rgb(0x6c,0xb8,0xff), rgb(0x0a,0x24,0x40), true  },
-    { ".txt",  "Text file",            rgb(0xd5,0xda,0xea), rgb(0x2a,0x2f,0x45), true  },
-    { ".log",  "Log file",             rgb(0xd5,0xda,0xea), rgb(0x2a,0x2f,0x45), true  },
-    { ".json", "JSON data",            rgb(0x6c,0xb8,0xff), rgb(0x0a,0x24,0x40), true  },
-    { ".care", "CareOS package",       rgb(0xc0,0x8b,0xff), rgb(0x22,0x10,0x4a), false },
-    { ".iso",  "Disk image",           rgb(0xc0,0x8b,0xff), rgb(0x22,0x10,0x4a), false },
-    { ".png",  "PNG image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".bmp",  "Bitmap image",         rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".tga",  "TGA image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".cri",  "CareOS image",         rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".qoi",  "QOI image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".jpg",  "JPEG image",           rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".jpeg", "JPEG image",           rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
-    { ".gif",  "GIF image",            rgb(0xff,0x8f,0xa8), rgb(0x3a,0x0a,0x16), false },
+    { ".cl",   "Care language script", CD_CARE, CD_CARE_INK, true  },
+    { ".asm",  "Assembly source",      CD_KIND_ASM, CD_KIND_ASM_INK, true  },
+    { ".s",    "Assembly source",      CD_KIND_ASM, CD_KIND_ASM_INK, true  },
+    { ".md",   "Markdown text",        CD_KIND_NOTE, CD_KIND_NOTE_INK, true  },
+    { ".c",    "C source",             CD_KIND_C, CD_KIND_C_INK, true  },
+    { ".h",    "C header",             CD_KIND_C, CD_KIND_C_INK, true  },
+    { ".txt",  "Text file",            CD_KIND_TEXT, CD_KIND_TEXT_INK, true  },
+    { ".log",  "Log file",             CD_KIND_TEXT, CD_KIND_TEXT_INK, true  },
+    { ".json", "JSON data",            CD_KIND_C, CD_KIND_C_INK, true  },
+    { ".care", "CareOS package",       CD_KIND_PACKAGE, CD_KIND_PACKAGE_INK, false },
+    { ".iso",  "Disk image",           CD_KIND_PACKAGE, CD_KIND_PACKAGE_INK, false },
+    { ".png",  "PNG image",            CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".bmp",  "Bitmap image",         CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".tga",  "TGA image",            CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".cri",  "CareOS image",         CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".qoi",  "QOI image",            CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".jpg",  "JPEG image",           CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".jpeg", "JPEG image",           CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
+    { ".gif",  "GIF image",            CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
 };
-static const fkind_t KIND_MAKE  = { "",  "Makefile", rgb(0x7c,0xf0,0xb5), rgb(0x0a,0x3a,0x22), true };
-static const fkind_t KIND_OTHER = { "",  "File",     rgb(0xdd,0xe1,0xec), rgb(0x4a,0x51,0x68), false };
+static const fkind_t KIND_MAKE  = { "",  "Makefile", CD_KIND_MAKE, CD_KIND_MAKE_INK, true };
+static const fkind_t KIND_OTHER = { "",  "File",     CD_KIND_OTHER, CD_KIND_OTHER_INK, false };
 
 static const fkind_t *fm_kind(const char *name) {
     if (!kstrcmp(name, "Makefile") || !kstrcmp(name, "makefile")) return &KIND_MAKE;
@@ -230,7 +230,7 @@ static const fkind_t *fm_kind(const char *name) {
             if (!kstrcmp(dot, KINDS[i].ext)) return &KINDS[i];
     return &KIND_OTHER;
 }
-static bool fm_is_image(const fkind_t *k) { return k->col == rgb(0xff,0x8f,0xa8); }
+static bool fm_is_image(const fkind_t *k) { return k->col == CD_KIND_IMAGE; }
 
 /* Plain text by content: no NULs or stray control bytes in the first 512. */
 static bool fm_looks_text(const fs_node_t *n) {
@@ -288,9 +288,9 @@ static void fm_kind_cols_name(const char *name, bool dir, u32 *bg, u32 *fg) {
     bool dk = g_theme->is_dark;
     u32 body = g_theme->window_body, c;
     if (dir) { *bg = g_theme->ac_soft; *fg = g_theme->ac_tx; return; }
-    if (fm_ext_in(name, NOTE)) c = 0xE5A22Au;
-    else if (fm_ext_in(name, IMG)) c = dk ? 0x7FB4FFu : 0x2563C9u;     /* --cf */
-    else if (fm_ext_in(name, CODE)) c = dk ? 0xB9A6FFu : 0x6B46D6u;    /* --ck */
+    if (fm_ext_in(name, NOTE)) c = CD_PAPER_NOTE;
+    else if (fm_ext_in(name, IMG)) c = dk ? CD_SYN_BUILTIN_D : CD_SYN_BUILTIN_L;     /* --cf */
+    else if (fm_ext_in(name, CODE)) c = dk ? CD_SYN_KEYWORD_D : CD_SYN_KEYWORD_L;    /* --ck */
     else { *bg = g_theme->card; *fg = g_theme->ink2; return; }
     *bg = ui_mix(body, c, 41);
     *fg = c;
@@ -711,8 +711,8 @@ static void fm_tbar(window_t *w, fstate_t *s, const fpal_t *p, i32 bx, i32 by, i
         bool on = (i == 0) == s->grid;
         i32 sbx = rx + 3 + i * 36;
         if (on) {
-            gfx_rect_rounded(sbx, y + 3, 34, h - 6, 7, g_theme->surface);
-            gfx_rect_rounded_outline(sbx, y + 3, 34, h - 6, 7, tk_hair(g_theme->surface));
+            gfx_rect_rounded(sbx, y + 3, 34, h - 6, TK_R(7), g_theme->surface);
+            gfx_rect_rounded_outline(sbx, y + 3, 34, h - 6, TK_R(7), tk_hair(g_theme->surface));
         }
         ui_glyph(i == 0 ? UI_GLYPH_TILE : UI_GLYPH_LIST, sbx + 10, y + (h - 14) / 2, 14, on ? p->ink : p->ink2);
         CHIT(s, rect_make(sbx, y, 34, h), FA_VIEW, (i16)i);
@@ -787,7 +787,7 @@ static void fm_tbar(window_t *w, fstate_t *s, const fpal_t *p, i32 bx, i32 by, i
         if (x + cw > limit) cw = limit - x;
         if (cw < 20) break;
         rect_t c = rect_make(x, y, cw, h);
-        if (!last && rect_contains(c, s->mx, s->my)) gfx_rect_rounded(c.x, c.y, c.w, c.h, 7, g_theme->hover);
+        if (!last && rect_contains(c, s->mx, s->my)) gfx_rect_rounded(c.x, c.y, c.w, c.h, TK_R(7), g_theme->hover);
         gfx_str_role_fit(x + 7, gfx_role_label_y(y, h, FONT_ROLE_UI, 1, FONT_W_BOLD), cw - 14, nm, last ? p->ink : p->ink2, FONT_ROLE_UI, 1, FONT_W_BOLD);
         if (!last) CHIT(s, c, FA_CRUMB, (i16)i);
         x += cw;
@@ -959,7 +959,7 @@ static void fm_preview(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, 
             i32 dw = (i32)((s->img->width * sc) >> 16), dh = (i32)((s->img->height * sc) >> 16);
             i32 cx = ix + iw / 2, top = iy + 18;
             gfx_blit_argb_scaled(cx, top + dh / 2, s->img->pixels, (i32)s->img->width, (i32)s->img->height, sc, 255);
-            gfx_rect_rounded_outline(cx - dw / 2, top, dw, dh, 9, g_theme->line2);
+            gfx_rect_rounded_outline(cx - dw / 2, top, dw, dh, TK_R(9), g_theme->line2);
             iy = top + dh + 12;
             art = true;
         }
@@ -1078,7 +1078,7 @@ static void fm_preview(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, 
 static void fm_sheet(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, i32 mw, i32 mh) {
     i32 cw = mw - 60 < 440 ? mw - 60 : 440, ch = 176;
     i32 cx = x + (mw - cw) / 2, cy = y + (mh - ch) / 3;
-    gfx_rect_rounded_blend(x, y, mw, mh, 0, p->dark ? 0x000000 : 0x161a2b, p->dark ? 90 : 40);
+    gfx_rect_rounded_blend(x, y, mw, mh, 0, p->dark ? CD_BLACK : theme_neutral(CD_VEIL_LIGHT), p->dark ? 90 : 40);
     gfx_shadow_soft(cx, cy, cw, ch, 20);
     gfx_rect_rounded(cx, cy, cw, ch, TK_R_DIALOG, g_theme->card);
     bool confirm = w->tab == FM_MODE_CONFIRM;
@@ -1344,7 +1344,7 @@ void app_files_draw(window_t *w) {
                 i32 x0 = tx + (tw - TH_W) / 2;
                 gfx_shadow_soft(x0, top, TH_W, TH_H, 6);
                 gfx_blit_argb_rounded(x0, top, t->px, TH_W, TH_H, 7);
-                gfx_rect_rounded_outline(x0, top, TH_W, TH_H, 7, g_theme->line2);
+                gfx_rect_rounded_outline(x0, top, TH_W, TH_H, TK_R(7), g_theme->line2);
             } else fm_plate(tx + (tw - 46) / 2, top, 46, 40, TK_R_BUTTON, 22, n);
             i32 nw = sw_(n->name, 1, false);
             i32 room = tw - 12;

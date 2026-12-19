@@ -10,6 +10,7 @@
  *
  * A line that does not parse is skipped, so a damaged file costs one setting,
  * not all of them. App ids are the app_id_t numbers, as in ~/.session. */
+#include "theme.h"
 #include "kernel.h"
 #include "gui.h"
 #include "flows.h"
@@ -30,7 +31,7 @@ static const char *const KEY_ID[KM_COUNT] = { "lock", "tile", "close", "clipboar
 static const char *const KEY_NAME[KM_COUNT] = { "Lock", "Tile every window", "Close window", "Clipboard history", "See every window" };
 
 static char     s_key[KM_COUNT] = { 'l', 't', 'w', 'v', 'o' };
-static bool     s_spatial, s_wheel = true;
+static bool     s_spatial, s_wheel = true, s_wall = true;
 static app_id_t s_pin[FLOW_MAX][SP_PIN_MAX];
 static u8       s_npin[FLOW_MAX];
 static bool     s_ready;
@@ -50,7 +51,7 @@ static void pin_defaults(u32 flow) {
 static void defaults(void) {
     for (u32 i = 0; i < KM_COUNT; i++) s_key[i] = KEY_DEF[i];
     for (u32 f = 0; f < FLOW_MAX; f++) pin_defaults(f);
-    s_spatial = false; s_wheel = true;
+    s_spatial = false; s_wheel = s_wall = true;
     s_ready = true;
 }
 
@@ -70,7 +71,7 @@ static void save(void) {
         ksprintf(buf + n, "night %u %u %u\n", nightlight_enabled() ? 1u : 0u, nightlight_strength(), nightlight_scheduled() ? 1u : 0u);
         n += (u32)kstrlen(buf + n);
     }
-    if (n + 16 < SP_FILE_MAX) { ksprintf(buf + n, "canvas %u %u\n", s_spatial ? 1u : 0u, s_wheel ? 1u : 0u); n += (u32)kstrlen(buf + n); }
+    if (n + 16 < SP_FILE_MAX) { ksprintf(buf + n, "canvas %u %u %u\n", s_spatial ? 1u : 0u, s_wheel ? 1u : 0u, s_wall ? 1u : 0u); n += (u32)kstrlen(buf + n); }
     n += np_serialize(notify_prefs(), buf + n, SP_FILE_MAX - n);
     vfs_write_atomic(f, buf, n);
 }
@@ -91,7 +92,7 @@ static void parse_line(const char *p, const char *end) {
                 s_key[i] = p[l + 1];
         }
     } else if (word_is(p, end, "canvas")) {
-        if (end - p == 10) { s_spatial = p[7] == '1'; s_wheel = p[9] != '0'; }
+        if (end - p == 10 || end - p == 12) { s_spatial = p[7] == '1'; s_wheel = p[9] != '0'; s_wall = end - p == 10 || p[11] != '0'; }
     } else if (word_is(p, end, "night")) {
         p += 6;
         u32 v[3], nv = 0;
@@ -154,12 +155,15 @@ static void load_file(void) {
 void shellprefs_load(void) {
     load_file();
     canvas_enable(s_spatial);
+    theme_refresh();                           /* the canvas may have been on for the user before */
 }
 
 bool shellprefs_spatial(void) { return s_spatial; }
 bool shellprefs_wheel_zooms(void) { return s_wheel; }
 void shellprefs_set_spatial(bool on) { s_spatial = on; canvas_enable(on); save(); }
 void shellprefs_set_wheel_zooms(bool on) { s_wheel = on; save(); }
+bool shellprefs_wall_colors(void) { return s_wall; }
+void shellprefs_set_wall_colors(bool on) { s_wall = on; theme_refresh(); save(); }
 
 /* ---- shortcuts ---------------------------------------------------------------- */
 char keymap_get(u32 act) { if (!s_ready) defaults(); return act < KM_COUNT ? s_key[act] : 0; }

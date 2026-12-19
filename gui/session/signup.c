@@ -96,12 +96,12 @@ static void build_art(signup_t *S, const slayout_t *o) {
     u32 *scratch = (u32 *)kmalloc((size_t)glass_scratch_words((u32)pw, (u32)ph) * 4u);
     S->panel = (u32 *)kmalloc((size_t)pw * (size_t)ph * 4u);
     if (tmp && scratch && S->panel) {
-        for (i32 i = 0; i < pw * ph; i++) tmp[i] = 0x151B2E;
+        for (i32 i = 0; i < pw * ph; i++) tmp[i] = CD_PANEL;
         gfx_buffer_t off = { tmp, (u32)pw, (u32)ph, (u32)pw * 4u };
         gfx_buffer_t *prev = g_target;
         gfx_set_target(&off);
-        gfx_circle_fill(LEFT_W + 160 - 210, ph + 120 - 210, 210, ui_mix(0x151B2E, (g_theme->ac), 128));
-        gfx_circle_fill(-140 + 180, 160 + 180, 180, ui_mix(0x151B2E, 0x4F5EF2, 128));
+        gfx_circle_fill(LEFT_W + 160 - 210, ph + 120 - 210, 210, ui_mix(CD_PANEL, (g_theme->ac), 128));
+        gfx_circle_fill(-140 + 180, 160 + 180, 180, ui_mix(CD_PANEL, CD_SU_GLOW, 128));
         gfx_set_target(prev);
         glass_blur(tmp, (u32)pw, (u32)pw, (u32)ph, 70, S->panel, scratch);
     } else if (S->panel) {
@@ -120,38 +120,38 @@ static void label(i32 x, i32 y, const char *s, const char *opt) {
 static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     if (S->wall) gfx_blit_argb(0, 0, S->wall, sw, sh, 0, 0, sw, sh);
-    else gfx_clear(0xE9ECF7);
+    else gfx_clear(CD_PAPER);
 
     rect_t c = o->card;
     gfx_shadow_soft_ex(c.x, c.y, c.w, c.h, CARD_R, 60, 46, 30);
     gfx_rect_rounded(c.x, c.y, c.w, c.h, CARD_R, C_BODY);
     if (S->panel) gfx_blit_argb_rounded(c.x, c.y, S->panel, LEFT_W + 32, CARD_H, CARD_R);
-    else gfx_rect_rounded(c.x, c.y, LEFT_W + 32, CARD_H, CARD_R, 0x151B2E);
+    else gfx_rect_rounded(c.x, c.y, LEFT_W + 32, CARD_H, CARD_R, CD_PANEL);
     gfx_rect(c.x + LEFT_W, c.y, 40, CARD_H, C_BODY);             /* square seam */
     gfx_rect_rounded_outline(c.x, c.y, c.w, c.h, CARD_R, tk_hair2(C_BODY));
 
     /* Left panel */
     i32 lx = c.x + 48, ly = c.y + 48;
     ui_care_logo(lx, ly, 30);
-    gfx_str_role(lx + 40, gfx_role_label_y(ly, 30, FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR), "CareOS", 0xEEF1FA,
+    gfx_str_role(lx + 40, gfx_role_label_y(ly, 30, FONT_ROLE_DISPLAY, 1, FONT_W_REGULAR), "CareOS", CD_NIGHT_INK,
                  FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     i32 mid = c.y + 190;
-    mid += gfx_str_role_wrap(lx, mid, LEFT_W - 96, "Make this computer yours.", 0xEEF1FA,
+    mid += gfx_str_role_wrap(lx, mid, LEFT_W - 96, "Make this computer yours.", CD_NIGHT_INK,
                              FONT_ROLE_DISPLAY, 3, FONT_W_BOLD, -6) + 14;
     gfx_str_role_wrap(lx, mid, LEFT_W - 96,
                       "Your account keeps your files, wallpaper and settings in one place. Takes about a minute.",
-                      0xC9CFE2, FONT_ROLE_UI, 2, FONT_W_REGULAR, 5);
+                      CD_SU_TEXT, FONT_ROLE_UI, 2, FONT_W_REGULAR, 5);
     static const char *const RAIL[3] = { "Create account", "Connect to the network", "Pick your look" };
     i32 ry = c.y + CARD_H - 48 - 3 * 28 - 2 * 12;
     for (u32 i = 0; i < 3; i++, ry += 40) {
         char n[2] = { (char)('1' + i), 0 };
         if (i == 0) gfx_circle_fill(lx + 14, ry + 14, 14, (g_theme->ac));
-        else { gfx_circle(lx + 14, ry + 14, 13, 0x5A6385); gfx_circle(lx + 14, ry + 14, 14, 0x5A6385); }
+        else { gfx_circle(lx + 14, ry + 14, 13, CD_SU_RING); gfx_circle(lx + 14, ry + 14, 14, CD_SU_RING); }
         i32 nw = gfx_str_role_width(n, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role(lx + 14 - nw / 2, ry + 14 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2, n,
-                     i == 0 ? (g_theme->ac_ink) : 0xB4BBD2u, FONT_ROLE_UI, 1, FONT_W_BOLD);
+                     i == 0 ? (g_theme->ac_ink) : CD_SU_DIM, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role(lx + 40, ry + 14 - gfx_role_line_h(FONT_ROLE_UI, 1) / 2, RAIL[i],
-                     i == 0 ? 0xEEF1FAu : 0xB4BBD2u, FONT_ROLE_UI, 1, i == 0 ? FONT_W_BOLD : FONT_W_REGULAR);
+                     i == 0 ? CD_NIGHT_INK : CD_SU_DIM, FONT_ROLE_UI, 1, i == 0 ? FONT_W_BOLD : FONT_W_REGULAR);
     }
 
     /* Form */
@@ -211,12 +211,12 @@ static void draw(signup_t *S, const slayout_t *o, const mouse_t *m) {
 
     /* Buttons */
     bool hc = m && rect_contains(o->cancel, m->x, m->y), hk = m && rect_contains(o->create, m->x, m->y);
-    gfx_rect_rounded(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 12, hc ? g_theme->hover2 : g_theme->card);
-    gfx_rect_rounded_outline(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, 12, tk_hair(g_theme->card));
+    gfx_rect_rounded(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, TK_R(12), hc ? g_theme->hover2 : g_theme->card);
+    gfx_rect_rounded_outline(o->cancel.x, o->cancel.y, o->cancel.w, o->cancel.h, TK_R(12), tk_hair(g_theme->card));
     gfx_str_role(o->cancel.x + 20, gfx_role_label_y(o->cancel.y, 48, FONT_ROLE_UI, 2, FONT_W_REGULAR), "Cancel", C_INK,
                  FONT_ROLE_UI, 2, FONT_W_BOLD);
-    gfx_rect_rounded(o->create.x, o->create.y, o->create.w, o->create.h, 12, (g_theme->ac));
-    if (hk) gfx_rect_rounded_blend(o->create.x, o->create.y, o->create.w, o->create.h, 12, 0xFFFFFF, 40);
+    gfx_rect_rounded(o->create.x, o->create.y, o->create.w, o->create.h, TK_R(12), (g_theme->ac));
+    if (hk) gfx_rect_rounded_blend(o->create.x, o->create.y, o->create.w, o->create.h, TK_R(12), CD_WHITE, 40);
     gfx_str_role(o->create.x + 24, gfx_role_label_y(o->create.y, 48, FONT_ROLE_UI, 2, FONT_W_REGULAR), "Create account",
                  (g_theme->ac_ink), FONT_ROLE_UI, 2, FONT_W_BOLD);
     ui_glyph(UI_GLYPH_ARROW_R, o->create.x + o->create.w - 24 - 18, o->create.y + 15, 18, (g_theme->ac_ink));

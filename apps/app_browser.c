@@ -934,10 +934,7 @@ static void url_host(const char *url, char *out, u32 cap) {
 }
 
 /* The canvas's site tile colours (Where to?), then two more from the palette. */
-static const u32 FAV_COLS[6] = {
-    rgb(0xc8,0x46,0x1f), rgb(0xa4,0x67,0xe8), rgb(0x2a,0x7f,0xd6),
-    rgb(0x35,0xa8,0x73), rgb(0xe5,0xa2,0x2a), rgb(0x4a,0x58,0xd9)
-};
+static const u32 FAV_COLS[6] = CD_SITE_TILES;
 static u32 fav_col(const char *s) { u32 h = 0; for (; *s; s++) h = h * 31u + (u8)*s; return FAV_COLS[h % 6u]; }
 
 /* A lettered square for a site (the care heart for New Tab). */
@@ -948,11 +945,11 @@ static void favicon(i32 x, i32 y, i32 sz, const char *url, const char *title) {
     if (!kstrncmp(src, "www.", 4)) src += 4;
     char l[2] = { src[0] ? src[0] : (title[0] ? title[0] : '?'), '\0' };
     if (l[0] >= 'a' && l[0] <= 'z') l[0] = (char)(l[0] - 32);
-    gfx_rect_rounded(x, y, sz, sz, sz >= 30 ? 9 : sz / 4, fav_col(src));
+    gfx_rect_rounded(x, y, sz, sz, sz >= 30 ? TK_R_BUTTON : sz / 4, fav_col(src));
     u32 slot = sz >= 40 ? 1 : 0;
     i32 tw = gfx_str_role_width(l, FONT_ROLE_DISPLAY, slot, FONT_W_BOLD);
     i32 th = gfx_role_line_h(FONT_ROLE_DISPLAY, slot);
-    gfx_str_role(x + (sz - tw) / 2, y + (sz - th) / 2, l, rgb(0xff, 0xff, 0xff), FONT_ROLE_DISPLAY, slot, FONT_W_BOLD);
+    gfx_str_role(x + (sz - tw) / 2, y + (sz - th) / 2, l, CD_WHITE, FONT_ROLE_DISPLAY, slot, FONT_W_BOLD);
 }
 
 static bool is_bookmarked(window_t *w, i32 *idx) {
@@ -1107,7 +1104,7 @@ static void draw_home(window_t *w, rect_t cr) {
         const char *name = i < nt ? tname[i] : "Add site";
         if (i < nt) favicon(tx + (tile_w - 30) / 2, top, 30, turl[i], tname[i]);
         else {
-            gfx_rect_rounded(tx + (tile_w - 30) / 2, top, 30, 30, 9, g_theme->ac_soft);
+            gfx_rect_rounded(tx + (tile_w - 30) / 2, top, 30, 30, TK_R(9), g_theme->ac_soft);
             ui_glyph(UI_GLYPH_PLUS, tx + (tile_w - 16) / 2, top + 7, 16, g_theme->ac_tx);
         }
         i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -1320,13 +1317,13 @@ static void video_draw(window_t *w, rect_t cr, i32 cont_y, i32 cont_h) {
         if (msg[0]) {
             i32 tw = gfx_str_role_width(msg, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             if (tw > vr.w - 24) tw = vr.w - 24;
-            gfx_str_role_fit(vr.x + (vr.w - tw) / 2, vr.y + vr.h / 2 - ulh(1) / 2, vr.w - 24, msg, 0xFFD0D0D6u, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            gfx_str_role_fit(vr.x + (vr.w - tw) / 2, vr.y + vr.h / 2 - ulh(1) / 2, vr.w - 24, msg, 0xFF000000u | CD_VIDEO_NOTE, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         }
     }
     if (ms.buffering && px) {
         const char *bm = "Buffering...";
         i32 tw = gfx_str_role_width(bm, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_rect_rounded(vr.x + (vr.w - tw) / 2 - 12, vr.y + vr.h / 2 - 16, tw + 24, 32, 10, 0xC0000000u);
+        gfx_rect_rounded(vr.x + (vr.w - tw) / 2 - 12, vr.y + vr.h / 2 - 16, tw + 24, 32, TK_R(10), 0xC0000000u);
         gfx_str_role(vr.x + (vr.w - tw) / 2, vr.y + vr.h / 2 - ulh(1) / 2, bm, 0xFFFFFFFFu, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
 
@@ -1584,7 +1581,7 @@ static void browser_draw_impl(window_t *w) {
     if (blk_w) {
         u32 sc = g_theme->success;
         i32 px = ux + uw - 4 - blk_w, ph = 22, py = uy + (uh - ph) / 2;
-        gfx_rect_rounded(px, py, blk_w, ph, 6, ui_mix(p.field, sc, 40));
+        gfx_rect_rounded(px, py, blk_w, ph, TK_R(6), ui_mix(p.field, sc, 40));
         ui_glyph(UI_GLYPH_CHECK, px + 8, py + 4, 14, sc);
         gfx_str_role(px + 24, py + (ph - ulh(0)) / 2, blk_txt, sc, FONT_ROLE_UI, 0, FONT_W_BOLD);
     }
@@ -1605,18 +1602,18 @@ static void browser_draw_impl(window_t *w) {
         /* controls on the left, inset past the window's resize edges */
         i32 by = stat_y + 4, bx = cr.x + 20, bs = stat_h - 14;
         if (ms.active) {
-            gfx_rect_rounded(bx, by, bs, bs, 6, p.field);
+            gfx_rect_rounded(bx, by, bs, bs, TK_R(6), p.field);
             ui_glyph(ms.paused ? UI_GLYPH_PLAY : UI_GLYPH_PAUSE, bx + (bs - 18) / 2, by + (bs - 18) / 2, 18, p.ink);
             bhit(s, rect_make(bx, by, bs, bs), BA_MEDIA_PAUSE, 0);
             bx += bs + 6;
-            gfx_rect_rounded(bx, by, bs, bs, 6, p.field);
+            gfx_rect_rounded(bx, by, bs, bs, TK_R(6), p.field);
             gfx_rect(bx + bs / 2 - 5, by + bs / 2 - 5, 10, 10, p.ink);          /* stop */
             bhit(s, rect_make(bx, by, bs, bs), BA_MEDIA_STOP, 0);
             bx += bs + 14;
             if (ms.len_s) ksprintf(line, "%s   %u:%02u / %u:%02u%s", ms.title, ms.pos_s / 60, ms.pos_s % 60, ms.len_s / 60, ms.len_s % 60, ms.paused ? "   paused" : "");
             else ksprintf(line, "%s   %u:%02u%s", ms.title, ms.pos_s / 60, ms.pos_s % 60, ms.paused ? "   paused" : "");
         } else if (ms.loading) {
-            gfx_rect_rounded(bx, by, bs, bs, 6, p.field);
+            gfx_rect_rounded(bx, by, bs, bs, TK_R(6), p.field);
             gfx_rect(bx + bs / 2 - 5, by + bs / 2 - 5, 10, 10, p.ink);
             bhit(s, rect_make(bx, by, bs, bs), BA_MEDIA_STOP, 0);
             bx += bs + 14;

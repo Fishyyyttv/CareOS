@@ -58,12 +58,12 @@ int main(void) {
         i32 W = size[s][0], H = size[s][1]; u32 *a = malloc((size_t)W * H * 4 + 16), *o = malloc((size_t)W * H * 4 + 16);
         for (i32 i = 0; i < W * H; i++) a[i] = 0x336699;
         o[W * H] = 0x5A5A5A5A;
-        assert(frost_blur(o, a, W, H, 0, 255));
+        assert(frost_blur(o, a, W, H, 0, 255, 1000));
         for (i32 i = 0; i < W * H; i++) assert(near1(o[i], 0x336699, 1));
         assert(o[W * H] == 0x5A5A5A5A);
         if (W > 100) {
             for (i32 i = 0; i < W * H; i++) a[i] = i % W < W / 2 ? 0 : 0xFFFFFF;
-            assert(frost_blur(o, a, W, H, 0, 255));
+            assert(frost_blur(o, a, W, H, 0, 255, 1000));
             for (i32 y = 0; y < H; y++) for (i32 x = 1; x < W; x++) {
                 i32 d = (i32)(o[y * W + x] & 255) - (i32)(o[y * W + x - 1] & 255);
                 assert(d >= 0 && d < 12);
@@ -72,14 +72,28 @@ int main(void) {
         }
         /* Brightness limits: colours keep their hue, nothing passes the limits. */
         for (i32 i = 0; i < W * H; i++) a[i] = i % W < W / 2 ? 0xFFFFFF : 0x40E0A0;
-        assert(frost_blur(o, a, W, H, 0, 120));
+        assert(frost_blur(o, a, W, H, 0, 120, 1000));
         for (i32 i = 0; i < W * H; i++) { assert(frost_luma(o[i]) <= 122); assert(frost_luma(o[i]) >= 110); }
         for (i32 i = 0; i < W * H; i++) a[i] = i % W < W / 2 ? 0 : 0x601020;
-        assert(frost_blur(o, a, W, H, 160, 255));
+        assert(frost_blur(o, a, W, H, 160, 255, 1000));
         for (i32 i = 0; i < W * H; i++) { assert(frost_luma(o[i]) >= 157); assert(frost_luma(o[i]) <= 170); }
         for (i32 i = 0; i < W * H; i++) a[i] = 0x336699;                /* within the limits: as it was */
-        assert(frost_blur(o, a, W, H, 40, 160));
+        assert(frost_blur(o, a, W, H, 40, 160, 1000));
         for (i32 i = 0; i < W * H; i++) assert(near1(o[i], 0x336699, 1));
+        free(a); free(o);
+    }
+    /* blur.strength: 0 leaves the picture sharp, and every step up softens an edge more. */
+    {
+        enum { W = 240, H = 130 };
+        u32 *a = malloc(W * H * 4), *o = malloc(W * H * 4); i32 last = 256;
+        for (i32 i = 0; i < W * H; i++) a[i] = i % W < W / 2 ? 0x404040 : 0x909090;
+        assert(frost_blur(o, a, W, H, 0, 255, 0));
+        for (i32 i = 0; i < W * H; i++) assert(near1(o[i], a[i], 1));
+        for (u32 k = 250; k <= 1000; k += 250) {
+            assert(frost_blur(o, a, W, H, 0, 255, k));
+            i32 jump = frost_luma(o[W * 60 + W / 2 + 4]) - frost_luma(o[W * 60 + W / 2 - 5]);
+            assert(jump < last); last = jump;
+        }
         free(a); free(o);
     }
     /* Mix: 0 is what lies below, 255 the picture, and in between a straight blend, whatever the length. */

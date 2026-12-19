@@ -28,7 +28,7 @@ void frost_darken(u32 *px, const u8 *a, u32 n);
  * copy. False, with nothing written, if there is no memory for that copy.
  * Its brightness (frost_luma) is kept within lo..hi, so that text on glass can
  * be read over any wallpaper. */
-bool frost_blur(u32 *dst, const u32 *src, i32 w, i32 h, u8 lo, u8 hi);
+bool frost_blur(u32 *dst, const u32 *src, i32 w, i32 h, u8 lo, u8 hi, u32 strength);
 static inline u32 frost_luma(u32 p) { return ((p >> 16 & 255u) * 54u + (p >> 8 & 255u) * 183u + (p & 255u) * 19u) >> 8; }
 
 #endif

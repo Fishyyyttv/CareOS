@@ -6,14 +6,7 @@
 
 /* The avatar gradients (Signup artboard: Sunset, Ocean, Mint, Honey, plus two
  * more so the six profile colours all have one). 150deg, light to dark. */
-static const u32 AVATAR[AVATAR_COLORS][2] = {
-    { 0xFF9A76, 0x7B61FF },   /* Sunset */
-    { 0x3CC8E8, 0x3F6DF2 },   /* Ocean  */
-    { 0x7CF0B5, 0x0E9E8F },   /* Mint   */
-    { 0xFFD36B, 0xF2782E },   /* Honey  */
-    { 0xC08BFF, 0x6A4FF0 },   /* Grape  */
-    { 0xFF8FA8, 0xE2508F },   /* Rose   */
-};
+static const u32 AVATAR[AVATAR_COLORS][2] = CD_AVATARS;
 
 void session_avatar_colors(u32 idx, u32 *c0, u32 *c1) {
     if (idx >= AVATAR_COLORS) idx = 0;
@@ -26,7 +19,7 @@ void session_avatar(i32 cx, i32 cy, i32 r, u32 color_idx, const char *name, bool
     if (r < 4) return;
     u32 c0, c1;
     session_avatar_colors(color_idx, &c0, &c1);
-    if (guest) c0 = c1 = 0x36D1C0;
+    if (guest) c0 = c1 = CD_GUEST;
     i32 d = r * 2;
     u32 *px = (u32 *)kmalloc((size_t)d * (size_t)d * 4u);
     if (!px) { gfx_circle_fill(cx, cy, r, c0); return; }
@@ -64,7 +57,7 @@ void session_avatar(i32 cx, i32 cy, i32 r, u32 color_idx, const char *name, bool
     if (r < 16) slot = 1;
     i32 tw = gfx_str_role_width(ini, role, slot, FONT_W_BOLD);
     i32 th = gfx_role_line_h(role, slot);
-    gfx_str_role(cx - tw / 2, cy - th / 2, ini, guest ? 0x062A26u : 0xFFFFFFu, role, slot, FONT_W_BOLD);
+    gfx_str_role(cx - tw / 2, cy - th / 2, ini, guest ? CD_GUEST_INK : CD_WHITE, role, slot, FONT_W_BOLD);
 }
 
 /* Pip's cameo: 0 lock (asleep), 1 power menu (worried). Phase 4. */

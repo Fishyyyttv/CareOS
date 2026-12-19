@@ -29,11 +29,7 @@ typedef struct {
     char status[64];
 } sstate_t;
 
-static const u32 PALETTE[24] = {
-    0xFF7A59, 0xFF5F57, 0xF5B83D, 0xFFD166, 0x34C759, 0x2FA39A, 0x559AFF, 0x8C9BFF,
-    0xA855F7, 0xE879B9, 0xFFFFFF, 0xE9ECF7, 0x9AA3BD, 0x4A5168, 0x2D3243, 0x151B2E,
-    0x0D1120, 0x0B1020, 0x000000, 0x161A2B, 0xFAFAFD, 0xFFF4E6, 0xE6F4EA, 0x1E293B,
-};
+static const u32 PALETTE[24] = CD_STUDIO_SWATCHES;
 static const char *const SLOT_NAME[4] = { "Accent", "Background", "Surface", "Text" };
 
 static u32 *slot(sstate_t *s, u32 i) {
@@ -117,23 +113,23 @@ static void label(i32 x, i32 y, const char *t) { gfx_str_role(x, y, t, g_theme->
 /* The live miniature desktop. Everything is drawn from the draft, not from g_theme. */
 static void draw_preview(const theme_pkg_t *t, rect_t p) {
     gfx_set_clip(p.x, p.y, p.w, p.h);
-    gfx_rect_rounded(p.x, p.y, p.w, p.h, 16, t->bg);
+    gfx_rect_rounded(p.x, p.y, p.w, p.h, TK_R(16), t->bg);
     u32 bar = theme_color_mix(t->surface, t->bg, 60);
     /* window */
     i32 dock_h = 34, wx = p.x + 24, wy = p.y + 34, ww = p.w * 56 / 100, wh = p.h - 34 - 22;
     if (t->dock_pos == 0) wh -= dock_h + 8;
     else wx += dock_h + 8;
     gfx_shadow_soft(wx, wy, ww, wh, 10);
-    gfx_rect_rounded(wx, wy, ww, wh, 10, t->surface);
-    gfx_rect_rounded(wx, wy, ww, 22, 10, theme_color_mix(t->surface, t->text, 18));
+    gfx_rect_rounded(wx, wy, ww, wh, TK_R(10), t->surface);
+    gfx_rect_rounded(wx, wy, ww, 22, TK_R(10), theme_color_mix(t->surface, t->text, 18));
     gfx_rect(wx, wy + 12, ww, 10, theme_color_mix(t->surface, t->text, 18));
     gfx_rect_rounded(wx + ww - 46, wy + 6, 38, 10, 5, theme_color_mix(t->surface, t->text, 44));   /* the capsule */
     gfx_str_role_fit(wx + 14, wy + 30, ww - 28, "Hello from your theme", t->text, FONT_ROLE_UI, 1, FONT_W_BOLD);
     gfx_str_role_fit(wx + 14, wy + 30 + slh(1) + 2, ww - 28, "Secondary text sits a little quieter.", theme_color_mix(t->text, t->surface, 100), FONT_ROLE_UI, 0, FONT_W_REGULAR);
-    gfx_rect_rounded(wx + 14, wy + 30 + slh(1) + slh(0) + 12, ww - 28, 22, 8, theme_color_mix(t->primary, t->surface, 110));
+    gfx_rect_rounded(wx + 14, wy + 30 + slh(1) + slh(0) + 12, ww - 28, 22, TK_R(8), theme_color_mix(t->primary, t->surface, 110));
     gfx_str_role_fit(wx + 22, wy + 30 + slh(1) + slh(0) + 12 + (22 - slh(0)) / 2, ww - 44, "Selected item", t->text, FONT_ROLE_UI, 0, FONT_W_REGULAR);
     i32 by = wy + wh - 38;
-    u32 onp = theme_color_luma(t->primary) > 150 ? 0x2A120Au : 0xFFFFFFu;
+    u32 onp = theme_color_luma(t->primary) > 150 ? CD_CARE_INK : CD_WHITE;
     gfx_rect_rounded(wx + 14, by, 88, 26, 13, t->primary);
     gfx_str_role(wx + 14 + (88 - gfx_str_role_width("Button", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2, by + (26 - slh(0)) / 2, "Button", onp, FONT_ROLE_UI, 0, FONT_W_BOLD);
     /* widgets (right column) */
@@ -142,7 +138,7 @@ static void draw_preview(const theme_pkg_t *t, rect_t p) {
         i32 cx = wx + ww + 12, cy = wy;
         /* The glance card of the Next desktop: the day, then two meters. */
         i32 gh = 10 + slh(1) + 8 + 2 * 16 + 4;
-        gfx_rect_rounded(cx, cy, cwid, gh, 10, t->surface);
+        gfx_rect_rounded(cx, cy, cwid, gh, TK_R(10), t->surface);
         gfx_str_role_fit(cx + 10, cy + 10, cwid - 20, "Today", t->text, FONT_ROLE_UI, 1, FONT_W_BOLD);
         for (i32 i = 0; i < 2; i++) {
             i32 my = cy + 10 + slh(1) + 10 + i * 16;
@@ -157,12 +153,12 @@ static void draw_preview(const theme_pkg_t *t, rect_t p) {
         i32 dx = p.x + 6, dy = p.y + p.h - dock_h;      /* the Shelf: the full width, flat */
         (void)ga;
         gfx_rect(p.x, dy, p.w, dock_h, bar);
-        for (i32 i = 0; i < n; i++) gfx_rect_rounded(dx + gap + i * (ic + gap), dy + (dock_h - ic) / 2, ic, ic, 6, i == 1 ? t->primary : theme_color_mix(t->surface, t->text, 60));
+        for (i32 i = 0; i < n; i++) gfx_rect_rounded(dx + gap + i * (ic + gap), dy + (dock_h - ic) / 2, ic, ic, TK_R(6), i == 1 ? t->primary : theme_color_mix(t->surface, t->text, 60));
     } else {
         i32 dh = n * (ic + gap) + gap, dy = p.y + 20 + (p.h - 20 - dh) / 2;
         i32 dx = t->dock_pos == 1 ? p.x + 8 : p.x + p.w - dock_h - 8;
-        gfx_rect_rounded_blend(dx, dy, dock_h, dh, 12, t->surface, ga);
-        for (i32 i = 0; i < n; i++) gfx_rect_rounded(dx + (dock_h - ic) / 2, dy + gap + i * (ic + gap), ic, ic, 6, i == 1 ? t->primary : theme_color_mix(t->surface, t->text, 60));
+        gfx_rect_rounded_blend(dx, dy, dock_h, dh, TK_R(12), t->surface, ga);
+        for (i32 i = 0; i < n; i++) gfx_rect_rounded(dx + (dock_h - ic) / 2, dy + gap + i * (ic + gap), ic, ic, TK_R(6), i == 1 ? t->primary : theme_color_mix(t->surface, t->text, 60));
     }
     gfx_clear_clip();
 }
@@ -202,8 +198,8 @@ void app_themestudio_draw(window_t *w) {
             bool on = s->sel == i;
             rect_t r = rect_make(x, y, cw, 34);
             gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_CONTROL, on ? tk_soft(g_theme->window_body) : g_theme->card);
-            gfx_rect_rounded(r.x + 8, r.y + 6, 22, 22, 6, *slot(s, i));
-            gfx_rect_rounded_outline(r.x + 8, r.y + 6, 22, 22, 6, g_theme->hairline);
+            gfx_rect_rounded(r.x + 8, r.y + 6, 22, 22, TK_R(6), *slot(s, i));
+            gfx_rect_rounded_outline(r.x + 8, r.y + 6, 22, 22, TK_R(6), g_theme->hairline);
             gfx_str_role(r.x + 40, r.y + (34 - slh(1)) / 2, SLOT_NAME[i], g_theme->ink, FONT_ROLE_UI, 1, on ? FONT_W_BOLD : FONT_W_REGULAR);
             char hx[7]; theme_color_hex(*slot(s, i), hx);
             gfx_str_role(r.x + r.w - 12 - gfx_str_role_width(hx, FONT_ROLE_MONO, 0, FONT_W_REGULAR), r.y + (34 - slh(0)) / 2, hx, g_theme->tx3, FONT_ROLE_MONO, 0, FONT_W_REGULAR);
@@ -217,8 +213,8 @@ void app_themestudio_draw(window_t *w) {
         i32 sw = (cw - 7 * 6) / 8;
         for (u32 i = 0; i < 24; i++) {
             rect_t r = rect_make(x + (i32)(i % 8) * (sw + 6), y + (i32)(i / 8) * (sw + 6), sw, sw);
-            gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, PALETTE[i]);
-            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 8, *slot(s, s->sel) == PALETTE[i] ? g_theme->ink : tk_hair(g_theme->window_body));
+            gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(8), PALETTE[i]);
+            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(8), *slot(s, s->sel) == PALETTE[i] ? g_theme->ink : tk_hair(g_theme->window_body));
             sh(s, r, SA_SWATCH, (i32)i);
         }
         y += 3 * (sw + 6) + 4;
@@ -228,8 +224,8 @@ void app_themestudio_draw(window_t *w) {
         i32 sx = x + 144, sbw = (cw - 144 - 5 * 4) / 6;
         for (u32 i = 0; i < 6; i++) {
             rect_t r = rect_make(sx + (i32)i * (sbw + 4), y, sbw, 30);
-            gfx_rect_rounded(r.x, r.y, r.w, r.h, 8, g_theme->card);
-            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 8, tk_hair(g_theme->card));
+            gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(8), g_theme->card);
+            gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(8), tk_hair(g_theme->card));
             i32 tw = gfx_str_role_width(CH[i], FONT_ROLE_UI, 0, FONT_W_BOLD);
             gfx_str_role(r.x + (r.w - tw) / 2, r.y + (30 - slh(0)) / 2, CH[i], g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
             sh(s, r, SA_STEP, (i32)i);
@@ -254,7 +250,7 @@ void app_themestudio_draw(window_t *w) {
         gfx_rect_rounded(tr.x, tr.y + 7, tr.w, 6, 3, g_theme->hover2);
         i32 kx = tr.x + (i32)(t->glass_pct - 40) * (tr.w - 16) / 60;
         gfx_rect_rounded(tr.x, tr.y + 7, kx - tr.x + 8, 6, 3, g_theme->care);
-        gfx_circle_fill(kx + 8, tr.y + 10, 9, 0xFFFFFF);
+        gfx_circle_fill(kx + 8, tr.y + 10, 9, CD_WHITE);
         gfx_circle(kx + 8, tr.y + 10, 9, g_theme->care);
         sh(s, rect_make(tr.x, tr.y - 6, tr.w, 32), SA_GLASS, 0);
         y += 40;

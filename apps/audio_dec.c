@@ -98,7 +98,7 @@ static bool wav_open(adec_t *a, const char **why) {
 /* float32 bits to a 16-bit sample, without floating point */
 static i16 f32_to_s16(u32 v) {
     i32 exp = (i32)((v >> 23) & 0xff) - 127;
-    u32 man = (v & 0x7fffff) | 0x800000;
+    u32 man = (v & 0x7fffff) | 0x800000;   /* not a colour: the hidden bit */
     i32 s;
     if (exp >= 0) s = 32767;                                 /* 1.0 and beyond: full scale */
     else { u32 sh = (u32)(8 - exp); s = sh < 32 ? (i32)(man >> sh) : 0; }   /* man is 1.23 fixed: to 1.15 */

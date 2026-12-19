@@ -28,13 +28,13 @@ static void backdrop_begin(backdrop_t *b) {
     b->bg = (u32 *)kmalloc((size_t)b->w * (size_t)b->h * 4u);
     if (b->bg) {
         gfx_snapshot_rect(0, 0, b->w, b->h, b->bg);
-        for (u32 i = 0; i < (u32)b->w * (u32)b->h; i++) b->bg[i] = ui_mix(b->bg[i], 0x050814, 120);
+        for (u32 i = 0, veil = theme_neutral(CD_VEIL); i < (u32)b->w * (u32)b->h; i++) b->bg[i] = ui_mix(b->bg[i], veil, 120);
     }
     keyboard_flush();
 }
 static void backdrop_draw(const backdrop_t *b) {
     if (b->bg) gfx_blit_argb(0, 0, b->bg, b->w, b->h, 0, 0, b->w, b->h);
-    else gfx_rect_blend(0, 0, b->w, b->h, 0x050814, 120);
+    else gfx_rect_blend(0, 0, b->w, b->h, theme_neutral(CD_VEIL), 120);
 }
 static void backdrop_end(backdrop_t *b) {
     if (b->bg) kfree(b->bg);
@@ -72,7 +72,7 @@ static u32 wrap(const char *s, i32 w, char lines[MAX_LINES][96]) {
 
 static void card_frame(rect_t c) {
     gfx_shadow_soft_ex(c.x, c.y, c.w, c.h, 28, 60, 110, 30);
-    ui_panel(c, 28, g_theme->is_dark ? 0x151B2Eu : g_theme->surface, UI_GLASS_HAIRLINE);
+    ui_panel(c, TK_R(28), g_theme->is_dark ? theme_neutral(CD_PANEL) : g_theme->surface, UI_GLASS_HAIRLINE);
 }
 
 #define PAD 28
@@ -407,18 +407,18 @@ static bool picker(const char *title, const char *start_dir, const char *default
         char pbuf[FS_PATH_MAX];
         vfs_get_path(dir, pbuf, sizeof pbuf);
         if (!pbuf[0]) { pbuf[0] = '/'; pbuf[1] = '\0'; }
-        gfx_rect_rounded(pathr.x, pathr.y, pathr.w, pathr.h, 12, g_theme->is_dark ? 0x1A2140u : g_theme->raised);
+        gfx_rect_rounded(pathr.x, pathr.y, pathr.w, pathr.h, TK_R(12), g_theme->is_dark ? theme_neutral(CD_PANEL_FIELD) : g_theme->raised);
         gfx_str_role_fit(pathr.x + 12, gfx_role_label_y(pathr.y, pathr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), pathr.w - 24,
                          pbuf, g_theme->ink2, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        gfx_rect_rounded(list.x, list.y, list.w, list.h, 14, g_theme->is_dark ? 0x10162Au : g_theme->raised);
+        gfx_rect_rounded(list.x, list.y, list.w, list.h, TK_R(14), g_theme->is_dark ? theme_neutral(CD_PANEL_LIST) : g_theme->raised);
         gfx_set_clip(list.x, list.y, list.w, list.h);
         for (u32 r = 0; r < rows && scroll + r < n; r++) {
             u32 idx = scroll + r;
             rect_t rr = rect_make(list.x + 4, list.y + (i32)r * ROW_H + 2, list.w - 8, ROW_H - 2);
             fs_node_t *nd = ents[idx].node;
             bool hover = rect_contains(rr, m.x, m.y);
-            if ((i32)idx == sel) gfx_rect_rounded(rr.x, rr.y, rr.w, rr.h, 10, g_theme->care);
-            else if (hover) gfx_rect_rounded_blend(rr.x, rr.y, rr.w, rr.h, 10, g_theme->ink, 24);
+            if ((i32)idx == sel) gfx_rect_rounded(rr.x, rr.y, rr.w, rr.h, TK_R(10), g_theme->care);
+            else if (hover) gfx_rect_rounded_blend(rr.x, rr.y, rr.w, rr.h, TK_R(10), g_theme->ink, 24);
             u32 fg = (i32)idx == sel ? g_theme->on_care : g_theme->ink;
             ui_glyph(!nd || nd->type == FS_DIR ? UI_GLYPH_FOLDER : UI_GLYPH_EYE, rr.x + 10, rr.y + (rr.h - 18) / 2, 18, fg);
             gfx_str_role_fit(rr.x + 38, gfx_role_label_y(rr.y, rr.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), rr.w - 48,

@@ -1,6 +1,7 @@
 /* =============================================================================
  * CareOS gui/gui.c -- main GUI entry point with splash, login, and desktop
  * ============================================================================= */
+#include "theme.h"
 #include "canvas.h"
 #include "pip/pip.h"
 #include "../apps/media_play.h"
@@ -256,6 +257,54 @@ static void render_scene(mouse_t *mouse, u32 now) {
  * governor is not used here: it played slow-looking slides faster, i.e. in fewer
  * frames, which read as ~5 fps. With Overview open the slide is skipped (Overview
  * crossfades its own content). The snapshots live only for the slide. */
+/* -- Theme fade ------------------------------------------------------------------
+ * A new theme, wallpaper or token: the finished picture on the screen is kept,
+ * everything is drawn once in its new colours, and the old picture melts away
+ * over it. Only the first frame pays for redrawing; what follows is the usual
+ * frame and one mix. Windows stay live underneath. */
+#define FADE_MS 300u
+static struct { u32 *old; u32 w, h, t, last_ms, frames, sum_us, worst_us, first_us; bool drawn; } s_fade;
+static bool s_desktop_up;                         /* the desktop loop is what draws */
+
+static bool scene_slide_active(void);
+static void fade_end(void) { if (s_fade.old) kfree(s_fade.old); s_fade.old = NULL; }
+
+void gui_fade_begin(void) {
+    if (!s_desktop_up || !canvas_on() || motion_reduced() || wm_direct_active()) return;
+    if (s_fade.old && !s_fade.drawn) return;      /* one change, told twice */
+    if (s_fade.old && (s_fade.w != SCREEN_W || s_fade.h != SCREEN_H)) fade_end();
+    if (!s_fade.old) s_fade.old = (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u);
+    if (!s_fade.old) return;                      /* no memory: it changes at once */
+    gfx_screen_copy(s_fade.old);
+    latecursor_lift(s_fade.old);
+    s_fade.w = SCREEN_W; s_fade.h = SCREEN_H;
+    s_fade.t = s_fade.frames = s_fade.sum_us = s_fade.worst_us = s_fade.first_us = 0; s_fade.drawn = false;
+    gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+}
+
+static void fade_draw(void) {
+    if (!s_fade.old) return;
+    if (s_fade.w != SCREEN_W || s_fade.h != SCREEN_H || scene_slide_active()) { fade_end(); return; }
+    u32 now = timer_ms();
+    s_fade.t += s_fade.drawn ? motion_step_dt(now - s_fade.last_ms) : GUI_FRAME_MIN_MS;    /* the slow first frame is not motion time */
+    s_fade.last_ms = now; s_fade.drawn = true;
+    i32 p = motion_ease(s_fade.t, FADE_MS);
+    if (p >= SPRING_ONE) return;                  /* fade_note() ends it, with the frame's time */
+    gfx_fade_from(s_fade.old, (u8)((i64)p * 255 / SPRING_ONE));
+}
+/* After the flip: what the frame took. */
+static void fade_note(u64 us) {
+    if (!s_fade.old || !s_fade.drawn) return;
+    if (!s_fade.frames++) s_fade.first_us = (u32)us;
+    else { s_fade.sum_us += (u32)us; if (us > s_fade.worst_us) s_fade.worst_us = (u32)us; }
+    if (motion_ease(s_fade.t, FADE_MS) < SPRING_ONE) return;
+    char b[160];
+    ksprintf(b, "[theme] fade: %u frames, first %u us, then mean %u us, worst %u us; palette %u us\n", s_fade.frames, s_fade.first_us,
+             s_fade.frames > 1 ? s_fade.sum_us / (s_fade.frames - 1) : 0, s_fade.worst_us, theme_palette_us());
+    serial_write(b);
+    fade_end();
+}
+
 #define SLIDE_MS 340u
 static struct { bool active; u32 *from, *to; i32 dir; u32 t, last_ms; } s_slide;
 
@@ -334,6 +383,7 @@ static void enter_desktop(mouse_t *mouse) {
     theme_custom_restore();           /* an applied custom theme package */
     wm_desktops_load();               /* and their Flows: names, accents, Focus */
     shellprefs_load();                /* this user's shortcut letters and Shelf pins */
+    theme_look_login();               /* and the tokens they changed */
     { extern void calendar_load(void); calendar_load(); }   /* their events and alarms (~/.calendar) */
     { extern void browser_cookies_load(void); browser_cookies_load(); }   /* and their browser cookies */
     {
@@ -355,12 +405,12 @@ static void enter_desktop(mouse_t *mouse) {
     pip_session_start();
 #ifdef CAREOS_QA_PIP_SHEET
     {   /* QA: all nine moods on the PetMoods background, then stop. */
-        gfx_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, rgb(0xF3, 0xF0, 0xFF));
+        gfx_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, CD_PIP_PAPER);
         for (u32 i = 0; i < PM_COUNT; i++) {
             i32 x = 120 + (i32)(i % 3) * 400, y = 80 + (i32)(i / 3) * 300;
-            gfx_rect_rounded(x - 20, y - 30, 320, 250, 26, rgb(0xFF, 0xFF, 0xFF));
+            gfx_rect_rounded(x - 20, y - 30, 320, 250, TK_R(26), CD_WHITE);
             pip_draw(x + 60, y, 160, i, true);
-            gfx_str_role(x + 10, y + 185, pip_mood_label(i), rgb(0x1A, 0x16, 0x30), FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+            gfx_str_role(x + 10, y + 185, pip_mood_label(i), CD_PIP_INK, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
         }
         gfx_flip();
         serial_write("[pip] sheet ready\n");
@@ -370,12 +420,12 @@ static void enter_desktop(mouse_t *mouse) {
     pip_session_start();
 #ifdef CAREOS_QA_PIP_SHEET
     {   /* QA: all nine moods on the PetMoods background, then stop. */
-        gfx_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, rgb(0xF3, 0xF0, 0xFF));
+        gfx_rect(0, 0, (i32)SCREEN_W, (i32)SCREEN_H, CD_PIP_PAPER);
         for (u32 i = 0; i < PM_COUNT; i++) {
             i32 x = 120 + (i32)(i % 3) * 400, y = 80 + (i32)(i / 3) * 300;
-            gfx_rect_rounded(x - 20, y - 30, 320, 250, 26, rgb(0xFF, 0xFF, 0xFF));
+            gfx_rect_rounded(x - 20, y - 30, 320, 250, TK_R(26), CD_WHITE);
             pip_draw(x + 60, y, 160, i, true);
-            gfx_str_role(x + 10, y + 185, pip_mood_label(i), rgb(0x1A, 0x16, 0x30), FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
+            gfx_str_role(x + 10, y + 185, pip_mood_label(i), CD_PIP_INK, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
         }
         gfx_flip();
         serial_write("[pip] sheet ready\n");
@@ -452,6 +502,7 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     perf_hud_draw();
     u32 nl = nightlight_active_now() ? nightlight_strength() : 0;
     if (nl) gfx_nightlight_pass(nl);    /* over everything; the pointer is drawn with it */
+    fade_draw();
     if (!mouse_is_relative()) latecursor_draw(nl);
 }
 
@@ -483,6 +534,7 @@ void gui_run(void) {
     widgets_init();
     perf_init();
     latecursor_start();
+    s_desktop_up = true;
 #ifdef CAREOS_PERF_HUD_AT_BOOT
     perf_hud_set(true);                     /* make PERF_HUD=1: HUD + 1 Hz serial frame log */
 #endif
@@ -771,20 +823,19 @@ void gui_run(void) {
             { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }
+            if (s_fade.old) { activity = true; g_redraw_why |= 1u << 25; }              /* new colours fade in */
             if (overview_animating()) { activity = true; g_redraw_why |= 1u << 5; }
             if (taskbar_animate(&mouse)) { activity = true; g_redraw_why |= 1u << 6; }
             if (app_doom_new_frame()) { activity = true; g_redraw_why |= 1u << 7; }
 
-            /* Theme mode "auto": light 07:00-19:00, dark otherwise (checked
+            /* Theme mode "auto": by the wallpaper, or light 07:00-19:00 (checked
              * every 30 s; a minute boundary is the finest it can change on). */
             {
                 static u32 last_auto = 0;
                 const careos_settings_t *ac = settings_get();
                 if (ac && ac->theme_mode == 2 && (u32)(timer_ms() - last_auto) > 30000u) {
                     last_auto = timer_ms();
-                    rtc_time_t lt;
-                    clock_read_local(&lt);
-                    bool dark = settings_auto_theme_dark(lt.hour);
+                    bool dark = theme_auto_dark();
                     if (dark != g_theme->is_dark) { theme_switch(dark); needs_redraw = true; }
                 }
             }
@@ -1005,11 +1056,12 @@ void gui_run(void) {
             static u32 s_last_beat = 0;
             u32 frame_now = timer_ms(), beat = frame_now / GUI_FRAME_MIN_MS;
             bool on_beat = beat != s_last_beat;
+            static u64 frame_us0;
             if (on_beat) {
                 s_last_beat = beat;
                 if (!needs_redraw && !partial_req && wm_surfaces_due()) { partial_req = true; g_redraw_why |= 1u << 22; }
                 if (needs_redraw || partial_req) {
-                    perf_frame_begin();
+                    perf_frame_begin(); frame_us0 = perf_now_us();
                     if (needs_redraw) inspect_frame_begin();
                     wm_render_surfaces(g_inspect_on ? 0xFFFFFFFFu :
                                        canvas_moving() ? WM_RENDER_BUDGET_US / 4 : WM_RENDER_BUDGET_US, needs_redraw);
@@ -1068,6 +1120,7 @@ void gui_run(void) {
                 perf_note_input(mouse_take_oldest());
                 damage_reset(&g_damage);
                 perf_frame_end();
+                fade_note(perf_now_us() - frame_us0);
                 ui_frame_end((u32)(timer_ms() - frame_now));
                 motion_pressure_note((u32)(timer_ms() - frame_now));
                 needs_redraw = false;

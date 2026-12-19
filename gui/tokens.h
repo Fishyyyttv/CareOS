@@ -5,7 +5,7 @@
  * Next": Design language, Component library, Motion language). Rule from the
  * roadmap: no shell or app code draws a colour, radius or duration that is not
  * named here. Colours live in theme_t (gui/gui.h) and are filled by
- * gui/theme.c from the tables below; this header names the roles.
+ * gui/theme_build.c from gui/theme_defaults.h; this header names the roles.
  *
  * Pure: no kernel or framebuffer dependency, so host tests can include it.
  */
@@ -13,15 +13,23 @@
 #define CAREOS_TOKENS_H
 
 /* ---- Radii (px): 8 control, 12 window, 14 popover, 18 dialog ------------- */
-#define TK_R_TINY      5      /* kbd hints, tags                         */
-#define TK_R_CONTROL   8      /* rows, icon buttons, small fields        */
-#define TK_R_BUTTON    9      /* buttons, fields, segmented controls     */
-#define TK_R_TILE      10     /* file tiles, desktop icons, Flow pill    */
-#define TK_R_SHELF     11     /* Shelf targets                           */
-#define TK_R_WINDOW    12     /* windows, cards, groups, quick tiles     */
-#define TK_R_POP       14     /* popovers, toasts, Home lists            */
-#define TK_R_FIND      15     /* Home find field                         */
-#define TK_R_DIALOG    18     /* dialogs                                 */
+/* Three of them are tokens the user can change (radius.window, radius.panel,
+ * radius.control in gui/look.c); the rest keep their distance to those. */
+typedef struct { int window, panel, control; } tk_radii_t;
+#define TK_RADII_DEFAULT { 12, 14, 8 }
+extern tk_radii_t g_tk_r;                                  /* gui/theme.c */
+/* A corner drawn at some other size: n is the designed radius, scaled by the token
+ * it belongs to (controls below 12, panels from there up). TK_R(10) is 10 as shipped. */
+#define TK_R(n)        ((n) < 12 ? (n) * g_tk_r.control / 8 : (n) * g_tk_r.panel / 14)
+#define TK_R_TINY      (g_tk_r.control - 3)  /* 5: kbd hints, tags                       */
+#define TK_R_CONTROL   (g_tk_r.control)      /* 8: rows, icon buttons, small fields      */
+#define TK_R_BUTTON    (g_tk_r.control + 1)  /* 9: buttons, fields, segmented controls   */
+#define TK_R_TILE      (g_tk_r.control + 2)  /* 10: file tiles, desktop icons, Flow pill */
+#define TK_R_SHELF     (g_tk_r.control + 3)  /* 11: Shelf targets                        */
+#define TK_R_WINDOW    (g_tk_r.window)       /* 12: windows, cards, groups, quick tiles  */
+#define TK_R_POP       (g_tk_r.panel)        /* 14: popovers, toasts, Home lists         */
+#define TK_R_FIND      (g_tk_r.panel + 1)    /* 15: Home find field                      */
+#define TK_R_DIALOG    (g_tk_r.panel + 4)    /* 18: dialogs                              */
 
 /* ---- Spacing: 4 px grid --------------------------------------------------- */
 #define TK_SP_1        4
@@ -76,7 +84,7 @@
 
 /* ---- Flow accents ----------------------------------------------------------
  * One accent with a job: the Shelf, the focused window's edge, selection and
- * the main button. Index into the accent table in gui/theme.c. */
+ * the main button. Index into the accent table in gui/theme_defaults.h. */
 enum { TK_AC_CARE = 0, TK_AC_DEVELOP, TK_AC_STUDY, TK_AC_CREATE, TK_AC_FRESH, TK_AC_COUNT };
 
 /* Accent tint strengths over a surface (0..255). */

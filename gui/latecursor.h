@@ -16,6 +16,7 @@ void latecursor_frame_begin(i32 x, i32 y);         /* the pointer will be drawn 
  * all. tint: the night light strength the frame got, 0 = none. */
 void latecursor_draw(u32 tint);
 void latecursor_frame_end(void);                   /* after the flip */
+void latecursor_lift(u32 *px);                     /* px, a copy of the screen: without the arrow */
 void latecursor_drop(void);                        /* the screen changed behind its back */
 bool latecursor_pos(i32 *x, i32 *y);               /* where the arrow is now; false: unknown */
 u32  latecursor_moves(void);                       /* moves made so far */

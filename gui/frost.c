@@ -13,7 +13,7 @@ void *kmalloc(size_t n);
 void  kfree(void *p);
 #endif
 
-#define FROST_SIGMA 36u          /* blur of the wallpaper, in screen pixels */
+#define FROST_SIGMA 36u          /* blur of the wallpaper at full strength (1000), in screen pixels */
 
 /* x / 255, rounded, for 16-bit lanes up to 255 * 255. */
 static inline __m128i div255(__m128i x) {
@@ -106,7 +106,12 @@ static u32 tame(u32 p, u32 lo, u32 hi) {
     return o;
 }
 
-bool frost_blur(u32 *dst, const u32 *src, i32 w, i32 h, u8 lo, u8 hi) {
+bool frost_blur(u32 *dst, const u32 *src, i32 w, i32 h, u8 lo, u8 hi, u32 strength) {
+    u32 sigma = (FROST_SIGMA / 4u * (strength > 1000 ? 1000 : strength) + 500u) / 1000u;
+    if (!sigma) {                                           /* no blur: the picture itself, as sharp as it is */
+        for (i32 i = 0; i < w * h; i++) dst[i] = tame(src[i], lo, hi);
+        return true;
+    }
     mip_chain_t m;
     __builtin_memset(&m, 0, sizeof m);
     i32 qw = 0, qh = 0; u32 qs = 0; bool ok = false;
@@ -114,7 +119,7 @@ bool frost_blur(u32 *dst, const u32 *src, i32 w, i32 h, u8 lo, u8 hi) {
     u32 *soft = q ? (u32 *)kmalloc((size_t)qw * (size_t)qh * 4u) : 0;
     u32 *scratch = soft ? (u32 *)kmalloc((size_t)glass_scratch_words((u32)qw, (u32)qh) * 4u) : 0;
     if (scratch) {
-        glass_blur(q, qs, (u32)qw, (u32)qh, FROST_SIGMA / 4u, soft, scratch);
+        glass_blur(q, qs, (u32)qw, (u32)qh, sigma, soft, scratch);
         for (i32 i = 0; i < qw * qh; i++) soft[i] = tame(soft[i], lo, hi);
         ok = scale_bilinear(dst, (u32)w, (blit_box_t){ 0, 0, w, h }, soft, qw, qh, (u32)qw, -24576, -24576, 16384, 16384);
     }

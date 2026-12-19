@@ -6,6 +6,7 @@
  * colour-scheme menu). Rich lines are stored in the scrollback as marked
  * lines (TERM_MARK, see term_layout.h) and drawn here; plain output stays
  * plain text, and output can never forge a marker (term_out sanitises). */
+#include "theme.h"
 #include "../gui/canvas.h"
 #include "apps_common.h"
 #include "version.h"
@@ -36,78 +37,7 @@ typedef struct {
     u32 border;   /* divider between output & input  */
 } term_theme_t;
 
-static const term_theme_t g_term_themes[] = {
-    {
-        "Care Dark",           /* default -- the v10 canvas palette */
-        rgb(0x0d, 0x11, 0x20), /* Window body #0D1120     */
-        rgb(0xee, 0xf1, 0xfa), /* Ink                     */
-        rgb(0xb4, 0xbb, 0xd2), /* Ink 2                   */
-        rgb(0xff, 0x7a, 0x59), /* Care coral              */
-        rgb(0x1c, 0x24, 0x40), /* Raised                  */
-        rgb(0x7c, 0xf0, 0xb5), /* Terminal green          */
-        rgb(0x8c, 0x9b, 0xff)  /* Calm                    */
-    },
-    {
-        "Solarized Dark",      /* Ethan Schoonover Solarized */
-        rgb(0x00, 0x2b, 0x36), /* Base03 background       */
-        rgb(0x83, 0x94, 0x96), /* Base0 text              */
-        rgb(0x58, 0x6e, 0x75), /* Base01 dim              */
-        rgb(0x85, 0x99, 0x00), /* Green prompt            */
-        rgb(0x07, 0x36, 0x42), /* Base02 input BG         */
-        rgb(0x2a, 0xa1, 0x98), /* Cyan cursor             */
-        rgb(0x58, 0x6e, 0x75)  /* Base01 border           */
-    },
-    {
-        "Nord",                /* Arctic, north-bluish     */
-        rgb(0x2e, 0x34, 0x40), /* Polar Night bg           */
-        rgb(0xd8, 0xde, 0xe9), /* Snow Storm text          */
-        rgb(0x61, 0x6e, 0x88), /* Comment dim              */
-        rgb(0xa3, 0xbe, 0x8c), /* Aurora green prompt      */
-        rgb(0x24, 0x29, 0x33), /* Input BG                 */
-        rgb(0x88, 0xc0, 0xd0), /* Frost cyan cursor        */
-        rgb(0x4c, 0x56, 0x6a)  /* Border                   */
-    },
-    {
-        "Gruvbox Dark",        /* retro-groove             */
-        rgb(0x28, 0x28, 0x28), /* dark0 background         */
-        rgb(0xeb, 0xdb, 0xb2), /* light1 text              */
-        rgb(0x92, 0x83, 0x74), /* gray dim                 */
-        rgb(0xb8, 0xbb, 0x26), /* bright green prompt      */
-        rgb(0x1d, 0x20, 0x21), /* dark0_hard input BG      */
-        rgb(0xfe, 0x80, 0x19), /* bright orange cursor     */
-        rgb(0x3c, 0x38, 0x36)  /* dark1 border             */
-    },
-    {
-        "Care Light",          /* legible bright theme     */
-        rgb(0xfa, 0xfa, 0xf7), /* near-white background    */
-        rgb(0x21, 0x25, 0x2b), /* near-black text          */
-        rgb(0x6b, 0x72, 0x80), /* slate dim                */
-        rgb(0xe8, 0x5d, 0x3c), /* coral accent prompt      */
-        rgb(0xed, 0xee, 0xea), /* light-gray input BG      */
-        rgb(0x1f, 0xa5, 0x62), /* green cursor             */
-        rgb(0x2c, 0x3f, 0xa8)  /* calm                     */
-    },
-    {
-        "Monokai",             /* classic bright-on-dark   */
-        rgb(0x27, 0x28, 0x22), /* Dark charcoal/olive bg   */
-        rgb(0xf8, 0xf8, 0xf2), /* Text                     */
-        rgb(0x75, 0x71, 0x5e), /* Comment dim              */
-        rgb(0xa6, 0xe2, 0x2e), /* Green prompt             */
-        rgb(0x1e, 0x1f, 0x1c), /* Input BG                 */
-        rgb(0xf9, 0x26, 0x72), /* Pink cursor              */
-        rgb(0x3e, 0x3d, 0x32)  /* Border                   */
-    },
-    {
-        "Dracula",             /* the dark castle palette  */
-        rgb(0x28, 0x2a, 0x36), /* Dark blue-gray bg        */
-        rgb(0xf8, 0xf8, 0xf2), /* Bright text              */
-        rgb(0x62, 0x72, 0xa4), /* Comment dim              */
-        rgb(0x50, 0xfa, 0x7b), /* Green prompt             */
-        rgb(0x21, 0x22, 0x2c), /* Input BG                 */
-        rgb(0xff, 0x79, 0xc6), /* Pink cursor              */
-        rgb(0x44, 0x47, 0x5a)  /* Border                   */
-    }
-};
+static const term_theme_t g_term_themes[] = CD_TERM_SCHEMES;
 
 #define TERM_THEME_COUNT (sizeof(g_term_themes) / sizeof(g_term_themes[0]))
 #define TERM_THEME_LIGHT 4u
@@ -142,22 +72,6 @@ static term_pal_t term_pal(void) {
         p.pop = g_theme->pop; p.pop_sel = g_theme->hover2;
         return p;
     }
-    if (g_term_theme_idx == 0) {
-        p.muted = rgb(0x9a, 0xa3, 0xbd); p.card = rgb(0x16, 0x1c, 0x33);
-        p.pill_u = rgb(0xff, 0x7a, 0x59); p.pill_u_ink = rgb(0x2a, 0x12, 0x0a);
-        p.pill_c = rgb(0x26, 0x30, 0x5a); p.pill_c_ink = rgb(0xb7, 0xc1, 0xff);
-        p.status = rgb(0x11, 0x16, 0x29); p.line = rgb(0x1e, 0x23, 0x35);
-        p.pop = rgb(0x1c, 0x24, 0x40); p.pop_sel = rgb(0x2a, 0x33, 0x58);
-        return p;
-    }
-    if (p.light) {
-        p.muted = rgb(0x6b, 0x72, 0x80); p.card = rgb(0xee, 0xf0, 0xf5);
-        p.pill_u = rgb(0xff, 0x7a, 0x59); p.pill_u_ink = rgb(0x2a, 0x12, 0x0a);
-        p.pill_c = rgb(0xdd, 0xe3, 0xff); p.pill_c_ink = rgb(0x2c, 0x3f, 0xa8);
-        p.status = rgb(0xf0, 0xf1, 0xee); p.line = rgb(0xdc, 0xde, 0xd8);
-        p.pop = rgb(0xff, 0xff, 0xff); p.pop_sel = rgb(0xe6, 0xea, 0xf7);
-        return p;
-    }
     p.muted = ui_mix(t->bg, t->text, 150);
     p.card = ui_mix(t->bg, t->text, 22);
     p.pill_u = t->prompt; p.pill_u_ink = t->bg;
@@ -168,12 +82,7 @@ static term_pal_t term_pal(void) {
 }
 
 static u32 term_group_col(u32 g, bool light) {
-    static const u32 dark[TG_COUNT] = {
-        rgb(0x7c,0xf0,0xb5), rgb(0x6c,0xb8,0xff), rgb(0xff,0xc2,0x4b),
-        rgb(0xc0,0x8b,0xff), rgb(0xff,0x8f,0xa8), rgb(0xff,0x9a,0x76) };
-    static const u32 lite[TG_COUNT] = {
-        rgb(0x1f,0x9e,0x63), rgb(0x1a,0x6f,0xd8), rgb(0xb0,0x74,0x12),
-        rgb(0x7b,0x4f,0xd6), rgb(0xd0,0x40,0x68), rgb(0xe0,0x5a,0x38) };
+    static const u32 dark[TG_COUNT] = CD_TERM_GROUPS_D, lite[TG_COUNT] = CD_TERM_GROUPS_L;
     return g < TG_COUNT ? (light ? lite[g] : dark[g]) : 0;
 }
 
@@ -568,6 +477,43 @@ static int term_theme_lookup(const char *arg) {
     return -1;
 }
 
+/* look: the theme tokens (gui/look.c). */
+static void cmd_look(window_t *w, int argc, char **argv) {
+    char b[200], v[LOOK_TEXT_MAX];
+    const char *a = argc >= 2 ? argv[1] : "list";
+    if (!kstrcmp(a, "list")) {
+        for (int i = 0; i < LK_COUNT; i++) {
+            const look_def_t *d = look_def(i);
+            look_show(i, theme_num(i), theme_text(i), v, sizeof v);
+            ksprintf(b, "%-22s %-12s %s%s\n", d->name, v[0] ? v : "-", d->what, theme_changed(d->name) ? "  (yours)" : "");
+            term_out(w, b);
+        }
+        term_out(w, "usage: look set <name> <value> | reset <name|all> | save <file> | load <file>\n");
+    } else if (!kstrcmp(a, "set") && argc >= 4) {
+        const look_def_t *d = look_def(look_find(argv[2]));
+        if (!d) term_out(w, "look: no such name. Type look to see them all.\n");
+        else if (theme_set(argv[2], argv[3])) term_out(w, "ok\n");
+        else if (d->fixed) term_out(w, "look: this one cannot be changed yet\n");
+        else if (d->type == LT_COLOR) term_out(w, "look: a colour looks like ff7a59\n");
+        else if (d->type == LT_WORD) { ksprintf(b, "look: one of: %s\n", d->words); term_out(w, b); }
+        else if (d->type == LT_TEXT) term_out(w, look_find(argv[2]) == LK_WALL_PATH ? "look: no picture there\n" : "look: not available\n");
+        else { char lo[16], hi[16]; look_show(look_find(argv[2]), d->lo, "", lo, sizeof lo); look_show(look_find(argv[2]), d->hi, "", hi, sizeof hi);
+               ksprintf(b, "look: a number from %s to %s\n", lo, hi); term_out(w, b); }
+    } else if (!kstrcmp(a, "reset") && argc >= 3) {
+        term_out(w, theme_unset(argv[2]) ? "ok\n" : "look: no such name\n");
+    } else if (!kstrcmp(a, "save") && argc >= 3) {
+        static char t[LOOK_FILE_MAX]; u32 n = theme_save(t, sizeof t);
+        struct fs_node *f = argv[2][0] == '/' ? vfs_resolve_path(argv[2]) : vfs_find(term_cwd, argv[2]);
+        if (!f && argv[2][0] != '/') f = vfs_mkfile(term_cwd, argv[2]);
+        if (!f || f->type != FS_FILE || !n) { term_out(w, "look: could not write there (use a name in this folder)\n"); return; }
+        term_out(w, vfs_write(f, t, n) < 0 ? "look: could not write\n" : "saved\n");
+    } else if (!kstrcmp(a, "load") && argc >= 3) {
+        struct fs_node *f = argv[2][0] == '/' ? vfs_resolve_path(argv[2]) : vfs_find(term_cwd, argv[2]);
+        if (!f || f->type != FS_FILE) term_out(w, "look: no such file\n");
+        else term_out(w, theme_load(vfs_file_str(f), (u32)f->size) ? "ok\n" : "look: not a look file, or it is damaged; nothing changed\n");
+    } else term_out(w, "usage: look [list] | set <name> <value> | reset <name|all> | save <file> | load <file>\n");
+}
+
 static void term_exec(window_t *w,char *line){
     if(!term_cwd) term_cwd=term_default_home();
     char *argv[8]; int argc=0; char *p=line;
@@ -954,6 +900,7 @@ static void term_exec(window_t *w,char *line){
             term_out(w, b);
         }
     }
+    else if(!kstrcmp(cmd,"look")) cmd_look(w, argc, argv);
     else if(!kstrcmp(cmd,"perf")){
         if(argc >= 2 && !kstrcmp(argv[1], "on")) {
             perf_hud_set(true);
@@ -1144,7 +1091,7 @@ static void term_draw_help(const term_metrics_t *m, const term_pal_t *p, i32 y) 
             u32 g = (u32)(r * cols + c);
             if (g >= TG_COUNT) break;
             i32 x = m->text_x + c * (cw + HELP_GAP);
-            gfx_rect_rounded(x, yy, cw, rh[r], 14, p->card);
+            gfx_rect_rounded(x, yy, cw, rh[r], TK_R(14), p->card);
             gfx_str_role_fit(x + 14, yy + 12, cw - 28, term_group_name(g), term_group_col(g, p->light),
                              FONT_ROLE_UI, 1, FONT_W_BOLD);
             char line[160]; term_help_line(g, line, sizeof line);
@@ -1161,12 +1108,12 @@ static void term_draw_suggest(term_state_t *st, const term_metrics_t *m, const t
     char kind = len > 2 ? s[2] : 'c';
     term_field(s + 3, len > 3 ? len - 3 : 0, 0, typed, sizeof typed);
     term_field(s + 3, len > 3 ? len - 3 : 0, 1, disp, sizeof disp);
-    const u32 red = rgb(0xff, 0x5f, 0x57);
+    const u32 red = CD_TERM_STOP;
     i32 cx = m->text_x, cy = y + 4, cw = m->text_w, ch = SUGG_ROWS * m->lh - 8;
     if (ch < 36) ch = 36;
-    gfx_rect_rounded(cx, cy, cw, ch, 12, ui_mix(p->bg, red, p->light ? 34 : 26));
-    gfx_rect_rounded_outline(cx, cy, cw, ch, 12, ui_mix(p->bg, red, 77));
-    u32 icol = p->light ? rgb(0xd0, 0x3a, 0x32) : rgb(0xff, 0x8a, 0x84);
+    gfx_rect_rounded(cx, cy, cw, ch, TK_R(12), ui_mix(p->bg, red, p->light ? 34 : 26));
+    gfx_rect_rounded_outline(cx, cy, cw, ch, TK_R(12), ui_mix(p->bg, red, 77));
+    u32 icol = p->light ? CD_TERM_ERR_L : CD_TERM_ERR_D;
     i32 icx = cx + 14 + 9, icy = cy + ch / 2;
     gfx_circle(icx, icy, 8, icol);
     gfx_rect(icx - 1, icy - 5, 2, 6, icol);
@@ -1175,9 +1122,9 @@ static void term_draw_suggest(term_state_t *st, const term_metrics_t *m, const t
     const char *lbl = "Run it";
     i32 bw = gfx_str_role_width(lbl, FONT_ROLE_UI, 1, FONT_W_BOLD) + 24, bh = 28;
     i32 bx = cx + cw - 8 - bw, by = cy + (ch - bh) / 2;
-    gfx_rect_rounded(bx, by, bw, bh, 9, rgb(0xff, 0x7a, 0x59));
+    gfx_rect_rounded(bx, by, bw, bh, TK_R(9), CD_CARE);
     gfx_str_role(bx + 12, gfx_role_label_y(by, bh, FONT_ROLE_UI, 1, FONT_W_REGULAR), lbl,
-                 rgb(0x2a, 0x12, 0x0a), FONT_ROLE_UI, 1, FONT_W_BOLD);
+                 CD_CARE_INK, FONT_ROLE_UI, 1, FONT_W_BOLD);
     if (st->run_n < TERM_RUN_MAX) {
         st->run_r[st->run_n] = rect_make(bx, by, bw, bh);
         st->run_off[st->run_n] = off;
@@ -1187,7 +1134,7 @@ static void term_draw_suggest(term_state_t *st, const term_metrics_t *m, const t
     i32 x = icx + 9 + 10, limit = bx - 10;
     i32 uy = gfx_role_label_y(cy, ch, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     i32 my = gfx_role_label_y(cy, ch, FONT_ROLE_MONO, 1, FONT_W_REGULAR);
-    u32 accent = p->light ? rgb(0xe0, 0x5a, 0x38) : rgb(0xff, 0x9a, 0x76);
+    u32 accent = p->light ? CD_TERM_WARM_L : CD_TERM_WARM_D;
     if (kind == 'f') term_seg(&x, limit, uy, "Can't find ", p->text, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     term_seg(&x, limit, my, typed, p->text, FONT_ROLE_MONO, 1, FONT_W_BOLD);
     term_seg(&x, limit, uy, kind == 'f' ? " here. Did you mean " : " isn't a command. Did you mean ",
@@ -1218,7 +1165,7 @@ static void term_draw_rich(window_t *w, term_state_t *st, const term_metrics_t *
         term_seg(&x, lim, ty, "Welcome back, ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, name, p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, ". " CAREOS_NAME " - Type ", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
-        term_seg(&x, lim, ty, "help", p->light ? rgb(0xe0, 0x5a, 0x38) : rgb(0xff, 0x9a, 0x76),
+        term_seg(&x, lim, ty, "help", p->light ? CD_TERM_WARM_L : CD_TERM_WARM_D,
                  FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         term_seg(&x, lim, ty, " to see what I can do.", p->dim, FONT_ROLE_MONO, TERM_SLOT, FONT_W_REGULAR);
         break;
@@ -1250,13 +1197,13 @@ static void term_swatches(i32 x, i32 y, const term_theme_t *t) {
 static void term_draw_menu(window_t *w, term_state_t *st) {
     rect_t r = term_menu_rect(w, st);
     gfx_shadow_soft(r.x, r.y, r.w, r.h, 14);
-    gfx_rect_rounded(r.x, r.y, r.w, r.h, 14, g_theme->raised);
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 14, ui_mix(g_theme->raised, g_theme->ink, 30));
+    gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(14), g_theme->raised);
+    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(14), ui_mix(g_theme->raised, g_theme->ink, 30));
     i32 lh = gfx_role_line_h(FONT_ROLE_UI, 1);
     for (u32 i = 0; i < TERM_THEME_COUNT; i++) {
         i32 iy = r.y + 6 + (i32)i * TMENU_IH;
         if (i == g_term_theme_idx)
-            gfx_rect_rounded(r.x + 6, iy, r.w - 12, TMENU_IH, 9, ui_mix(g_theme->raised, g_theme->ink, 26));
+            gfx_rect_rounded(r.x + 6, iy, r.w - 12, TMENU_IH, TK_R(9), ui_mix(g_theme->raised, g_theme->ink, 26));
         term_swatches(r.x + 16, iy + (TMENU_IH - 10) / 2, &g_term_themes[i]);
         gfx_str_role(r.x + 62, iy + (TMENU_IH - lh) / 2, g_term_themes[i].name, g_theme->ink,
                      FONT_ROLE_UI, 1, i == g_term_theme_idx ? FONT_W_BOLD : FONT_W_REGULAR);

@@ -3,7 +3,7 @@
 
 #define Q        65536.0
 #define LN2      0.69314718055994530942
-#define OMEGA_GO 12.0                        /* 1/s: flights and zooming (the plan's value) */
+static double s_go = 12.0;                  /* 1/s: flights and zooming (the token anim.spring_omega) */
 #define OMEGA_PAN 40.0                       /* the world under the hand */
 #define SLICE_US 4200u                       /* steps of a quarter frame, so every frame rate moves alike */
 
@@ -46,7 +46,7 @@ static void begin(flight_t *f, const camera_t *now) {
     kmemset(f, 0, sizeof *f);
     f->lz.x = f->lz.to = lb(zoom_of(now));
     f->wx = now->x / Q; f->wy = now->y / Q;
-    f->hold = OMEGA_GO;
+    f->hold = s_go;
     f->on = true;
 }
 /* Where the path leads once the zoom has arrived. */
@@ -57,6 +57,7 @@ static void find_target(flight_t *f, const camera_t *now) {
     camera_set(&f->to, q(f->wx - f->ax / z + f->ox.to), q(f->wy - f->ay / z + f->oy.to), zoom);
 }
 
+void flight_set_omega(u32 milli) { s_go = (milli < 1000 ? 1000 : milli > 60000 ? 60000 : milli) / 1000.0; }
 void flight_stop(flight_t *f) { f->on = false; }
 
 void flight_go(flight_t *f, const camera_t *now, const camera_t *to) {
@@ -75,7 +76,7 @@ void flight_go(flight_t *f, const camera_t *now, const camera_t *to) {
     }
     f->wx = xt + f->ax / zt; f->wy = yt + f->ay / zt;
     f->ox.v = vx - f->ax * turn; f->oy.v = vy - f->ay * turn;      /* the old speed, worked off on the way */
-    f->hold = OMEGA_GO;
+    f->hold = s_go;
     f->going = true;
     f->to = *to;
 }
@@ -120,7 +121,7 @@ bool flight_step(flight_t *f, camera_t *cam, u32 dt_us) {
     u32 n = slices(&dt_us);
     double dt = n ? dt_us / 1e6 / n : 0;
     for (u32 i = 0; i < n; i++) {
-        spring(&f->lz, OMEGA_GO, dt);
+        spring(&f->lz, s_go, dt);
         spring(&f->ox, f->hold, dt); spring(&f->oy, f->hold, dt);
     }
     double z = ex(f->lz.x);

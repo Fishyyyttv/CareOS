@@ -21,6 +21,8 @@ bool shellprefs_spatial(void);                 /* the canvas is this user's desk
 void shellprefs_set_spatial(bool on);
 bool shellprefs_wheel_zooms(void);             /* the wheel over empty canvas zooms */
 void shellprefs_set_wheel_zooms(bool on);
+bool shellprefs_wall_colors(void);             /* on the canvas, colours come from a photo wallpaper */
+void shellprefs_set_wall_colors(bool on);
 
 u32  pins_get(u32 flow, app_id_t *out, u32 max);
 bool pins_has(u32 flow, app_id_t app);

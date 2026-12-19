@@ -17,6 +17,7 @@
  *   - Titlebar text: COL_TRANSPARENT bg (no black box).
  *   - Window cascade: new windows slightly offset so they don't perfectly stack.
  * ============================================================================= */
+#include "theme.h"
 #include "clipboard.h"
 #include "kernel.h"
 #include "gui.h"
@@ -36,6 +37,7 @@
 #include "inspect.h"
 #include "snapmath.h"
 #include "snap_assist.h"
+#include "palette.h"
 #include "canvas.h"
 #include "perf.h"
 #include "frost.h"
@@ -85,10 +87,10 @@ static i32 s_wm_mouse_x = -10000, s_wm_mouse_y = -10000;
 /* The topmost window within 16 px of the pointer (set by wm_touch_input). Only it can show hover effects; windows below it cannot. */
 static const window_t *s_wm_hover_top;
 
+i32 wm_shadow_margin(void) { i32 r = 40 * theme_num(LK_SHADOW_SIZE) / 1000; return (r > 40 ? r : 40) + 4; }
+
 static u32 wm_theme_id(void) {
-    /* Accent changes mutate the theme struct in place, so fold them in. */
-    return (u32)(uintptr_t)g_theme ^ g_theme->primary ^ (g_theme->accent << 1) ^
-           (g_theme->selection << 2) ^ g_theme->surface;
+    return theme_generation() * 2654435761u;       /* a new number for every change of any token */
 }
 
 /* Apps whose pixels change on their own every frame or two. */
@@ -217,10 +219,23 @@ static void layout_icons(void) {
     }
 }
 
+/* Text straight on a picture: the picture behind it decides whether it is light or
+ * dark. Classic keeps the theme's ink. */
+static u32 ink_on_picture(i32 x, i32 y, i32 w, i32 h, u32 ink) {
+    if (!canvas_on() || wallpaper_is_care() || w < 1 || h < 1) return ink;
+    u32 r = 0, g = 0, b = 0, n = 0;
+    for (i32 j = 0; j < 4; j++)
+        for (i32 i = 0; i < 12; i++) {
+            u32 c = gfx_getpixel(x + (2 * i + 1) * w / 24, y + (2 * j + 1) * h / 8);
+            r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; n++;
+        }
+    return palette_readable(ink, rgb(r / n, g / n, b / n), 450);
+}
+
 static void draw_desktop_icon(const desktop_icon_t *ic) {
     rect_t r = sidebar_icon_rect((int)(ic - icons));
     if (ic->hover)
-        gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_TILE, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink,
+        gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_TILE, g_theme->is_dark ? CD_WHITE : g_theme->ink,
                                g_theme->is_dark ? 15 : 14);
     bool folder = ic->app == APP_FILES;
     i32 px = r.x + (r.w - SHORTCUT_PLATE_W) / 2, py = r.y + 8;
@@ -229,7 +244,8 @@ static void draw_desktop_icon(const desktop_icon_t *ic) {
     ui_glyph(folder ? UI_GLYPH_FOLDER : UI_GLYPH_IMAGE, px + (SHORTCUT_PLATE_W - 26) / 2,
              py + (SHORTCUT_PLATE_H - 26) / 2, 26, folder ? g_theme->ac_tx : g_theme->dim);
     i32 tw = gfx_str_role_width(ic->label, FONT_ROLE_UI, 0, FONT_W_BOLD);
-    gfx_str_role(r.x + (r.w - tw) / 2, py + SHORTCUT_PLATE_H + 6, ic->label, g_theme->ink,
+    i32 lx = r.x + (r.w - tw) / 2, ly = py + SHORTCUT_PLATE_H + 6;
+    gfx_str_role(lx, ly, ic->label, ink_on_picture(lx, ly, tw, gfx_role_line_h(FONT_ROLE_UI, 0), g_theme->ink),
                  FONT_ROLE_UI, 0, FONT_W_BOLD);
 }
 
@@ -265,13 +281,14 @@ static void desktop_draw_empty(void) {
     ksprintf(head, "%s is empty", wm_desktop_name(g_current_desktop));
     /* Display 700 (canvas: 26 px, -0.02 em; 28 px is the nearest face). */
     i32 w = gfx_str_head_width(head, 26);
-    gfx_str_head((sw - w) / 2, y, head, g_theme->ink, 26);
+    gfx_str_head((sw - w) / 2, y, head, ink_on_picture((sw - w) / 2, y, w, gfx_head_line_h(26), g_theme->ink), 26);
     y += gfx_head_line_h(26) + 10;
     static const char *const body[2] = { "Open anything here and CareOS remembers it",
                                          "as part of this Flow." };
     for (int i = 0; i < 2; i++) {
         w = gfx_str_role_width(body[i], FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        gfx_str_role((sw - w) / 2, y, body[i], g_theme->dim, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        gfx_str_role((sw - w) / 2, y, body[i],
+                     ink_on_picture((sw - w) / 2, y, w, gfx_role_line_h(FONT_ROLE_UI, 1), g_theme->dim), FONT_ROLE_UI, 1, FONT_W_REGULAR);
         y += gfx_role_line_h(FONT_ROLE_UI, 1);
     }
     ui_button(empty_button_rect(), "Open Home", UI_BTN_PRIMARY, s_empty_hover ? UI_HOVER : UI_NORMAL);
@@ -1128,7 +1145,8 @@ void wm_draw_snap_layouts(window_t *w) {
 /* Only these small corner tiles need preserving around legacy apps, whose
  * rectangle fills do not all honour the client clip. Reused sequentially for
  * each window: no full-window buffer, heap allocation, or per-frame blur. */
-static u32 chrome_corners[4][WM_CHROME_RADIUS * WM_CHROME_RADIUS];
+#define CORNER_MAX 28                                  /* the most radius.window can be */
+static u32 chrome_corners[4][CORNER_MAX * CORNER_MAX];
 
 static void wm_corners(i32 x, i32 y, i32 w, i32 h, bool restore) {
     const i32 r = WM_CHROME_RADIUS;
@@ -1162,9 +1180,9 @@ static void wm_draw_controls(window_t *w, const wm_chrome_palette_t *p) {
         i32 bx = wm_control_x(w->rect.x, w->rect.w, ORDER[i]), by = cy + TK_CAP_PAD;
         bool hot = hover == ORDER[i] || (ORDER[i] == WM_CONTROL_MAX && w->showing_snap_layouts);
         bool close = ORDER[i] == WM_CONTROL_CLOSE;
-        if (hot) gfx_rect_rounded(bx, by, TK_CAP_W, TK_CAP_H, 7, close ? p->close : p->caps_hover);
+        if (hot) gfx_rect_rounded(bx, by, TK_CAP_W, TK_CAP_H, TK_R(7), close ? p->close : p->caps_hover);
         ui_glyph(GLYPH[i], bx + (TK_CAP_W - 14) / 2, by + (TK_CAP_H - 14) / 2, 14,
-                 hot ? (close ? 0xFFFFFFu : p->glyph_hover) : p->glyph);
+                 hot ? (close ? CD_WHITE : p->glyph_hover) : p->glyph);
     }
 }
 
@@ -1314,15 +1332,21 @@ void wm_plan_frame(void) {
 const blit_region_t *wm_plan_backdrop(void) { return &s_plan.backdrop; }
 u32 wm_plan_drawn(void) { return s_plan.drawn; }
 
+/* The tokens shadow.size and shadow.opacity. */
+static i32 shadow_reach(i32 px) { return px * theme_num(LK_SHADOW_SIZE) / 1000; }
+static u32 shadow_dark(u32 a) { a = a * (u32)theme_num(LK_SHADOW_OP) / 1000u; return a > 255 ? 255 : a; }
+
 /* The two shadows of the spatial look, --sh2 and --sh3 in one tile each. */
 static const shadow9_t *shadow_tile(bool focused) {
-    static shadow9_t tile[2]; static bool made[2];
+    static shadow9_t tile[2]; static bool made[2]; static i32 for_r[2], for_reach[2];
     shadow9_t *t = &tile[focused];
-    i32 reach = focused ? 40 : 20;
-    if (!made[focused]) {
-        u16 *scratch = (u16 *)kmalloc(shadow9_scratch(CDL_R_WINDOW, reach));
-        made[focused] = scratch && shadow9_make(t, CDL_R_WINDOW, reach, scratch);
+    i32 r = CDL_R_WINDOW, reach = shadow_reach(focused ? 40 : 20);
+    if (reach < 1) return NULL;
+    if (!made[focused] || for_r[focused] != r || for_reach[focused] != reach) {
+        u16 *scratch = (u16 *)kmalloc(shadow9_scratch(r, reach));
+        made[focused] = scratch && shadow9_make(t, r, reach, scratch);
         if (scratch) kfree(scratch);
+        for_r[focused] = r; for_reach[focused] = reach;
     }
     return made[focused] ? t : NULL;
 }
@@ -1332,12 +1356,12 @@ static void draw_shadow(const window_t *w, const camera_t *c, rect_t a, bool hol
     const shadow9_t *rest = canvas_on() ? shadow_tile(false) : NULL, *high = canvas_on() ? shadow_tile(true) : NULL;
     if (rest && high) {                        /* one turns into the other as the focus ring fades */
         u32 z = c->zoom, op = w->opacity; i32 r = scaled(c, CDL_R_WINDOW);
-        gfx_shadow9(a.x, a.y, a.w, a.h, r, rest, z, (u8)((d ? 110u : 44u) * (255u - w->ring) * op / 65025u), scaled(c, d ? 6 : 4), hollow);
-        gfx_shadow9(a.x, a.y, a.w, a.h, r, high, z, (u8)((d ? 165u : 78u) * w->ring * op / 65025u), scaled(c, d ? 18 : 14), hollow);
+        gfx_shadow9(a.x, a.y, a.w, a.h, r, rest, z, (u8)(shadow_dark(d ? 110u : 44u) * (255u - w->ring) * op / 65025u), scaled(c, d ? 6 : 4), hollow);
+        gfx_shadow9(a.x, a.y, a.w, a.h, r, high, z, (u8)(shadow_dark(d ? 165u : 78u) * w->ring * op / 65025u), scaled(c, d ? 18 : 14), hollow);
         return;
     }
-    i32 blur = scaled(c, w->focused ? 40 : 20), dy = scaled(c, w->focused ? (d ? 20 : 16) : (d ? 6 : 4));
-    u8 alpha = (u8)(w->focused ? (d ? 128 : 56) : (d ? 82 : 31));
+    i32 blur = scaled(c, shadow_reach(w->focused ? 40 : 20)), dy = scaled(c, w->focused ? (d ? 20 : 16) : (d ? 6 : 4));
+    u8 alpha = (u8)shadow_dark(w->focused ? (d ? 128 : 56) : (d ? 82 : 31));
     if (blur < 3) return;                      /* too small to see */
     if (hollow) gfx_shadow_soft_hollow(a.x, a.y, a.w, a.h, scaled(c, CDL_R_WINDOW), blur, alpha, dy);
     else        gfx_shadow_soft_ex(a.x, a.y, a.w, a.h, scaled(c, CDL_R_WINDOW), blur, alpha, dy);

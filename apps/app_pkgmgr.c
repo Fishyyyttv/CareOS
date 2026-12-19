@@ -287,7 +287,7 @@ static i32 pill(i32 x, i32 y, const char *label, u32 bg, u32 fg) {
     bool hot = rect_contains(rect_make(x - w, by, w, h), mx, my);
     gfx_rect_rounded(x - w, by, w, h, TK_R_CONTROL, hot && bg == g_theme->card ? g_theme->hover2 : bg);
     if (bg == g_theme->card || bg == g_theme->hover2) gfx_rect_rounded_outline(x - w, by, w, h, TK_R_CONTROL, tk_hair(bg));
-    else if (hot) gfx_rect_rounded_blend(x - w, by, w, h, TK_R_CONTROL, 0xFFFFFF, 20);
+    else if (hot) gfx_rect_rounded_blend(x - w, by, w, h, TK_R_CONTROL, CD_WHITE, 20);
     gfx_str_role(x - w + 10, gfx_role_label_y(by, h, FONT_ROLE_UI, 1, FONT_W_BOLD), label, fg, FONT_ROLE_UI, 1, FONT_W_BOLD);
     return w;
 }
@@ -300,7 +300,7 @@ static void pkg_card(pstate_t *s, const ppal_t *p, i32 x, i32 y, i32 w, const ch
     ui_app_icon(pkg_icon(name, cat), x + 14, y + 18, 40);
     const char *lab = kind == 0 ? "Get" : kind == 1 ? "Update" : kind == 2 ? (s->remove_armed == arg && timer_ms() - s->remove_ms < 3000 ? "Sure?" : "Remove") : "Installed";
     u32 bg = kind == 0 ? g_theme->care : kind == 1 ? g_theme->card : kind == 2 ? (lab[0] == 'S' ? g_theme->error : (g_theme->card)) : 0;
-    u32 fg = kind == 0 ? g_theme->on_care : kind == 1 ? g_theme->ink : kind == 2 ? (lab[0] == 'S' ? (g_theme->is_dark ? 0x2A0C0Au : 0xFFFFFFu) : p->ink) : 0;
+    u32 fg = kind == 0 ? g_theme->on_care : kind == 1 ? g_theme->ink : kind == 2 ? (lab[0] == 'S' ? (g_theme->is_dark ? CD_DANGER_INK : CD_WHITE) : p->ink) : 0;
     i32 bw;
     if (kind == 3) {
         bw = gfx_str_role_width(lab, FONT_ROLE_UI, 1, FONT_W_BOLD) + 24;
@@ -431,14 +431,14 @@ void app_pkgmgr_draw(window_t *w){
         /* Updates banner, only with real updates */
         if (store_state(c) == STORE_UPDATES) {
             i32 bh = 68;
-            gfx_rect_rounded(mx, my, mw, bh, 18, g_theme->card);
-            gfx_rect_rounded(mx + 14, my + 14, 40, 40, 12, g_theme->care);
+            gfx_rect_rounded(mx, my, mw, bh, TK_R(18), g_theme->card);
+            gfx_rect_rounded(mx + 14, my + 14, 40, 40, TK_R(12), g_theme->care);
             ui_glyph(UI_GLYPH_RESTART, mx + 24, my + 24, 20, g_theme->on_care);
             char t[48]; kutoa(c.updates, t, 10); kstrcat(t, c.updates == 1 ? " update ready" : " updates ready");
             gfx_str_role(mx + 68, my + 14, t, p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
             gfx_str_role(mx + 68, my + 14 + lh(2) + 2, "Newer versions in the repository or in .care files", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             i32 uw = gfx_str_role_width("Update all", FONT_ROLE_UI, 2, FONT_W_BOLD) + 36;
-            gfx_rect_rounded(mx + mw - 14 - uw, my + 14, uw, 40, 12, g_theme->card);
+            gfx_rect_rounded(mx + mw - 14 - uw, my + 14, uw, 40, TK_R(12), g_theme->card);
             gfx_str_role(mx + mw - 14 - uw + 18, gfx_role_label_y(my + 14, 40, FONT_ROLE_UI, 2, FONT_W_BOLD), "Update all", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
             hit(s, rect_make(mx + mw - 14 - uw, my + 14, uw, 40), PA_UPDATE_ALL, 0);
             my += bh + 22;
@@ -499,25 +499,25 @@ void app_pkgmgr_draw(window_t *w){
     if (s->sheet) {
         s->nhits = 0;
         i32 bx = cr.x + sbw + 1, bw2 = cr.w - sbw - 1;
-        gfx_rect_rounded_blend(bx, cr.y, bw2, cr.h, 0, p.dark ? 0x000000 : 0x161a2b, p.dark ? 90 : 40);
+        gfx_rect_rounded_blend(bx, cr.y, bw2, cr.h, 0, p.dark ? CD_BLACK : theme_neutral(CD_VEIL_LIGHT), p.dark ? 90 : 40);
         i32 shw = bw2 - 60 < 440 ? bw2 - 60 : 440, shh = 196;
         i32 shx = bx + (bw2 - shw) / 2, shy = cr.y + (cr.h - shh) / 3;
         gfx_shadow_soft(shx, shy, shw, shh, 20);
-        gfx_rect_rounded(shx, shy, shw, shh, 20, p.card);
+        gfx_rect_rounded(shx, shy, shw, shh, TK_R(20), p.card);
         gfx_str_role(shx + 22, shy + 20, "New package", p.ink, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
         gfx_str_role_fit(shx + 22, shy + 20 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 2, shw - 44,
                          "Makes a .care template in /tmp to edit and install.", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
         rect_t f = rect_make(shx + 22, shy + 78, shw - 44, 44);
-        gfx_rect_rounded(f.x, f.y, f.w, f.h, 12, p.field);
-        gfx_rect_rounded_outline(f.x, f.y, f.w, f.h, 12, g_theme->care);
+        gfx_rect_rounded(f.x, f.y, f.w, f.h, TK_R(12), p.field);
+        gfx_rect_rounded_outline(f.x, f.y, f.w, f.h, TK_R(12), g_theme->care);
         i32 ty = gfx_role_label_y(f.y, 44, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         if (s->pname_len) gfx_str_role_fit(f.x + 12, ty, f.w - 24, s->pname, p.ink, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         else gfx_str_role(f.x + 12, ty, "package-name", p.muted, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         i32 by = shy + shh - 22 - 40;
         i32 okw = gfx_str_role_width("Create", FONT_ROLE_UI, 2, FONT_W_BOLD) + 32, cnw = gfx_str_role_width("Cancel", FONT_ROLE_UI, 2, FONT_W_BOLD) + 32;
-        gfx_rect_rounded(shx + shw - 22 - okw, by, okw, 40, 12, g_theme->care);
+        gfx_rect_rounded(shx + shw - 22 - okw, by, okw, 40, TK_R(12), g_theme->care);
         gfx_str_role(shx + shw - 22 - okw + 16, gfx_role_label_y(by, 40, FONT_ROLE_UI, 2, FONT_W_BOLD), "Create", g_theme->on_care, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        gfx_rect_rounded(shx + shw - 30 - okw - cnw, by, cnw, 40, 12, g_theme->card);
+        gfx_rect_rounded(shx + shw - 30 - okw - cnw, by, cnw, 40, TK_R(12), g_theme->card);
         gfx_str_role(shx + shw - 30 - okw - cnw + 16, gfx_role_label_y(by, 40, FONT_ROLE_UI, 2, FONT_W_BOLD), "Cancel", p.ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         hit(s, rect_make(shx + shw - 22 - okw, by, okw, 40), PA_SHEET_OK, 0);
         hit(s, rect_make(shx + shw - 30 - okw - cnw, by, cnw, 40), PA_SHEET_CANCEL, 0);

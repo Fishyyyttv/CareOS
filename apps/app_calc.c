@@ -216,7 +216,7 @@ void app_calc_draw(window_t *w){
         else if (hot)             bg = g_theme->hover2;
         if (k->kind == K_FN) fg = g_theme->dim;
         gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_WINDOW, bg);
-        if (hot && (k->kind == K_OP || k->kind == K_EQ)) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_WINDOW, 0xFFFFFF, 18);
+        if (hot && (k->kind == K_OP || k->kind == K_EQ)) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_WINDOW, CD_WHITE, 18);
         i32 cx = r.x + r.w / 2, cy = r.y + r.h / 2;
         if (k->mark) {
             u32 px = font_role_px(FONT_ROLE_UI, 3);

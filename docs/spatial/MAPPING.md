@@ -224,7 +224,7 @@ changed. How it works:
 - The blurred wallpaper's brightness is limited (at most 120 of 255 in Dusk, at least 160 in Daylight) and the tint is
   84% solid for windows and 80% for panels. Without this, quiet text fell to a contrast of 2.6 over a white wallpaper.
   Now the worst case in windows is 4.2 to 4.5 in Dusk and 3.9 to 4.3 in Daylight (solid: 4.4 to 5.3).
-- `theme_glass()` holds the values. They move into the theme files in Phase 5.
+- `theme_glass()` holds the values. Since Phase 5 they follow the tokens `color.glass_opacity`, `color.glass_tint` and `blur.strength`.
 
 **Results.** VirtualBox, as in Phase 2, two boots of each build in turn.
 
@@ -300,13 +300,58 @@ a second one was lost). Phase 4 is four boots.
 
 ### Phase 5: themes
 
+Try it: turn on Spatial, then pick a photo in Settings, Appearance. "Colors from wallpaper" turns the matching off.
+The Terminal command `look` shows every token and changes it: `look set radius.window 24`, `look save my.look`.
+
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 5.1 Tokens | **Partial** | Colours in `theme_t`; radii, spacing and durations are compile-time constants in `gui/tokens.h`. They have to become values that can change at run time. |
-| 5.2 Service API | **Missing** | Apps read `g_theme` directly. Named get/set/subscribe is new. |
-| 5.3 No hardcoded colours | **Partial** | 233 lines with six-digit hex values and 125 with `rgb(0x..)` outside `theme.c`. 126 of the hex lines are Pip's artwork, which should be exempt, as should Paint's palette. |
-| 5.4 Palette from wallpaper | **Partial** | `wallpaper_dominant_color()` (`gui/icon.c:377`) yields an accent only. `theme_contrast_x10()` already checks contrast. Oklab, k-means and surface colours are new. |
-| 5.5 Fades | **Missing** | `theme_switch()` is instant. |
+| 5.1 Tokens | **Done, three read-only** | 27 tokens with a name, type, default and limits in `gui/look.c`. `font.mono`, `font.size.title` and `space.unit` can be read but not changed until Phase 8 brings scalable fonts. |
+| 5.2 Service API | **Done in the kernel** | `gui/theme.h`: `theme_get`, `theme_set`, `theme_subscribe`, `theme_load`, `theme_save`. Values are read straight from memory. The shared read-only page per process waits: user programs cannot open windows yet, so nothing could use it. |
+| 5.3 No hardcoded colours | **Done** | All colours are in `gui/theme_defaults.h`. `tools/check-colors.py` runs in every `make` and stops it on a colour written elsewhere, or on a corner radius of 5 or more. Exempt: Pip's drawing and the generated app icons. |
+| 5.4 Palette from wallpaper | **Done** | `gui/palette.c`: 64x64, Oklab, k-means with k = 6, accent by size and chroma, text at 4.5:1 or better. "Auto" follows the picture's lightness. |
+| 5.5 Fades | **Done, another way** | See below. |
+
+How it fits together: `gui/theme_build.c` starts from the designed colours, then applies the wallpaper or a theme
+package, the accent, the user's own tokens, and high contrast. `gui/theme.c` holds the one result, `g_theme`.
+
+Differences from the plan:
+
+- **The fade mixes two finished pictures** over about 300 ms, instead of moving each token in Oklab. Each window is
+  redrawn once, not 20 times. The mix is done on screen colours, so the middle of a fade can look a little grayer.
+- The fade and the wallpaper colours belong to Spatial. Classic and Reduce motion change at once.
+- A drawn Care wallpaper gives no palette: it is painted from the accent itself.
+- Colours that carry a meaning stay the same in every theme: file kinds, code, Terminal schemes, Flow colours,
+  Paint's colours, and the small Daylight and Dusk pictures in Settings. They have names in `gui/theme_defaults.h`.
+- `color.shadow` colours only the soft shadows of panels. A window's shadow in Spatial can only darken.
+- Text straight on the desktop turns dark on a light picture (Spatial only).
+- Only literal corner sizes passed to the rounding functions are checked. Font sizes are not.
+
+Fixed on the way: a theme package of one user no longer stays on for the next one who signs in.
+
+**Results.** VirtualBox, 1920x1080, five boots of each build, alternating, nothing else running. Mean / p95 in ms, averaged over the boots:
+
+| Run | Phase 4 | Phase 5 |
+|---|---|---|
+| Moving at 75% zoom | 8.6 / 12.5 | 9.4 / 14.2 |
+| Zooming | 7.8 / 11.7 | 7.9 / 12.5 |
+| Flying | 9.0 / 12.9 | 9.5 / 13.9 |
+| Windows opening and closing | 10.0 / 14.6 | 9.9 / 14.3 |
+
+- The boots of one build differ by more than the two builds do. A small slowdown when moving and flying cannot be ruled out.
+- Runs over the 16.6 ms limit (p95): 2 of 40 for Phase 5, 1 of 40 for Phase 4.
+- These boots are from just before the last change, which only concerns `blur.strength 0`.
+- A fade in VirtualBox: 20 frames, 6.7 to 7.9 ms each. The frame before it, which redraws everything, takes 39 to 47 ms.
+  Finding the palette takes 1.0 to 1.5 ms, once for each picture.
+- A fade in plain QEMU: 12 to 16 ms a frame, and up to 89 ms while the host was busy.
+- Classic: six screens compared with Phase 4, run at the same time with the same steps. Only the blinking text cursor differs.
+- A colour planted in a test copy stopped `make`.
+- Looked at in QEMU: pink, gray, teal and blue pictures, Daylight, Dusk and Auto, the middle of a fade, Files, Calendar,
+  Settings, Home, high contrast, Reduce motion, tiled pictures, `look` set, reset, save, load and wrong values.
+- After a restart the Settings switch, the photo and its colours are back (QEMU), and so are tokens set with `look` (VirtualBox).
+- Not looked at: a Theme Studio package together with a photo, two accounts taking turns, `wallpaper.mode fit` with a
+  picture of another shape, the other apps in pink, real hardware.
+- The shipped archive holds three photos, each used for two of the six slots. That is older than this phase.
+- Host tests: 79 of 81 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 
 ### Phases 6 to 10
 

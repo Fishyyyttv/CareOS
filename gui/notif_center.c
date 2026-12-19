@@ -153,7 +153,7 @@ void notif_center_draw(rect_t bell, i32 rise, i32 mx, i32 my) {
         i32 tx = ix + 2 + tw("Notifications", 3, FONT_W_BOLD) + 10;
         i32 cw = tw(c, 0, FONT_W_BOLD) + 16;
         rect_t chip = rect_make(tx, y + (NC_HEAD_H - 20) / 2, cw, 20);
-        gfx_rect_rounded(chip.x, chip.y, chip.w, chip.h, 10, tk_soft(pop));
+        gfx_rect_rounded(chip.x, chip.y, chip.w, chip.h, TK_R(10), tk_soft(pop));
         box_str(chip.x + 8, chip.y, chip.h, cw - 8, c, g_theme->ac_tx, 0, FONT_W_BOLD);
     }
     if (s_n) {

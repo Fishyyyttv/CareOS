@@ -24,6 +24,8 @@ void motion_params(motion_preset_t p, i32 *k, i32 *c);
 /* Reduce motion (Settings > Accessibility): transitions land almost at once. */
 void motion_set_reduced(bool on);
 bool motion_reduced(void);
+/* Everything moves this much faster, in 1/1000 (the token anim.speed). */
+void motion_set_speed(u32 milli);
 void motion_init(spring_t *s, i32 pos, motion_preset_t p);
 /* New target with this preset's feel; position and velocity carry over. */
 void motion_go(spring_t *s, i32 target, motion_preset_t p);

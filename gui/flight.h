@@ -26,6 +26,7 @@ typedef struct {
     camera_t to;
 } flight_t;
 
+void flight_set_omega(u32 milli);                                  /* 1/s in 1/1000: how eagerly it flies and zooms */
 void flight_stop(flight_t *f);                                     /* stay where it is */
 void flight_go(flight_t *f, const camera_t *now, const camera_t *to);
 void flight_zoom(flight_t *f, const camera_t *now, i32 notches, i32 sx, i32 sy);   /* > 0 comes closer, around (sx, sy) */

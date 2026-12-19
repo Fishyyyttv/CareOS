@@ -395,8 +395,8 @@ void taskbar_draw(void) {
             rect_t t = rect_make(at.x + at.w / 2 - tw / 2, at.y - 8 - th, tw, th);
             if (t.x < 4) t.x = 4;
             ui_shadow(t, 7, false);
-            gfx_rect_rounded(t.x, t.y, t.w, t.h, 7, g_theme->pop);
-            gfx_rect_rounded_outline(t.x, t.y, t.w, t.h, 7, tk_hair2(g_theme->pop));
+            gfx_rect_rounded(t.x, t.y, t.w, t.h, TK_R(7), g_theme->pop);
+            gfx_rect_rounded_outline(t.x, t.y, t.w, t.h, TK_R(7), tk_hair2(g_theme->pop));
             gfx_str_role(t.x + 10, gfx_role_label_y(t.y, th, FONT_ROLE_UI, 0, FONT_W_REGULAR), tip, g_theme->ink, FONT_ROLE_UI, 0, FONT_W_BOLD);
         }
     }
@@ -490,7 +490,7 @@ static void pippop_draw(void) {
     u32 pop = g_theme->pop;
     i32 x = P.panel.x + PP_PAD, y = P.panel.y + PP_PAD, iw = PP_W - 2 * PP_PAD;
     ui_pop(P.panel);
-    gfx_rect_rounded(x, y, 64, 64, 16, g_theme->card);
+    gfx_rect_rounded(x, y, 64, 64, TK_R(16), g_theme->card);
     pip_draw(x + 4, y + 4, 56, (u32)pip_mood(), !pip_brain()->anim);
     gfx_str_role(x + 76, y + 12, pip_brain()->name[0] ? pip_brain()->name : "Pip", g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
     gfx_str_role_fit(x + 76, y + 12 + line_h(2) + 2, iw - 76, "Tell me what to do and I'll do it here.", g_theme->dim,
@@ -1011,8 +1011,8 @@ static void clockpop_draw(void) {
         else if (d > C.days)  { d -= C.days; yy = ny; mm = nm; in = false; }
         rect_t c = clockpop_cell(&C, k);
         bool today = in && d == C.d;
-        if (today)        gfx_rect_rounded(c.x, c.y, c.w, c.h, 7, g_theme->ac);
-        else if (over(c)) gfx_rect_rounded(c.x, c.y, c.w, c.h, 7, tk_hover(pop));
+        if (today)        gfx_rect_rounded(c.x, c.y, c.w, c.h, TK_R(7), g_theme->ac);
+        else if (over(c)) gfx_rect_rounded(c.x, c.y, c.w, c.h, TK_R(7), tk_hover(pop));
         char nb[4]; ksprintf(nb, "%d", (int)d);
         font_weight_t w = today ? FONT_W_BOLD : FONT_W_REGULAR;
         u32 fg = today ? g_theme->ac_ink : in ? g_theme->ink : g_theme->tx3;

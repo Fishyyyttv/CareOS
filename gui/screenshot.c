@@ -256,7 +256,7 @@ bool screenshot_handle_mouse(mouse_t *m) {
 static void hint(const char *text) {
     i32 tw = gfx_str_role_width(text, FONT_ROLE_UI, 2, FONT_W_BOLD);
     i32 w = tw + 40, h = 40, x = ((i32)SCREEN_W - w) / 2, y = TOPBAR_H + 16;
-    ui_panel(rect_make(x, y, w, h), 20, g_theme->is_dark ? 0x151B2Eu : g_theme->surface, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_M);
+    ui_panel(rect_make(x, y, w, h), TK_R(20), g_theme->is_dark ? theme_neutral(CD_PANEL) : g_theme->surface, UI_GLASS_HAIRLINE | UI_GLASS_SHADOW_M);
     gfx_str_role(x + 20, gfx_role_label_y(y, h, FONT_ROLE_UI, 2, FONT_W_REGULAR), text, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
 }
 
@@ -295,9 +295,9 @@ void screenshot_draw(const mouse_t *m) {
         ksprintf(b, "REC %u", s_rec_frames);
         i32 tw = gfx_str_role_width(b, FONT_ROLE_UI, 1, FONT_W_BOLD);
         i32 w = tw + 38, x = ((i32)SCREEN_W - w) / 2, y = 6;
-        gfx_rect_rounded(x, y, w, 28, 14, 0xD93025);
-        gfx_circle_fill(x + 16, y + 14, 5, 0xFFFFFF);
-        gfx_str_role(x + 28, gfx_role_label_y(y, 28, FONT_ROLE_UI, 1, FONT_W_REGULAR), b, 0xFFFFFF, FONT_ROLE_UI, 1, FONT_W_BOLD);
+        gfx_rect_rounded(x, y, w, 28, 14, CD_RECORDING);
+        gfx_circle_fill(x + 16, y + 14, 5, CD_WHITE);
+        gfx_str_role(x + 28, gfx_role_label_y(y, 28, FONT_ROLE_UI, 1, FONT_W_REGULAR), b, CD_WHITE, FONT_ROLE_UI, 1, FONT_W_BOLD);
     }
 }
 

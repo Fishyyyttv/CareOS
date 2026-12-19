@@ -148,7 +148,7 @@ static void layout(const login_t *L, llayout_t *o) {
 static void pill(rect_t r, const char *label, bool selected, bool hover, bool dashed) {
     u32 bg = hover ? g_theme->hover2 : g_theme->surface;
     if (!dashed) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R_TILE, bg);
-    else if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_TILE, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
+    else if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_TILE, g_theme->is_dark ? CD_WHITE : g_theme->ink, 15);
     gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_TILE,
                              selected ? g_theme->ac : tk_hair2(dashed ? g_theme->ground : bg));
     gfx_str_role(r.x + 6 + 28 + 8, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), label,
@@ -157,7 +157,7 @@ static void pill(rect_t r, const char *label, bool selected, bool hover, bool da
 
 /* Bottom right: a ghost button, "Shut down" (it opens the power dialog). */
 static void round_button(rect_t r, ui_glyph_t g, bool hover) {
-    if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_BUTTON, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
+    if (hover) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_BUTTON, g_theme->is_dark ? CD_WHITE : g_theme->ink, 15);
     ui_glyph(g, r.x + 14, r.y + (r.h - 16) / 2, 16, g_theme->ink);
     gfx_str_role(r.x + 14 + 16 + 8, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Shut down", g_theme->ink,
                  FONT_ROLE_UI, 1, FONT_W_BOLD);
@@ -189,7 +189,7 @@ static void glass_field(rect_t r, const sfield_t *f, const char *placeholder, bo
         rect_t b = rect_make(r.x + r.w + 8, r.y, 46, r.h);
         bool hover = m && rect_contains(b, m->x, m->y);
         gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R_BUTTON, g_theme->ac);
-        if (hover) gfx_rect_rounded_blend(b.x, b.y, b.w, b.h, TK_R_BUTTON, 0xFFFFFF, 20);
+        if (hover) gfx_rect_rounded_blend(b.x, b.y, b.w, b.h, TK_R_BUTTON, CD_WHITE, 20);
         ui_glyph(UI_GLYPH_ARROW_R, b.x + (b.w - 18) / 2, b.y + (b.h - 18) / 2, 18, g_theme->ac_ink);
     }
 }

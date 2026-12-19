@@ -701,7 +701,7 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
         gfx_str_role_fit(x, y + h1 + 4, w - bw - 20, line, g_theme->dim, FONT_ROLE_UI, 2, FONT_W_REGULAR);
         bool bh = hov(m, b);
         gfx_rect_rounded(b.x, b.y, b.w, b.h, TK_R_WINDOW, g_theme->ac);
-        if (bh) gfx_rect_rounded_blend(b.x, b.y, b.w, b.h, TK_R_WINDOW, 0xFFFFFF, 20);
+        if (bh) gfx_rect_rounded_blend(b.x, b.y, b.w, b.h, TK_R_WINDOW, CD_WHITE, 20);
         gfx_str_role(b.x + 20, gfx_role_label_y(b.y, b.h, FONT_ROLE_UI, 2, FONT_W_REGULAR), resume, g_theme->ac_ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
         ui_glyph(UI_GLYPH_ARROW_R, b.x + b.w - 20 - 16, b.y + (b.h - 16) / 2, 16, g_theme->ac_ink);
         hit(b, H_RESUME, 0);
@@ -723,7 +723,7 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
         if (add) {
             rect_t r = rect_make(x + w - HOME_ADD_W, y, HOME_ADD_W, HOME_CARD_H);
             bool h = hov(m, r);
-            if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 14);
+            if (h) gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->is_dark ? CD_WHITE : g_theme->ink, 14);
             /* dashed outline */
             u32 lc = tk_hair2(g_theme->ground);
             for (i32 k = TK_R_POP; k < r.w - TK_R_POP; k += 8) { gfx_hline(r.x + k, r.y, 4, lc); gfx_hline(r.x + k, r.y + r.h - 1, 4, lc); }
@@ -810,7 +810,7 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
                                  ay + (slot / cols) * (HOME_APP_H + HOME_APP_GAP), HOME_APP_W, HOME_APP_H);
             bool h = hov(m, t);
             i32 lift = h ? 2 : 0;
-            if (h) gfx_rect_rounded_blend(t.x, t.y - lift, t.w, t.h, TK_R_WINDOW, g_theme->is_dark ? 0xFFFFFFu : g_theme->ink, 15);
+            if (h) gfx_rect_rounded_blend(t.x, t.y - lift, t.w, t.h, TK_R_WINDOW, g_theme->is_dark ? CD_WHITE : g_theme->ink, 15);
             ui_app_icon(ui_icon_for_app(HOME_APPS[i].app), t.x + (t.w - HOME_APP_ICON) / 2, t.y + 8 - lift, HOME_APP_ICON);
             const char *nm = HOME_APPS[i].label;
             i32 lw = tw(nm, 1, FONT_W_BOLD);

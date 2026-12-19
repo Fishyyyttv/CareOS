@@ -460,13 +460,13 @@ static void notes_sbar(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y, 
     if (armed) {
         i32 dw = gfx_str_role_width("Delete?", FONT_ROLE_UI, 0, FONT_W_BOLD) + 16;
         rx -= dw;
-        gfx_rect_rounded(rx, y + 3, dw, h - 6, 6, g_theme->error);
-        gfx_str_role(rx + 8, ty, "Delete?", 0xFFFFFFu, FONT_ROLE_UI, 0, FONT_W_BOLD);
+        gfx_rect_rounded(rx, y + 3, dw, h - 6, TK_R(6), g_theme->error);
+        gfx_str_role(rx + 8, ty, "Delete?", CD_WHITE, FONT_ROLE_UI, 0, FONT_W_BOLD);
         hit(s, rect_make(rx, y, dw, h), NA_DELETE, 0);
     } else {
         rx -= 24;
         rect_t r = rect_make(rx, y + 2, 24, h - 4);
-        if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, 6, g_theme->hover);
+        if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(6), g_theme->hover);
         ui_glyph(UI_GLYPH_TRASH, rx + 5, y + (h - 14) / 2, 14, p->ink2);
         hit(s, r, NA_DELETE, 0);
     }
@@ -474,7 +474,7 @@ static void notes_sbar(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y, 
     for (u32 i = 0; i < s->nnotes; i++) if (!kstrcmp(s->notes[i].path, s->open)) pinned = s->notes[i].pinned;
     rx -= 4 + 24;
     rect_t r = rect_make(rx, y + 2, 24, h - 4);
-    if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, 6, g_theme->hover);
+    if (rect_contains(r, mx, my)) gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(6), g_theme->hover);
     ui_glyph(UI_GLYPH_STAR, rx + 5, y + (h - 14) / 2, 14, pinned ? g_theme->ac_tx : p->ink2);
     hit(s, r, NA_PIN, 0);
 }
@@ -536,8 +536,8 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         } else if (k == NL_CHECK || k == NL_CHECKED) {
             bool on = k == NL_CHECKED;
             i32 by = cy + (lh(2) - 18) / 2 + 1;
-            if (on) { gfx_rect_rounded(lx, by, 18, 18, 5, p->honey); ui_glyph(UI_GLYPH_CHECK, lx + 2, by + 2, 14, g_theme->ac_ink); }
-            else { gfx_rect_rounded_outline(lx, by, 18, 18, 5, p->muted); gfx_rect_rounded_outline(lx + 1, by + 1, 16, 16, 4, p->muted); }
+            if (on) { gfx_rect_rounded(lx, by, 18, 18, TK_R(5), p->honey); ui_glyph(UI_GLYPH_CHECK, lx + 2, by + 2, 14, g_theme->ac_ink); }
+            else { gfx_rect_rounded_outline(lx, by, 18, 18, TK_R(5), p->muted); gfx_rect_rounded_outline(lx + 1, by + 1, 16, 16, 4, p->muted); }
             hit(s, rect_make(lx - 4, by - 4, 28, 28), NA_CHECKBOX, (i32)i);
             if (on) { st.col = st.bold_col = st.italic_col = p->muted; st.strike = true; }
             hgt = layout_text(t + off, n - off, true, &st, lx + 28, cy, lw - 28, -1, NULL, NULL);

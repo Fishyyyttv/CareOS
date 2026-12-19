@@ -281,7 +281,7 @@ static void draw_resize_cursor(i32 cx, i32 cy, cursor_shape_t s) {
     for (int pass = 0; pass < 2; pass++) {
         i32 X = cx + (pass == 0 ? 1 : 0);
         i32 Y = cy + (pass == 0 ? 1 : 0);
-        u32 c = pass == 0 ? rgb(0x08, 0x08, 0x10) : COL_WHITE;
+        u32 c = pass == 0 ? CD_POINTER_EDGE : COL_WHITE;
         switch (s) {
         case CURSOR_RESIZE_H:
             gfx_line(X - L, Y, X + L, Y, c);
@@ -330,7 +330,7 @@ void mouse_draw_cursor(i32 x, i32 y) {
         for (i32 row = 0; row < 19; row++)
             for (i32 col = 0; col < 13; col++)
                 if (cur_outl[row] & (u16)(1 << (12 - col)))
-                    gfx_rect(x + col * 2 + 2, y + row * 2 + 2, 2, 2, rgb(0x08,0x08,0x10));
+                    gfx_rect(x + col * 2 + 2, y + row * 2 + 2, 2, 2, CD_POINTER_EDGE);
         for (i32 row = 0; row < 19; row++)
             for (i32 col = 0; col < 13; col++) {
                 u16 bit = (u16)(1 << (12 - col));
@@ -344,7 +344,7 @@ void mouse_draw_cursor(i32 x, i32 y) {
         for (i32 col = 0; col < 13; col++) {
             u16 bit = (u16)(1 << (12 - col));
             if (cur_outl[row] & bit)
-                gfx_setpixel(x + col + 1, y + row + 1, rgb(0x08,0x08,0x10));
+                gfx_setpixel(x + col + 1, y + row + 1, CD_POINTER_EDGE);
         }
     }
     /* Main cursor */

@@ -68,6 +68,19 @@ int main(void) {
     assert(motion_scale(16) == 48);
     for (int i = 0; i < 60; i++) motion_pressure_note(10);
     assert(motion_scale(16) == 16);                                              /* and it recovers */
+    /* anim.speed: twice the speed takes half the time; out-of-range values are held to what still works. */
+    int took[3]; i32 half = motion_ease(100, 200), quarter = motion_ease(50, 200);
+    for (int i = 0; i < 3; i++) {
+        motion_set_speed(i == 0 ? 500 : i == 1 ? 1000 : 2000);
+        motion_init(&s, 0, MOTION_EXIT); spring_set_target(&s, SPRING_ONE);
+        for (took[i] = 0; !spring_settled(&s) && took[i] < 5000; took[i]++) spring_step(&s, 1);
+        assert(took[i] < 5000 && s.pos == SPRING_ONE);
+    }
+    assert(took[0] > took[1] * 3 / 2 && took[1] > took[2] * 3 / 2);
+    assert(motion_ease(50, 200) == half);                                        /* at 2000 */
+    motion_set_speed(500); assert(motion_ease(100, 200) == quarter);
+    motion_set_speed(0);   assert(motion_ease(200, 200) == quarter);             /* held at 250 */
+    motion_set_speed(1000); assert(motion_ease(50, 200) == quarter);
     puts("motion: ok");
     return 0;
 }

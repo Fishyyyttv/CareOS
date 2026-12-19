@@ -143,8 +143,8 @@ void dnd_draw(const mouse_t *m) {
     if (ok) {
         rect_t cr = canvas_rect(wm_client_rect(t)), tr = canvas_rect(t->rect);
         gfx_rect_blend(cr.x, cr.y, cr.w, cr.h, COL_GREEN, 28);
-        gfx_rect_rounded_outline(tr.x, tr.y, tr.w, tr.h, 10, COL_GREEN);
-        gfx_rect_rounded_outline(tr.x + 1, tr.y + 1, tr.w - 2, tr.h - 2, 10, COL_GREEN);
+        gfx_rect_rounded_outline(tr.x, tr.y, tr.w, tr.h, TK_R(10), COL_GREEN);
+        gfx_rect_rounded_outline(tr.x + 1, tr.y + 1, tr.w - 2, tr.h - 2, TK_R(10), COL_GREEN);
     }
 
     /* Ghost chip: kind tag + label, offset from the pointer. */
@@ -157,10 +157,10 @@ void dnd_draw(const mouse_t *m) {
     if (gx + gw > (i32)SCREEN_W) gx = (i32)SCREEN_W - gw;
     if (gy + gh > (i32)SCREEN_H) gy = (i32)SCREEN_H - gh;
     gfx_shadow_soft(gx, gy, gw, gh, 12);
-    gfx_rect_rounded_blend(gx, gy, gw, gh, 12, COL_SURFACE, 235);
-    gfx_rect_rounded_outline(gx, gy, gw, gh, 12, ok ? COL_GREEN : COL_BORDER);
+    gfx_rect_rounded_blend(gx, gy, gw, gh, TK_R(12), COL_SURFACE, 235);
+    gfx_rect_rounded_outline(gx, gy, gw, gh, TK_R(12), ok ? COL_GREEN : COL_BORDER);
     u32 tint = s_pl.type == DND_FILE ? COL_ORANGE : s_pl.type == DND_IMAGE ? COL_PURPLE : COL_PRIMARY;
-    gfx_rect_rounded(gx + 5, gy + 5, 46, gh - 10, 8, tint);
+    gfx_rect_rounded(gx + 5, gy + 5, 46, gh - 10, TK_R(8), tint);
     gfx_str_role(gx + 5 + (46 - gfx_str_role_width(tag, FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
                  gfx_role_label_y(gy, gh, FONT_ROLE_UI, 0, FONT_W_REGULAR), tag, COL_WHITE, FONT_ROLE_UI, 0, FONT_W_BOLD);
     gfx_str_role_fit(gx + 58, gfx_role_label_y(gy, gh, FONT_ROLE_UI, 1, FONT_W_REGULAR), tw, s_pl.label,

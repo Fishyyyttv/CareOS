@@ -10,10 +10,10 @@
 #include "spring.h"
 #include "version.h"
 
-#define BOOT_BG  0x07090Fu
-#define BOOT_INK 0xE8EAF1u
-#define BOOT_AC  0xFF8562u          /* the Care accent: nobody has signed in, so no Flow yet */
-#define BOOT_AC_INK 0x2E1108u
+#define BOOT_BG  CD_BOOT_BG
+#define BOOT_INK CD_DUSK_INK
+#define BOOT_AC  CD_CARE_FILL          /* the Care accent: nobody has signed in, so no Flow yet */
+#define BOOT_AC_INK CD_CARE_FILL_INK
 
 /* 0..256 heartbeat: 1.0 -> 1.07 -> 1.0 over 1.6 s, eased in and out. */
 static u32 beat(u32 ms) {
@@ -49,12 +49,12 @@ static void frame(u32 done, u32 steps, const char *status) {
     i32 tx = sw / 2 - (tw + 10 + vw) / 2;
     gfx_str_head(tx, y, "CareOS", BOOT_INK, 34);
     i32 base = y + gfx_head_baseline(34) - gfx_role_baseline(FONT_ROLE_MONO, 2, FONT_W_REGULAR);
-    gfx_str_role(tx + tw + 10, base, ver, 0x838AA0u, FONT_ROLE_MONO, 2, FONT_W_REGULAR);
+    gfx_str_role(tx + tw + 10, base, ver, CD_DUSK_INK3, FONT_ROLE_MONO, 2, FONT_W_REGULAR);
     y += title_h + gap;
 
     /* One progress line. It follows the real start-up work. */
     i32 bx = sw / 2 - 90;
-    gfx_rect_rounded(bx, y, 180, 3, 1, 0x24272Eu);          /* white 12 % on the ground */
+    gfx_rect_rounded(bx, y, 180, 3, 1, CD_BOOT_TRACK);          /* white 12 % on the ground */
     i32 fill = steps ? (i32)(180u * done / steps) : 180;
     if (fill < 11) fill = 11;
     gfx_rect_rounded(bx, y, fill, 3, 1, BOOT_AC);

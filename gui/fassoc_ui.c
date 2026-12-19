@@ -140,8 +140,8 @@ void fassoc_ui_draw(const mouse_t *m) {
     rect_t p = panel();
     gfx_rect_blend(0, TOPBAR_H, (i32)SCREEN_W, (i32)SCREEN_H - TOPBAR_H, COL_BLACK, 70);
     gfx_shadow_soft(p.x, p.y, p.w, p.h, 18);
-    gfx_rect_rounded(p.x, p.y, p.w, p.h, 18, COL_SURFACE);
-    gfx_rect_rounded_outline(p.x, p.y, p.w, p.h, 18, COL_BORDER);
+    gfx_rect_rounded(p.x, p.y, p.w, p.h, TK_R(18), COL_SURFACE);
+    gfx_rect_rounded_outline(p.x, p.y, p.w, p.h, TK_R(18), COL_BORDER);
 
     if (s_mode == UI_CHOOSER) {
         gfx_str_role(p.x + 20, p.y + 14, "Open with", COL_TEXT, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
@@ -151,8 +151,8 @@ void fassoc_ui_draw(const mouse_t *m) {
         for (u32 i = 0; i < s_ncand; i++) {
             rect_t r = crow(p, i);
             bool sel = i == s_sel;
-            gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, sel ? COL_SELECTION : COL_SURFACE2);
-            if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, COL_ACCENT);
+            gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(12), sel ? COL_SELECTION : COL_SURFACE2);
+            if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(12), COL_ACCENT);
             ui_app_icon(ui_icon_for_app(s_cand[i]), r.x + 8, r.y + (r.h - 32) / 2, 32);
             text_at(r.x + 52, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
                     fassoc_app_name(s_cand[i]), COL_TEXT, 1, FONT_W_REGULAR);
@@ -163,7 +163,7 @@ void fassoc_ui_draw(const mouse_t *m) {
             }
         }
         rect_t ar = always_rect(p);
-        gfx_rect_rounded(ar.x, ar.y + 5, 20, 20, 6, s_always ? COL_ACCENT : COL_SURFACE3);
+        gfx_rect_rounded(ar.x, ar.y + 5, 20, 20, TK_R(6), s_always ? COL_ACCENT : COL_SURFACE3);
         if (s_always) text_at(ar.x + 5, ar.y + 6, "x", COL_WHITE, 0, FONT_W_BOLD);
         text_at(ar.x + 30, ar.y + 6, "Always use this app (A)", COL_DIM, 0, FONT_W_REGULAR);
     } else {
@@ -175,13 +175,13 @@ void fassoc_ui_draw(const mouse_t *m) {
             fassoc_type_at(s_scroll + v, &ext, &mime, &label, &def);
             rect_t r = drow(p, v);
             bool sel = s_scroll + v == s_sel;
-            gfx_rect_rounded(r.x, r.y, r.w, r.h, 10, sel ? COL_SELECTION : COL_SURFACE2);
+            gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(10), sel ? COL_SELECTION : COL_SURFACE2);
             char e[16]; kstrcpy(e, "."); kstrcat(e, ext);
             i32 ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             text_at(r.x + 12, ty, e, COL_TEXT, 1, FONT_W_BOLD);
             gfx_str_role_fit(r.x + 90, ty, r.w - 90 - 150, label, COL_DIM, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             i32 aw = gfx_str_role_width(fassoc_app_name(def), FONT_ROLE_UI, 1, FONT_W_BOLD);
-            gfx_rect_rounded(r.x + r.w - aw - 28, r.y + 4, aw + 20, r.h - 8, 8, COL_SURFACE3);
+            gfx_rect_rounded(r.x + r.w - aw - 28, r.y + 4, aw + 20, r.h - 8, TK_R(8), COL_SURFACE3);
             text_at(r.x + r.w - aw - 18, ty, fassoc_app_name(def), COL_ACCENT, 1, FONT_W_BOLD);
         }
     }

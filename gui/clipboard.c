@@ -350,12 +350,12 @@ void clip_popup_draw(const mouse_t *m) {
 
     gfx_rect_blend(0, TOPBAR_H, (i32)SCREEN_W, (i32)SCREEN_H - TOPBAR_H, COL_BLACK, 70);
     gfx_shadow_soft(p.x, p.y, p.w, p.h, 18);
-    gfx_rect_rounded(p.x, p.y, p.w, p.h, 18, COL_SURFACE);
-    gfx_rect_rounded_outline(p.x, p.y, p.w, p.h, 18, COL_BORDER);
+    gfx_rect_rounded(p.x, p.y, p.w, p.h, TK_R(18), COL_SURFACE);
+    gfx_rect_rounded_outline(p.x, p.y, p.w, p.h, TK_R(18), COL_BORDER);
 
     gfx_str_role(p.x + 20, p.y + 14, "Clipboard", COL_TEXT, FONT_ROLE_DISPLAY, 1, FONT_W_BOLD);
     rect_t cr = clr_rect(p);
-    gfx_rect_rounded(cr.x, cr.y, cr.w, cr.h, 10, COL_SURFACE3);
+    gfx_rect_rounded(cr.x, cr.y, cr.w, cr.h, TK_R(10), COL_SURFACE3);
     gfx_str_role(cr.x + (cr.w - gfx_str_role_width("Clear all", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
                  gfx_role_label_y(cr.y, cr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), "Clear all", COL_DIM,
                  FONT_ROLE_UI, 0, FONT_W_BOLD);
@@ -369,8 +369,8 @@ void clip_popup_draw(const mouse_t *m) {
         const clip_item_t *it = &s_items[order[di]];
         rect_t r = row_rect(p, v);
         bool sel = di == s_sel;
-        gfx_rect_rounded(r.x, r.y, r.w, r.h, 12, sel ? COL_SELECTION : COL_SURFACE2);
-        if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, 12, COL_ACCENT);
+        gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(12), sel ? COL_SELECTION : COL_SURFACE2);
+        if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(12), COL_ACCENT);
 
         /* kind chip / thumbnail */
         rect_t th = rect_make(r.x + 8, r.y + 6, r.h - 12, r.h - 12);
@@ -386,7 +386,7 @@ void clip_popup_draw(const mouse_t *m) {
             gfx_draw_image_scaled(&im, th.x + (th.w - dw) / 2, th.y + (th.h - dh) / 2, dw, dh);
         } else {
             u32 tint = it->kind == CLIP_FILE ? COL_ORANGE : COL_PRIMARY;
-            gfx_rect_rounded(th.x, th.y, th.w, th.h, 8, tint);
+            gfx_rect_rounded(th.x, th.y, th.w, th.h, TK_R(8), tint);
             const char *tag = it->kind == CLIP_FILE ? "FILE" : "TXT";
             gfx_str_role(th.x + (th.w - gfx_str_role_width(tag, FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
                          gfx_role_label_y(th.y, th.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), tag, COL_WHITE,
@@ -412,11 +412,11 @@ void clip_popup_draw(const mouse_t *m) {
                          FONT_ROLE_UI, 0, FONT_W_REGULAR);
 
         rect_t pr = pin_rect(r), dr = del_rect(r);
-        gfx_rect_rounded(pr.x, pr.y, pr.w, pr.h, 8, it->pinned ? COL_ACCENT : COL_SURFACE3);
+        gfx_rect_rounded(pr.x, pr.y, pr.w, pr.h, TK_R(8), it->pinned ? COL_ACCENT : COL_SURFACE3);
         gfx_str_role(pr.x + (pr.w - gfx_str_role_width("P", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
                      gfx_role_label_y(pr.y, pr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), "P",
                      it->pinned ? COL_WHITE : COL_DIM, FONT_ROLE_UI, 0, FONT_W_BOLD);
-        gfx_rect_rounded(dr.x, dr.y, dr.w, dr.h, 8, COL_SURFACE3);
+        gfx_rect_rounded(dr.x, dr.y, dr.w, dr.h, TK_R(8), COL_SURFACE3);
         gfx_str_role(dr.x + (dr.w - gfx_str_role_width("x", FONT_ROLE_UI, 0, FONT_W_BOLD)) / 2,
                      gfx_role_label_y(dr.y, dr.h, FONT_ROLE_UI, 0, FONT_W_REGULAR), "x", COL_RED,
                      FONT_ROLE_UI, 0, FONT_W_BOLD);
