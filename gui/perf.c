@@ -576,6 +576,7 @@ static i32 bench_wave(u32 t, u32 period, i32 reach) {         /* a triangle betw
 }
 static i32 s_canvas_beat = -1;
 static void bench_canvas_fly(u32 ran, bool windows) {
+    if (!s_canvas_n) return;                                   /* no room for its windows: the run says windows=0 */
     static u32 own;                                            /* the window that opens and closes */
     i32 beat = (i32)(ran / (windows ? 350u : 500u));
     if (beat == s_canvas_beat) return;

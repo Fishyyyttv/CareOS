@@ -1,0 +1,16 @@
+# Your Flows, one click away.
+widget "Flows" {
+  layer: background
+  anchor: top
+  margin: 24 0 0 0
+  list {
+    for: flow.list  shape: row  gap: 8
+    button {
+      value: ${item.name}  size: 13  weight: bold  radius: ${radius.control}
+      background: ${item.current ? item.color : color.surface}
+      color: ${item.current ? color.on_accent : color.on_surface}
+      border: ${item.current ? item.color : color.border}
+      on_click: flow(index)
+    }
+  }
+}

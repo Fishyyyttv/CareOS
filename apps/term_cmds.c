@@ -42,6 +42,7 @@ const term_cmd_t TERM_CMDS[] = {
     { "canvas",   TG_CAREOS,  "spatial desktop preview" },
     { "theme",    TG_LOOK,    "terminal colours" },
     { "look",     TG_LOOK,    "colours, corners, glass and motion" },
+    { "widget",   TG_LOOK,    "widgets on the desktop" },
     { "opacity",  TG_LOOK,    "transparency" },
     { "clear",    TG_LOOK,    "clear the screen" },
     { "play",     TG_SYSTEM,  "play a .wav file" },

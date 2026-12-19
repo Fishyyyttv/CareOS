@@ -1,0 +1,7 @@
+# The sound, as bars. It stands still, and costs nothing, while nothing plays.
+widget "Visualizer" {
+  layer: background
+  anchor: bottom
+  margin: 0 0 40 0
+  bars { for: audio.spectrum  max: 48  width: 560  height: 120  color: ${flow.color} }
+}

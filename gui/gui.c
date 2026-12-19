@@ -41,6 +41,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "appguard.h"       /* trust: crash dialog, panic note, QA fault keys */
 #include "userprefs.h"
 #include "a11y.h"
+#include "widgethost.h"
 #include "careshell.h"
 #include "curtain.h"
 #include "wallpics.h"
@@ -243,6 +244,7 @@ static void render_backdrop(mouse_t *mouse, u32 now, const blit_region_t *shows)
         }
         desktop_draw();
         widgets_draw(mouse);
+        widgethost_bake();
         gfx_desktop_cache_capture();
         s_bd_last_ms = now;
     }
@@ -525,8 +527,10 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     if (scene_slide_active()) scene_slide_draw();
     else if (overview_covers_scene()) render_backdrop(mouse, now, NULL);   /* windows are thumbnails there */
     else render_scene(mouse, now);
+    if (!scene_slide_active() && !overview_covers_scene()) widgethost_draw(false);
     overview_draw(mouse);               /* above the scene, below Home and the Shelf */
     shell_draw_all(mouse);
+    widgethost_draw(true);
     alttab_draw();                      /* Alt+Tab switcher */
 
     clip_popup_draw(mouse);
@@ -576,6 +580,7 @@ void gui_run(void) {
     serial_write("  [gui_run] entering main loop\n");
 
     widgets_init();
+    widgethost_start();
     latecursor_start();
     careshell_start();
     s_desktop_up = true;
@@ -790,6 +795,7 @@ void gui_run(void) {
                 if (clip_popup_visible()) { clip_popup_handle_key(c); activity = true; continue; }
                 if (fassoc_ui_visible()) { fassoc_ui_handle_key(c); activity = true; continue; }
                 if (launcher_open) shell_in(in_home_key, NULL, c, true);
+                else if (widgethost_key(c)) { }
                 else {
                     window_t *fw = wm_focused();
                     if (fw) wm_handle_key(c, fw);
@@ -1002,6 +1008,9 @@ void gui_run(void) {
                 static bool started = false;
                 static u32 desktop_ms = 0;
                 if (!desktop_ms) desktop_ms = timer_ms();
+                if (!started)                               /* windows kept from the last session would leave no room for its own */
+                    for (int i = 0; i < MAX_WINDOWS; i++)
+                        if (wm_get_window(i)->active) { wm_close(wm_get_window(i)); desktop_ms = timer_ms(); }
                 if (!started && (u32)(timer_ms() - desktop_ms) > 3000u) {
                     started = true;
                     perf_bench_start(NULL);
@@ -1027,6 +1036,9 @@ void gui_run(void) {
             g_cursor_shape = CURSOR_ARROW;
             if (alttab_mouse(&mouse)) {                     /* the Alt+Tab switcher, while it shows */
                 if (mouse_changed) needs_redraw = true;
+            } else if (widgethost_dragging()) {
+                widgethost_mouse(&mouse, true);
+                if (hover_motion) { partial_req = true; hover_motion = false; }
             } else if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
                 if (mouse_changed) needs_redraw = true;
             } else if (dnd_handle_mouse(&mouse)) {
@@ -1052,6 +1064,9 @@ void gui_run(void) {
                 hover_on_shelf_now = true;
             } else if (shell_in(in_notify_mouse, &mouse, 0, false)) {   /* toasts sit above Home and the windows */
                 if (mouse_changed) needs_redraw = true;
+            } else if (!launcher_open && !overview_visible() && !wm_busy() && widgethost_mouse(&mouse, false)) {   /* widgets above the windows */
+                desktop_clear_hover();
+                if (hover_motion) { partial_req = true; hover_motion = false; }
             } else if (launcher_open) {
                 shell_in(in_home_mouse, &mouse, 0, true);
                 if (mouse_changed) needs_redraw = true;   /* was every iteration: an idle Home ran at 60 fps */
@@ -1067,6 +1082,8 @@ void gui_run(void) {
                 } else if (wm_pointer_owner(mouse.x, mouse.y)) {
                     desktop_clear_hover();
                     wm_handle_mouse(&mouse);
+                } else if (widgethost_mouse(&mouse, true)) {
+                    desktop_clear_hover();
                 } else if (widgets_handle_mouse(&mouse)) {
                     if (mouse_changed) needs_redraw = true;
                 } else {
@@ -1096,6 +1113,12 @@ void gui_run(void) {
                     rect_t pr;   /* Pip lives in the Shelf: only its square changes */
                     if (shelf_pip_rect(&pr)) { gui_damage(pr.x, pr.y, pr.w, pr.h); partial_req = true; }
                 }
+            }
+
+            switch (widgethost_tick(&mouse, timer_ms())) {          /* the widgets: what they show has changed */
+            case WH_WHOLE: needs_redraw = true; g_redraw_why |= 1u << 26; break;
+            case WH_PART:  partial_req = true;  g_redraw_why |= 1u << 26; break;
+            default: break;
             }
 
             /* Frames start on a steady 60 Hz beat, whatever asked for them: input

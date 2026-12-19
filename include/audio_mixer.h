@@ -47,6 +47,7 @@ u8    audio_master_get(void);           /* 0..100 */
 void  audio_master_set(u8 percent);
 bool  audio_master_muted(void);
 void  audio_master_set_muted(bool m);
+bool  audio_tap(i16 *mono, u32 n);      /* what plays now; false: silence */
 u8    audio_master_level(void);         /* output peak 0..100 */
 
 /* ---- per-stream mixer --------------------------------------------------- */

@@ -34,6 +34,7 @@
 #include "../gui/a11y.h"         /* trust: high contrast, text size, bigger pointer */
 #include "../gui/userprefs.h"
 #include "../gui/wallpics.h"
+#include "../gui/widgethost.h"
 #include "../gui/careflow/careflow_runner.h"
 
 extern void term_ip_to_str(u32 ip, char *out);
@@ -47,7 +48,7 @@ enum {
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
     A_NOTE_APP,
-    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR
+    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR, A_WIDGET, A_WIDGET_EDIT, A_WIDGET_DIR
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -433,7 +434,33 @@ static i32 sec_display(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         row_label(p, x + SP, y + SR, cw - 120, "Scroll to zoom", "On empty canvas. With the Care key held, scrolling always zooms.");
         toggle(x + cw - SP - UI_TOGGLE_W, y + SR + (SR - UI_TOGGLE_H) / 2, shellprefs_wheel_zooms(), A_WHEELZOOM, true);
     }
-    y += SR * (sp ? 2 : 1);
+    y += SR * (sp ? 2 : 1) + 16;
+
+    /* Widgets: the files in /system/widgets and ~/Widgets. */
+    heading(p, x, y, "Widgets"); y += lh(1) + 10;
+    u32 nw = 0; wh_info_t v;
+    for (u32 i = 0; i < widgethost_count(); i++) nw += widgethost_info(i, &v);
+    card(p, x, y, cw, SR * (i32)(nw + 1));
+    for (u32 i = 0; i < widgethost_count(); i++) {
+        if (!widgethost_info(i, &v)) continue;
+        char t[40], d[160];
+        ksprintf(t, "%s", v.title);
+        if (!v.shown && t[0] >= 'a' && t[0] <= 'z') t[0] = (char)(t[0] - 32);
+        if (v.err[0] && v.err_line) ksprintf(d, "Line %u: %s", v.err_line, v.err);
+        else if (v.err[0]) ksprintf(d, "%s", v.err);
+        else ksprintf(d, "%s", v.user ? "Yours, from your Widgets folder" : "Built in");
+        const char *el = v.user ? "Edit" : "Customize";
+        i32 bw = sbtn_w(el), tx = x + cw - SP - UI_TOGGLE_W;
+        row_label(p, x + SP, y, cw - UI_TOGGLE_W - bw - 60, t, d);
+        sbutton(p, tx - 14 - bw, y + (SR - 40) / 2, el, false, A_WIDGET_EDIT, (i16)i, true);
+        toggle(tx, y + (SR - UI_TOGGLE_H) / 2, v.on && !v.paused, A_WIDGET, true);
+        s_hits[s_nhits - 1].arg = (i16)i;
+        row_sep(p, x + 1, y + SR, cw - 2);
+        y += SR;
+    }
+    row_label(p, x + SP, y, cw - 160, "Your own", "Save a .cwidget file in your Widgets folder and it appears at once");
+    row_button(p, x, y, cw, SR, "Open folder", false, A_WIDGET_DIR, 0);
+    y += SR;
     return y - y0;
 }
 
@@ -1419,6 +1446,14 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_FOLLOW:  wm_flow_set_follow(!wm_flow_follow()); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); break;
     case A_MOTION:  wm_pref_set_reduce_motion(!wm_pref_reduce_motion()); break;
     case A_SPATIAL:   shellprefs_set_spatial(!shellprefs_spatial()); break;
+    case A_WIDGET: { wh_info_t v; if (widgethost_info((u32)h->arg, &v)) widgethost_set((u32)h->arg, !(v.on && !v.paused)); } break;
+    case A_WIDGET_EDIT: { const char *bad = widgethost_edit((u32)h->arg); if (bad) settings_set_status(w, bad, g_theme->error); } break;
+    case A_WIDGET_DIR: {
+        fs_node_t *f = carehub_home_file("Widgets", false), *any = f ? f : carehub_home_file(".widgets", true);
+        if (!f && any && any->parent) f = vfs_mkdir(any->parent, "Widgets");
+        if (f) { char d[96]; ksprintf(d, "/home/%s/Widgets", user_current_name()); app_files_open_path(d); }
+        else settings_set_status(w, "Widgets can be changed once you have an account", g_theme->error);
+        } break;
     case A_WHEELZOOM: shellprefs_set_wheel_zooms(!shellprefs_wheel_zooms()); break;
     case A_CONTRAST: theme_set_high_contrast(!theme_high_contrast()); break;
     case A_TEXTSIZE: { static const u32 PCT[3] = { 100, 115, 130 }; a11y_set_text_scale(PCT[h->arg > 2 ? 2 : h->arg]); } break;

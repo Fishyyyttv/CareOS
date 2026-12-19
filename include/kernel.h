@@ -256,7 +256,7 @@ void serial_log_clear(void);
 __attribute__((noreturn)) void kernel_panic(u32 code, const char *msg);
 
 /* -- VFS / Filesystem ----------------------------------------------------- */
-#define FS_MAX_FILES    64
+#define FS_MAX_FILES    448         /* with FS_MAX_DIRS: all files and folders in memory, the built-in ones included */
 #define FS_MAX_DIRS     64
 #define FS_NAME_MAX     64
 #define FS_PATH_MAX     256
@@ -288,6 +288,8 @@ typedef struct fs_node {
 void       vfs_init(void);
 void       vfs_storage_online(void);
 fs_node_t *vfs_root(void);
+u32        vfs_changes(void);                              /* a new number after every change to a file or folder */
+void       vfs_touch(void);
 fs_node_t *vfs_find(fs_node_t *dir, const char *name);
 fs_node_t *vfs_mkdir(fs_node_t *parent, const char *name);
 fs_node_t *vfs_mkfile(fs_node_t *parent, const char *name);

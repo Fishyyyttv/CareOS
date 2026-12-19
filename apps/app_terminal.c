@@ -6,6 +6,7 @@
  * colour-scheme menu). Rich lines are stored in the scrollback as marked
  * lines (TERM_MARK, see term_layout.h) and drawn here; plain output stays
  * plain text, and output can never forge a marker (term_out sanitises). */
+#include "../gui/widgethost.h"
 #include "theme.h"
 #include "../gui/canvas.h"
 #include "apps_common.h"
@@ -514,6 +515,32 @@ static void cmd_look(window_t *w, int argc, char **argv) {
     } else term_out(w, "usage: look [list] | set <name> <value> | reset <name|all> | save <file> | load <file>\n");
 }
 
+/* widget: the .cwidget files on the desktop (gui/widgethost.c). */
+static void cmd_widget(window_t *w, int argc, char **argv) {
+    char b[320];
+    const char *a = argc >= 2 ? argv[1] : "list";
+    if (!kstrcmp(a, "list")) {
+        wh_info_t v;
+        for (u32 i = 0; i < widgethost_count(); i++) {
+            if (!widgethost_info(i, &v)) continue;
+            ksprintf(b, "%-14s %-8s %s", v.name, v.paused ? "paused" : v.on ? "on" : "off", v.user ? "yours" : "built in");
+            term_out(w, b);
+            if (v.draws) { ksprintf(b, "   drawn %u times, %u.%02u ms on average, %u.%02u at most", v.draws, v.mean_us / 1000, v.mean_us / 10 % 100, v.worst_us / 1000, v.worst_us / 10 % 100); term_out(w, b); }
+            term_out(w, "\n");
+            if (v.err[0]) { if (v.err_line) ksprintf(b, "    line %u: %s\n", v.err_line, v.err); else ksprintf(b, "    %s\n", v.err); term_out(w, b); }
+        }
+        term_out(w, "usage: widget on|off|edit <name> | reload\nYour own go into ~/Widgets/<name>.cwidget and show up when you save them.\n");
+        return;
+    }
+    if (!kstrcmp(a, "reload")) { widgethost_reload(); term_out(w, "ok\n"); return; }
+    int i = argc >= 3 ? widgethost_find(argv[2]) : -1;
+    if (argc < 3) term_out(w, "usage: widget [list] | on|off|edit <name> | reload\n");
+    else if (i < 0) term_out(w, "widget: no such widget. Type widget to see them all.\n");
+    else if (!kstrcmp(a, "on") || !kstrcmp(a, "off")) { widgethost_set((u32)i, !kstrcmp(a, "on")); term_out(w, "ok\n"); }
+    else if (!kstrcmp(a, "edit")) { const char *bad = widgethost_edit((u32)i); term_out(w, bad ? bad : "ok"); term_out(w, "\n"); }
+    else term_out(w, "usage: widget [list] | on|off|edit <name> | reload\n");
+}
+
 static void term_exec(window_t *w,char *line){
     if(!term_cwd) term_cwd=term_default_home();
     char *argv[8]; int argc=0; char *p=line;
@@ -901,6 +928,7 @@ static void term_exec(window_t *w,char *line){
         }
     }
     else if(!kstrcmp(cmd,"look")) cmd_look(w, argc, argv);
+    else if(!kstrcmp(cmd,"widget") || !kstrcmp(cmd,"widgets")) cmd_widget(w, argc, argv);
     else if(!kstrcmp(cmd,"perf")){
         if(argc >= 2 && !kstrcmp(argv[1], "on")) {
             perf_hud_set(true);

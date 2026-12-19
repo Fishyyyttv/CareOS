@@ -94,6 +94,7 @@ static void init_builtin(void) {
         { "html", "text/html",        "Web page",        APP_EDITOR, APP_NONE },
         { "cl",   "text/x-care",      "Care script",     APP_EDITOR, APP_TERMINAL },
         { "care", "text/x-care",      "Care script",     APP_EDITOR, APP_TERMINAL },
+        { "cwidget", "text/x-cwidget", "Widget",         APP_EDITOR, APP_NONE },
         { "png",  "image/png",        "PNG image",       APP_PHOTOS, APP_NONE },
         { "bmp",  "image/bmp",        "Bitmap image",    APP_PHOTOS, APP_NONE },
         { "tga",  "image/x-tga",      "TGA image",       APP_PHOTOS, APP_NONE },
@@ -214,7 +215,8 @@ static window_t *open_app(app_id_t app, const char *title, i32 wpct, i32 hpct) {
         wm_focus(w);
         return w;
     }
-    return wm_open(app, title, 60, 40, (i32)SCREEN_W * wpct / 100, (i32)SCREEN_H * hpct / 100);
+    w = wm_open(app, title, 60, 40, (i32)SCREEN_W * wpct / 100, (i32)SCREEN_H * hpct / 100);
+    return w && w->app == app ? w : NULL;       /* for an app that is not installed CareHub opens instead */
 }
 
 bool fassoc_open_with(const char *path, app_id_t app) {

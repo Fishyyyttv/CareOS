@@ -8,6 +8,7 @@ $vb = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 $vm = "CareOS-gpu-test"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $info = & $vb showvminfo $vm --machinereadable
+if (-not (Test-Path $Iso)) { Write-Output "FAILED: no image $Iso"; exit 1 }
 $oldIso = (($info | Select-String '^"IDE-1-0"=') -replace '^"IDE-1-0"="(.*)"$', '$1') -replace '\\\\', '\'
 $oldUart = (($info | Select-String '^uartmode1=') -replace '^uartmode1="file,(.*)"$', '$1')
 $serial = Join-Path $OutDir "$Prefix.serial.log"

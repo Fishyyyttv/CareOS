@@ -384,17 +384,18 @@ Fixed on the way:
 - The scheduler never woke the desktop (task 0) from a timed sleep.
 - A key now carries the modifiers held when it was pressed (`drivers/keyboard.c`). Before, a quick Ctrl+Right could reach the desktop after Ctrl was let go.
 
-**Results.** VirtualBox, 1920x1080, one boot of the final code, nothing else running:
+**Results.** VirtualBox, 1920x1080, 19 windows, nothing else running:
 
 | Run | Mean / p95 in ms |
 |---|---|
-| Moving at 75% zoom | 3.7 / 6.9 |
-| Zooming | 4.1 / 6.6 |
-| Flying | 9.2 / 12.3 |
-| Windows opening and closing | 7.5 / 11.1 |
+| Moving at 75% zoom | 8.1 / 11.5 |
+| Zooming | 7.9 / 11.3 |
+| Flying | 8.4 / 13.0 |
+| Windows opening and closing | 8.1 / 11.1 |
 
-- All runs 61 to 62 fps and PASS. Not comparable with the Phase 5 table: the test machine's stored session differs. An earlier
-  Phase 6 boot flew in 5.7 / 7.9; Phase 5, measured the same day, in 6.2 / 9.2.
+- All runs 62 fps and PASS.
+- **Corrected in Phase 7.** The table that stood here was wrong: a mistyped image name made VirtualBox start the Phase 4 image
+  still in its drive. These are new measurements of the Phase 6 image. `qa/next/vbox-drive.ps1` now stops when the image is missing.
 - Flow curtain: 1.4 to 1.9 ms a frame in VirtualBox, worst 5.3. In QEMU about 10 ms, worst 22.
 - Start screen in VirtualBox: 2.5 ms a frame, worst 13.4, finished after 2.3 s.
 - Classic against Phase 5: desktop and Files identical, Home differs by the blinking cursor, Settings by the new background page.
@@ -406,14 +407,57 @@ Fixed on the way:
 Known and older than this phase: the network address, router and DNS are fixed values, `net_dhcp_renew` in `net/net.c` asks nobody.
 Files, Settings (Storage) and About say nothing is kept when there is no ext2 disk, although the home folder is.
 
-### Phases 7 to 10
+### Phase 7: Widgets
+
+Try it: Settings > Display > Widgets, or `widget` in the Terminal. How to write one: [WIDGETS.md](WIDGETS.md).
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 7 Widgets | **Missing** | Three built-in desktop cards (`gui/widgets.c`). No file format. The Care language interpreter (`kernel/care_lang.c`) may serve as the script part. Hot reload needs file-change notice. |
+| 7.1 File format | **Done** | `gui/cwidget.c`, all elements of the plan and a text field. The script is the Care language with 11 functions and nothing else. |
+| 7.2 Data sources | **Done as far as there is data** | `gui/wsource.c`. `media.artist`, `media.art` and `media.lyrics` are empty, `battery` is 0: nothing in CareOS knows them. The FFT (`kernel/spectrum.c`) was planned for Phase 8. |
+| 7.3 Hot reload and safety | **Done** | `gui/widgethost.c`. A mistake keeps the old version and names the line. Scripts have a step limit, widgets a time budget. |
+| 7.4 Built-in widgets | **Done** | `widgets/`: clock, flip clock, media, visualizer, system, Flows, notifications, Pip. Only the clock is on from the start, and only in Spatial. |
+
+How it fits in: a widget is a picture that CareShell draws. Those below the windows become part of the cached desktop, so one
+that does not change costs nothing. One that does is mended into the cache, box by box. One wholly under windows waits.
+
+Differences from the plan:
+
+- Text uses the nearest of the fixed font sizes until Phase 8.
+- The budget is measured in real time, as there is no processor clock per task.
+
+Fixed on the way:
+
+- The table of files in memory held 128 entries and was nearly full. The new files would have filled it: no more files could be made. It holds 512 now.
+- Opening a file for CareStudio without CareStudio installed crashed the app that asked (`gui/fassoc.c`).
+- The benchmark crashed when windows restored from the last session left no room for its own. It closes them first.
+
+**Results.** VirtualBox, 1920x1080, 20 windows: all runs 62 fps and PASS.
+
+| Run | Phase 6, mean / p95 in ms | Phase 7 |
+|---|---|---|
+| Moving at 75% zoom | 8.1 / 11.5 | 8.2 / 11.4 |
+| Zooming | 7.9 / 11.3 | 8.7 / 12.6 |
+| Flying | 8.4 / 13.0 | 8.7 / 12.4 |
+| Windows opening and closing | 8.1 / 11.1 | 8.2 / 11.0 |
+
+- One boot each. Phase 7 had one window more.
+- One redraw: clock 0.14 ms, system 0.07, visualizer 0.27, media card with moving ring 0.37. While sound plays the ring is redrawn
+  30 times a second and a frame takes 1.3 ms on average. The clock was drawn twice in half a minute.
+- In QEMU the first drawing of the media card took 27 ms, later ones are far shorter. Nothing was paused wrongly.
+- Tried in QEMU: live edits, a broken file, an endless script, deleting a file, typing, the slider, dismissing, switching Flows, `top` and `overlay`, Daylight.
+- Classic against Phase 6: Home, desktop, Files and the first Settings page are identical, the Terminal differs by its blinking cursor.
+- Host tests: 88 of 90 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
+- Not looked at: a widget so slow that the time budget pauses it (host-tested only), a picture file in a widget, two users,
+  the widget list in Settings scrolled to its end, real hardware and real speakers.
+
+### Phases 8 to 10
+
+| Item | Status | Where, and what is left |
+|---|---|---|
 | 8 Images | **Done, elsewhere** | `stb_image` and WebP are in `web/` and used by Photos. Wallpapers only load CareOS's own format, BMP and TGA: connect the two. |
 | 8 Fonts | **Partial** | UI fonts are pre-rendered antialiased sizes. `stb_truetype` with a glyph cache runs in the browser engine and can serve new sizes such as the big clock. |
-| 8 Audio | **Partial** | HDA and AC97 drivers and an 8-stream mixer work. The visualizer tap goes after the limiter in `audio_pump()` (`kernel/audio.c:278`). That runs in the timer interrupt, so copy samples there and do the FFT in the compositor. FFT and equalizer are new. |
+| 8 Audio | **Partial** | HDA and AC97 drivers and an 8-stream mixer work. The tap and the FFT are **done** (Phase 7). The equalizer is new. |
 | 9 Looks, theme packs | **Partial** | Theme Studio and `.ctheme` packages carry four colours and the widget choice. Wallpapers, widgets and layouts are new. |
 | 9 Pip theming | **Partial** | Pip has a local, validated action list (`gui/pip/`). Theme actions join it. |
 | 10 VirtIO-GPU | **Missing** | The shared VirtIO PCI code exists (`drivers/virtio_pci.c`). The plan lists a VMSVGA driver as future work: it is already **done**. |

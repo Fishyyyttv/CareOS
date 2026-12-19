@@ -622,6 +622,8 @@ void gfx_desktop_cache_invalidate(void);
 bool gfx_desktop_cache_blit(void);
 bool gfx_desktop_cache_blit_region(const blit_region_t *r);   /* only these parts (screen pixels, inside the frame) */
 void gfx_desktop_cache_capture(void);
+bool gfx_desktop_cache_valid(void);
+void gfx_desktop_cache_put(i32 x, i32 y, i32 w, i32 h, const u32 *px);   /* a widget drew itself anew (gui/widgethost.c) */
 
 void gfx_setpixel(i32 x, i32 y, u32 color);
 void gfx_hline(i32 x, i32 y, i32 len, u32 color);
@@ -748,6 +750,7 @@ bool wm_drag_active(void);                  /* a window is being dragged */
 bool wm_busy(void);                        /* a window drag / resize / snap flyout is live */
 void wm_plan_frame(void);                  /* before the backdrop: who covers whom in this pass */
 const blit_region_t *wm_plan_backdrop(void);    /* what no window covers */
+bool wm_backdrop_seen(rect_t r);                /* some of r is not under a window */
 u32  wm_plan_drawn(void);                  /* windows with something to show in the last pass */
 void wm_bring_home(void);                  /* every window back within reach on the screen */
 bool wm_direct_active(void);               /* a window fills the screen */

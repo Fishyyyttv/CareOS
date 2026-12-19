@@ -42,6 +42,7 @@ int vfs_write_atomic(fs_node_t *f, const char *data, u32 len) {
         return vfs_write(f, data, len);
     }
     f->inode_num = ino;
+    vfs_touch();
     if (vfs_file_reserve(f, len) != 0) { f->size = 0; return (int)len; }
     if (len) kmemcpy(f->data, data, len);
     f->data[len] = '\0';

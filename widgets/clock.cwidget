@@ -1,0 +1,17 @@
+# The big clock. Copy it into your Widgets folder (Settings > Display > Widgets >
+# Customize does that) and change what you like: it is read again when you save it.
+widget "Clock" {
+  layer: background
+  anchor: bottom left
+  margin: 28 32
+  column {
+    gap: 12
+    row {
+      gap: 12
+      align: end
+      text { value: ${time.h}:${time.mm}  size: 120  font: display  color: ${color.on_surface} }
+      text { value: ${time.ampm}  visible: ${time.ampm != ''}  size: 28  font: display  color: ${color.on_surface}  opacity: 70 }
+    }
+    text { value: ${date.weekday}, ${date.month} ${date.day}  size: 22  font: display  color: ${color.accent} }
+  }
+}

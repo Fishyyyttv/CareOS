@@ -403,6 +403,13 @@ void gfx_desktop_cache_capture(void) {
     desktop_cache_ok = true;
 }
 
+bool gfx_desktop_cache_valid(void) { return desktop_cache_ok && DESKTOP_CACHE; }
+/* px: the box's new pixels, w to a row. The box lies on the screen. */
+void gfx_desktop_cache_put(i32 x, i32 y, i32 w, i32 h, const u32 *px) {
+    if (!gfx_desktop_cache_valid()) return;
+    for (i32 r = 0; r < h; r++) kmemcpy(DESKTOP_CACHE + (size_t)(u32)(y + r) * SCREEN_W + (u32)x, px + (size_t)(u32)r * (u32)w, (size_t)(u32)w * 4u);
+}
+
 static u32 *SCREEN_FB;
 static u32  SCREEN_W_VAL, SCREEN_H_VAL, SCREEN_P;
 
@@ -1533,15 +1540,18 @@ void gfx_blend_mask(i32 x, i32 y, const u8 *mask, i32 w, i32 h, u32 color) {
 /* Blend an ARGB image (alpha = coverage, colour not premultiplied) at (x,y).
  * Honours the clip rect; used for the UI kit's anti-aliased app icons. */
 void gfx_blend_argb(i32 x, i32 y, const u32 *src, i32 w, i32 h) {
-    if (!src || w <= 0 || h <= 0) return;
-    for (i32 r = 0; r < h; r++) {
-        const u32 *row = src + (u32)r * (u32)w;
-        for (i32 c = 0; c < w; c++) {
+    if (!src || !g_target || !g_target->pixels || w <= 0 || h <= 0) return;
+    i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (!target_cut(&x0, &y0, &x1, &y1)) return;
+    for (i32 r = y0; r < y1; r++) {
+        const u32 *row = src + (size_t)(u32)(r - y) * (u32)w + (u32)(x0 - x);
+        u32 *d = gfx_tpx(x0, r);
+        for (i32 c = 0; c < x1 - x0; c++) {
             u32 a = row[c] >> 24;
-            if (a) gfx_setpixel_blend(x + c, y + r, row[c] & 0xFFFFFFu, (u8)a);
+            if (a) d[c] = color_blend(d[c], row[c] & 0xFFFFFFu, (u8)a);
         }
     }
-    gfx_dirty(x, y, w, h);
+    gfx_dirty(x0, y0, x1 - x0, y1 - y0);
 }
 
 /* Blend an opaque RGB image over the target at a global alpha (0..255). Used

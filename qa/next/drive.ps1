@@ -70,7 +70,7 @@ function Send-Keys([string[]]$codes) {
   Start-Sleep -Milliseconds 120
 }
 $map = @{ ' '='spc'; '.'='dot'; ','='comma'; '/'='slash'; '-'='minus'; '='='equal'; ';'='semicolon'; "'"='apostrophe' }
-$smap = @{ ':'='semicolon'; '_'='minus'; '?'='slash'; '#'='3'; '&'='7'; '%'='5'; '('='9'; ')'='0'; '!'='1'; '@'='2'; '+'='equal' }
+$smap = @{ ':'='semicolon'; '_'='minus'; '?'='slash'; '#'='3'; '&'='7'; '%'='5'; '('='9'; ')'='0'; '!'='1'; '@'='2'; '+'='equal'; '{'='bracket_left'; '}'='bracket_right'; '$'='4'; '>'='dot'; '"'='apostrophe'; '*'='8' }
 $mx = 0; $my = 0
 function Move-Rel([int]$dx, [int]$dy) {
   Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"rel","data":{"axis":"x","value":' + $dx + '}},{"type":"rel","data":{"axis":"y","value":' + $dy + '}}]}}') | Out-Null

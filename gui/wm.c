@@ -1369,6 +1369,24 @@ void wm_plan_frame(void) {
 const blit_region_t *wm_plan_backdrop(void) { return &s_plan.backdrop; }
 u32 wm_plan_drawn(void) { return s_plan.drawn; }
 
+/* Can any of r, below the windows, be seen? The plan does not say: after a partial frame it holds only that box. */
+bool wm_backdrop_seen(rect_t r) {
+    blit_region_t left;
+    int order[MAX_WINDOWS];
+    region_set(&left, (blit_box_t){ r.x, r.y, r.x + r.w, r.y + r.h });
+    for (int i = wm_stack(order) - 1; i >= 0 && left.n; i--) {
+        const window_t *w = &windows[order[i]];
+        if (wm_in_transition(w) || w->opacity < 255) continue;
+        camera_t c = wm_view(w);
+        camera_box_t on = camera_box(&c, w->rect.x, w->rect.y, w->rect.w, w->rect.h);
+        rect_t a = canvas_on() ? rect_make(on.x0, on.y0, on.x1 - on.x0, on.y1 - on.y0) : w->rect;
+        i32 k = w->fullscreen ? 0 : scaled(&c, CDL_R_WINDOW) + 1;
+        region_subtract(&left, (blit_box_t){ a.x, a.y + k, a.x + a.w, a.y + a.h - k });
+        region_subtract(&left, (blit_box_t){ a.x + k, a.y, a.x + a.w - k, a.y + a.h });
+    }
+    return left.n > 0;
+}
+
 /* The tokens shadow.size and shadow.opacity. */
 static i32 shadow_reach(i32 px) { return px * theme_num(LK_SHADOW_SIZE) / 1000; }
 static u32 shadow_dark(u32 a) { a = a * (u32)theme_num(LK_SHADOW_OP) / 1000u; return a > 255 ? 255 : a; }

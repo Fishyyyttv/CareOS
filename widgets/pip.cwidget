@@ -1,0 +1,24 @@
+# Ask Pip something without opening Pip. Click into the field, type, press Enter.
+widget "Pip" {
+  layer: background
+  anchor: left
+  margin: 0 0 0 90
+  column {
+    width: 280  padding: 14 16  gap: 10
+    background: ${color.surface}  radius: ${radius.panel}  border: ${color.border}
+    row {
+      gap: 8  align: center
+      image { icon: pip  width: 20  height: 20  color: ${color.accent} }
+      text { value: Pip  grow: 1  size: 15  weight: bold }
+      text { value: ${pip.mood}  size: 11  opacity: 70 }
+    }
+    text { visible: ${state.asked}  value: ${pip.busy ? 'Pip is thinking...' : pip.reply}  size: 13  wrap: yes }
+    input { placeholder: Ask Pip  size: 13  radius: ${radius.control}  on_submit: ask(value) }
+  }
+  script {
+    func ask(text) {
+      set("asked", 1);
+      pip_ask(text);
+    }
+  }
+}

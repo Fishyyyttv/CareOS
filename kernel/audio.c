@@ -59,6 +59,10 @@ static bool g_primed;
  * silence and mixes from KICK_FRAMES ahead of the play cursor instead. */
 #define KICK_FRAMES 720u                 /* 15 ms: past what the card has already fetched */
 static volatile bool g_kick;
+/* What was mixed, in mono, for who wants to see it (audio_tap); kept only while someone asks. */
+#define TAP_MASK 16383u
+static i16  g_tap[TAP_MASK + 1];
+static volatile u32 g_tap_until;         /* ms */
 static u32  g_loud_until;                /* abs frame just after the last non-silent one written */
 
 static inline u64 irq_save(void) {
@@ -345,6 +349,7 @@ void audio_pump(void) {
     if (g_master_cur < 0) g_master_cur = mtarget;
     i32 mg = g_master_cur;
     i32 peak = 0;
+    bool tap = (i32)(g_tap_until - timer_ms()) > 0;
     for (u32 i = 0; i < n; i++) {
         mg = glide(mg, mtarget);
         i32 l = soft_limit((i32)(((i64)g_mix[i * 2] * mg) >> 16));
@@ -354,6 +359,7 @@ void audio_pump(void) {
         if (ar > peak) peak = ar;
         u32 w = (g_wr_abs + i) & HW_MASK;
         g_hw_ring[w * 2] = (i16)l; g_hw_ring[w * 2 + 1] = (i16)r;
+        if (tap) g_tap[(g_wr_abs + i) & TAP_MASK] = (i16)((l + r) / 2);
         if (l | r) g_loud_until = g_wr_abs + i + 1;
     }
     g_master_cur = mg;
@@ -361,6 +367,16 @@ void audio_pump(void) {
     u32 lv = (u32)peak * 100 / 32768;
     g_master_level = lv >= g_master_level ? (u8)lv : (u8)(g_master_level - (g_master_level > 2 ? 2 : g_master_level));
     busy = false;
+}
+
+/* The n (up to 4096) samples around what the speakers play now. False: silence. */
+bool audio_tap(i16 *mono, u32 n) {
+    bool on = (i32)(g_tap_until - timer_ms()) > 0;
+    g_tap_until = timer_ms() + 1000;
+    u32 from = g_play_abs - n / 2;
+    if (!on || (i32)(g_loud_until - from) <= 0) return false;
+    for (u32 i = 0; i < n; i++) mono[i] = g_tap[(from + i) & TAP_MASK];
+    return true;
 }
 
 void audio_init(void) {

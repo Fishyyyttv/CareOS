@@ -1,0 +1,34 @@
+# What is playing: a round picture inside a ring that moves with the sound.
+widget "Media" {
+  layer: background
+  anchor: bottom right
+  margin: 24
+  column {
+    width: 264  padding: 18  gap: 10  align: center
+    background: ${color.surface}  radius: ${radius.panel}  border: ${color.border}
+    stack {
+      width: 176  height: 176
+      bars { for: audio.spectrum  shape: ring  max: 48  width: 176  height: 176  color: ${color.accent} }
+      stack {
+        anchor: center  width: 116  height: 116  radius: 58  background: ${color.surface_variant}
+        image { anchor: center  icon: ${media.playing ? 'play' : 'sound'}  width: 40  height: 40  color: ${color.accent} }
+        image { src: ${media.art}  visible: ${media.art != ''}  width: 116  height: 116  radius: 58 }
+      }
+    }
+    text { value: ${media.active ? media.title : 'Nothing is playing'}  size: 15  weight: bold  align: center  color: ${color.on_surface} }
+    text { value: ${media.artist}  visible: ${media.artist != ''}  size: 13  align: center  color: ${color.on_surface}  opacity: 70 }
+    text { value: ${media.lyrics}  visible: ${media.lyrics != ''}  size: 13  wrap: yes  align: center  color: ${color.accent} }
+    row {
+      gap: 8  align: center  visible: ${media.active}
+      text { value: ${media.position_text}  size: 11  color: ${color.on_surface}  opacity: 70 }
+      slider { grow: 1  width: 130  value: ${media.position}  max: ${media.length}  color: ${color.accent}  on_change: media_seek(value) }
+      text { value: ${media.length_text}  size: 11  color: ${color.on_surface}  opacity: 70 }
+    }
+    row {
+      gap: 8  align: center
+      button { icon: ${media.playing ? 'pause' : 'play'}  size: 15  visible: ${media.active}  color: ${color.on_accent}  background: ${color.accent}  radius: ${radius.control}  on_click: media_toggle() }
+      button { icon: ${audio.muted ? 'mute' : 'sound'}  size: 15  background: ${color.surface_variant}  radius: ${radius.control}  on_click: mute() }
+      slider { width: 110  value: ${audio.volume}  color: ${color.accent}  on_change: volume(value) }
+    }
+  }
+}

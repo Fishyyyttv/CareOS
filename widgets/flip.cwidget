@@ -1,0 +1,24 @@
+# The time on two flip cards.
+widget "Flip clock" {
+  layer: background
+  anchor: bottom left
+  margin: 28 32
+  row {
+    gap: 10
+    stack {
+      width: 128  height: 112  background: ${color.surface}  radius: ${radius.panel}  border: ${color.border}
+      text { anchor: center  value: ${time.hh}  size: 72  font: display  color: ${color.on_surface} }
+      rect { anchor: center  width: 128  height: 2  color: ${color.border} }
+    }
+    stack {
+      width: 128  height: 112  background: ${color.surface}  radius: ${radius.panel}  border: ${color.border}
+      text { anchor: center  value: ${time.mm}  size: 72  font: display  color: ${color.on_surface} }
+      rect { anchor: center  width: 128  height: 2  color: ${color.border} }
+    }
+    column {
+      gap: 4
+      text { value: ${time.ampm}  visible: ${time.ampm != ''}  size: 17  weight: bold  color: ${color.accent} }
+      text { value: ${date.weekday_short} ${date.day}  size: 15  color: ${color.on_surface} }
+    }
+  }
+}

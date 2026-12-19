@@ -1,0 +1,17 @@
+widget "System" {
+  layer: background
+  anchor: right
+  margin: 0 24 0 0
+  column {
+    width: 216  padding: 14 16  gap: 8
+    background: ${color.surface}  radius: ${radius.panel}  border: ${color.border}
+    row { text { value: Processor  grow: 1  size: 11 } text { value: ${sys.cpu}%  size: 11  color: ${sys.cpu > 85 ? color.error : color.on_surface} } }
+    progress { value: ${sys.cpu}  color: ${sys.cpu > 85 ? color.error : color.accent} }
+    row { text { value: Memory  grow: 1  size: 11 } text { value: ${sys.ram_used} of ${sys.ram_total} MB  size: 11 } }
+    progress { value: ${sys.ram}  color: ${color.accent} }
+    row { visible: ${sys.has_disk}  text { value: Storage  grow: 1  size: 11 } text { value: ${sys.disk}%  size: 11 } }
+    progress { visible: ${sys.has_disk}  value: ${sys.disk}  color: ${color.accent} }
+    text { value: ${net.up ? net.ip : 'Not connected'}  size: 11  icon: ${net.up ? 'wired' : 'warn'}  opacity: 70 }
+    text { value: On for ${sys.uptime}  size: 11  icon: clock  opacity: 70 }
+  }
+}

@@ -69,7 +69,7 @@ const u32 *wallpics_thumb(u32 i, i32 w, i32 h) {
 }
 
 /* The middle of img in the shape w x h, each pixel the mean of up to 16 of the picture. */
-static u32 *shrink(const image_t *img, i32 w, i32 h) {
+u32 *wallpics_shrink(const image_t *img, i32 w, i32 h) {
     u32 *out = (u32 *)kmalloc((size_t)(u32)w * (u32)h * 4u);
     if (!out) return NULL;
     u64 iw = img->width, ih = img->height, cw = iw, ch = iw * (u32)h / (u32)w;
@@ -94,7 +94,7 @@ bool wallpics_tick(void) {
         if (!p->want) continue;
         p->want = false;
         image_t *img = image_load(p->path);
-        if (img && img->pixels && img->width && img->height) p->px = shrink(img, p->w, p->h);
+        if (img && img->pixels && img->width && img->height) p->px = wallpics_shrink(img, p->w, p->h);
         p->bad = !p->px;
         if (img) image_free(img);
         return true;

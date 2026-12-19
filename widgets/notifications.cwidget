@@ -1,0 +1,27 @@
+widget "Notifications" {
+  layer: background
+  anchor: top right
+  margin: 200 16 0 0
+  column {
+    width: 280  padding: 14 16  gap: 10
+    background: ${color.surface}  radius: ${radius.panel}  border: ${color.border}
+    row {
+      align: center
+      text { value: Notifications  grow: 1  size: 13  weight: bold }
+      text { value: ${notifications.unread} new  visible: ${notifications.unread}  size: 11  color: ${color.accent} }
+    }
+    text { value: Nothing new.  visible: ${notifications.count == 0}  size: 13  opacity: 70 }
+    list {
+      for: notifications.list  max: 4  gap: 10
+      row {
+        gap: 8  align: start
+        column {
+          grow: 1  width: 200
+          text { value: ${item.title}  size: 13  weight: ${item.unread ? 'bold' : 'regular'} }
+          text { value: ${item.body}  size: 11  wrap: yes  opacity: 70 }
+        }
+        button { icon: close  size: 11  padding: 5  background: ${color.surface}  on_click: dismiss(index) }
+      }
+    }
+  }
+}

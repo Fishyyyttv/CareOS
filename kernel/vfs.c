@@ -104,6 +104,11 @@ const char *vfs_file_str(fs_node_t *f) {
 /* -- Public API ------------------------------------------------------------- */
 fs_node_t *vfs_root(void) { return fs_root_node; }
 
+/* Counts everything that may have changed a file or a folder. */
+static volatile u32 s_changes;
+u32  vfs_changes(void) { return s_changes; }
+void vfs_touch(void) { s_changes++; }
+
 static fs_node_t *find_cached_child(fs_node_t *dir, const char *name) {
     if (!dir || dir->type != FS_DIR) return NULL;
     for (u32 i = 0; i < dir->child_count; i++)
@@ -193,6 +198,7 @@ fs_node_t *vfs_find(fs_node_t *dir, const char *name) {
 }
 
 static void add_child(fs_node_t *parent, fs_node_t *child) {
+    vfs_touch();
     if (parent->child_count < 32) {
         parent->children[parent->child_count++] = child;
         child->parent = parent;
@@ -568,6 +574,7 @@ int vfs_write(fs_node_t *f, const char *data, u32 len) {
     if (!f || f->type != FS_FILE || !data) return -1;
     if (!vfs_enforce(f, ACC_W)) return -13;
     if (len > FS_FILE_MAX_BYTES) len = FS_FILE_MAX_BYTES;
+    vfs_touch();
     if (f->inode_num != 0) {
         ext2_truncate(f->inode_num, len);   /* a shorter rewrite must not keep the old tail */
         int written = (int)vfs_ext2_write(f, 0, len, (const u8*)data);
@@ -605,6 +612,7 @@ int vfs_read(fs_node_t *f, char *buf, u32 len) {
 }
 
 static void vfs_wipe_subtree(fs_node_t *node) {
+    vfs_touch();
     if (!node) return;
     while (node->child_count > 0) {
         fs_node_t *child = node->children[node->child_count - 1];
@@ -804,6 +812,7 @@ int vfs_copy(fs_node_t *src, fs_node_t *dst_dir, const char *new_name) {
 
 int vfs_rename(fs_node_t *node, const char *new_name) {
     if (!node || !new_name || !new_name[0]) return -1;
+    vfs_touch();
     if (node->parent && node->inode_num != 0 && node->parent->inode_num != 0) {
         /* Keep the on-disk directory entry in step with the in-memory name. */
         if (kstrcmp(node->name, new_name) == 0) return 0;
@@ -828,6 +837,7 @@ int vfs_write_at(fs_node_t *f, u32 off, const char *data, u32 len) {
     if (!vfs_enforce(f, ACC_W)) return -13;
     u32 end = off + len;
     if (end < off || end > FS_FILE_MAX_BYTES) return -1;
+    vfs_touch();
     if (f->inode_num != 0 && vfs_ext2_write(f, off, len, (const u8 *)data) != (i32)len) return -1;
     if (vfs_file_reserve(f, end) != 0) return -1;
     kmemcpy(f->data + off, data, len);
