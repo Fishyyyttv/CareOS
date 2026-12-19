@@ -126,10 +126,31 @@ their own damage.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 1.1 Surfaces | **Missing** | `window_t.win_buffer` (used by DOOM) and `wcache_px` are the closest things. New `gui/surface.c`, with double buffers for apps that draw from another task. User-mode syscalls come later and need larger shared memory. |
-| 1.2 Compositor task | **Partial** | `gui_run()` (`gui/gui.c`) is already a paced loop that skips idle frames, but it also runs app logic, network polling and the file index in between. One slow app stalls the whole frame. Splitting drawing from app logic is the core of this phase. |
-| 1.3 Input | **Partial** | Mouse movement and wheel are already merged per frame (`gui/mouse.c`). Missing: timestamps, event order, and the **middle button**, which neither the PS/2 nor the USB path reads. |
-| 1.4 SMP strips | **Partial** | `smp_parallel_for()` exists. Later option, not needed to start. |
+| 1.1 Surfaces | **Done in the kernel** | `gui/surface.c` (host-tested): create, map, commit, resize, destroy, ids that go stale, two buffers per window swapped on commit. A commit can name its damage or let the surface compare its two buffers. Apps are unchanged: `gfx_buffer_t` got an origin, so they still draw at their window's place (`tests/host/test_gfx_target.c`). Not done: user-mode syscalls, and any ARGB8888 user. Full-screen apps and windows mid-animation still draw straight to the screen. |
+| 1.2 Compositor task | **Partial** | Frames start on a fixed 16 ms beat, whatever asked for them, and a beat without damage is skipped. The high-priority `compositor` task (`gui/latecursor.c`, `kernel/sched_pick.h`) takes over **the pointer only** when an app holds up the desktop loop. Composing windows and shell is still in the GUI task, so with a frozen app the pointer moves but windows do not. The rest moves when the shell becomes layers (Phase 6). |
+| 1.3 Input | **Done** | `gui/inputq.c` (host-tested): TSC time per report, movement and wheel merged per frame, a button change ends the batch so short clicks are kept. The middle button is read (PS/2 and USB), nothing uses it yet. |
+| 1.4 SMP strips | **Later option** | `smp_parallel_for()` exists. Not needed so far. |
+
+**Results.** VirtualBox, 1920x1080, one core, profiler HUD on. Old and new builds run in turn, twice each.
+
+| Whole-screen redraw every frame | Mean | p95 | Compose | Late frames |
+|---|---|---|---|---|
+| Phase 0 | 6.9 / 7.4 ms | 8.8 / 9.2 ms | 6.0 / 6.4 ms | 0 / 2 of 312 |
+| Phase 1 | 6.8 / 6.6 ms | 9.3 / 9.4 ms | 5.5 / 5.4 ms | 0 / 0 of 312 |
+
+- The Phase 1 mean includes the time apps take to draw into their surfaces, which is now a separate number
+  (`render_us`, "apps" in the HUD). The gain is small, and p95 is slightly higher, because a window that refreshes
+  adds its drawing to that frame. Compose is still above the 2 to 5 ms window budget. Not measured: where the rest goes.
+- Idle frames did not get cheaper: 2.1 to 2.3 ms in these runs on both builds (other runs, on both, gave 1.0 to 1.6 ms).
+  The target of under 1 ms is not met. Pip's 12 frames a second are most of what is drawn.
+- Surfaces cost 14 MB for the benchmark's four windows.
+- Plain QEMU, not a speed reference: from mouse report to finished frame 22 ms on average, 30 ms p95. Moving the pointer
+  over a window presents 7% of the screen instead of all of it. VirtualBox input delay was not measured.
+- A frozen app (QA build, typing "hangnow"): the pointer kept moving, also with night light on.
+- Screens: home, desktop, Files, Settings and the clock panel are pixel for pixel the same as in Phase 0 (clock, Pip
+  and meters masked). Looked at by eye: drag past the screen edge, resize, snap, overview, Flows, DOOM, Monitor, Terminal.
+- Not tested in this phase: video and full screen in the browser, USB mouse, changing the resolution, Bigger pointer.
+- Host tests: 70 of 72 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 
 ### Phase 2: spatial core
 

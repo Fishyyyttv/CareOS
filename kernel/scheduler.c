@@ -6,6 +6,7 @@
 #include "native.h"
 #include "crash.h"
 #include "cpustat.h"
+#include "sched_pick.h"
 
 /* ── TSS (x86_64) ─────────────────────────────────────────────────────────── */
 typedef struct {
@@ -69,6 +70,7 @@ typedef struct tcb {
 
     u32  pending_signals;
     bool task_killed;
+    bool high;              /* runs before everyone else (sched_pick.h) */
     u32  wake_at;           /* timed block: timer_ms() deadline, 0 = none */
 
     /* crash isolation: why/how the task ended and who launched it */
@@ -105,6 +107,7 @@ static tcb_t  tasks[MAX_TASKS] __attribute__((aligned(16)));
 static u32    task_count   = 0;
 static u32    current_task = 0;
 static bool   sched_ready  = false;
+static u32    s_resume     = 0;        /* who a high-priority task interrupted, index + 1 */
 
 task_t *task_current(void) {
     return (task_t *)&tasks[current_task];
@@ -186,7 +189,12 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
         kb_push_char(0x03);  /* ETX → shell sees Ctrl+C */
     }
 
-    if (hardware_tick && cur->state == TASK_RUNNING) {
+    u8 view[MAX_TASKS];
+    for (u32 i = 0; i < task_count; i++)
+        view[i] = (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
+                       (tasks[i].high ? SCHED_HIGH : 0u));
+
+    if (hardware_tick && cur->state == TASK_RUNNING && !sched_preempts(view, task_count, current_task)) {
         if (cur->ticks_remaining > 1) {
             cur->ticks_remaining--;
             return;
@@ -194,14 +202,8 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
         cur->ticks_remaining = 0;
     }
 
-    u32 next = current_task;
-    for (u32 i = 1; i <= task_count; i++) {
-        u32 idx = (current_task + i) % task_count;
-        if (tasks[idx].state == TASK_READY || tasks[idx].state == TASK_RUNNING) {
-            next = idx;
-            break;
-        }
-    }
+    u32 back = s_resume;
+    u32 next = sched_pick(view, task_count, current_task, &s_resume);
 
     if (next == current_task) {
         cur->ticks_remaining = cur->timeslice;
@@ -211,7 +213,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     if (cur->state == TASK_RUNNING) cur->state = TASK_READY;
     tcb_t *nxt = &tasks[next];
     nxt->state = TASK_RUNNING;
-    nxt->ticks_remaining = nxt->timeslice;
+    if (back != next + 1 || !nxt->ticks_remaining) nxt->ticks_remaining = nxt->timeslice;   /* an interrupted task keeps its rest */
 
     tss_set_kernel_stack((u64)(nxt->kstack + TASK_STACK_SIZE));
 
@@ -365,6 +367,19 @@ void task_block_unless(volatile bool *flag) {
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     if (!*flag) tasks[current_task].state = TASK_BLOCKED;
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    task_yield();
+}
+
+void task_set_high_priority(int idx) {
+    if (idx >= 0 && (u32)idx < task_count) tasks[idx].high = true;
+}
+
+void task_sleep_until(u32 ms) {
+    u64 f;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    tasks[current_task].wake_at = ms ? ms : 1u;        /* 0 means "not timed" */
+    tasks[current_task].state   = TASK_BLOCKED;
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     task_yield();
 }

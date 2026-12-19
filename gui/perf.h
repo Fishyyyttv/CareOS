@@ -4,9 +4,11 @@
 
 void perf_init(void);
 u64 perf_now_us(void);
-void perf_frame_begin(void);
+void perf_frame_begin(void);     /* before the apps draw into their surfaces */
+void perf_render_end(void);      /* they are done: composing starts */
 void perf_compose_end(void);   /* drawing done; the rest of the frame is present */
 void perf_frame_end(void);
+void perf_note_input(u64 tsc);   /* the input that came in at tsc is on the screen now */
 u32  perf_last_damage_permille(void);
 void perf_note_redraw_why(u32 mask);
 void perf_idle_begin(void);

@@ -40,6 +40,7 @@ typedef struct {
     bool left_clicked, left_released;
     bool right_clicked, right_released;
     i32  scroll_delta;
+    bool middle, middle_clicked, middle_released;
 } mouse_t;
 
 /* -- 32-bpp color packing (Macro for constant initializers) --------------- */
@@ -50,6 +51,7 @@ typedef struct {
     u32 *pixels;
     u32 w, h;
     u32 pitch;
+    i32 ox, oy;     /* what (x, y) the first pixel is: a window draws at its own place into its surface */
 } gfx_buffer_t;
 
 typedef struct widget_s widget_t;
@@ -198,6 +200,7 @@ extern volatile bool g_lock_request;
 #define GUI_SCREENSAVER_MS  (5u * 60u * 1000u)  /* matches the old observed 5 min */
 #define GUI_AUTOLOCK_MS     (10u * 60u * 1000u) /* was really 100 min before */
 #define GUI_FRAME_MIN_MS    16u                  /* approximately 60 presents/s */
+#define WM_RENDER_BUDGET_US 8000u                /* of a frame, for windows that may have changed */
 
 /* Pointer shapes. wm_handle_mouse sets g_cursor_shape from what is under the
  * cursor (resize edge / corner / move) and mouse_draw_cursor renders it. */
@@ -314,6 +317,7 @@ void gfx_draw_icon(app_id_t app, i32 x, i32 y, i32 size, u32 color);
 #define MIN_WIN_H   220
 
 #include "wcache.h"
+#include "surface.h"
 #include "textbuf.h"
 
 /* -- Window --------------------------------------------------------------- */
@@ -466,11 +470,12 @@ typedef struct window {
     widget_t *root;
     gfx_buffer_t win_buffer;
 
-    /* Pixel cache for unfocused, settled windows (gui/wcache.h). */
     void          *term_state;   /* Terminal wrap/scroll state (apps/app_terminal.c) */
     void          *app_state;    /* per-app state (Files, ...); kfree'd when the window closes */
+    /* Its picture (gui/surface.h), and when that was drawn (gui/wcache.h). */
+    u32            surface;
+    u32            touch;        /* counts what may have changed the content: wm_touch */
     wcache_state_t wcache;
-    u32           *wcache_px;
 } window_t;
 
 /* Window transition kinds (window_t.anim_kind) */
@@ -574,6 +579,7 @@ extern u64  gfx_flip_us_total;
 void gfx_frame_clip_set(i32 x, i32 y, i32 w, i32 h);
 void gfx_frame_clip_end_pass(void);              /* one box composed; keep it for the flip */
 void gfx_frame_clip_clear(void);
+void gfx_nightlight_px(u32 *px, u32 n, u32 strength);
 void gfx_nightlight_pass(u32 strength);         /* warm the finished frame (Night light) */
 bool gfx_frame_partial(void);
 bool gfx_frame_box(rect_t *out);                   /* the box, when partial */
@@ -697,6 +703,13 @@ window_t *wm_open_new(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 
 void      wm_close(window_t *w);
 void      wm_focus(window_t *w);
 void      wm_draw_all(void);
+void      wm_touch(window_t *w);                 /* its content may have changed: redraw it soon */
+void      wm_touch_app(app_id_t app);
+void      wm_touch_input(bool act);
+bool      wm_surfaces_due(void);
+void      wm_render_surfaces(u32 budget_us, bool live);
+bool      wm_direct_active(void);                /* a full-screen app, drawn without a surface, is showing */
+bool      wm_flyout_open(void);                  /* the arrange menu or the snap picker is on the screen */
 bool      wm_animate_all(void);
 void      wm_draw_snap_layouts(window_t *w);
 void      wm_handle_mouse(mouse_t *m);
@@ -913,6 +926,8 @@ rect_t wm_client_rect(window_t *w);
 /* -- Mouse driver --------------------------------------------------------- */
 void mouse_init(void);
 void mouse_update(mouse_t *m);
+void mouse_peek(i32 *x, i32 *y);                /* where the pointer will be once the waiting events are read */
+u64  mouse_take_oldest(void);                   /* TSC of the first event since the last call, 0 = none */
 /* Game capture: while on, the pointer stays put and hidden and motion is
  * accumulated as raw deltas for mouse_take_relative(). */
 void mouse_set_relative(bool on);
@@ -932,6 +947,19 @@ void layout_hbox(widget_t *parent, i32 padding, i32 gap);
 /* -- GFX & Theme ---------------------------------------------------------- */
 void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch);
 void gfx_set_target(gfx_buffer_t *target);
+/* Draw into t (a window's surface, or any buffer) with a clean clip, also in the
+ * middle of a frame; gfx_target_end puts target, clip and frame box back. */
+typedef struct {
+    gfx_buffer_t *target;
+    i32  clip[4], base[4], box[4];
+    bool clip_on, base_on, box_on;
+} gfx_ctx_t;
+void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *saved);
+void gfx_target_end(const gfx_ctx_t *saved);
+void gfx_read_clipped(i32 x, i32 y, i32 w, i32 h, u32 *dst);
+void gfx_present_now(rect_t a, rect_t b);
+/* Copy a window's picture (stride in pixels) to (x, y) with rounded corners. */
+void gfx_blit_surface(i32 x, i32 y, const u32 *src, i32 w, i32 h, u32 stride, i32 r);
 void gfx_blit(gfx_buffer_t *src, i32 dx, i32 dy);
 /* Row-copy an ARGB image into the target, clipped to (clip_*) and the gfx clip. */
 void gfx_blit_argb(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh,
@@ -1074,6 +1102,14 @@ bool speaker_muted(void);
 
 extern gfx_buffer_t g_screen_buf;
 extern gfx_buffer_t *g_target;
+/* The target's own rectangle, and the address of pixel (x, y) in it. */
+static inline i32 gfx_tx0(void) { return g_target->ox; }
+static inline i32 gfx_ty0(void) { return g_target->oy; }
+static inline i32 gfx_tx1(void) { return g_target->ox + (i32)g_target->w; }
+static inline i32 gfx_ty1(void) { return g_target->oy + (i32)g_target->h; }
+static inline u32 *gfx_tpx(i32 x, i32 y) {
+    return g_target->pixels + (size_t)(u32)(y - g_target->oy) * (g_target->pitch / 4u) + (size_t)(u32)(x - g_target->ox);
+}
 
 /* -- CareHub / Activity Timeline / Theme Studio -------------------------- */
 #include "theme_pkg.h"

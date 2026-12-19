@@ -263,7 +263,6 @@ void app_doom_draw(window_t *w) {
     const i32 src_w = DOOMGENERIC_RESX;
     const i32 src_h = DOOMGENERIC_RESY;
     u32 sp = w->win_buffer.pitch / 4;   /* src stride in pixels */
-    u32 dp = g_target->pitch / 4;       /* dst stride in pixels */
 
     if (w->maximized) {
         /* Scale the frame up to fill the client area, keeping the aspect ratio
@@ -277,15 +276,15 @@ void app_doom_draw(window_t *w) {
         i32 ox = cr.x + (cr.w - dw) / 2, oy = cr.y + (cr.h - dh) / 2;
         for (i32 i = 0; i < dw; i++) xmap[i] = (u16)(i * src_w / dw);
 
-        i32 y0 = oy < 0 ? 0 : oy;
-        i32 y1 = oy + dh > (i32)g_target->h ? (i32)g_target->h : oy + dh;
-        i32 x0 = ox < 0 ? 0 : ox;
-        i32 x1 = ox + dw > (i32)g_target->w ? (i32)g_target->w : ox + dw;
+        i32 y0 = oy < gfx_ty0() ? gfx_ty0() : oy;
+        i32 y1 = oy + dh > gfx_ty1() ? gfx_ty1() : oy + dh;
+        i32 x0 = ox < gfx_tx0() ? gfx_tx0() : ox;
+        i32 x1 = ox + dw > gfx_tx1() ? gfx_tx1() : ox + dw;
         for (i32 dy = y0; dy < y1; dy++) {
             const u32 *src = &w->win_buffer.pixels[(u32)((dy - oy) * src_h / dh) * sp];
-            u32       *dst = &g_target->pixels[(u32)dy * dp];
+            u32       *dst = gfx_tpx(x0, dy);
             for (i32 dx = x0; dx < x1; dx++)
-                dst[dx] = src[xmap[dx - ox]] & 0x00FFFFFF;
+                dst[dx - x0] = src[xmap[dx - ox]] & 0x00FFFFFF;
         }
         if (x1 > x0 && y1 > y0) gfx_dirty(x0, y0, x1 - x0, y1 - y0);
         return;
@@ -296,16 +295,16 @@ void app_doom_draw(window_t *w) {
     i32 x1 = cr.x + src_w, y1 = cr.y + src_h;
     if (x1 > cr.x + cr.w)      x1 = cr.x + cr.w;
     if (y1 > cr.y + cr.h)      y1 = cr.y + cr.h;
-    if (x0 < 0)                x0 = 0;
-    if (y0 < 0)                y0 = 0;
-    if (x1 > (i32)g_target->w) x1 = (i32)g_target->w;
-    if (y1 > (i32)g_target->h) y1 = (i32)g_target->h;
+    if (x0 < gfx_tx0()) x0 = gfx_tx0();
+    if (y0 < gfx_ty0()) y0 = gfx_ty0();
+    if (x1 > gfx_tx1()) x1 = gfx_tx1();
+    if (y1 > gfx_ty1()) y1 = gfx_ty1();
 
     for (i32 dy = y0; dy < y1; dy++) {
         const u32 *src = &w->win_buffer.pixels[(u32)(dy - cr.y) * sp];
-        u32       *dst = &g_target->pixels[(u32)dy * dp];
+        u32       *dst = gfx_tpx(x0, dy);
         for (i32 dx = x0; dx < x1; dx++)
-            dst[dx] = src[dx - cr.x] & 0x00FFFFFF;   /* drop Doom's alpha byte */
+            dst[dx - x0] = src[dx - cr.x] & 0x00FFFFFF;   /* drop Doom's alpha byte */
     }
     /* Raw backbuffer writes bypass the gfx_* primitives that normally record
      * damage, so report the frame or the flip may skip it. */

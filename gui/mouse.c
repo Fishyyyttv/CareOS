@@ -14,6 +14,7 @@
 #include "gui.h"
 #include "usb.h"
 #include "a11y.h"
+#include "inputq.h"
 
 #define MOUSE_IRQ            (IRQ0 + 12)
 #define MOUSE_RESOLUTION_CMD 0x02  /* 4 counts/mm */
@@ -22,9 +23,17 @@
 #define MOUSE_MAX_RAW_DELTA  24
 
 /* M-01: sub-pixel accumulators in Q8 fixed-point (256 units = 1 pixel) */
-static volatile i32  accum_dx_q8 = 0, accum_dy_q8 = 0;
-static volatile bool btn_left = false, btn_right = false;
-static volatile i32  accum_scroll = 0;
+/* Reports go through a queue with the time they came in (gui/inputq.h). It is
+ * filled with interrupts off and read with interrupts off. */
+static inputq_t s_q;
+static inline u64 mouse_tsc(void) { u32 lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
+static void mouse_report(input_event_t e) {
+    u64 f;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    e.tsc = mouse_tsc();
+    inputq_push(&s_q, e);
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+}
 static u8 cycle = 0;
 static u8 pkt[4];
 static bool has_scroll_wheel = false;
@@ -43,7 +52,15 @@ static inline i32 accel_q8(i16 raw) {
     return v * 256; 
 }
 
-/* M-02: delta accumulated inside ISR for minimal latency */
+static void mouse_packet(i32 wheel) {
+    if (pkt[0] & 0xC0) return;                 /* overflow: the deltas are junk */
+    i16 dx = (i16)(u8)pkt[1]; if (pkt[0] & 0x10) dx -= 256;
+    i16 dy = (i16)(u8)pkt[2]; if (pkt[0] & 0x20) dy -= 256;
+    /* PS/2: +dx is right, +dy is up; screen y grows downward. Buttons: 1 left, 2 right, 4 middle. */
+    mouse_report((input_event_t){ .dx = accel_q8(dx), .dy = -accel_q8(dy), .wheel = wheel, .buttons = pkt[0] & 7 });
+}
+
+/* M-02: one event per packet, queued inside the ISR for minimal latency */
 static void mouse_irq(registers_t *r) {
     (void)r;
     u8 st = inb(0x64);
@@ -71,43 +88,12 @@ static void mouse_irq(registers_t *r) {
             cycle = 3;
             break;
         }
-        /* Fall through for 3-byte packet processing */
-        if (pkt[0] & 0xC0) break;
-
-        btn_left  = (pkt[0] & 1) != 0;
-        btn_right = (pkt[0] & 2) != 0;
-
-        {
-            i16 dx = (i16)(u8)pkt[1]; if (pkt[0] & 0x10) dx -= 256;
-            i16 dy = (i16)(u8)pkt[2]; if (pkt[0] & 0x20) dy -= 256;
-
-            /* PS/2: +dx is right, +dy is up; screen y grows downward. */
-            accum_dx_q8 += accel_q8(dx);
-            accum_dy_q8 -= accel_q8(dy);
-        }
+        mouse_packet(0);
         break;
     case 3:
         pkt[3] = b;
         cycle = 0;
-        if (pkt[0] & 0xC0) break;
-
-        btn_left  = (pkt[0] & 1) != 0;
-        btn_right = (pkt[0] & 2) != 0;
-
-        {
-            i16 dx = (i16)(u8)pkt[1]; if (pkt[0] & 0x10) dx -= 256;
-            i16 dy = (i16)(u8)pkt[2]; if (pkt[0] & 0x20) dy -= 256;
-
-            /* PS/2: +dx is right, +dy is up; screen y grows downward. */
-            accum_dx_q8 += accel_q8(dx);
-            accum_dy_q8 -= accel_q8(dy);
-        }
-
-        /* M-06: scroll wheel (4th byte, signed) */
-        {
-            i8 sw = (i8)pkt[3];
-            if (sw) accum_scroll += (i32)sw;
-        }
+        mouse_packet((i8)pkt[3]);              /* M-06: scroll wheel (4th byte, signed) */
         break;
     }
 }
@@ -161,28 +147,19 @@ void mouse_init(void) {
 }
 
 /* Entry points for the USB HID mouse / tablet (drivers/usb/xhci.c). */
-static volatile bool abs_pending = false;
-static volatile u32  abs_x = 0, abs_y = 0;
 void mouse_inject(i32 dx, i32 dy, u8 buttons, i32 wheel) {
-    accum_dx_q8 += dx * 256;
-    accum_dy_q8 += dy * 256;
-    btn_left  = (buttons & 1) != 0;
-    btn_right = (buttons & 2) != 0;
-    accum_scroll -= wheel;          /* USB wheel up is +, PS/2 wheel up is - */
+    /* USB wheel up is +, PS/2 wheel up is - */
+    mouse_report((input_event_t){ .dx = dx * 256, .dy = dy * 256, .wheel = -wheel, .buttons = buttons & 7 });
 }
 void mouse_inject_abs(u32 x, u32 y, u8 buttons, i32 wheel) {   /* x,y in 0..32767 */
-    abs_x = x; abs_y = y; abs_pending = true;
-    btn_left  = (buttons & 1) != 0;
-    btn_right = (buttons & 2) != 0;
-    accum_scroll -= wheel;
+    mouse_report((input_event_t){ .abs = true, .ax = x, .ay = y, .wheel = -wheel, .buttons = buttons & 7 });
 }
 
 static i32 cur_x = -1, cur_y = -1;
 /* M-01: sub-pixel remainder storage between frames */
 static i32 sub_x_q8 = 0, sub_y_q8 = 0;
-/* M-05: adaptive temporal smoothing state */
-static i32 vel_x_q8 = 0, vel_y_q8 = 0;
-static bool prev_left = false, prev_right = false;
+static u8  s_buttons = 0;        /* as last handed to the desktop */
+static u64 s_oldest_tsc = 0;     /* first event not yet on the screen, 0 = none */
 
 /* Game capture: motion goes to these accumulators instead of the pointer. */
 static bool s_relative = false;
@@ -207,79 +184,76 @@ void mouse_take_relative(i32 *dx, i32 *dy, int *buttons) {
     __asm__ volatile("sti");
 }
 
+/* Where the pointer goes when batch b is applied to (*x, *y) with the sub-pixel
+ * rest (*sx, *sy): sensitivity, then whole pixels, kept on the screen. */
+static void pointer_apply(const input_batch_t *b, i32 *x, i32 *y, i32 *sx, i32 *sy, i32 *stepx, i32 *stepy) {
+    const careos_settings_t *cfg = settings_get();
+    u32 sens = cfg ? cfg->mouse_sensitivity : 100;
+    if (sens < 40) sens = 40;
+    if (sens > 200) sens = 200;
+    i32 qx = *sx + (b->dx * (i32)sens) / 100, qy = *sy + (b->dy * (i32)sens) / 100;
+    *stepx = qx >> 8; *stepy = qy >> 8;
+    *sx = qx - (*stepx << 8); *sy = qy - (*stepy << 8);      /* signed rest: no drift */
+    if (b->abs) {
+        *x = (i32)(((u64)b->ax * (u64)SCREEN_W) >> 15);
+        *y = (i32)(((u64)b->ay * (u64)SCREEN_H) >> 15);
+    }
+    if (!s_relative) { *x += *stepx; *y += *stepy; }
+    if (*x < 0) *x = 0;
+    if (*y < 0) *y = 0;
+    if (*x >= (i32)SCREEN_W) *x = (i32)SCREEN_W - 1;
+    if (*y >= (i32)SCREEN_H) *y = (i32)SCREEN_H - 1;
+}
+
 void mouse_update(mouse_t *m) {
     if (cur_x < 0) { cur_x = (i32)SCREEN_W / 2; cur_y = (i32)SCREEN_H / 2; }
-
-    /* M-02: atomic consume */
-    __asm__ volatile("cli");
-    i32 dx_q8 = accum_dx_q8; accum_dx_q8 = 0;
-    i32 dy_q8 = accum_dy_q8; accum_dy_q8 = 0;
-    bool lb = btn_left, rb = btn_right;
-    i32 scroll = accum_scroll; accum_scroll = 0;
-    __asm__ volatile("sti");
-
-    /* Apply runtime sensitivity from persistent settings. */
-    {
-        u32 sens = 100;
-        const careos_settings_t *cfg = settings_get();
-        if (cfg) sens = cfg->mouse_sensitivity;
-        if (sens < 40) sens = 40;
-        if (sens > 200) sens = 200;
-        dx_q8 = (dx_q8 * (i32)sens) / 100;
-        dy_q8 = (dy_q8 * (i32)sens) / 100;
-    }
-
-    /* M-05: Raw responsiveness (no heavy temporal smoothing) */
-    vel_x_q8 = dx_q8;
-    vel_y_q8 = dy_q8;
-
-    /* M-01: add raw delta to sub-pixel remainder */
-    sub_x_q8 += vel_x_q8;
-    sub_y_q8 += vel_y_q8;
-
-    i32 step_x = sub_x_q8 >> 8;
-    i32 step_y = sub_y_q8 >> 8;
+    input_batch_t b;
+    u64 f;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    bool any = inputq_take(&s_q, &b);
+    if (!any) { kmemset(&b, 0, sizeof b); b.buttons = s_buttons; }
+    if (any && !s_oldest_tsc) s_oldest_tsc = b.first_tsc;
+    i32 step_x, step_y;
+    pointer_apply(&b, &cur_x, &cur_y, &sub_x_q8, &sub_y_q8, &step_x, &step_y);
     if (s_relative) {
         /* Captured: hand the motion to the game and leave the pointer alone. */
-        __asm__ volatile("cli");
         s_rel_dx += step_x;
         s_rel_dy += step_y;
-        s_rel_buttons = (lb ? 1 : 0) | (rb ? 2 : 0);
-        __asm__ volatile("sti");
-        step_x = step_y = 0;
+        s_rel_buttons = b.buttons & 3;
     }
-    cur_x += step_x;
-    cur_y += step_y;
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 
-    /* Keep signed sub-pixel remainders to avoid drift bias */
-    sub_x_q8 -= step_x << 8;
-    sub_y_q8 -= step_y << 8;
-
-    /* Clamp to screen */
-    if (cur_x < 0) cur_x = 0;
-    if (cur_y < 0) cur_y = 0;
-    if (cur_x >= (i32)SCREEN_W) cur_x = (i32)SCREEN_W - 1;
-    if (cur_y >= (i32)SCREEN_H) cur_y = (i32)SCREEN_H - 1;
-
-    if (abs_pending) {
-        cur_x = (i32)(((u64)abs_x * (u64)SCREEN_W) >> 15);
-        cur_y = (i32)(((u64)abs_y * (u64)SCREEN_H) >> 15);
-        if (cur_x >= (i32)SCREEN_W) cur_x = (i32)SCREEN_W - 1;
-        if (cur_y >= (i32)SCREEN_H) cur_y = (i32)SCREEN_H - 1;
-        abs_pending = false;
-    }
+    u8 down = b.buttons & (u8)~s_buttons, up = s_buttons & (u8)~b.buttons;
+    s_buttons = b.buttons;
     m->x = cur_x;
     m->y = cur_y;
-    m->left = lb;
-    m->right = rb;
-    m->left_clicked   = lb && !prev_left;
-    m->left_released  = !lb && prev_left;
-    m->right_clicked  = rb && !prev_right;
-    m->right_released = !rb && prev_right;
-    m->scroll_delta   = scroll;
-    prev_left  = lb;
-    prev_right = rb;
+    m->left   = (b.buttons & INPUT_LEFT) != 0;
+    m->right  = (b.buttons & INPUT_RIGHT) != 0;
+    m->middle = (b.buttons & INPUT_MIDDLE) != 0;
+    m->left_clicked    = (down & INPUT_LEFT) != 0;
+    m->left_released   = (up & INPUT_LEFT) != 0;
+    m->right_clicked   = (down & INPUT_RIGHT) != 0;
+    m->right_released  = (up & INPUT_RIGHT) != 0;
+    m->middle_clicked  = (down & INPUT_MIDDLE) != 0;
+    m->middle_released = (up & INPUT_MIDDLE) != 0;
+    m->scroll_delta    = b.wheel;
 }
+
+/* Where the pointer will be once the queue is read, without reading it: the
+ * compositor task moves the arrow with this while the desktop is busy. */
+void mouse_peek(i32 *x, i32 *y) {
+    u64 f;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    inputq_t q = s_q;
+    *x = cur_x; *y = cur_y;
+    i32 sx = sub_x_q8, sy = sub_y_q8, a, c;
+    input_batch_t b;
+    while (inputq_take(&q, &b)) pointer_apply(&b, x, y, &sx, &sy, &a, &c);
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+}
+
+/* The input that is about to reach the screen: when its first event came in. */
+u64 mouse_take_oldest(void) { u64 t = s_oldest_tsc; s_oldest_tsc = 0; return t; }
 
 /* M-07: Larger 13x19 arrow cursor with shadow for depth */
 static const u16 cur_fill[19] = {

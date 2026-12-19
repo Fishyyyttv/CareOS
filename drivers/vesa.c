@@ -73,8 +73,10 @@ void vesa_init(void) {
     }
 }
 
+void latecursor_drop(void);             /* gui/latecursor.c */
 int vesa_set_mode(u16 w, u16 h) {
     u32 pitch = (u32)w * 4u;
+    latecursor_drop();                  /* no pointer drawn behind our back while the mode changes */
     if (gpu_active()) {
         /* An enabled VMSVGA device ignores the Bochs VBE ports: the scanout would
          * stay at the old size while the GUI draws at the new one (sheared screen).

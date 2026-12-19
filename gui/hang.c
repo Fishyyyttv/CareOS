@@ -4,6 +4,7 @@
 #include "ui.h"
 #include "tokens.h"
 #include "damage.h"
+#include "latecursor.h"
 
 #define HANG_MARKS 8
 
@@ -57,8 +58,10 @@ int hang_begin(window_t *w, bool force) {
 }
 
 void hang_end(void) { G.armed = false; }
+bool hang_in_app(void) { return G.armed && !G.pause_depth; }
 
 void hang_pause(bool on) {
+    latecursor_drop();                         /* a dialog draws the screen itself */
     if (on) { if (G.pause_depth++ == 0) G.pause_at = timer_ms(); }
     else if (G.pause_depth) { if (--G.pause_depth == 0) G.paused_ms += timer_ms() - G.pause_at; }
 }

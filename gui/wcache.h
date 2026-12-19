@@ -1,35 +1,39 @@
-/* gui/wcache.h -- per-window pixel cache policy (pure; host-tested).
+/* gui/wcache.h -- when a window redraws its surface (pure; host-tested).
  *
- * Re-rendering every window's chrome and app content each frame cost ~35 ms
- * of a ~80 ms frame with four windows open (QEMU). Unfocused, settled windows
- * rarely change, so they are drawn once, snapshotted, and blitted until
- * something that could change their pixels happens. */
+ * The compositor shows a window's last picture until something could have
+ * changed it: input to that window, its size, focus, the theme, or an app that
+ * moves on its own. Output that arrives from other tasks is not announced, so a
+ * window also looks again a few times a second. */
 #ifndef CAREOS_WCACHE_H
 #define CAREOS_WCACHE_H
 #include "pure.h"
 
-#define WCACHE_REFRESH_MS 500u   /* background content still updates at ~2 Hz */
+#define WCACHE_REFRESH_MS 500u   /* background windows still update at ~2 Hz */
+#define WCACHE_FOCUS_MS   250u   /* the focused one at 4 Hz (carets blink at 2) */
 
 typedef struct {
     bool valid;
-    i32  w, h;                   /* size at capture */
+    bool focused;
+    i32  w, h;                   /* as drawn */
     u32  captured_ms;
-    u32  theme_id, font_id;
+    u32  theme_id, font_id, touch;
 } wcache_state_t;
 
 typedef struct {
-    bool focused, animating, hover_near, busy;
-    i32  x, y, w, h;             /* window rect now */
-    i32  screen_w, screen_h;
+    bool focused;
+    bool live;                   /* changes by itself every frame or two (video, games, a clock) */
+    i32  w, h;
     u32  now_ms, theme_id, font_id;
+    u32  touch;                  /* counts everything that may have changed the content */
     u32  stagger_ms;             /* per-window offset so refreshes don't coincide */
 } wcache_query_t;
 
-typedef enum { WC_DRAW = 0, WC_DRAW_AND_CAPTURE, WC_BLIT } wcache_action_t;
+/* KEEP: the picture is right. WANT: redraw when there is time left in this
+ * frame. MUST: redraw before the next frame, what is on show is wrong. */
+typedef enum { WC_KEEP = 0, WC_WANT, WC_MUST } wcache_action_t;
 
-/* Decide how to draw this window this frame. May invalidate *st. */
-wcache_action_t wcache_decide(wcache_state_t *st, const wcache_query_t *q);
-/* Record that the window's pixels were just captured. */
+wcache_action_t wcache_decide(const wcache_state_t *st, const wcache_query_t *q);
+/* Record that the window was just drawn. */
 void wcache_captured(wcache_state_t *st, const wcache_query_t *q);
 
 #endif

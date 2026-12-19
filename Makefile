@@ -268,6 +268,9 @@ C_SRC     := kernel/kernel.c       \
              gui/scale.c           \
              gui/shadow.c          \
              gui/wcache.c          \
+             gui/surface.c         \
+             gui/inputq.c          \
+             gui/latecursor.c      \
              gui/damage.c          \
              gui/aa.c              \
              gui/inspect.c         \
@@ -725,6 +728,11 @@ HT_SRC_keychord :=
 HT_SRC_blit := gui/blit.c
 HT_SRC_scale := gui/scale.c
 HT_SRC_fb_wc := kernel/fb_wc.c
+HT_SRC_surface := gui/surface.c
+HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c
+$(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
+HT_SRC_inputq := gui/inputq.c
+HOST_TESTS += sched_pick
 HT_SRC_wcache := gui/wcache.c
 HT_SRC_damage := gui/damage.c
 HT_SRC_aa := gui/aa.c
@@ -741,7 +749,7 @@ HT_SRC_netrate :=
 HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap textbuf mb2mmap term_layout http_parse fetch_token netrate
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
-HOST_TESTS    += scale fb_wc
+HOST_TESTS    += scale fb_wc surface inputq gfx_target
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

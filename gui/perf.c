@@ -5,6 +5,7 @@
 #include "damage.h"
 #include "blit.h"
 #include "scale.h"
+#include "latecursor.h"
 
 static perf_clock_t s_clock = { .mhz = 1 };
 static bool s_clock_settled;
@@ -54,6 +55,8 @@ static perf_ring_t s_compose, s_present, s_damage;   /* us, us, permille of scre
 /* wait: CPU halted between the last frame and this one. With it every frame is
  * compose + present + wait, and what is left over is input and app ticks. */
 static perf_ring_t s_wait;
+static perf_ring_t s_render;        /* us the apps took to draw into their surfaces, part of the frame */
+static perf_ring_t s_input;         /* us from a mouse report to the frame that shows it */
 static u64 s_idle_total_us, s_idle_seen_us;
 static u64 s_compose_t0;
 static u64 s_bench_compose_us, s_bench_present_us;
@@ -62,6 +65,11 @@ void perf_frame_begin(void) {
     perf_ring_push(&s_wait, (u32)(s_idle_total_us - s_idle_seen_us));
     s_idle_seen_us = s_idle_total_us;
     s_frame_t0 = s_compose_t0 = perf_now_us();
+}
+void perf_render_end(void) {
+    u64 now = perf_now_us();
+    perf_ring_push(&s_render, (u32)(now - s_frame_t0));
+    s_compose_t0 = now;
 }
 void perf_compose_end(void) {
     u64 now = perf_now_us();
@@ -81,6 +89,10 @@ void perf_frame_end(void) {
     if (s_bench && !s_bench_pan) s_bench_present_us += pres;
     s_frames_this_sec++;
     bench_record(us);
+}
+void perf_note_input(u64 tsc) {
+    u64 now = perf_rdtsc();
+    if (tsc && now > tsc) perf_ring_push(&s_input, (u32)((now - tsc) / s_clock.mhz));
 }
 /* Why frames were drawn: per-source frame counts over the last second.
  * Bits as tagged in gui.c: 1 wm anim, 2 Home anim, 3 toast anim, 4 Flow slide,
@@ -186,7 +198,7 @@ static void bench_record(u32 us) {
 
 void perf_hud_draw(void) {
     if (!s_hud) return;
-    char line[128], line2[128];
+    char line[128], line2[160];
     u32 avg = perf_ring_avg(&s_frames);
     ksprintf(line, "%d fps  avg %d.%d ms  p95 %d ms  cpu %d%%  heap %d MB",
               (int)s_fps, (int)(avg / 1000u), (int)(avg / 100u % 10u),
@@ -195,7 +207,8 @@ void perf_hud_draw(void) {
     u32 c = perf_ring_avg(&s_compose), p = perf_ring_avg(&s_present), d = perf_ring_avg(&s_damage);
     u32 wt = perf_ring_avg(&s_wait), late = 0;
     for (u32 i = 0; i < s_frames.n; i++) if (s_frames.v[i] > 16700u) late++;
-    ksprintf(line2, "compose %d.%d  upload %d.%d  wait %d.%d ms  damage %d.%d%%  late %d/%d",
+    ksprintf(line2, "apps %d.%d  compose %d.%d  upload %d.%d  wait %d.%d ms  damage %d.%d%%  late %d/%d",
+              (int)(perf_ring_avg(&s_render) / 1000u), (int)(perf_ring_avg(&s_render) / 100u % 10u),
               (int)(c / 1000u), (int)(c / 100u % 10u), (int)(p / 1000u), (int)(p / 100u % 10u),
               (int)(wt / 1000u), (int)(wt / 100u % 10u), (int)(d / 10u), (int)(d % 10u), (int)late, (int)s_frames.n);
     i32 w1 = gfx_str_width(line), w2 = gfx_str_width(line2);
@@ -228,13 +241,14 @@ void perf_tick(void) {
     s_idle_us = 0;
     s_window_t0 = now;
     if (s_hud) {
-        char line[200];
-        ksprintf(line, "[perf] fps=%d avg_us=%d p95_us=%d worst_us=%d compose_us=%d present_us=%d wait_us=%d damage_pm=%d cpu=%d heap_kb=%d\n",
+        char line[280];
+        ksprintf(line, "[perf] fps=%d avg_us=%d p95_us=%d worst_us=%d render_us=%d compose_us=%d present_us=%d wait_us=%d damage_pm=%d cpu=%d heap_kb=%d surf_kb=%d input_us=%d input_p95=%d late_moves=%d\n",
                   (int)s_fps, (int)perf_ring_avg(&s_frames),
                   (int)perf_ring_pct(&s_frames, 95), (int)perf_ring_max(&s_frames),
-                  (int)perf_ring_avg(&s_compose), (int)perf_ring_avg(&s_present),
+                  (int)perf_ring_avg(&s_render), (int)perf_ring_avg(&s_compose), (int)perf_ring_avg(&s_present),
                   (int)perf_ring_avg(&s_wait), (int)perf_ring_avg(&s_damage),
-                  (int)s_cpu_pct, (int)(kmem_used() / 1024u));
+                  (int)s_cpu_pct, (int)(kmem_used() / 1024u), (int)(surface_bytes() / 1024u),
+                  (int)perf_ring_avg(&s_input), (int)perf_ring_pct(&s_input, 95), (int)latecursor_moves());
         serial_write(line);
         why_roll();
         char wl[200]; kstrcpy(wl, "[perf-why]");

@@ -23,6 +23,7 @@
 typedef struct {
     u32 *px;
     i32  stride;                 /* pixels per row, not bytes */
+    i32  ox, oy;                 /* what (x, y) px[0] is */
     i32  cx0, cy0, cx1, cy1;
 } blit_dst_t;
 
@@ -31,10 +32,12 @@ static bool blit_begin(blit_dst_t *d) {
 
     d->px     = g_target->pixels;
     d->stride = (i32)(g_target->pitch / 4);
-    d->cx0    = 0;
-    d->cy0    = 0;
-    d->cx1    = (i32)g_target->w;
-    d->cy1    = (i32)g_target->h;
+    d->ox     = g_target->ox;
+    d->oy     = g_target->oy;
+    d->cx0    = gfx_tx0();
+    d->cy0    = gfx_ty0();
+    d->cx1    = gfx_tx1();
+    d->cy1    = gfx_ty1();
 
     rect_t clip;
     if (gfx_get_clip(&clip)) {
@@ -353,7 +356,7 @@ void gfx_draw_image(image_t *img, i32 x, i32 y) {
 
     for (i32 dy = y0; dy < y1; dy++) {
         const u32 *srow = img->pixels + (size_t)(dy - y) * img->width;
-        u32       *drow = d.px + (size_t)dy * d.stride;
+        u32       *drow = d.px + (ptrdiff_t)(dy - d.oy) * d.stride - d.ox;
         if (opaque) {
             for (i32 dx = x0; dx < x1; dx++)
                 drow[dx] = srow[dx - x] & 0x00FFFFFFu;
@@ -384,7 +387,7 @@ void gfx_draw_image_alpha(image_t *img, i32 x, i32 y, u8 opacity) {
     u32 gop = (u32)opacity;
     for (i32 dy = y0; dy < y1; dy++) {
         const u32 *srow = img->pixels + (size_t)(dy - y) * img->width;
-        u32       *drow = d.px + (size_t)dy * d.stride;
+        u32       *drow = d.px + (ptrdiff_t)(dy - d.oy) * d.stride - d.ox;
         for (i32 dx = x0; dx < x1; dx++) {
             u32 src = srow[dx - x];
             /* (alpha * opacity) / 255, same divide-free rounding as blend_over.
@@ -415,7 +418,7 @@ void gfx_draw_image_tinted(image_t *img, i32 x, i32 y, u32 tint) {
 
     for (i32 dy = y0; dy < y1; dy++) {
         const u32 *srow = img->pixels + (size_t)(dy - y) * img->width;
-        u32       *drow = d.px + (size_t)dy * d.stride;
+        u32       *drow = d.px + (ptrdiff_t)(dy - d.oy) * d.stride - d.ox;
         for (i32 dx = x0; dx < x1; dx++) {
             u32 a = srow[dx - x] >> 24;
             if (a == 0)    continue;
@@ -446,7 +449,7 @@ void gfx_draw_image_scaled(image_t *img, i32 x, i32 y, i32 w, i32 h) {
         u32 row = ((u32)(dy - y) * ystep) >> 16;
         if (row >= img->height) row = img->height - 1;
         const u32 *srow = img->pixels + (size_t)row * img->width;
-        u32       *drow = d.px + (size_t)dy * d.stride;
+        u32       *drow = d.px + (ptrdiff_t)(dy - d.oy) * d.stride - d.ox;
 
         for (i32 dx = x0; dx < x1; dx++) {
             u32 col = ((u32)(dx - x) * xstep) >> 16;
@@ -481,7 +484,7 @@ void gfx_draw_image_region(image_t *img, i32 sx, i32 sy, i32 sw, i32 sh,
 
     for (i32 py = y0; py < y1; py++) {
         const u32 *srow = img->pixels + (size_t)(sy + (py - dy)) * img->width + sx;
-        u32       *drow = d.px + (size_t)py * d.stride;
+        u32       *drow = d.px + (ptrdiff_t)(py - d.oy) * d.stride - d.ox;
         for (i32 px = x0; px < x1; px++)
             put_argb(&drow[px], srow[px - dx]);
     }

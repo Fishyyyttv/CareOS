@@ -78,8 +78,7 @@ bool wm_on_current_desktop(const window_t *w) {
 /* Last pointer position seen by wm_handle_mouse: an unfocused window with the
  * pointer near it may show hover effects, so it is drawn live, not cached. */
 static i32 s_wm_mouse_x = -10000, s_wm_mouse_y = -10000;
-/* The topmost window within 16 px of the pointer this frame (set by
- * wm_draw_all). Only it can show hover effects; windows below it cannot. */
+/* The topmost window within 16 px of the pointer (set by wm_touch_input). Only it can show hover effects; windows below it cannot. */
 static const window_t *s_wm_hover_top;
 
 static u32 wm_theme_id(void) {
@@ -101,38 +100,23 @@ static bool wm_app_always_live(const window_t *w) {
     }
 }
 
-static wcache_action_t wm_cache_action(window_t *w, i32 wx, i32 wy, i32 wd, i32 ht, bool transition) {
-    /* v0.10: a dragged window is a surface. Its pixels are captured on the
-     * button-down frame (always a full frame) and blitted while it moves, so
-     * dragging no longer re-runs the app's draw every frame. Live apps (video,
-     * games) keep drawing; a capture needs the whole window on screen. */
-    if (w->dragging && !transition && w->opacity == 255 && !wm_app_always_live(w)) {
-        if (w->wcache.valid && w->wcache_px && w->wcache.w == wd && w->wcache.h == ht &&
-            w->wcache.theme_id == wm_theme_id() && w->wcache.font_id == font_active_index())
-            return WC_BLIT;
-        bool on_screen = wx >= 0 && wy >= 0 && wx + wd <= (i32)SCREEN_W && wy + ht <= (i32)SCREEN_H;
-        return on_screen ? WC_DRAW_AND_CAPTURE : WC_DRAW;
-    }
-    wcache_query_t q;
-    kmemset(&q, 0, sizeof q);
-    q.focused    = w->focused;
-    q.animating  = transition || w->animating || w->opacity != 255;
-    (void)wx; (void)wy;
-    q.hover_near = (w == s_wm_hover_top);
-    q.busy       = wm_app_always_live(w) || w->showing_snap_layouts ||
-                   w->hover_edge != RESIZE_NONE || w->resizing || w->dragging;
-    q.x = wx; q.y = wy; q.w = wd; q.h = ht;
-    q.screen_w = (i32)SCREEN_W; q.screen_h = (i32)SCREEN_H;
-    q.now_ms   = timer_ms();
-    q.theme_id = wm_theme_id();
-    q.font_id  = font_active_index();
-    q.stagger_ms = (u32)((w - windows) * 97 % 400);
-    wcache_action_t a = wcache_decide(&w->wcache, &q);
-    if (a == WC_DRAW && w->focused && w->wcache_px) {       /* free RAM while focused */
-        kfree(w->wcache_px); w->wcache_px = NULL;
-    }
-    if (a == WC_BLIT && !w->wcache_px) a = WC_DRAW;
-    return a;
+/* Something happened that can change what w shows: redraw it soon. */
+void wm_touch(window_t *w) { if (w) w->touch++; }
+void wm_touch_app(app_id_t app) {
+    for (int i = 0; i < MAX_WINDOWS; i++) if (windows[i].active && windows[i].app == app) windows[i].touch++;
+}
+
+static void wm_surface_query(const window_t *w, wcache_query_t *q) {
+    kmemset(q, 0, sizeof *q);
+    q->focused  = w->focused;
+    q->live     = wm_app_always_live(w) || g_inspect_on;
+    q->w = w->rect.w; q->h = w->rect.h;
+    q->now_ms   = timer_ms();
+    q->theme_id = wm_theme_id();
+    q->font_id  = font_active_index();
+    /* Being dragged changes where a window is, not what is in it. */
+    q->touch    = w->dragging && w->wcache.valid ? w->wcache.touch : w->touch;
+    q->stagger_ms = (u32)((w - windows) * 97 % 400);
 }
 
 /* Damage a window's footprint, shadow included (v0.10 partial frames). */
@@ -146,23 +130,6 @@ bool wm_drag_active(void) {
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].active && windows[i].dragging) return true;
     return false;
-}
-
-static void wm_cache_capture(window_t *w, i32 wx, i32 wy, i32 wd, i32 ht) {
-    if (w->wcache_px && (w->wcache.w != wd || w->wcache.h != ht)) {
-        kfree(w->wcache_px); w->wcache_px = NULL;
-    }
-    if (!w->wcache_px) w->wcache_px = (u32 *)kmalloc((size_t)wd * (size_t)ht * 4u);
-    if (!w->wcache_px) { w->wcache.valid = false; return; }
-    /* A partial frame drew only its damage box; around it the back buffer
-     * holds the finished frame, so a snapshot would bake other layers in. */
-    if (gfx_frame_partial()) { w->wcache.valid = false; return; }
-    gfx_snapshot_rect(wx, wy, wd, ht, w->wcache_px);
-    wcache_query_t q;
-    kmemset(&q, 0, sizeof q);
-    q.w = wd; q.h = ht; q.now_ms = timer_ms();
-    q.theme_id = wm_theme_id(); q.font_id = font_active_index();
-    wcache_captured(&w->wcache, &q);
 }
 
 /* -- Idle tracking (for screensaver / auto-lock) -------------------------- */
@@ -407,7 +374,7 @@ static void wm_refocus_after(window_t *skip) {
  * original wm_close side effects (slot freed, cascade count decremented, buffer freed). */
 static void wm_finish_close(window_t *w) {
     if (w->win_buffer.pixels) { kfree(w->win_buffer.pixels); w->win_buffer.pixels = NULL; }
-    if (w->wcache_px) { kfree(w->wcache_px); w->wcache_px = NULL; }
+    if (w->surface) { u32 id = w->surface; w->surface = 0; surface_destroy(id); }
     if (appguard_crashed(w)) goto app_gone;        /* trust: its state is suspect; the draft holds the text */
     HANG_GUARD_BEGIN(w, true)         /* even a frozen app gets to save; if it hangs here too, the rest still goes */
     if (w->app == APP_TERMINAL) app_terminal_close(w);
@@ -1102,29 +1069,55 @@ static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **su
 }
 
 /* -- Draw one window (direct-to-screen, no intermediate buffer) ------------- */
-static void draw_window(window_t *w);
+static void window_paint(window_t *w, bool transition);
 
-/* Overview: window w drawn alone, at its own place, then copied into dst
- * (w->rect.w x w->rect.h ARGB, alpha 0 outside the rounded corners). Needs a
- * whole frame; the caller covers the scene afterwards. */
+/* Bring w's surface up to date: draw the whole window into the back buffer and
+ * commit. Only the pixels that came out different are damaged, so a window that
+ * was asked to redraw for nothing costs no screen update. False when there is no
+ * memory for a surface; the window is then drawn straight to the screen. */
+static bool window_render(window_t *w) {
+    wcache_query_t q;
+    wm_surface_query(w, &q);
+    i32 x = w->rect.x, y = w->rect.y;
+    u32 st = 0, *px = NULL;
+    if (!w->surface) w->surface = surface_create(q.w, q.h, SURFACE_XRGB8888);
+    if (surface_resize(w->surface, q.w, q.h)) px = surface_map(w->surface, false, &st);
+    if (!px) { w->wcache.valid = false; return false; }
+    gfx_buffer_t t = { px, (u32)q.w, (u32)q.h, st * 4u, x, y };
+    gfx_ctx_t saved;
+    gfx_target_begin(&t, &saved);
+    window_paint(w, false);
+    gfx_target_end(&saved);
+    damage_rect_t d;
+    if (surface_commit(w->surface, NULL, 0, &d)) gui_damage(x + d.x, y + d.y, d.w, d.h);
+    wcache_captured(&w->wcache, &q);
+    return true;
+}
+
+/* The picture to show for w at its present size, drawn now if there is none. */
+static const u32 *window_picture(window_t *w, u32 *stride) {
+    i32 fw = 0, fh = 0;
+    const u32 *px = surface_front(w->surface, &fw, &fh, stride);
+    if (px && fw == w->rect.w && fh == w->rect.h) return px;
+    if (!window_render(w)) return NULL;
+    return surface_front(w->surface, NULL, NULL, stride);
+}
+
+/* Overview: w's picture copied into dst (w->rect.w x w->rect.h ARGB, alpha 0
+ * outside the rounded corners). */
 bool wm_window_pixels(window_t *w, u32 *dst) {
-    if (!w || !dst || !w->active || w->minimized || gfx_frame_partial()) return false;
+    if (!w || !dst || !w->active || w->minimized) return false;
     if (w->animating && w->anim_kind != WM_ANIM_NONE) return false;
-    bool snap = w->showing_snap_layouts;
-    w->showing_snap_layouts = false;
-    draw_window(w);
-    w->showing_snap_layouts = snap;
-    i32 x = w->rect.x, y = w->rect.y, ww = w->rect.w, hh = w->rect.h;
-    gfx_snapshot_rect(x, y, ww, hh, dst);
+    u32 st = 0;
+    const u32 *px = window_picture(w, &st);
+    if (!px) return false;
+    i32 ww = w->rect.w, hh = w->rect.h;
     for (i32 r = 0; r < hh; r++) {
-        i32 x0 = x, x1 = x + ww;
-        if (!rr_row_span(x, y, ww, hh, CDL_R_WINDOW, y + r, &x0, &x1)) { x0 = x1 = x; }
+        i32 x0, x1;
+        if (!rr_row_span(0, 0, ww, hh, CDL_R_WINDOW, r, &x0, &x1)) x0 = x1 = 0;
+        const u32 *from = px + (u32)r * st;
         u32 *row = dst + (u32)r * (u32)ww;
-        for (i32 c = 0; c < ww; c++) {
-            i32 sx = x + c, sy = y + r;
-            bool in = sx >= x0 && sx < x1 && sx >= 0 && sy >= 0 && sx < (i32)SCREEN_W && sy < (i32)SCREEN_H;
-            row[c] = in ? (row[c] | 0xFF000000u) : 0;
-        }
+        for (i32 i = 0; i < ww; i++) row[i] = i >= x0 && i < x1 ? (from[i] | 0xFF000000u) : 0;
     }
     return true;
 }
@@ -1173,14 +1166,30 @@ static void draw_window(window_t *w) {
         else        gfx_shadow_soft_ex(wx, wy, wd, ht, CDL_R_WINDOW, blur, alpha, dy);
     }
 
-    /* Unfocused, settled windows are blitted from their cached pixels. */
-    wcache_action_t wc = wm_cache_action(w, wx, wy, wd, ht, transition);
-    if (wc == WC_BLIT) {
-        gfx_blit_argb_rounded(wx, wy, w->wcache_px, wd, ht, CDL_R_WINDOW);
-        return;
+    const u32 *px = NULL; u32 st = 0;
+    if (!transition) px = window_picture(w, &st);
+    if (px) gfx_blit_surface(wx, wy, px, wd, ht, st, CDL_R_WINDOW);
+    else {                                     /* a transition's empty frame, or no memory */
+        wm_corners(wx, wy, wd, ht, false);
+        window_paint(w, transition);
+        wm_corners(wx, wy, wd, ht, true);
     }
 
-    wm_corners(wx, wy, wd, ht, false);
+    /* The arrange menu hangs below the bar and may pass the window's edge, so
+     * it is drawn after the corners and never lands in the pixel cache. */
+    if (!transition && w->showing_snap_layouts) wm_draw_snap_layouts(w);
+
+    /* Fade: overlay the background colour at (255-opacity) inside the rounded
+     * window shape so open/restore read as a fade-in and close/minimise as a
+     * fade-out. Opacity is 255 for settled windows, so this is a no-op then. */
+    if (w->opacity < 255)
+        gfx_rect_rounded_blend(wx, wy, wd, ht, CDL_R_WINDOW, COL_BG, 255 - w->opacity);
+}
+
+/* The window itself, square corners and all, at its own place in the current
+ * target: frame, bar and (not during a transition) the app's content. */
+static void window_paint(window_t *w, bool transition) {
+    i32 wx = w->rect.x, wy = w->rect.y, wd = w->rect.w, ht = w->rect.h;
     const wm_chrome_palette_t *chrome = theme_window_chrome();
     /* Opaque scanline fill: avoid alpha arithmetic across the whole window.
      * The saved corner tiles restore the rounded silhouette after app paint.
@@ -1275,18 +1284,6 @@ static void draw_window(window_t *w) {
 
     /* The focused window's edge carries the Flow accent. */
     gfx_rect_rounded_outline(wx, wy, wd, ht, CDL_R_WINDOW, w->focused ? chrome->border_focus : chrome->border);
-    wm_corners(wx, wy, wd, ht, true);
-    if (wc == WC_DRAW_AND_CAPTURE) wm_cache_capture(w, wx, wy, wd, ht);
-
-    /* The arrange menu hangs below the bar and may pass the window's edge, so
-     * it is drawn after the corners and never lands in the pixel cache. */
-    if (!transition && w->showing_snap_layouts) wm_draw_snap_layouts(w);
-
-    /* Fade: overlay the background colour at (255-opacity) inside the rounded
-     * window shape so open/restore read as a fade-in and close/minimise as a
-     * fade-out. Opacity is 255 for settled windows, so this is a no-op then. */
-    if (w->opacity < 255)
-        gfx_rect_rounded_blend(wx, wy, wd, ht, CDL_R_WINDOW, COL_BG, 255 - w->opacity);
 }
 
 /* Where the pointer is, for apps that draw hover states in their content. */
@@ -1327,14 +1324,12 @@ static void wm_draw_ghost(void) {
     gfx_rect_rounded_outline(r.x + 1, r.y + 1, r.w - 2, r.h - 2, TK_R_POP - 1, tk_line(g_theme->ground));
 }
 
-/* Sort windows by z_order before drawing so layering is always correct.
-   Multi-desktop: only show windows on current desktop (or desktop==0 shows all). */
-void wm_draw_all(void) {
-    int order[MAX_WINDOWS];
+/* The windows on show, bottom to top: those of this desktop and the sticky
+ * ones (desktop == 0xFF). */
+static int wm_stack(int order[MAX_WINDOWS]) {
     int cnt = 0;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         if (!windows[i].active || windows[i].minimized) continue;
-        /* Show window if it belongs to current desktop OR is "sticky" (desktop==0xFF) */
         if (windows[i].desktop != g_current_desktop && windows[i].desktop != 0xFF) continue;
         order[cnt++] = i;
     }
@@ -1343,6 +1338,14 @@ void wm_draw_all(void) {
             if (windows[order[a]].z_order > windows[order[b]].z_order) {
                 int tmp = order[a]; order[a] = order[b]; order[b] = tmp;
             }
+    return cnt;
+}
+
+/* The pointer or a button did something: what is under the pointer may look
+ * different, and so may the window it just left. With act (a button, the wheel,
+ * a key) the focused window too. */
+static void hover_update(const int *order, int cnt, bool moved, bool act) {
+    const window_t *was = s_wm_hover_top;
     s_wm_hover_top = NULL;
     for (int i = cnt - 1; i >= 0; i--) {
         const window_t *w = &windows[order[i]];
@@ -1351,6 +1354,70 @@ void wm_draw_all(void) {
             s_wm_hover_top = w; break;
         }
     }
+    for (int i = 0; i < cnt; i++) {
+        window_t *w = &windows[order[i]];
+        bool hover = w == was || w == s_wm_hover_top;
+        if ((hover && (moved || was != s_wm_hover_top)) || (act && w->focused)) w->touch++;
+    }
+}
+void wm_touch_input(bool act) {
+    int order[MAX_WINDOWS], cnt = wm_stack(order);
+    hover_update(order, cnt, true, act);
+}
+
+/* A picture that has a surface: not mid-transition, not full screen (that is
+ * drawn straight to the screen). */
+static bool wm_has_picture(const window_t *w) {
+    return !(w->animating && w->anim_kind != WM_ANIM_NONE) && !w->fullscreen;
+}
+
+/* Would a frame now show something new in a window? Apps that move on their own
+ * ask for their frames themselves. */
+bool wm_surfaces_due(void) {
+    int order[MAX_WINDOWS], cnt = wm_stack(order);
+    for (int i = 0; i < cnt; i++) {
+        window_t *w = &windows[order[i]];
+        if (!wm_has_picture(w)) continue;
+        wcache_query_t q;
+        wm_surface_query(w, &q);
+        q.live = false;
+        if (wcache_decide(&w->wcache, &q) != WC_KEEP) return true;
+    }
+    return false;
+}
+
+/* Let the apps draw, before the frame is composed: the windows whose picture is
+ * wrong, then, top first, those that may have changed, until budget_us is spent.
+ * The rest keep their last picture and come first-come in a later frame, but none
+ * waits longer than a second. live: also the apps that move on their own. */
+#define WM_RENDER_LATE_MS 1000u
+void wm_render_surfaces(u32 budget_us, bool live) {
+    int order[MAX_WINDOWS], cnt = wm_stack(order);
+    for (int i = 0; i < MAX_WINDOWS; i++) {            /* tucked away: its picture only takes memory */
+        window_t *w = &windows[i];
+        if (w->surface && w->active && w->minimized && !w->animating) {
+            surface_destroy(w->surface); w->surface = 0; w->wcache.valid = false;
+        }
+    }
+    hover_update(order, cnt, false, false);            /* a window may have opened under a still pointer */
+    u64 t0 = perf_now_us();
+    for (int i = cnt - 1; i >= 0; i--) {
+        window_t *w = &windows[order[i]];
+        if (!wm_has_picture(w)) continue;
+        wcache_query_t q;
+        wm_surface_query(w, &q);
+        if (!live && !w->focused) q.live = false;
+        wcache_action_t a = wcache_decide(&w->wcache, &q);
+        if (a == WC_KEEP) continue;
+        if (a == WC_WANT && perf_now_us() - t0 >= budget_us &&
+            (u32)(q.now_ms - w->wcache.captured_ms) < WM_RENDER_LATE_MS) continue;
+        window_render(w);
+    }
+}
+
+void wm_draw_all(void) {
+    int order[MAX_WINDOWS];
+    int cnt = wm_stack(order);
     for (int i = 0; i < cnt; i++)
         draw_window(&windows[order[i]]);
     wm_draw_ghost();
@@ -1526,7 +1593,7 @@ void wm_handle_mouse(mouse_t *m) {
     bool hit_hung = hit && hang_is_hung(hit);
     if (hit && hit->focused && !hit_hung && (m->x != s_hover_px || m->y != s_hover_py)) {
         s_hover_px = m->x; s_hover_py = m->y;
-        hit->wcache.valid = false;                 /* hover states live in app content */
+        wm_touch(hit);                             /* hover states live in app content */
         if (hit->app == APP_BROWSER && !hit->minimized) app_browser_hover(hit, m->x, m->y);
     }
     if (m->scroll_delta != 0 && hit && !hit->minimized && !hit_hung) {
@@ -1935,6 +2002,18 @@ bool wm_busy(void) {
         const window_t *w = &windows[i];
         if (w->active && (w->dragging || w->resizing || w->showing_snap_layouts)) return true;
     }
+    return snap_assist_active();
+}
+
+bool wm_direct_active(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && !windows[i].minimized && windows[i].fullscreen && wm_on_current_desktop(&windows[i])) return true;
+    return false;
+}
+
+bool wm_flyout_open(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && windows[i].showing_snap_layouts) return true;
     return snap_assist_active();
 }
 

@@ -352,6 +352,8 @@ void task_block_unless(volatile bool *flag);  /* sleep until task_wake unless *f
 void task_wake(int idx);                      /* idx as returned by task_create */
 bool sched_other_ready(void);
 void task_set_timeslice(int idx, u32 ticks);
+void task_set_high_priority(int idx);   /* runs the moment it is ready; must sleep most of the time */
+void task_sleep_until(u32 ms);          /* block until timer_ms() reaches ms */
 bool net_trylock(void);
 void net_count_tx(u32 len);
 void net_get_counters(u32 *rx_bytes, u32 *tx_bytes);

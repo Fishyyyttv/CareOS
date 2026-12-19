@@ -1781,11 +1781,11 @@ static void browser_draw_impl(window_t *w) {
         gfx_rect_rounded(sb_x + 1, sb_y, 5, sb_h, 3, COL_DIM);
     }
 
-    /* Capture the page area for reuse -- only when it is wholly on screen,
-     * or the missing part would be wrong once the window moves. */
+    /* Capture the page area for reuse -- only when it is wholly inside what is
+     * being drawn to, or the missing part would be wrong once the window moves. */
     w->bview_valid = false;
-    if (cacheable && cr.x >= 0 && cont_y >= 0 && cr.w > 0 && cont_h > 0 &&
-        cr.x + cr.w <= (i32)SCREEN_W && cont_y + cont_h <= (i32)SCREEN_H) {
+    if (cacheable && cr.x >= gfx_tx0() && cont_y >= gfx_ty0() && cr.w > 0 && cont_h > 0 &&
+        cr.x + cr.w <= gfx_tx1() && cont_y + cont_h <= gfx_ty1()) {
         if (w->bview_px && (w->bview_w != cr.w || w->bview_h != cont_h)) {
             kfree(w->bview_px); w->bview_px = NULL;
         }
@@ -2053,7 +2053,7 @@ void app_browser_hover(window_t *w, i32 x, i32 y) {
     last_ms = now; lx = x; ly = y;
     hover_req_t q = { w->browser_page, x - cr.x, y - top + w->browser_scroll, 0 };
     browser_js_call(hover_cb, &q);
-    if (q.r) w->wcache.valid = false;
+    if (q.r) wm_touch(w);
 }
 
 typedef struct { web_page_t *pg; int x, y, dy, r; } wheel_req_t;
@@ -2068,7 +2068,7 @@ void app_browser_wheel(window_t *w, i32 x, i32 y, i32 delta) {
         if (y >= top) {
             wheel_req_t q = { w->browser_page, x - cr.x, y - top + w->browser_scroll, -delta * FH * 3, 0 };
             browser_js_call(wheel_cb, &q);
-            if (q.r) { w->wcache.valid = false; return; }
+            if (q.r) { wm_touch(w); return; }
         }
     }
     app_browser_scroll(w, delta);

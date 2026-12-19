@@ -31,6 +31,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "desktops.h"
 #include "shellprefs.h"
 #include "damage.h"
+#include "latecursor.h"
 #include "inspect.h"
 #include "nightlight.h"
 #include "alttab.h"
@@ -411,7 +412,6 @@ static void enter_desktop(mouse_t *mouse) {
 /* Compose one frame, or one partial-frame pass (the frame clip is set), into
  * the back buffer, bottom layer first. */
 static void compose_frame(mouse_t *mouse, u32 now, bool full) {
-    if (full) inspect_frame_begin();
     scene_slide_begin(mouse, now);                       /* a desktop switch starts its slide here */
     if (scene_slide_active()) scene_slide_draw();
     else if (overview_covers_scene()) render_backdrop(mouse, now);   /* windows are thumbnails there */
@@ -438,8 +438,9 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     gfx_ripples_draw();
     inspect_draw(mouse);                /* Care+Shift+G: grid, boxes, the box under the pointer */
     perf_hud_draw();
-    if (!mouse_is_relative()) mouse_draw_cursor(mouse->x, mouse->y);
-    if (nightlight_active_now()) gfx_nightlight_pass(nightlight_strength());   /* last: over everything */
+    u32 nl = nightlight_active_now() ? nightlight_strength() : 0;
+    if (nl) gfx_nightlight_pass(nl);    /* over everything; the pointer is drawn with it */
+    if (!mouse_is_relative()) latecursor_draw(nl);
 }
 
 void gui_run(void) {
@@ -469,6 +470,7 @@ void gui_run(void) {
 
     widgets_init();
     perf_init();
+    latecursor_start();
 #ifdef CAREOS_PERF_HUD_AT_BOOT
     perf_hud_set(true);                     /* make PERF_HUD=1: HUD + 1 Hz serial frame log */
 #endif
@@ -533,8 +535,9 @@ void gui_run(void) {
             bool mouse_changed = false;    /* pointer moved, a button or the wheel changed */
             bool hover_motion = false;     /* only the pointer moved: the router decides how much to redraw */
 
+            bool keyed = false;
             while (keyboard_haschar()) {
-                activity = true; g_redraw_why |= 1u << 16;
+                activity = keyed = true; g_redraw_why |= 1u << 16;
                 char c = gui_read_key();
                 char kl = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
                 
@@ -661,6 +664,8 @@ void gui_run(void) {
                 else { window_t *fw = wm_focused(); if (fw) wm_handle_key(c, fw); }
             }
 
+            if (keyed) wm_touch_input(true);
+
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
              * or Windows. Polled every frame (it is a modifier, not a char). */
             if (alttab_poll()) activity = true;     /* Alt let go: switch */
@@ -728,7 +733,7 @@ void gui_run(void) {
             if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
-            { extern bool app_files_tick(void); if (app_files_tick()) { activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
+            { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }
             if (overview_animating()) { activity = true; g_redraw_why |= 1u << 5; }
@@ -774,7 +779,7 @@ void gui_run(void) {
                     else if (media_video_due()) { activity = true; g_redraw_why |= 1u << 14; } /* a video's next picture */
                     else if (now - last_media >= 500) {         /* the player's clock */
                         media_status_t ms; media_status(&ms);
-                        if (ms.active || ms.loading || ms.error[0]) { activity = true; last_media = now; }
+                        if (ms.active || ms.loading || ms.error[0]) { wm_touch(bw); activity = true; last_media = now; }
                     }
                 }
             }
@@ -929,7 +934,15 @@ void gui_run(void) {
                     desktop_handle_mouse(&mouse);
                     wm_handle_mouse(&mouse);
                 }
+                /* The pointer moved over windows or the bare desktop: windows that
+                 * look different now say so when they redraw, and the desktop layer
+                 * asks for a whole frame itself (backdrop_rebuild_due). */
+                if (hover_motion && !s_hover_on_shelf && !wm_flyout_open() && !wm_direct_active() &&
+                    !overview_visible() && !shelf_popover_open() && !g_inspect_on) {
+                    partial_req = true; hover_motion = false; g_redraw_why |= 1u << 21;
+                }
             }
+            if (mouse_changed) wm_touch_input(activity || mouse.left);
             s_hover_on_shelf = hover_on_shelf_now;
             if (hover_motion) activity = true;          /* motion nobody drew partially: whole frame */
             if (dnd_active() || clip_popup_visible() || fassoc_ui_visible()) { activity = true; g_redraw_why |= 1u << 9; }
@@ -945,12 +958,29 @@ void gui_run(void) {
                 }
             }
 
-            static u32 s_last_frame_start = 0;
-            u32 frame_now = timer_ms();
-            if ((needs_redraw || partial_req) && (u32)(frame_now - s_last_frame_start) >= GUI_FRAME_MIN_MS) {
-                /* Count rendering toward the interval, avoiding an extra delay
-                 * after frames that already take longer than the budget. */
-                s_last_frame_start = frame_now;
+            /* Frames start on a steady 60 Hz beat, whatever asked for them: input
+             * that came in since the last one has been merged into one step above.
+             * On each beat the apps whose windows are due draw into their surfaces
+             * first; a beat on which nothing changed ends here. */
+            static u32 s_last_beat = 0;
+            u32 frame_now = timer_ms(), beat = frame_now / GUI_FRAME_MIN_MS;
+            bool on_beat = beat != s_last_beat;
+            if (on_beat) {
+                s_last_beat = beat;
+                if (!needs_redraw && !partial_req && wm_surfaces_due()) { partial_req = true; g_redraw_why |= 1u << 22; }
+                if (needs_redraw || partial_req) {
+                    perf_frame_begin();
+                    if (needs_redraw) inspect_frame_begin();
+                    wm_render_surfaces(g_inspect_on ? 0xFFFFFFFFu : WM_RENDER_BUDGET_US, needs_redraw);
+                    perf_render_end();
+                    { i32 px, py; if (latecursor_pos(&px, &py)) { cursor_lx = px; cursor_ly = py; } }
+                    if (!needs_redraw && !g_damage.n && !g_damage.full && !backdrop_rebuild_due(now) &&
+                        (mouse_is_relative() || (mouse.x == cursor_lx && mouse.y == cursor_ly))) {
+                        partial_req = false; g_redraw_why = 0;
+                    }
+                }
+            }
+            if (on_beat && (needs_redraw || partial_req)) {
                 /* v0.10 partial frames: when only damage-aware sources asked
                  * (Pip, the Home caret, a window drag, the bench window), add
                  * the cursor (if it moved) and the HUD, then compose and present
@@ -966,9 +996,9 @@ void gui_run(void) {
                 }
                 if (!needs_redraw) {
                     if (!mouse_is_relative() && (mouse.x != cursor_lx || mouse.y != cursor_ly)) {
-                        i32 pe = a11y_pointer_extent();       /* trust: Bigger pointer needs a larger box */
-                        gui_damage(cursor_lx - 4, cursor_ly - 4, pe, pe);
-                        gui_damage(mouse.x - 4, mouse.y - 4, pe, pe);
+                        rect_t a = pointer_box(cursor_lx, cursor_ly), b = pointer_box(mouse.x, mouse.y);
+                        gui_damage(a.x, a.y, a.w, a.h);
+                        gui_damage(b.x, b.y, b.w, b.h);
                     }
                     if (perf_hud_enabled()) gui_damage((i32)SCREEN_W - 780, 0, 780, 96);
                     nbox = damage_boxes(&g_damage, (i32)SCREEN_W, (i32)SCREEN_H, 600, boxes, 4);
@@ -976,8 +1006,8 @@ void gui_run(void) {
                     nbox = 0;                        /* make NO_PARTIAL=1: always whole frames (A/B, kill switch) */
 #endif
                 }
-                perf_frame_begin();
                 ui_frame_begin();
+                latecursor_frame_begin(mouse.x, mouse.y);
                 if (!nbox) {
                     compose_frame(&mouse, now, true);
                 } else {
@@ -993,6 +1023,8 @@ void gui_run(void) {
                 g_redraw_why = 0;
                 gfx_flip();
                 gfx_frame_clip_clear();
+                if (!mouse_is_relative()) latecursor_frame_end();
+                perf_note_input(mouse_take_oldest());
                 damage_reset(&g_damage);
                 perf_frame_end();
                 ui_frame_end((u32)(timer_ms() - frame_now));

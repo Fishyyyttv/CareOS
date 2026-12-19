@@ -30,6 +30,7 @@
  * (call setjmp); 2: already inside a guard (just call). */
 int      hang_begin(window_t *w, bool force);
 void     hang_end(void);
+bool     hang_in_app(void);   /* app code is running now, and no dialog is up */
 jmp_buf *hang_jb(void);
 
 bool hang_is_hung(const window_t *w);
