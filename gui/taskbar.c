@@ -17,6 +17,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "canvas.h"
 #include "ui.h"
 #include "tokens.h"
 #include "desktops.h"
@@ -109,7 +110,7 @@ void shell_launch(app_id_t app, const char *name) {
             notify_push_ex(app, name ? name : shell_app_name(app), msg, NULL, NULL, NULL);
         }
         if (w->minimized) wm_minimize(w);      /* toggles: plays the restore */
-        else wm_focus(w);
+        else { wm_focus(w); canvas_reveal(w); }
         return;
     }
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
@@ -1154,10 +1155,10 @@ bool shelf_handle_mouse(mouse_t *m) {
                     if (o == front) { after = true; continue; }
                     if (after && o && o->active && o->app == app && wm_on_current_desktop(o)) { next = o; break; }
                 }
-            if (next) { if (next->minimized) wm_minimize(next); else wm_focus(next); return true; }
+            if (next) { if (next->minimized) wm_minimize(next); else { wm_focus(next); canvas_reveal(next); } return true; }
         }
         if (front) wm_minimize(front);
-        else if (w) { if (w->minimized) wm_minimize(w); else wm_focus(w); }
+        else if (w) { if (w->minimized) wm_minimize(w); else { wm_focus(w); canvas_reveal(w); } }
         else shell_launch(app, shell_app_name(app));
         return true;
     }

@@ -9,6 +9,7 @@
 #include "kernel.h"
 #include "window_chrome.h"
 #include "motion.h"
+#include "flight.h"
 #include "tokens.h"
 
 typedef struct web_page web_page_t;
@@ -460,6 +461,8 @@ typedef struct window {
     u8     opacity;       /* 0-255 */
     u8     anim_kind;     /* WM_ANIM_* : open / close / minimise transition */
     rect_t anim_from;     /* where the transition starts: dock slot or a scaled-down copy */
+    glide_t glide;        /* on the canvas: moving to target_rect (gui/flight.h) */
+    bool   glide_hand;    /* ... because it is dragged or resized */
     spring_t anim_sp;     /* transition progress, Q16: 0 = at anim_from, 1 = at target_rect (home) */
     u8     hover_edge;    /* RESIZE_* edge the cursor is over, for the highlight */
 
@@ -715,6 +718,8 @@ bool      wm_app_multi(app_id_t app);    /* the app can have more than one windo
 window_t *wm_open_new(app_id_t app, const char *title, i32 x, i32 y, i32 w, i32 h);   /* a further window, if it can */
 void      wm_close(window_t *w);
 void      wm_focus(window_t *w);
+void      wm_unfocus(void);                      /* the keyboard belongs to the desktop itself */
+bool      wm_glided(void);                       /* a window moved on the canvas since the last call (its box is damaged) */
 void      wm_draw_all(void);
 void      wm_touch(window_t *w);                 /* its content may have changed: redraw it soon */
 void      wm_touch_app(app_id_t app);
@@ -990,7 +995,7 @@ u32  gfx_frost_us(void);                      /* what the last blur took */
 void gfx_frost_drop(void);                    /* blur it again when next asked for */
 /* gfx_blit_surface_scaled with smooth corners, over `under` where it is see-through. */
 void gfx_blit_window(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
-                     i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under);
+                     i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under, u8 alpha);
 /* A panel of glass. False, with nothing drawn, when there is no glass to draw. */
 bool gfx_glass_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha);
 /* Turn what is already drawn there in one of the key colours into glass. */

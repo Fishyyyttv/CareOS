@@ -74,5 +74,27 @@ int main(void) {
     assert(camera_mip_level(Q) == 0 && camera_mip_level(2 * Q) == 0);
     assert(camera_mip_level(Q / 2 + 1) == 0 && camera_mip_level(Q / 2) == 1);
     assert(camera_mip_level(Q / 4) == 2 && camera_mip_level(Q / 5) == 2 && camera_mip_level(Q / 16) == 4);
+
+    /* Through: a window opening at 0.92 is that much smaller around its own middle. */
+    camera_set(&c, 1000 * (i64)Q, 500 * (i64)Q, Q / 2);
+    i64 hx = 700 * (i64)Q, hy = 400 * (i64)Q;
+    camera_t t = camera_through(&c, hx, hy, hx, hy, Q * 92 / 100);
+    b = camera_box(&t, 600, 300, 200, 200);
+    assert(abs(b.x1 - b.x0 - 92) <= 1 && abs((b.x0 + b.x1) / 2 - 810) <= 1 && abs((b.y0 + b.y1) / 2 - 490) <= 1);
+    t = camera_through(&c, hx, hy, hx, hy, Q);
+    assert(t.x == c.x && t.y == c.y && t.zoom == c.zoom);
+    t = camera_through(&c, hx, hy, 1200 * (i64)Q, 900 * (i64)Q, Q / 10);      /* shrinking into the Shelf */
+    b = camera_box(&t, 600, 300, 200, 200);
+    assert(abs((b.x0 + b.x1) / 2 - 1060) <= 1 && abs((b.y0 + b.y1) / 2 - 740) <= 1 && abs(b.x1 - b.x0 - 10) <= 1);
+    t = camera_through(&c, hx, hy, hx, hy, 0); assert(t.zoom > 0);
+
+    /* Nearest: a 3 x 2 grid, and a window that is mostly below is not "to the right". */
+    camera_box_t g[6] = { {0,0,100,100}, {200,0,300,100}, {400,0,500,100}, {0,200,100,300}, {200,200,300,300}, {400,200,500,300} };
+    assert(camera_nearest(g, 6, 0, 50, 50, 1) == 1 && camera_nearest(g, 6, 0, 50, 50, 3) == 3);
+    assert(camera_nearest(g, 6, 4, 250, 250, 0) == 3 && camera_nearest(g, 6, 4, 250, 250, 2) == 1);
+    assert(camera_nearest(g, 6, 0, 50, 50, 0) == -1 && camera_nearest(g, 6, 2, 450, 50, 1) == -1);
+    assert(camera_nearest(g, 6, -1, -500, 60, 1) == 0);                  /* from a view with nothing in it */
+    g[1] = (camera_box_t){ 20, 900, 120, 1000 };
+    assert(camera_nearest(g, 2, 0, 50, 50, 1) == -1 && camera_nearest(g, 2, 0, 50, 50, 3) == 1);
     return 0;
 }

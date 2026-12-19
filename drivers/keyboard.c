@@ -169,6 +169,8 @@ bool keyboard_ctrl_held(void) { return ctrl_down; }
 bool keyboard_alt_held(void) { return alt_down; }
 bool keyboard_shift_held(void) { return shift_down; }
 bool keyboard_super_held(void) { return super_down; }
+/* The pointer did something with Super held: letting go is not a tap. */
+void keyboard_super_use(void) { super_used = true; }
 bool keyboard_key_held(u8 code) { return key_held[code]; }
 
 /* One-shot: true once after a lone Super tap, then clears. */

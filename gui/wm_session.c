@@ -16,6 +16,7 @@
  * the layout are left alone. Per user, like every other file here. */
 #include "kernel.h"
 #include "gui.h"
+#include "canvas.h"
 #include "flowsave.h"
 #include "snapmath.h"
 #include "damage.h"
@@ -90,6 +91,7 @@ static rect_t fit_rect(app_id_t app, i32 x, i32 y, i32 w, i32 h) {
     if (h < mnh) h = mnh;
     if (w > sw) w = sw;
     if (h > uh) h = uh;
+    if (canvas_on()) return rect_make(x, y, w, h);      /* the canvas goes on past the screen */
     if (x + w > sw) x = sw - w;
     if (y + h > uh) y = uh - h;
     if (x < 0) x = 0;

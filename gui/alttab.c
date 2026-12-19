@@ -9,6 +9,7 @@
  * (icon, app name, title) centred on the screen; nothing is rendered per frame
  * beyond those cards, so stepping stays as fast as a key press. */
 #include "alttab.h"
+#include "canvas.h"
 #include "ui.h"
 #include "tokens.h"
 #include "damage.h"
@@ -106,7 +107,7 @@ static void at_commit(u32 i) {
     at_close();
     if (!w || !w->active || w->desktop != g_current_desktop) return;
     if (w->minimized || w->anim_kind == WM_ANIM_MINIMIZE) wm_minimize(w);   /* toggles back out of the Shelf */
-    else wm_focus(w);
+    else { wm_focus(w); canvas_reveal(w); }
     gui_damage_full();
 }
 

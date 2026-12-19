@@ -154,12 +154,12 @@ their own damage.
 
 ### Phase 2: spatial core
 
-Off by default. Until it has its own controls (Phase 4) and a Settings switch, the canvas is driven from the Terminal:
+Off by default: Settings, Display, "Spatial desktop (preview)" turns it on (Phase 4). For tests the Terminal also drives it:
 `canvas on|off|demo [n]|fit|here|zoom <percent>|look <x> <y>`.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 2.1 World and camera | **Done** | `gui/camera.c` (host-tested both ways, with round trips): position and zoom in Q16 fixed point, zoom 1/16 to 4. `window_t.rect` is the world position. With the canvas off the camera stays home, so world and screen are the same. `gui/canvas.c` holds the one camera. Its target and velocity come with the springs in Phase 4. |
+| 2.1 World and camera | **Done** | `gui/camera.c` (host-tested both ways, with round trips): position and zoom in Q16 fixed point, zoom 1/16 to 4. `window_t.rect` is the world position. With the canvas off the camera stays home, so world and screen are the same. `gui/canvas.c` holds the one camera. Its target and velocity are in `gui/flight.c` (Phase 4). |
 | 2.2 Layers | **Partial** | Backdrop, then windows through the camera, then the shell, which never moves. Desktop shortcuts and widgets are still part of the backdrop picture, so they stay on the screen too. They are separated in Phases 3 and 6. |
 | 2.3 Mipmaps | **Done** | `gui/mip.c` (SSE2, host-tested): 1/2 to 1/16, made when first needed, and only the changed part is made again. Overview still makes its own thumbnails. |
 | 2.4 Blits | **Partial** | Row copy at zoom 1, bilinear while moving, four samples per pixel once at rest (`gui/scale.c`), visible parts only. The premultiplied-alpha blend came with glass in Phase 3. |
@@ -252,9 +252,51 @@ changed. How it works:
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 4.1 Spring camera | **Partial** | `gui/spring.c` and `gui/motion.c` are critically damped, fixed-point and tested. The camera uses the plan's float version in an SSE2 file. |
-| 4.2 Controls | **Missing** | Free today: wheel on the desktop, Care+wheel, Care+O, Care+0, Care+Enter. Taken: Care+Arrow (snap), Care+1..6 (Flows), Care+L/T/W/V. Care alone and Ctrl+Space open Home. Esc belongs to the focused app, so it should open the overview only when the canvas has focus. |
-| 4.3 Window motion | **Done** | Open, close, minimise and restore are sprung, and follow Reduce motion. Content is hidden while they run; surfaces will let it scale. |
+| 4.1 Spring camera | **Done** | `gui/flight.c` (SSE2 doubles behind an integer interface, host-tested): the plan's implicit, critically damped spring in real time, at most 1/30 s per frame. Zoom moves in log space. The point under the pointer stays fixed, and a flight is a straight line on the screen. Omega is 12 for flights and zoom, 40 while the hand pans. |
+| 4.2 Controls | **Partial** | All of the plan's mouse and keyboard controls work (table below). Left: touchpad panning (there is no touchpad driver), and free choice of every key. Only the letters, scroll to zoom and the Care key can be changed. |
+| 4.3 Window motion | **Done** | On the canvas a window opens from 92% with a fade in 180 ms and closes the same way back. Its finished picture is scaled (`wm_view()`), so the content stays visible. Dragging and resizing follow the hand on a stiff spring (`wm_lead()`). Classic keeps its own motion. |
+
+| Control | What it does |
+|---|---|
+| Scroll on empty canvas; Care+scroll anywhere | Zoom at the pointer, four notches per doubling. 100% is always a stop. Scrolling up zooms in. |
+| Middle-drag; Care+left-drag on empty canvas | Pan. The middle button pans over a window too. |
+| Double-click a title bar; Care+Enter | Fly to the window, at 100% |
+| Care+O; Esc when no window has the keyboard | Show every window. A click on empty canvas takes the keyboard from the windows. |
+| Care+0 | Back to 100% |
+| Care+Arrow | Fly to the nearest window that way. Care+Shift+Arrow snaps, as Care+Arrow does on Classic. |
+
+- Care is Super. With Settings, Keyboard, Care key on "Ctrl Space", holding Ctrl+Space works like Super on the canvas,
+  for a virtual machine whose host keeps Super. A tap still opens Home.
+- Alt+Tab, the Shelf and reopening an app fly to the window when less than two thirds of it shows or the zoom is
+  below 50%.
+- The switches are in `~/.shell` (`canvas <on> <scroll to zoom>`). With Reduce motion the camera jumps.
+
+**Results.** VirtualBox, 1920x1080, 20 windows, 2.5 s per run. Phase 3 is one boot between the Phase 4 boots (the log of
+a second one was lost). Phase 4 is four boots.
+
+| Run | Phase 3 mean / p95 | Phase 4 mean / p95 | Frames over 16.6 ms, Phase 4 |
+|---|---|---|---|
+| Pan at 100% | 6.2 / 9.8 ms | 5.4 to 6.3 / 7.9 to 11.0 ms | 0 of 156 |
+| Pan at 75% | 9.5 / 14.0 ms | 8.0 to 9.5 / 10.6 to 15.0 ms | 1 to 3 |
+| Pan at 50% | 6.9 / 10.2 ms | 6.8 to 7.4 / 10.3 to 10.9 ms | 0 |
+| Pan at 25% | 6.9 / 9.8 ms | 6.7 to 7.2 / 10.2 to 10.9 ms | 0 to 1 |
+| All windows, 16% | 6.3 / 9.4 ms | 6.2 to 6.8 / 9.6 to 10.7 ms | 0 |
+| Zoom 100% to 12% and back | 8.4 / 11.8 ms | 8.3 to 8.4 / 12.3 to 12.6 ms | 0 to 1 |
+| Flights and wheel zoom (new) | | 8.7 to 9.7 / 13.5 to 15.2 ms | 2 to 5 |
+| Windows opening and closing (new) | | 8.6 to 8.9 / 12.2 to 12.9 ms (two boots) | 1 |
+
+- 61 to 62 fps in every run. The host was slower than on the day of the Phase 3 table, in both builds.
+- Flights miss the beat in 1 to 3% of the frames. How late those frames are is not recorded.
+- A fifth boot, while other programs ran on the host, had 10 late frames at 25% and 29.7 ms p95. It is not in the table.
+- The first two boots' "windows" runs are left out: all 20 slots were taken, so no window opened. The benchmark now frees one.
+- Plain QEMU (no acceleration, one run) misses the budget: 38 to 62 fps, 9.8 to 23.3 ms mean, with flights at 39 fps.
+- Classic screens: pixel for pixel the same as in Phase 0, on the same five screens.
+- Looked at by eye in QEMU: every control in the table, plus Ctrl+Space held and tapped, the
+  Settings switches, dragging and resizing, a window half closed, minimise and restore, Alt+Tab, snapping, Reduce motion.
+- Not looked at: the saved switch after a restart, the HUD graph during a flight, other screen sizes, real hardware.
+- Found, older than this phase: 1366x768 shows a scrambled picture in plain QEMU (also in the Phase 3 build), and
+  `make host-test` skips `sched_pick`, because `HOST_TESTS :=` further down drops it. It passes when run by itself.
+- Host tests: 76 of 78 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 
 ### Phase 5: themes
 

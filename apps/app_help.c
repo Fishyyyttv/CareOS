@@ -8,6 +8,7 @@
 #include "ui.h"
 #include "tokens.h"
 #include "shellprefs.h"
+#include "canvas.h"
 
 typedef struct { const char *what; const char *key; } hrow_t;
 typedef struct { const char *title; const hrow_t *rows; u32 n; } hsec_t;
@@ -30,6 +31,19 @@ static const hrow_t R_WIN[] = {
     { "Fill, or come back from it", "Double-click the bar" },
     { "Snap by dragging", "Drag to an edge" },
     { "Fill, halves, center, tile", "Middle capsule button" },
+};
+static const hrow_t R_SPACE[] = {                     /* instead of R_WIN on the spatial desktop */
+    { "Zoom at the pointer", "Scroll on the canvas" },
+    { "Zoom, also over a window", "Super Scroll" },
+    { "Move around", "Middle-drag, or Super drag" },
+    { "Go to the window beside this one", "Super Arrows" },
+    { "Go to this window, at 100 %", "Super Enter" },
+    { "Go to a window", "Double-click the bar" },
+    { "See every window", "Super O" },
+    { "Back to 100 %", "Super 0" },
+    { "Snap, fill or minimize", "Super Shift Arrows" },
+    { "Tile every window", "Super T" },
+    { "Close window", "Super W" },
 };
 static const hrow_t R_APPS[] = {
     { "Copy, cut, paste", "Ctrl C / X / V" },
@@ -57,12 +71,16 @@ static const hsec_t SECS[] = {
 };
 #define NSEC ((u32)(sizeof SECS / sizeof SECS[0]))
 #define ROW_H 38
+static hsec_t section(u32 i) {
+    if (i == 1 && canvas_on()) return (hsec_t){ "Windows", R_SPACE, sizeof R_SPACE / sizeof R_SPACE[0] };
+    return SECS[i];
+}
 
 static i32 lh(u32 slot) { return gfx_role_line_h(FONT_ROLE_UI, slot); }
 
 static i32 content_h(void) {
     i32 h = 22 + gfx_role_line_h(FONT_ROLE_DISPLAY, 1) + 4 + lh(1) + 18;
-    for (u32 i = 0; i < NSEC; i++) h += lh(0) + 8 + (i32)SECS[i].n * ROW_H + 18;
+    for (u32 i = 0; i < NSEC; i++) h += lh(0) + 8 + (i32)section(i).n * ROW_H + 18;
     return h;
 }
 
@@ -88,18 +106,19 @@ void app_help_draw(window_t *w){
     y += lh(1) + 18;
 
     for (u32 si = 0; si < NSEC; si++) {
-        const hsec_t *s = &SECS[si];
+        const hsec_t sec = section(si), *s = &sec;
         ui_label(x + 2, y, s->title);
         y += lh(0) + 8;
         ui_group(rect_make(x, y, cw, (i32)s->n * ROW_H), body);
         for (u32 i = 0; i < s->n; i++) {
             i32 ry = y + (i32)i * ROW_H;
             if (i) gfx_hline(x + 1, ry, cw - 2, tk_hair(body));
-            /* The three letters the user can change come from their map. */
+            /* The letters the user can change come from their map. */
             const char *key = s->rows[i].key; char kb[16];
             if (!kstrcmp(key, "Super L")) { keymap_label(KM_LOCK, kb); key = kb; }
             else if (!kstrcmp(key, "Super T")) { keymap_label(KM_TILE, kb); key = kb; }
             else if (!kstrcmp(key, "Super W")) { keymap_label(KM_CLOSE, kb); key = kb; }
+            else if (!kstrcmp(key, "Super O")) { keymap_label(KM_OVERVIEW, kb); key = kb; }
             i32 kw = key[0] ? gfx_str_role_width(key, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12 : 0;
             gfx_str_role_fit(x + 14, gfx_role_label_y(ry, ROW_H, FONT_ROLE_UI, 1, FONT_W_REGULAR), cw - 28 - kw - (kw ? 12 : 0), s->rows[i].what, g_theme->ink,
                              FONT_ROLE_UI, 1, FONT_W_REGULAR);

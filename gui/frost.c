@@ -123,3 +123,16 @@ bool frost_blur(u32 *dst, const u32 *src, i32 w, i32 h, u8 lo, u8 hi) {
     mip_free(&m);
     return ok;
 }
+
+void frost_mix(u32 *px, const u32 *below, u32 n, u8 alpha) {
+    const __m128i z = _mm_setzero_si128(), a = _mm_set1_epi16(alpha), b = _mm_set1_epi16((short)(255 - alpha));
+    #define MIX4(p, u) ({ __m128i p_ = p, u_ = u; _mm_packus_epi16( \
+        div255(_mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(p_, z), a), _mm_mullo_epi16(_mm_unpacklo_epi8(u_, z), b))), \
+        div255(_mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(p_, z), a), _mm_mullo_epi16(_mm_unpackhi_epi8(u_, z), b)))); })
+    #define G(i) store(px + i, MIX4(load(px + i), load(below + i)));
+    #define R(i, m) u32 t_[4] = { 0 }, v_[4] = { 0 }; __builtin_memcpy(t_, px + i, m * 4u); __builtin_memcpy(v_, below + i, m * 4u); \
+        store(t_, MIX4(load(t_), load(v_))); __builtin_memcpy(px + i, t_, m * 4u);
+    FOURS(n, G, R);
+    #undef G
+    #undef R
+}

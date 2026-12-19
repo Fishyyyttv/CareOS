@@ -315,6 +315,14 @@ static void scene_slide_draw(void) {
     if (p >= SPRING_ONE) slide_end();
 }
 
+/* The Care key. Super, or for a virtual machine whose host keeps Super, Ctrl+Space
+ * held down (Settings, Keyboard). The second one is for the canvas, where Care is
+ * held for zooming and panning; a tap of either still opens Home. */
+static bool s_care_armed, s_care_used;
+static bool care_alt(void) { return canvas_on() && wm_pref_care_key() == 1 && keyboard_ctrl_held() && keyboard_key_held(0x39); }
+static bool care_held(void) { return keyboard_super_held() || care_alt(); }
+static void care_use(void) { keyboard_super_use(); s_care_used = true; }
+
 /* Post-login desktop setup, shared between the initial boot-to-desktop path
    and re-entry after Lock / Log Out / Switch User. Only opens a fresh
    Terminal if one isn't already open (Lock returns to an existing session). */
@@ -331,6 +339,7 @@ static void enter_desktop(mouse_t *mouse) {
     {
         u32 back = wm_session_restore();   /* the windows each Flow held last time */
         if (back) { char b[48]; ksprintf(b, "  [session] restored %u windows\n", back); serial_write(b); }
+        canvas_reveal(wm_focused());
     }
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
@@ -550,6 +559,10 @@ void gui_run(void) {
                 /* The Care key opens Home: Super on real hardware (tapped,
                  * polled below), and Ctrl+Space inside a virtual machine, where
                  * the host usually keeps Super for itself. */
+                if (canvas_on() && wm_pref_care_key() == 1 && keyboard_ctrl_held() && c == ' ') {
+                    if (!s_care_armed) { s_care_armed = true; s_care_used = false; }   /* Home opens when it is let go */
+                    continue;
+                }
                 if ((keyboard_ctrl_held() || keyboard_super_held()) && c == ' ') {
                     launcher_open = !launcher_open;
                     shelf_close_popovers();
@@ -581,8 +594,17 @@ void gui_run(void) {
 
                 /* Care + key (Keyboard sheet of the design): L lock, T tile every
                  * window, W close, arrows snap / fill / minimize, 1..6 switch Flow. */
-                if (keyboard_super_held() && !launcher_open) {
+                if (care_held() && !launcher_open) {
                     window_t *fw = wm_focused();
+                    if (care_alt()) { care_use(); kl = key_chord_letter(c); }       /* Ctrl is down too */
+                    if (canvas_on()) {           /* the camera; with Shift the arrows snap as on the classic desktop */
+                        int dir = c == (char)KEY_NAV_LEFT ? 0 : c == (char)KEY_NAV_RIGHT ? 1 :
+                                  c == (char)KEY_NAV_UP ? 2 : c == (char)KEY_NAV_DOWN ? 3 : -1;
+                        if (dir >= 0 && !keyboard_shift_held()) { canvas_next(dir); activity = true; continue; }
+                        if (c == '0') { canvas_unzoom(); continue; }
+                        if (c == '\n' || c == '\r') { canvas_show(fw); continue; }
+                        if (kl == keymap_get(KM_OVERVIEW)) { canvas_fit(); continue; }
+                    }
                     /* The letters come from the user's map (Settings, Keyboard). */
                     if (kl == keymap_get(KM_LOCK)) { g_session_action = SESSION_ACT_LOCK; continue; }
                     if (kl == keymap_get(KM_TILE)) { wm_tile_all(); activity = true; continue; }
@@ -655,7 +677,7 @@ void gui_run(void) {
                     if (ck == 'm' || ck == 'f') { wm_snap_focused(SNAP_FULL); continue; }
                 }
                 /* Clipboard history (Win+V / Ctrl+Shift+V), drag cancel, overlays. */
-                if ((keyboard_super_held() && (kl == keymap_get(KM_CLIP) || (c == 0x16 && keymap_get(KM_CLIP) == 'v'))) ||
+                if ((care_held() && (kl == keymap_get(KM_CLIP) || (c == 0x16 && keymap_get(KM_CLIP) == 'v'))) ||
                     (keyboard_ctrl_held() && keyboard_shift_held() && ck == 'v')) {
                     clip_popup_toggle(); activity = true; continue;
                 }
@@ -664,7 +686,11 @@ void gui_run(void) {
                 if (clip_popup_visible()) { clip_popup_handle_key(c); activity = true; continue; }
                 if (fassoc_ui_visible()) { fassoc_ui_handle_key(c); activity = true; continue; }
                 if (launcher_open) launcher_handle_key(c);
-                else { window_t *fw = wm_focused(); if (fw) wm_handle_key(c, fw); }
+                else {
+                    window_t *fw = wm_focused();
+                    if (fw) wm_handle_key(c, fw);
+                    else if (c == 0x1B) canvas_fit();        /* Esc on the bare canvas: the overview */
+                }
             }
 
             if (keyed) wm_touch_input(true);
@@ -672,7 +698,9 @@ void gui_run(void) {
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
              * or Windows. Polled every frame (it is a modifier, not a char). */
             if (alttab_poll()) activity = true;     /* Alt let go: switch */
-            if (keyboard_super_tapped()) {
+            bool care_tap = keyboard_super_tapped();
+            if (s_care_armed && !keyboard_key_held(0x39)) { s_care_armed = false; care_tap |= !s_care_used; }
+            if (care_tap) {
                 launcher_open = !launcher_open;
                 shelf_close_popovers();
                 g_last_activity_tick = timer_ms();
@@ -682,14 +710,15 @@ void gui_run(void) {
             mouse_set_relative(app_doom_wants_mouse() && !launcher_open);
             mouse_update(&mouse);
             { extern i32 g_pointer_x, g_pointer_y; g_pointer_x = mouse.x; g_pointer_y = mouse.y; }
-            if (mouse.x != lx || mouse.y != ly || mouse.left != lb || mouse.left_clicked || mouse.right_clicked || mouse.scroll_delta != 0) {
+            bool middle = mouse.middle_clicked || mouse.middle_released;
+            if (middle || mouse.x != lx || mouse.y != ly || mouse.left != lb || mouse.left_clicked || mouse.right_clicked || mouse.scroll_delta != 0) {
                 /* Pure motion while a window is dragged: the window manager
                  * damages the window's old and new place, so only that box
                  * is composed (v0.10). Buttons, clicks and wheel stay full. */
                 mouse_changed = true;
                 bool drag_motion = wm_drag_active() && mouse.left == lb && mouse.left && !mouse.left_clicked &&
-                                   !mouse.right_clicked && mouse.scroll_delta == 0;
-                bool pure = mouse.left == lb && !mouse.left_clicked && !mouse.right_clicked && mouse.scroll_delta == 0;
+                                   !mouse.right_clicked && mouse.scroll_delta == 0 && !middle;
+                bool pure = mouse.left == lb && !mouse.left_clicked && !mouse.right_clicked && mouse.scroll_delta == 0 && !middle;
                 if (drag_motion) { partial_req = true; g_redraw_why |= 1u << 19; }
                 else if (pure && !mouse.left) hover_motion = true;
                 else activity = true;
@@ -734,6 +763,7 @@ void gui_run(void) {
              * gate produced. */
             if (canvas_tick()) { activity = true; g_redraw_why |= 1u << 23; }   /* the camera moved */
             if (wm_animate_all()) { activity = true; g_redraw_why |= 1u << 1; }
+            if (wm_glided()) { partial_req = true; g_redraw_why |= 1u << 19; }      /* a window moves on the canvas */
             if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
             if (wm_ring_tick()) { partial_req = true; g_redraw_why |= 1u << 24; }   /* a focus ring fades */
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
@@ -904,6 +934,10 @@ void gui_run(void) {
                 if (mouse_changed) needs_redraw = true;
             } else if (fassoc_ui_handle_mouse(&mouse)) {
                 if (mouse_changed) needs_redraw = true;
+            } else if (canvas_handle_mouse(&mouse, care_held())) {  /* zooming and panning */
+                if (care_held()) care_use();
+                desktop_clear_hover();
+                if (mouse_changed) needs_redraw = true;
             } else if (overview_visible() && overview_handle_mouse(&mouse)) {
                 if (mouse_changed) needs_redraw = true;
             } else if (shelf_handle_mouse(&mouse)) {        /* the Shelf, or an open Flow menu / Panel */
@@ -936,6 +970,7 @@ void gui_run(void) {
                 } else if (widgets_handle_mouse(&mouse)) {
                     if (mouse_changed) needs_redraw = true;
                 } else {
+                    if (canvas_on() && mouse.left_clicked) wm_unfocus();     /* the canvas takes the keyboard */
                     desktop_handle_mouse(&mouse);
                     wm_handle_mouse(&mouse);
                 }

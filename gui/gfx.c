@@ -855,7 +855,8 @@ static i32 fit_radius(i32 w, i32 h, i32 r) {
 static bool on_screen_target(void) { return g_target == &g_screen_buf && g_target->pixels; }
 
 void gfx_blit_window(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
-                     i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under) {
+                     i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under, u8 alpha) {
+    static u32 s_behind[16 * 2560];                          /* what a fading window is blended with */
     i32 x0 = dx, y0 = dy, x1 = dx + w, y1 = dy + h;
     if (!on_screen_target() || !src || w <= 0 || h <= 0 || !target_cut(&x0, &y0, &x1, &y1)) return;
     r = fit_radius(w, h, r);
@@ -866,6 +867,8 @@ void gfx_blit_window(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 s
     for (i32 y = y0; y < y1; y += 16) {                      /* few rows at a time: they stay in the cache */
         i32 e = y + 16 < y1 ? y + 16 : y1;
         blit_box_t b = { x0, y, x1, e };
+        bool fade = alpha < 255 && x1 - x0 <= 2560;
+        for (i32 yy = y; fade && yy < e; yy++) kmemcpy(s_behind + (yy - y) * 2560, to + (size_t)(u32)yy * st + x0, (size_t)(x1 - x0) * 4u);
         if (!copy && (!smooth || !scale_smooth(to, st, b, src, sw, sh, stride, u0, v0, du, du)))
             scale_bilinear(to, st, b, src, sw, sh, stride, u0, v0, du, du);
         for (i32 yy = y; yy < e && (copy || under); yy++) {
@@ -873,6 +876,7 @@ void gfx_blit_window(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 s
             if (copy) kmemcpy(p, src + (size_t)(u32)(yy - dy) * stride + (x0 - dx), (size_t)(x1 - x0) * 4u);
             if (under) frost_under(p, under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0));
         }
+        for (i32 yy = y; fade && yy < e; yy++) frost_mix(to + (size_t)(u32)yy * st + x0, s_behind + (yy - y) * 2560, (u32)(x1 - x0), alpha);
     }
     soft_corners(dx, dy, w, h, r, x0, y0, x1, y1, true);
     gfx_dirty(x0, y0, x1 - x0, y1 - y0);

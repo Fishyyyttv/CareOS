@@ -40,4 +40,10 @@ i64 camera_u(const camera_t *c, i32 wx, i32 sx, u32 level);
 i64 camera_v(const camera_t *c, i32 wy, i32 sy, u32 level);
 u32 camera_sample_step(const camera_t *c, u32 level);
 
+/* The camera through which something centred on world point (hx, hy) looks
+ * `scale` times its size and centred on (cx, cy) instead. All Q16. */
+camera_t camera_through(const camera_t *c, i64 hx, i64 hy, i64 cx, i64 cy, u32 scale);
+/* The box to go to from (x, y): dir 0 left, 1 right, 2 up, 3 down. -1 if there is none. */
+int camera_nearest(const camera_box_t *box, int n, int skip, i32 x, i32 y, int dir);
+
 #endif

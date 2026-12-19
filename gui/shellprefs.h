@@ -5,7 +5,7 @@
 #define CAREOS_SHELLPREFS_H
 #include "gui.h"
 
-enum { KM_LOCK = 0, KM_TILE, KM_CLOSE, KM_CLIP, KM_COUNT };
+enum { KM_LOCK = 0, KM_TILE, KM_CLOSE, KM_CLIP, KM_OVERVIEW, KM_COUNT };
 #define SP_PIN_MAX 6
 
 void shellprefs_load(void);                    /* at sign-in; defaults when there is no file */
@@ -15,7 +15,12 @@ bool        keymap_set(u32 act, char c);       /* a-z; a letter already in use s
 void        keymap_reset(void);
 bool        keymap_is_default(void);
 const char *keymap_name(u32 act);
-void        keymap_label(u32 act, char *out);  /* "Super L"; out holds at least 12 bytes */
+void        keymap_label(u32 act, char *out);  /* "Super L"; out holds at least 14 bytes */
+
+bool shellprefs_spatial(void);                 /* the canvas is this user's desktop */
+void shellprefs_set_spatial(bool on);
+bool shellprefs_wheel_zooms(void);             /* the wheel over empty canvas zooms */
+void shellprefs_set_wheel_zooms(bool on);
 
 u32  pins_get(u32 flow, app_id_t *out, u32 max);
 bool pins_has(u32 flow, app_id_t app);

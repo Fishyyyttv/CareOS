@@ -19,6 +19,7 @@
 #include "ui.h"
 #include "settings_index.h"
 #include "tokens.h"
+#include "canvas.h"
 #include "shellprefs.h"
 #include "mixer.h"
 #include "shellext.h"
@@ -43,7 +44,7 @@ enum {
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
     A_NOTE_APP,
-    A_CONTRAST, A_TEXTSIZE, A_BIGPTR
+    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 128
@@ -417,7 +418,19 @@ static i32 sec_display(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
                   nightlight_scheduled() ? "On from 19:00 to 07:00" : "On all the time");
         toggle(x + cw - SP - UI_TOGGLE_W, y + 2 * SR + (SR - UI_TOGGLE_H) / 2, nightlight_scheduled(), A_NIGHT_SCHED, true);
     }
-    y += SR * rows;
+    y += SR * rows + 16;
+
+    heading(p, x, y, "Desktop"); y += lh(1) + 10;
+    bool sp = shellprefs_spatial();
+    card(p, x, y, cw, SR * (sp ? 2 : 1));
+    row_label(p, x + SP, y, cw - 120, "Spatial desktop (preview)", "Windows sit on an endless canvas you can zoom and move around");
+    toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, sp, A_SPATIAL, true);
+    if (sp) {
+        row_sep(p, x + 1, y + SR, cw - 2);
+        row_label(p, x + SP, y + SR, cw - 120, "Scroll to zoom", "On empty canvas. With the Care key held, scrolling always zooms.");
+        toggle(x + cw - SP - UI_TOGGLE_W, y + SR + (SR - UI_TOGGLE_H) / 2, shellprefs_wheel_zooms(), A_WHEELZOOM, true);
+    }
+    y += SR * (sp ? 2 : 1);
     return y - y0;
 }
 
@@ -1072,17 +1085,27 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     card(p, x, y, cw, SR);
     {
         i32 segw = seg_w(CK, 2);
-        row_label(p, x + SP, y, cw - segw - 50, "Care key", "Opens Home. Both always work; this picks which one hints show.");
+        row_label(p, x + SP, y, cw - segw - 50, "Care key",
+                  canvas_on() ? "Both open Home. Pick Ctrl Space to hold it like Super, for a virtual machine."
+                              : "Opens Home. Both always work; this picks which one hints show.");
         segmented(p, x + cw - SP - segw, y + (SR - 44) / 2, CK, 2, wm_pref_care_key(), A_CAREKEY, true);
     }
     y += SR + 16;
     const char *care = CK[wm_pref_care_key() ? 1 : 0];
-    static const char *const ROWS[][2] = {
+    static const char *const SPATIAL[][2] = {
+        { "Open Home and search", "" }, { "Switch to Flow 1 to 6", "+ 1..6" }, { "Next window in this Flow", "Alt + Tab" },
+        { "Go to the window beside this one", "+ Arrows" }, { "Go to this window, at 100 %", "+ Enter" },
+        { "See every window", "@4" }, { "Back to 100 %", "+ 0" }, { "Zoom, or move around", "+ Scroll, Drag" },
+        { "Snap, fill or minimize", "+ Shift + Arrows" }, { "Tile every window", "@1" }, { "Close window", "@2" },
+        { "Lock", "@0" }, { "Clipboard history", "@3" },
+    };
+    static const char *const CLASSIC[][2] = {
         { "Open Home and search", "" }, { "Switch to Flow 1 to 6", "+ 1..6" }, { "Next window in this Flow", "Alt + Tab" },
         { "Snap left or right", "+ Left / Right" }, { "Fill the screen", "+ Up" }, { "Tile every window", "@1" },
         { "Minimize", "+ Down" }, { "Close window", "@2" }, { "Lock", "@0" }, { "Clipboard history", "@3" },
     };                                   /* "@n" rows are KM_* actions: click one, then press its new letter */
-    u32 nr = sizeof ROWS / sizeof ROWS[0];
+    const char *const (*ROWS)[2] = canvas_on() ? SPATIAL : CLASSIC;
+    u32 nr = canvas_on() ? sizeof SPATIAL / sizeof SPATIAL[0] : sizeof CLASSIC / sizeof CLASSIC[0];
     card(p, x, y, cw, (i32)nr * 40);
     for (u32 i = 0; i < nr; i++) {
         i32 ry = y + (i32)i * 40;
@@ -1096,7 +1119,7 @@ static i32 sec_keyboard(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
             hit(rect_make(x, ry, cw, 40), A_KEYMAP, (i16)act, true);
         } else if (ROWS[i][1][0] == '+') {
             /* Care + key shortcuts need the modifier held, which only Super can do. */
-            ksprintf(k, "Super %s", ROWS[i][1]);
+            ksprintf(k, "%s %s", canvas_on() ? care : "Super", ROWS[i][1]);
         } else if (ROWS[i][1][0]) kstrcpy(k, ROWS[i][1]);
         else kstrcpy(k, care);
         i32 kw = gfx_str_role_width(k, FONT_ROLE_MONO, 0, FONT_W_REGULAR) + 12;
@@ -1341,6 +1364,8 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
         break;
     case A_FOLLOW:  wm_flow_set_follow(!wm_flow_follow()); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); break;
     case A_MOTION:  wm_pref_set_reduce_motion(!wm_pref_reduce_motion()); break;
+    case A_SPATIAL:   shellprefs_set_spatial(!shellprefs_spatial()); break;
+    case A_WHEELZOOM: shellprefs_set_wheel_zooms(!shellprefs_wheel_zooms()); break;
     case A_CONTRAST: theme_set_high_contrast(!theme_high_contrast()); break;
     case A_TEXTSIZE: { static const u32 PCT[3] = { 100, 115, 130 }; a11y_set_text_scale(PCT[h->arg > 2 ? 2 : h->arg]); } break;
     case A_BIGPTR:   a11y_set_big_pointer(!a11y_big_pointer()); break;

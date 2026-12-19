@@ -15,7 +15,8 @@ typedef enum {
     MOTION_WINDOW,     /* 240 ms (TK_T3): windows opening / restoring, snap, pages */
     MOTION_SPATIAL,    /* 320 ms (TK_T4): Flow switch, Home, notifications in      */
     MOTION_EXIT,       /* 140 ms: closing, minimising -- exits are always shorter  */
-    MOTION_SLIDE       /* 320 ms: whole-screen slides                              */
+    MOTION_SLIDE,      /* 320 ms: whole-screen slides                              */
+    MOTION_OPEN        /* 180 ms: a window on the canvas, opening and closing      */
 } motion_preset_t;
 
 /* CareOS Next: all presets are critically damped -- nothing bounces. */

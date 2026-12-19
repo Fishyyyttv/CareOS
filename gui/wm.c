@@ -400,6 +400,33 @@ static bool wm_in_transition(const window_t *w) {
     return w->animating && w->anim_kind != WM_ANIM_NONE;
 }
 
+/* The camera w is seen through. On the canvas a window keeps its place and size
+ * during a transition and its finished picture is drawn smaller, on its way
+ * from (or to) anim_from; on the classic desktop the rect itself moves. */
+static camera_t wm_view(const window_t *w) {
+    const camera_t *c = canvas_camera();
+    if (!canvas_on() || !wm_in_transition(w)) return *c;
+    const rect_t *h = &w->target_rect, *f = &w->anim_from;
+    i64 p = w->anim_sp.pos < 0 ? 0 : w->anim_sp.pos > SPRING_ONE ? SPRING_ONE : w->anim_sp.pos;
+    i64 hx = (i64)(2 * h->x + h->w) * 32768, hy = (i64)(2 * h->y + h->h) * 32768;
+    i64 fx = (i64)(2 * f->x + f->w) * 32768, fy = (i64)(2 * f->y + f->h) * 32768;
+    i64 k = h->w > 0 ? (i64)f->w * 65536 / h->w : 65536;
+    return camera_through(c, hx, hy, fx + (hx - fx) * p / 65536, fy + (hy - fy) * p / 65536, (u32)(k + (65536 - k) * p / 65536));
+}
+
+/* Dragged or resized on the canvas: the window follows the hand on a stiff spring. */
+static void wm_lead(window_t *w, rect_t to) {
+    w->target_rect = to;
+    if (motion_reduced()) {
+        wm_damage_window(w); w->rect = to; wm_damage_window(w);
+        if (w->anim_kind == WM_ANIM_NONE) w->animating = false;
+        return;
+    }
+    w->animating = w->glide_hand = true;
+}
+static bool s_glided;
+bool wm_glided(void) { bool g = s_glided; s_glided = false; return g; }
+
 static void wm_transition(window_t *w, u8 kind, rect_t from, rect_t home, i32 p0, i32 target,
                           motion_preset_t feel) {
     w->anim_from   = from;
@@ -473,6 +500,7 @@ static void wm_start_restore(window_t *w) {
     w->minimized = false;
     wm_transition(w, WM_ANIM_RESTORE, wm_dock_rect_for(w->app), home, 0, SPRING_ONE, MOTION_WINDOW);
     wm_focus(w);
+    canvas_reveal(w);
 }
 
 /* -- Open window -- SINGLE init path -------------------------------------- */
@@ -518,7 +546,7 @@ window_t *wm_open(app_id_t app, const char *title,
         if (windows[i].active && windows[i].app == app && app != APP_NONE && app != APP_SCRIPT) {   /* script apps run many at once */
             windows[i].desktop = g_current_desktop;
             if (windows[i].minimized) wm_start_restore(&windows[i]); /* grow from dock */
-            else                      wm_focus(&windows[i]);
+            else                    { wm_focus(&windows[i]); canvas_reveal(&windows[i]); }
             serial_write("  [wm_open] restored existing window\n");
             return &windows[i];
         }
@@ -574,7 +602,8 @@ window_t *wm_open(app_id_t app, const char *title,
          * opacity starts at 0 so the full-size rect never flashes before the
          * first animation tick moves it. */
         /* Open: grows from 96 % and fades in, so it reads as coming forward. */
-        wm_transition(win, WM_ANIM_OPEN, rect_scale_center(win->rect, 96), win->rect, 0, SPRING_ONE, MOTION_WINDOW);
+        wm_transition(win, WM_ANIM_OPEN, rect_scale_center(win->rect, canvas_on() ? 92 : 96), win->rect, 0, SPRING_ONE,
+                      canvas_on() ? MOTION_OPEN : MOTION_WINDOW);
 
 
         /* Initialize structural UI root */
@@ -646,8 +675,9 @@ void wm_close(window_t *w) {
      * window stays active/drawn until the animation finishes; the real teardown
      * (slot free + cascade decrement + buffer free) then runs in wm_finish_close()
      * from wm_animate_all(). Hand focus off now so input stops routing to it. */
-    if (wm_in_transition(w)) wm_reverse(w, WM_ANIM_CLOSE, 0, MOTION_EXIT);
-    else wm_transition(w, WM_ANIM_CLOSE, rect_scale_center(w->rect, 97), w->rect, SPRING_ONE, 0, MOTION_EXIT);
+    motion_preset_t feel = canvas_on() ? MOTION_OPEN : MOTION_EXIT;
+    if (wm_in_transition(w)) wm_reverse(w, WM_ANIM_CLOSE, 0, feel);
+    else wm_transition(w, WM_ANIM_CLOSE, rect_scale_center(w->rect, canvas_on() ? 92 : 97), w->rect, SPRING_ONE, 0, feel);
     w->focused = false;
     wm_refocus_after(w);
 }
@@ -669,6 +699,8 @@ void wm_focus(window_t *w) {
     w->focused = true;
     w->z_order = wm_next_z++;
 }
+
+void wm_unfocus(void) { for (int i = 0; i < MAX_WINDOWS; i++) windows[i].focused = false; }
 
 void wm_minimize(window_t *w) {
     if (!w) return;
@@ -979,9 +1011,13 @@ bool wm_animate_all(void) {
     s_last_ms = now;
     u32 sdt = motion_scale(frame_dt);                /* slow frames play faster */
     u32 gk = 256 * sdt / (sdt + 60);                 /* glide: share of the gap closed this frame */
+    static u64 s_glide_us;
+    u64 us = perf_now_us(), glide_dt = us - s_glide_us;
+    s_glide_us = us;
+    if (glide_dt > FLIGHT_DT_MAX_US) glide_dt = FLIGHT_DT_MAX_US;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
-        if (!w->active || !w->animating) continue;
+        if (!w->active || !w->animating) { w->glide.on = w->glide_hand = false; continue; }
 
         /* -- Transitions (open/close/minimise/restore): spring progress p,
          * drawn at lerp(anim_from, home, p). anim_kind==NONE falls through to
@@ -995,6 +1031,7 @@ bool wm_animate_all(void) {
             w->rect.h = motion_lerp(w->anim_from.h, w->target_rect.h, p);
             if (w->rect.w < 1) w->rect.w = 1;
             if (w->rect.h < 1) w->rect.h = 1;
+            if (canvas_on()) w->rect = w->target_rect;         /* wm_view() makes the picture smaller instead */
             w->opacity = motion_alpha(p);
 
             if (spring_settled(&w->anim_sp)) {
@@ -1017,6 +1054,19 @@ bool wm_animate_all(void) {
             } else {
                 any = true;
             }
+            continue;
+        }
+
+        if (canvas_on()) {                       /* a spring for each edge; only the window's box is composed */
+            rect_t r = w->rect, t = w->target_rect;
+            i32 e[4] = { r.x, r.y, r.x + r.w, r.y + r.h }, to[4] = { t.x, t.y, t.x + t.w, t.y + t.h };
+            bool more = !motion_reduced() && glide_step(&w->glide, e, to, w->glide_hand ? GLIDE_DRAG : GLIDE_SNAP, (u32)glide_dt);
+            rect_t n = more ? rect_make(e[0], e[1], e[2] - e[0], e[3] - e[1]) : t;
+            if (n.x != r.x || n.y != r.y || n.w != r.w || n.h != r.h) {
+                wm_damage_window(w); w->rect = n; wm_damage_window(w);
+                s_glided = true;
+            }
+            if (!more) w->animating = w->glide_hand = false;
             continue;
         }
 
@@ -1232,12 +1282,13 @@ bool wm_window_pixels(window_t *w, u32 *dst) {
  * shows. Windows paint bottom to top afterwards. */
 static struct {
     int cnt, order[MAX_WINDOWS];
+    camera_t view[MAX_WINDOWS];
     rect_t at[MAX_WINDOWS];                    /* on the screen */
     blit_region_t vis[MAX_WINDOWS], backdrop;
     u32 drawn;
 } s_plan;
 
-static i32 scaled(i32 v) { return (i32)(((i64)v * canvas_camera()->zoom + 32768) >> 16); }
+static i32 scaled(const camera_t *c, i32 v) { return (i32)(((i64)v * c->zoom + 32768) >> 16); }
 
 void wm_plan_frame(void) {
     rect_t fb = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
@@ -1245,10 +1296,13 @@ void wm_plan_frame(void) {
     region_set(&s_plan.backdrop, (blit_box_t){ fb.x, fb.y, fb.x + fb.w, fb.y + fb.h });
     s_plan.cnt = wm_stack(s_plan.order);
     s_plan.drawn = 0;
-    i32 m = scaled(WM_SHADOW_MARGIN) + 1, mb = m + scaled(24), r = scaled(CDL_R_WINDOW) + 1;
     for (int i = s_plan.cnt - 1; i >= 0; i--) {
         const window_t *w = &windows[s_plan.order[i]];
-        rect_t a = s_plan.at[i] = canvas_rect(w->rect);
+        const camera_t *c = &s_plan.view[i];
+        s_plan.view[i] = wm_view(w);
+        camera_box_t on = camera_box(c, w->rect.x, w->rect.y, w->rect.w, w->rect.h);
+        rect_t a = s_plan.at[i] = canvas_on() ? rect_make(on.x0, on.y0, on.x1 - on.x0, on.y1 - on.y0) : w->rect;
+        i32 m = scaled(c, WM_SHADOW_MARGIN) + 1, mb = m + scaled(c, 24), r = scaled(c, CDL_R_WINDOW) + 1;
         region_clip(&s_plan.vis[i], &s_plan.backdrop, (blit_box_t){ a.x - m, a.y - m, a.x + a.w + m, a.y + a.h + mb });
         if (s_plan.vis[i].n) s_plan.drawn++;
         if (wm_in_transition(w) || w->opacity < 255) continue;
@@ -1273,44 +1327,44 @@ static const shadow9_t *shadow_tile(bool focused) {
     return made[focused] ? t : NULL;
 }
 
-static void draw_shadow(const window_t *w, rect_t a, bool hollow) {
+static void draw_shadow(const window_t *w, const camera_t *c, rect_t a, bool hollow) {
     bool d = g_theme->is_dark;
     const shadow9_t *rest = canvas_on() ? shadow_tile(false) : NULL, *high = canvas_on() ? shadow_tile(true) : NULL;
     if (rest && high) {                        /* one turns into the other as the focus ring fades */
-        u32 z = canvas_camera()->zoom; i32 r = scaled(CDL_R_WINDOW);
-        gfx_shadow9(a.x, a.y, a.w, a.h, r, rest, z, (u8)((d ? 110 : 44) * (255 - w->ring) / 255), scaled(d ? 6 : 4), hollow);
-        gfx_shadow9(a.x, a.y, a.w, a.h, r, high, z, (u8)((d ? 165 : 78) * w->ring / 255), scaled(d ? 18 : 14), hollow);
+        u32 z = c->zoom, op = w->opacity; i32 r = scaled(c, CDL_R_WINDOW);
+        gfx_shadow9(a.x, a.y, a.w, a.h, r, rest, z, (u8)((d ? 110u : 44u) * (255u - w->ring) * op / 65025u), scaled(c, d ? 6 : 4), hollow);
+        gfx_shadow9(a.x, a.y, a.w, a.h, r, high, z, (u8)((d ? 165u : 78u) * w->ring * op / 65025u), scaled(c, d ? 18 : 14), hollow);
         return;
     }
-    i32 blur = scaled(w->focused ? 40 : 20), dy = scaled(w->focused ? (d ? 20 : 16) : (d ? 6 : 4));
+    i32 blur = scaled(c, w->focused ? 40 : 20), dy = scaled(c, w->focused ? (d ? 20 : 16) : (d ? 6 : 4));
     u8 alpha = (u8)(w->focused ? (d ? 128 : 56) : (d ? 82 : 31));
     if (blur < 3) return;                      /* too small to see */
-    if (hollow) gfx_shadow_soft_hollow(a.x, a.y, a.w, a.h, scaled(CDL_R_WINDOW), blur, alpha, dy);
-    else        gfx_shadow_soft_ex(a.x, a.y, a.w, a.h, scaled(CDL_R_WINDOW), blur, alpha, dy);
+    if (hollow) gfx_shadow_soft_hollow(a.x, a.y, a.w, a.h, scaled(c, CDL_R_WINDOW), blur, alpha, dy);
+    else        gfx_shadow_soft_ex(a.x, a.y, a.w, a.h, scaled(c, CDL_R_WINDOW), blur, alpha, dy);
 }
 
+static bool wm_has_picture(const window_t *w);
 /* w's picture at its place, at the camera's zoom. */
-static void draw_picture(window_t *w, rect_t a, const u32 *px, u32 stride) {
-    const camera_t *c = canvas_camera();
+static void draw_picture(window_t *w, const camera_t *c, rect_t a, const u32 *px, u32 stride) {
     i32 sw = w->rect.w, sh = w->rect.h;
     if (c->zoom == CAMERA_ONE && !canvas_on()) { gfx_blit_surface(a.x, a.y, px, sw, sh, stride, CDL_R_WINDOW); return; }
     u32 level = camera_mip_level(c->zoom), full = stride;
     const u32 *lp = mip_level(&w->mips, px, sw, sh, stride, level, &sw, &sh, &stride);
     if (!lp) { level = 0; lp = px; sw = w->rect.w; sh = w->rect.h; stride = full; }   /* no memory */
     gfx_blit_window(a.x, a.y, a.w, a.h, lp, sw, sh, stride, camera_u(c, w->rect.x, a.x, level),
-                    camera_v(c, w->rect.y, a.y, level), camera_sample_step(c, level), scaled(CDL_R_WINDOW),
-                    !canvas_moving() && c->zoom < CAMERA_ONE, w->glass ? gfx_frost() : NULL);
+                    camera_v(c, w->rect.y, a.y, level), camera_sample_step(c, level), scaled(c, CDL_R_WINDOW),
+                    !canvas_moving() && !wm_in_transition(w) && c->zoom < CAMERA_ONE, w->glass ? gfx_frost() : NULL, w->opacity);
 }
 
 /* The spatial look's edge: a quiet line, a light one inside it on glass, and
  * the accent as far as the window has the focus. */
-static void draw_edge(const window_t *w, rect_t a) {
+static void draw_edge(const window_t *w, const camera_t *c, rect_t a) {
     const wm_chrome_palette_t *chrome = theme_window_chrome();
-    i32 r = scaled(CDL_R_WINDOW);
-    gfx_ring_blend(a.x, a.y, a.w, a.h, r, chrome->border, 200);
-    if (w->glass && canvas_camera()->zoom >= CAMERA_ONE / 2)
-        gfx_ring_blend(a.x + 1, a.y + 1, a.w - 2, a.h - 2, r - 1, COL_WHITE, theme_glass().rim);
-    gfx_ring_blend(a.x, a.y, a.w, a.h, r, g_theme->ac, (u8)(w->ring * 3 / 4));
+    i32 r = scaled(c, CDL_R_WINDOW); u32 op = w->opacity;
+    gfx_ring_blend(a.x, a.y, a.w, a.h, r, chrome->border, (u8)(200u * op / 255u));
+    if (w->glass && c->zoom >= CAMERA_ONE / 2)
+        gfx_ring_blend(a.x + 1, a.y + 1, a.w - 2, a.h - 2, r - 1, COL_WHITE, (u8)(theme_glass().rim * op / 255u));
+    gfx_ring_blend(a.x, a.y, a.w, a.h, r, g_theme->ac, (u8)(w->ring * op * 3u / 1020u));
 }
 
 static void draw_window(int at) {
@@ -1318,11 +1372,13 @@ static void draw_window(int at) {
     const blit_region_t *vis = &s_plan.vis[at];
     if (!vis->n) return;                       /* off the screen, covered, or outside this pass */
     rect_t a = s_plan.at[at], world = w->rect;
+    const camera_t *c = &s_plan.view[at];
 
     /* While a transition (open/close/minimise/restore) is running, draw only
      * the window chrome so app content is never laid out at odd interim sizes.
-     * anim_kind==NONE (idle, or snapping) still gets full content as before. */
-    bool transition = wm_in_transition(w);
+     * anim_kind==NONE (idle, or snapping) still gets full content as before.
+     * On the canvas the finished picture is scaled instead (wm_view). */
+    bool transition = !wm_has_picture(w) && wm_in_transition(w);
 
     /* Fullscreen: just the app on black. No chrome, shadow, or cache. */
     if (w->fullscreen && !transition) {
@@ -1343,18 +1399,18 @@ static void draw_window(int at) {
     u32 st = 0;
     const u32 *px = transition ? NULL : window_picture(w, &st);
     if (px) {
-        i32 r = scaled(CDL_R_WINDOW) + 1;
+        i32 r = scaled(c, CDL_R_WINDOW) + 1;
         for (u32 i = 0; i < vis->n; i++) {
             blit_box_t b = vis->box[i];
             gfx_set_clip_base(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
             bool inside = b.x0 >= a.x + 2 * canvas_on() && b.x1 <= a.x + a.w - 2 * canvas_on() && b.y0 >= a.y + r && b.y1 <= a.y + a.h - r;
-            if (shadow && !inside) draw_shadow(w, a, w->opacity == 255);
-            draw_picture(w, a, px, st);
-            if (canvas_on() && !inside) draw_edge(w, a);
+            if (shadow && !inside) draw_shadow(w, c, a, w->opacity == 255);
+            draw_picture(w, c, a, px, st);
+            if (canvas_on() && !inside) draw_edge(w, c, a);
         }
         gfx_clear_clip_base();
     } else {                                   /* a transition's empty frame, or no memory */
-        if (shadow) draw_shadow(w, a, w->opacity == 255 && !transition);
+        if (shadow) draw_shadow(w, c, a, w->opacity == 255 && !transition);
         bool frame_only = transition || canvas_on();
         w->rect = a;                           /* the frame is drawn in screen pixels; on the canvas no app runs here */
         wm_corners(a.x, a.y, a.w, a.h, false);
@@ -1363,7 +1419,7 @@ static void draw_window(int at) {
         if (ga < 255) { u32 key[FROST_KEYS]; glass_keys(key); gfx_glass_keyed(a.x, a.y, a.w, a.h, key, ga); }
         wm_corners(a.x, a.y, a.w, a.h, true);
         w->rect = world;
-        if (canvas_on()) draw_edge(w, a);
+        if (canvas_on()) draw_edge(w, c, a);
     }
 
     /* The arrange menu hangs below the bar and may pass the window's edge, so
@@ -1373,8 +1429,8 @@ static void draw_window(int at) {
     /* Fade: overlay the background colour at (255-opacity) inside the rounded
      * window shape so open/restore read as a fade-in and close/minimise as a
      * fade-out. Opacity is 255 for settled windows, so this is a no-op then. */
-    if (w->opacity < 255)
-        gfx_rect_rounded_blend(a.x, a.y, a.w, a.h, scaled(CDL_R_WINDOW), COL_BG, 255 - w->opacity);
+    if (w->opacity < 255 && !(px && canvas_on()))            /* there the picture itself fades */
+        gfx_rect_rounded_blend(a.x, a.y, a.w, a.h, scaled(c, CDL_R_WINDOW), COL_BG, 255 - w->opacity);
 }
 
 /* The window itself, square corners and all, at its own place in the current
@@ -1561,7 +1617,7 @@ void wm_touch_input(bool act) {
 /* A picture that has a surface: not mid-transition, not full screen (that is
  * drawn straight to the screen). */
 static bool wm_has_picture(const window_t *w) {
-    return !(w->animating && w->anim_kind != WM_ANIM_NONE) && !w->fullscreen;
+    return (canvas_on() || !wm_in_transition(w)) && !w->fullscreen;
 }
 
 /* Would a frame now show something new in a window? Apps that move on their own
@@ -1696,7 +1752,8 @@ static void wm_mouse_world(mouse_t *m) {
             i32 mnw, mnh; app_min_size(w->app, &mnw, &mnh);
             if (r.w < mnw) { r.w = mnw; if (w->resize_edge == RESIZE_LEFT || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_BL) r.x = w->restore_rect.x + w->restore_rect.w - mnw; }
             if (r.h < mnh) { r.h = mnh; if (w->resize_edge == RESIZE_TOP || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_TR) r.y = w->restore_rect.y + w->restore_rect.h - mnh; }
-            w->rect = r;
+            if (canvas_on()) wm_lead(w, r);
+            else w->rect = r;
         } else {
             w->resizing = false;
         }
@@ -1729,10 +1786,12 @@ static void wm_mouse_world(mouse_t *m) {
                 ny = (i32)SCREEN_H - (i32)TASKBAR_H - w->rect.h;
             }
 
-            w->rect.x = nx;
-            w->rect.y = ny;
-
-            if (!canvas_on()) {
+            if (canvas_on()) {
+                rect_t size = w->animating ? w->target_rect : w->rect;
+                wm_lead(w, rect_make(nx, ny, size.w, size.h));
+            } else {
+                w->rect.x = nx;
+                w->rect.y = ny;
                 if (w->rect.y < TOPBAR_H) w->rect.y = TOPBAR_H;
                 if (w->rect.y > (i32)SCREEN_H - (i32)TASKBAR_H - TITLEBAR_H)
                     w->rect.y = (i32)SCREEN_H - (i32)TASKBAR_H - TITLEBAR_H;
@@ -1918,7 +1977,8 @@ static void wm_mouse_world(mouse_t *m) {
         u32 now = timer_ms();
         if (last_id == hit->instance_id && now - last_ms < 400) {
             last_id = 0;
-            wm_maximize(hit);
+            if (canvas_on()) canvas_show(hit);               /* go to it, at 100 % */
+            else wm_maximize(hit);
             return;
         }
         last_ms = now; last_id = hit->instance_id;

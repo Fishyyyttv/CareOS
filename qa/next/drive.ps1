@@ -110,6 +110,16 @@ foreach ($s in (($Steps -join ";") -split ";")) {
     }
     "down" { Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"left"}}]}}') | Out-Null; Start-Sleep -Milliseconds 120 }
     "up"   { Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":false,"button":"left"}}]}}') | Out-Null; Start-Sleep -Milliseconds 120 }
+    # Wheel notches (wheel:3 up, wheel:-3 down) and the middle button.
+    "wheel" {
+      $b = if ([int]$v -gt 0) { "wheel-up" } else { "wheel-down" }
+      for ($i = 0; $i -lt [Math]::Abs([int]$v); $i++) {
+        foreach ($d in "true", "false") { Invoke-Qmp ('{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":' + $d + ',"button":"' + $b + '"}}]}}') | Out-Null }
+        Start-Sleep -Milliseconds 60
+      }
+    }
+    "mdown" { Invoke-Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"middle"}}]}}' | Out-Null; Start-Sleep -Milliseconds 120 }
+    "mup"   { Invoke-Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":false,"button":"middle"}}]}}' | Out-Null; Start-Sleep -Milliseconds 120 }
     "rclick" {
       Invoke-Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"right"}}]}}' | Out-Null
       Start-Sleep -Milliseconds 120

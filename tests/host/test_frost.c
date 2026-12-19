@@ -82,6 +82,20 @@ int main(void) {
         for (i32 i = 0; i < W * H; i++) assert(near1(o[i], 0x336699, 1));
         free(a); free(o);
     }
+    /* Mix: 0 is what lies below, 255 the picture, and in between a straight blend, whatever the length. */
+    for (u32 n = 0; n < 20; n++)
+        for (int al = 0; al < 256; al += 5) {
+            u32 p[20], b[20], o[20];
+            for (u32 i = 0; i < 20; i++) { p[i] = o[i] = (u32)rand() * 37u; b[i] = (u32)rand() * 41u; }
+            frost_mix(p, b, n, (u8)al);
+            for (u32 i = 0; i < 20; i++)
+                for (int s = 0; s < 24; s += 8) {
+                    i32 x = (i32)(o[i] >> s & 255), y = (i32)(b[i] >> s & 255), got = (i32)(p[i] >> s & 255);
+                    i32 want = i < n ? (x * al + y * (255 - al) + 127) / 255 : x;
+                    assert(got - want <= 1 && want - got <= 1);
+                    if (i < n && (al == 0 || al == 255)) assert(got == want);
+                }
+        }
     puts("frost OK");
     return 0;
 }

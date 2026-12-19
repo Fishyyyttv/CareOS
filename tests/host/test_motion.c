@@ -24,6 +24,7 @@ int main(void) {
     t = settle(MOTION_EXIT, &pk);         assert(t >= 100 && t <= 180 && pk <= SPRING_ONE + 66);
     t = settle(MOTION_WINDOW, &pk);       assert(t >= 190 && t <= 290 && pk <= SPRING_ONE + 66);
     t = settle(MOTION_SPATIAL, &pk);      assert(t >= 260 && t <= 380 && pk <= SPRING_ONE + 66);
+    t = settle(MOTION_OPEN, &pk);         assert(t >= 150 && t <= 210 && pk <= SPRING_ONE + 66);
     t = settle(MOTION_SLIDE, &pk);        assert(t >= 260 && t <= 380 && pk <= SPRING_ONE + 66);
     /* Reduce motion lands within a couple of frames, whatever the preset. */
     motion_set_reduced(true);
@@ -32,7 +33,7 @@ int main(void) {
 
     /* Every preset comes to rest exactly on its target: a spring that stalls
      * short of it would leave its animation running forever. */
-    for (int p = MOTION_QUICK; p <= MOTION_SLIDE; p++) {
+    for (int p = MOTION_QUICK; p <= MOTION_OPEN; p++) {
         spring_t q; motion_init(&q, 0, (motion_preset_t)p); spring_set_target(&q, SPRING_ONE);
         for (int i = 0; i < 100 && !spring_settled(&q); i++) spring_step(&q, 16);
         assert(spring_settled(&q) && q.pos == SPRING_ONE && q.vel == 0);

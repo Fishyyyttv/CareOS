@@ -59,3 +59,24 @@ i64 camera_v(const camera_t *c, i32 wy, i32 sy, u32 level) {
 u32 camera_sample_step(const camera_t *c, u32 level) {
     return (u32)((((u64)1 << 32) / c->zoom) >> level);
 }
+
+camera_t camera_through(const camera_t *c, i64 hx, i64 hy, i64 cx, i64 cy, u32 scale) {
+    camera_t t = *c;
+    if (scale == CAMERA_ONE && hx == cx && hy == cy) return t;
+    t.zoom = (u32)(((u64)c->zoom * scale) >> 16);
+    if (t.zoom < 64u) t.zoom = 64u;
+    t.x = hx - (cx - c->x) * (i64)c->zoom / (i64)t.zoom;
+    t.y = hy - (cy - c->y) * (i64)c->zoom / (i64)t.zoom;
+    return t;
+}
+int camera_nearest(const camera_box_t *box, int n, int skip, i32 x, i32 y, int dir) {
+    int best = -1; i32 bd = 0;
+    for (int i = 0; i < n; i++) {
+        i32 dx = (box[i].x0 + box[i].x1) / 2 - x, dy = (box[i].y0 + box[i].y1) / 2 - y;
+        i32 on = dir == 0 ? -dx : dir == 1 ? dx : dir == 2 ? -dy : dy, off = dir < 2 ? dy : dx;
+        if (off < 0) off = -off;
+        if (i == skip || on <= 0 || off > 2 * on) continue;     /* not really that way */
+        if (best < 0 || on + 2 * off < bd) { best = i; bd = on + 2 * off; }
+    }
+    return best;
+}

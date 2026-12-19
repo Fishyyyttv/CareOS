@@ -2,6 +2,7 @@
  *
  *   careos-shell 1
  *   key lock l
+ *   canvas 1 1            (spatial desktop on, wheel zooms it)
  *   pin 0 3 7 2 9
  *   night 1 40 1          (Night light: on, strength 10..90, sunset to sunrise)
  *   notif dnd 0           (Do Not Disturb; apps/notif_prefs.c)
@@ -14,6 +15,7 @@
 #include "flows.h"
 #include "shellprefs.h"
 #include "nightlight.h"
+#include "canvas.h"
 #include "../apps/notif_prefs.h"
 
 notif_prefs_t *notify_prefs(void);                            /* gui/notify.c */
@@ -23,11 +25,12 @@ void nightlight_load(bool on, u32 strength, bool scheduled);   /* gui/nightlight
 #define SP_MAGIC "careos-shell 1"
 #define SP_FILE_MAX 2048
 
-static const char KEY_DEF[KM_COUNT] = { 'l', 't', 'w', 'v' };
-static const char *const KEY_ID[KM_COUNT] = { "lock", "tile", "close", "clipboard" };
-static const char *const KEY_NAME[KM_COUNT] = { "Lock", "Tile every window", "Close window", "Clipboard history" };
+static const char KEY_DEF[KM_COUNT] = { 'l', 't', 'w', 'v', 'o' };
+static const char *const KEY_ID[KM_COUNT] = { "lock", "tile", "close", "clipboard", "overview" };
+static const char *const KEY_NAME[KM_COUNT] = { "Lock", "Tile every window", "Close window", "Clipboard history", "See every window" };
 
-static char     s_key[KM_COUNT] = { 'l', 't', 'w', 'v' };
+static char     s_key[KM_COUNT] = { 'l', 't', 'w', 'v', 'o' };
+static bool     s_spatial, s_wheel = true;
 static app_id_t s_pin[FLOW_MAX][SP_PIN_MAX];
 static u8       s_npin[FLOW_MAX];
 static bool     s_ready;
@@ -47,6 +50,7 @@ static void pin_defaults(u32 flow) {
 static void defaults(void) {
     for (u32 i = 0; i < KM_COUNT; i++) s_key[i] = KEY_DEF[i];
     for (u32 f = 0; f < FLOW_MAX; f++) pin_defaults(f);
+    s_spatial = false; s_wheel = true;
     s_ready = true;
 }
 
@@ -66,6 +70,7 @@ static void save(void) {
         ksprintf(buf + n, "night %u %u %u\n", nightlight_enabled() ? 1u : 0u, nightlight_strength(), nightlight_scheduled() ? 1u : 0u);
         n += (u32)kstrlen(buf + n);
     }
+    if (n + 16 < SP_FILE_MAX) { ksprintf(buf + n, "canvas %u %u\n", s_spatial ? 1u : 0u, s_wheel ? 1u : 0u); n += (u32)kstrlen(buf + n); }
     n += np_serialize(notify_prefs(), buf + n, SP_FILE_MAX - n);
     vfs_write_atomic(f, buf, n);
 }
@@ -85,6 +90,8 @@ static void parse_line(const char *p, const char *end) {
             if ((u32)(end - p) == l + 2 && !kstrncmp(p, KEY_ID[i], l) && p[l] == ' ' && p[l + 1] >= 'a' && p[l + 1] <= 'z')
                 s_key[i] = p[l + 1];
         }
+    } else if (word_is(p, end, "canvas")) {
+        if (end - p == 10) { s_spatial = p[7] == '1'; s_wheel = p[9] != '0'; }
     } else if (word_is(p, end, "night")) {
         p += 6;
         u32 v[3], nv = 0;
@@ -117,7 +124,7 @@ static void parse_line(const char *p, const char *end) {
 void shellprefs_night_changed(void) { save(); }
 void shellprefs_notif_changed(void) { if (s_ready) save(); }
 
-void shellprefs_load(void) {
+static void load_file(void) {
     defaults();
     nightlight_load(false, 40, true);
     np_init(notify_prefs());
@@ -135,11 +142,24 @@ void shellprefs_load(void) {
         parse_line(p, e);
         p = *e ? e + 1 : e;
     }
+    /* The overview's letter is newer than some files: it gives way to a letter already taken. */
+    for (u32 t = 0, i = 0; i < KM_OVERVIEW && t < 4; i++)
+        if (s_key[i] == s_key[KM_OVERVIEW]) { s_key[KM_OVERVIEW] = "mzyu"[t++]; i = (u32)-1; }
     /* Two actions on one letter cannot both fire: fall back to the defaults. */
     for (u32 i = 0; i < KM_COUNT; i++)
         for (u32 k = i + 1; k < KM_COUNT; k++)
             if (s_key[i] == s_key[k]) { for (u32 d = 0; d < KM_COUNT; d++) s_key[d] = KEY_DEF[d]; return; }
 }
+
+void shellprefs_load(void) {
+    load_file();
+    canvas_enable(s_spatial);
+}
+
+bool shellprefs_spatial(void) { return s_spatial; }
+bool shellprefs_wheel_zooms(void) { return s_wheel; }
+void shellprefs_set_spatial(bool on) { s_spatial = on; canvas_enable(on); save(); }
+void shellprefs_set_wheel_zooms(bool on) { s_wheel = on; save(); }
 
 /* ---- shortcuts ---------------------------------------------------------------- */
 char keymap_get(u32 act) { if (!s_ready) defaults(); return act < KM_COUNT ? s_key[act] : 0; }
@@ -169,7 +189,7 @@ bool keymap_is_default(void) {
 
 void keymap_label(u32 act, char *out) {
     char c = keymap_get(act);
-    ksprintf(out, "Super %c", c ? (char)(c - 32) : '?');
+    ksprintf(out, canvas_on() && wm_pref_care_key() ? "Ctrl Space %c" : "Super %c", c ? (char)(c - 32) : '?');
 }
 
 /* ---- pins --------------------------------------------------------------------- */

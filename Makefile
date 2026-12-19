@@ -270,6 +270,7 @@ C_SRC     := kernel/kernel.c       \
              gui/wcache.c          \
              gui/surface.c         \
              gui/camera.c          \
+             gui/flight.c          \
              gui/canvas.c          \
              gui/region.c          \
              gui/mip.c             \
@@ -465,7 +466,7 @@ STORE_BUNDLE := store/catalog.bundle
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
-gui/scale.o gui/mip.o gui/frost.o: CFLAGS := $(FP_CFLAGS)
+gui/scale.o gui/mip.o gui/frost.o gui/flight.o: CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG $(if $(filter 1,$(QA_SLOWJS)),-DWEB_SLOW_CPU=20,)
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
@@ -736,6 +737,8 @@ HT_SRC_scale := gui/scale.c
 HT_SRC_fb_wc := kernel/fb_wc.c
 HT_SRC_surface := gui/surface.c
 HT_SRC_camera := gui/camera.c
+HT_SRC_flight := gui/flight.c gui/camera.c
+$(HOST_TEST_DIR)/test_flight: HOST_LIBS := -lm
 HT_SRC_region := gui/region.c
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
@@ -758,7 +761,7 @@ HT_SRC_netrate :=
 HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap textbuf mb2mmap term_layout http_parse fetch_token netrate
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
-HOST_TESTS    += scale fb_wc surface inputq gfx_target camera region mip
+HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h
@@ -871,7 +874,7 @@ $(HOST_TEST_DIR)/test_account_rules: kernel/account_rules.h
 .SECONDEXPANSION:
 $(HOST_TEST_DIR)/test_%: tests/host/test_%.c $$(HT_SRC_$$*) include/pure.h
 	@mkdir -p $(HOST_TEST_DIR)
-	gcc $(HOST_CFLAGS) -o $@ $< $(HT_SRC_$*)
+	gcc $(HOST_CFLAGS) -o $@ $< $(HT_SRC_$*) $(HOST_LIBS)
 
 
 # -- CareHub / Timeline / Theme Studio (carehub-timeline-studio) --

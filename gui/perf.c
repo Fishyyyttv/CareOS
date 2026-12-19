@@ -1,5 +1,6 @@
 /* Frame timing HUD and deterministic compositor benchmark. */
 #include "canvas.h"
+#include "shellprefs.h"
 #include "gui.h"
 #include "perf.h"
 #include "perf_stats.h"
@@ -371,6 +372,8 @@ void perf_bench_step(void) {
     if (s_bench_closing) {
         for (int i = 0; i < 4; i++)
             if (s_bench_windows[i].owned && bench_valid_window(i)) return;
+        for (u32 i = 0; i < s_canvas_n; i++)                   /* the memory figure counts them too */
+            if (wm_find_instance(s_canvas_ids[i])) return;
         for (int i = 0; i < 4; i++)
             if (!s_bench_windows[i].owned && !bench_valid_window(i)) s_bench_failed = true;
         bench_restore_borrowed();
@@ -563,12 +566,31 @@ bool perf_bench_sampling(void) { return s_bench && !s_bench_pan; }
 #define CANVAS_WARM_MS 1500u
 static const struct { const char *name; u32 zoom; } CANVAS_RUN[] = {
     { "pan-100", CAMERA_ONE }, { "pan-75", CAMERA_ONE * 3 / 4 }, { "pan-50", CAMERA_ONE / 2 },
-    { "pan-25", CAMERA_ONE / 4 }, { "all-16", CAMERA_ONE * 16 / 100 }, { "zoom", 0 } };
+    { "pan-25", CAMERA_ONE / 4 }, { "all-16", CAMERA_ONE * 16 / 100 }, { "zoom", 0 },
+    { "fly", 1 }, { "windows", 2 } };          /* the springs: flights and wheel zooms; windows opening and closing */
 #define CANVAS_RUNS (int)(sizeof CANVAS_RUN / sizeof *CANVAS_RUN)
 
 static i32 bench_wave(u32 t, u32 period, i32 reach) {         /* a triangle between -reach and reach */
     i32 p = (i32)(t % period), h = (i32)period / 2;
     return (p < h ? p : (i32)period - p) * 2 * reach / h - reach;
+}
+static i32 s_canvas_beat = -1;
+static void bench_canvas_fly(u32 ran, bool windows) {
+    static u32 own;                                            /* the window that opens and closes */
+    i32 beat = (i32)(ran / (windows ? 350u : 500u));
+    if (beat == s_canvas_beat) return;
+    s_canvas_beat = beat;
+    if (windows) {
+        if (beat == 0) wm_close(wm_find_instance(s_canvas_ids[s_canvas_n - 1]));   /* there may be no free slot */
+        window_t *w = beat & 1 ? wm_open_new(APP_HELP, "Help", 300, 120, 1000, 700) : NULL;
+        if (w) own = w->instance_id;
+        else if (beat & 1) serial_write("[canvas-bench] no window opened: this run is void\n");
+        else if (beat) { w = wm_find_instance(own); if (w) wm_close(w); }
+        else canvas_show(wm_find_instance(s_canvas_ids[0]));
+    } else if (beat == 0 || beat == 3) canvas_fit();
+    else if (beat == 1) canvas_show(wm_find_instance(s_canvas_ids[s_canvas_n / 2]));
+    else if (beat == 2) canvas_zoom(-3, 400, 300);
+    else canvas_next(0);
 }
 static void bench_canvas_begin(void) {
     bool seen[MAX_WINDOWS];
@@ -597,16 +619,17 @@ static bool bench_canvas_step(void) {
                  (int)perf_ring_avg(&s_pan_compose), (int)perf_ring_avg(&s_pan_present),
                  (int)s_pan_late, (int)s_pan_frames, p95 <= 16600u ? "PASS" : "FAIL");
         serial_write(line);
-        if (run + 1 < CANVAS_RUNS) { s_canvas_stage++; bench_pan_begin(); return true; }
+        if (run + 1 < CANVAS_RUNS) { s_canvas_stage++; s_canvas_beat = -1; bench_pan_begin(); return true; }
         size_t mips = 0;
         for (int i = 0; i < MAX_WINDOWS; i++) mips += mip_bytes(&wm_get_window(i)->mips);
         ksprintf(line, "[canvas-bench] surfaces_kb=%d mips_kb=%d\n", (int)(surface_bytes() / 1024u), (int)(mips / 1024u));
         serial_write(line);
         for (u32 i = 0; i < s_canvas_n; i++) { window_t *w = wm_find_instance(s_canvas_ids[i]); if (w) wm_close(w); }
-        canvas_enable(false);
+        canvas_enable(shellprefs_spatial());
         return false;
     }
     u32 zoom = CANVAS_RUN[run].zoom;
+    if (zoom == 1 || zoom == 2) { bench_canvas_fly(ran, zoom == 2); return true; }
     if (!zoom) {                                               /* even steps in log2, straight in between */
         u32 p = (u32)(bench_wave(ran, CANVAS_RUN_MS, 1500) + 1500), oct = p / 1000u, f = p % 1000u;
         u32 hi = CAMERA_ONE >> oct;

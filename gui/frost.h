@@ -19,6 +19,8 @@ void frost_key(u32 *px, u32 n, const u32 key[FROST_KEYS], u8 alpha);
 void frost_under(u32 *px, const u32 *under, u32 n);
 /* px = tint * alpha + under * (1 - alpha): a panel of glass. */
 void frost_fill(u32 *px, const u32 *under, u32 n, u32 tint, u8 alpha);
+/* px = px * alpha + below * (1 - alpha): a whole picture fading in or out. */
+void frost_mix(u32 *px, const u32 *below, u32 n, u8 alpha);
 /* Darken px[i] by a[i]/255: a shadow. */
 void frost_darken(u32 *px, const u8 *a, u32 n);
 

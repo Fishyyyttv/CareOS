@@ -17,6 +17,7 @@ void motion_params(motion_preset_t p, i32 *k, i32 *c) {
     case MOTION_WINDOW:   *k =  584; *c =  49; break;  /* 240 ms: windows open, snap        */
     case MOTION_SPATIAL:                               /* 320 ms: Flow switch, Home         */
     case MOTION_SLIDE:    *k =  328; *c =  37; break;
+    case MOTION_OPEN:     *k = 1038; *c =  64; break;  /* 180 ms: windows on the canvas    */
     case MOTION_EXIT:
     default:              *k = 1716; *c =  83; break;  /* 140 ms: leaving is always faster  */
     }
