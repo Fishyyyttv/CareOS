@@ -327,6 +327,7 @@ static void fc_copy_in(u32 *dst, const u32 *src) {
         kmemcpy(dst + (u32)r * SCREEN_W + (u32)fc_x, src + (u32)r * SCREEN_W + (u32)fc_x, (size_t)fc_w * 4u);
 }
 
+bool gfx_wallpaper_cache_valid(void) { return wallpaper_cache_ok && WALLPAPER_CACHE; }
 bool gfx_wallpaper_cache_blit(void) {
     if (!wallpaper_cache_ok || !WALLPAPER_CACHE || !BACKBUFFER) return false;
     fc_copy_in(BACKBUFFER, WALLPAPER_CACHE);

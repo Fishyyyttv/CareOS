@@ -198,7 +198,7 @@ static bool fonts_out(look_t *k, bool apply) {
 static void apply(const look_t *now) {
     bool wall = look_num(&s_look, LK_WALL_MODE) != look_num(now, LK_WALL_MODE) || kstrcmp(look_text(&s_look, LK_WALL_PATH), look_text(now, LK_WALL_PATH));
     bool drawn = false;
-    static const u8 DRAWN[] = { LK_GLASS, LK_BLUR, LK_SHADOW_SIZE, LK_SHADOW_OP };
+    static const u8 DRAWN[] = { LK_GLASS, LK_BLUR, LK_SHADOW_SIZE, LK_SHADOW_OP, LK_FONT_MONO, LK_FONT_TITLE };
     for (u32 i = 0; i < sizeof DRAWN; i++) if (look_num(&s_look, DRAWN[i]) != look_num(now, DRAWN[i])) drawn = true;
     if (drawn) { gui_fade_begin(); gfx_frost_drop(); gfx_desktop_cache_invalidate(); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); }
     s_look = *now;

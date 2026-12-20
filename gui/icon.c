@@ -26,6 +26,8 @@
 #include "image.h"
 #include "resource_cache.h"
 #include "icon.h"
+#include "livewall.h"
+#include "scale.h"
 #include "care_wallpaper.h"
 
 /* Ascending, and it must stay that way -- size_candidates() walks it in both
@@ -253,27 +255,49 @@ static u32      s_wall_gen;            /* a new number for every picture */
  * Rendering it is a few hundred ms under emulation, so keep one full-size copy
  * (the login and lock screens redraw their backdrop every frame) and one small
  * copy for the Settings swatch. Each is keyed by size and theme. */
-typedef struct { u32 *px; i32 w, h; bool dark; u32 accent, style; } care_cache_t;
+typedef struct { u32 *px; i32 w, h; bool dark; u32 accent, style, t; } care_cache_t;
 static care_cache_t care_full, care_small[CARE_WALL_COUNT];
 
 static image_t *wallpaper_current(void);
 /* Drawn: none of the user's own pictures is chosen, or it cannot be read. */
 bool wallpaper_is_care(void) { return !wallpaper_current(); }
 u32 wallpaper_style(void) { const careos_settings_t *cfg = settings_get(); return care_wallpaper_style(cfg ? cfg->wallpaper : WALLPAPER_CARE); }
+bool wallpaper_is_live(void) { return wallpaper_is_care() && wallpaper_style() >= CARE_WALL_LIVE; }
 bool wallpaper_is_quiet(void) { return wallpaper_is_care() && !care_wallpaper_color(wallpaper_style()); }
 
+/* The clock of the moving ones. It stands still whenever they do, so they go on where
+ * they were; the login and lock screens show the same moment. */
+static u32 s_live_t = LIVE_T0;
+void wallpaper_live_step(u32 ms) { s_live_t += ms; }
+bool wallpaper_live_draw(void) {
+    static u32 *q; static i32 qw, qh;
+    i32 w = (i32)SCREEN_W, h = (i32)SCREEN_H, nw = (w + 3) / 4, nh = (h + 3) / 4;
+    if (!wallpaper_is_live() || !g_target || !g_target->pixels || g_target->w != SCREEN_W || g_target->h != SCREEN_H) return false;
+    if (!q || qw != nw || qh != nh) {
+        if (q) kfree(q);
+        q = (u32 *)kmalloc((size_t)(u32)nw * (u32)nh * 4u); qw = nw; qh = nh;
+        if (!q) return false;
+    }
+    if (!livewall_draw(q, qw, qh, wallpaper_style() - CARE_WALL_LIVE, g_theme->is_dark, g_theme->ac, s_live_t)) return false;
+    if (!scale_bilinear(g_target->pixels, g_target->pitch / 4u, (blit_box_t){ 0, 0, w, h }, q, qw, qh, (u32)qw, -24576, -24576, 16384, 16384)) return false;
+    gfx_dirty(0, 0, w, h);
+    return true;
+}
+
 static const u32 *care_render_cached(care_cache_t *c, i32 w, i32 h, u32 style) {
+    u32 t = c == &care_full && style >= CARE_WALL_LIVE ? s_live_t : LIVE_T0;
     bool dark = g_theme->is_dark;
     u32 accent = g_theme->ac;
     if (w <= 0 || h <= 0) return NULL;
-    if (c->px && c->w == w && c->h == h && c->dark == dark && c->accent == accent && c->style == style) return c->px;
+    if (c->px && c->w == w && c->h == h && c->dark == dark && c->accent == accent && c->style == style && c->t == t) return c->px;
     if (!c->px || c->w * c->h < w * h) {
         if (c->px) kfree(c->px);
         c->px = (u32 *)kmalloc((size_t)w * (size_t)h * 4u);
         if (!c->px) { c->w = c->h = 0; return NULL; }
     }
-    care_wallpaper_render(c->px, (u32)w, (u32)h, (u32)w, dark, accent, style);
-    c->w = w; c->h = h; c->dark = dark; c->accent = accent; c->style = style;
+    if (t == LIVE_T0 || !livewall_still(c->px, w, h, style - CARE_WALL_LIVE, dark, accent, t))
+        care_wallpaper_render(c->px, (u32)w, (u32)h, (u32)w, dark, accent, style);
+    c->t = t; c->w = w; c->h = h; c->dark = dark; c->accent = accent; c->style = style;
     return c->px;
 }
 

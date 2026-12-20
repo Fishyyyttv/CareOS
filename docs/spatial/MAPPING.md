@@ -305,7 +305,7 @@ The Terminal command `look` shows every token and changes it: `look set radius.w
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 5.1 Tokens | **Done, three read-only** | 27 tokens with a name, type, default and limits in `gui/look.c`. `font.mono`, `font.size.title` and `space.unit` can be read but not changed until Phase 8 brings scalable fonts. |
+| 5.1 Tokens | **Done, one read-only** | 27 tokens with a name, type, default and limits in `gui/look.c`. `font.mono` (JetBrains or Plex) and `font.size.title` (18 to 40) can be changed since Phase 8. `space.unit` stays read-only: every layout in CareOS is built on its 4 px step. |
 | 5.2 Service API | **Done in the kernel** | `gui/theme.h`: `theme_get`, `theme_set`, `theme_subscribe`, `theme_load`, `theme_save`. Values are read straight from memory. The shared read-only page per process waits: user programs cannot open windows yet, so nothing could use it. |
 | 5.3 No hardcoded colours | **Done** | All colours are in `gui/theme_defaults.h`. `tools/check-colors.py` runs in every `make` and stops it on a colour written elsewhere, or on a corner radius of 5 or more. Exempt: Pip's drawing and the generated app icons. |
 | 5.4 Palette from wallpaper | **Done** | `gui/palette.c`: 64x64, Oklab, k-means with k = 6, accent by size and chroma, text at 4.5:1 or better. "Auto" follows the picture's lightness. |
@@ -361,7 +361,7 @@ Try it: turn on Spatial in Settings. The top bar, the tool rail and the command 
 |---|---|---|
 | 6.1 A separate task | **Done** | `gui/careshell.c`. A kernel task, not a user process: user programs cannot open windows yet. |
 | 6.2 Layer surfaces | **Done** | `gui/layers.c`: role, anchor, margins, exclusive zone, input. The camera never moves them. Background and bottom are supported but nothing uses them until Phases 7 and 8. |
-| 6.3 Spatial layout | **Done** | Top bar, left rail (overview, add, tidy, pin) and command bar. The big clock and the visualizer wait for Phase 8. |
+| 6.3 Spatial layout | **Done** | Top bar, left rail (overview, add, tidy, pin) and command bar. The big clock and the visualizer are widgets (Phase 7); since Phase 8 their text is drawn at its exact size. |
 | 6.4 Flows as regions | **Done, another way** | `gui/flowmap.c`. See below. |
 | 6.5 Surviving a crash | **Done** | `gui/shellguard.c`: the shell is restarted, the desktop and the windows stay. A hang is only caught while the shell is the running task. |
 
@@ -423,7 +423,7 @@ that does not change costs nothing. One that does is mended into the cache, box 
 
 Differences from the plan:
 
-- Text uses the nearest of the fixed font sizes until Phase 8.
+- Text used the nearest of the fixed font sizes. Since Phase 8 it is drawn at its exact size.
 - The budget is measured in real time, as there is no processor clock per task.
 
 Fixed on the way:
@@ -451,13 +451,61 @@ Fixed on the way:
 - Not looked at: a widget so slow that the time budget pauses it (host-tested only), a picture file in a widget, two users,
   the widget list in Settings scrolled to its end, real hardware and real speakers.
 
-### Phases 8 to 10
+### Phase 8: pictures, fonts, sound, moving backgrounds
+
+Try it: Settings > Appearance > Moving, or right-click a picture in Files and choose Set as background.
+`look set font.size.title 32` and `look set font.mono plex` in the Terminal.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 8 Images | **Done, elsewhere** | `stb_image` and WebP are in `web/` and used by Photos. Wallpapers only load CareOS's own format, BMP and TGA: connect the two. |
-| 8 Fonts | **Partial** | UI fonts are pre-rendered antialiased sizes. `stb_truetype` with a glyph cache runs in the browser engine and can serve new sizes such as the big clock. |
-| 8 Audio | **Partial** | HDA and AC97 drivers and an 8-stream mixer work. The tap and the FFT are **done** (Phase 7). The equalizer is new. |
+| 8.1 Pictures | **Done** | `gui/image_photo.c`: PNG, JPEG, GIF, WebP and QOI, recognised by their first bytes. Backgrounds and Photos use it (until now a PNG or JPEG background could only fail). Pictures are read by a task of their own, so a 12-megapixel photo no longer stops the desktop for 170 ms. A JPEG cut short is refused instead of being filled with green. |
+| 8.2 Fonts | **Done** | `gui/vfont.c` (stb_truetype and a glyph store of at most 3 MB) and `gui/vtext.c`. Any size, kerning, Latin, Greek and Cyrillic; a letter one typeface lacks is taken from another. Six cuts in `fonts/scaled/` (Onest, Bricolage, JetBrains Mono; OFL), 258 KB, made by `tools/cut-fonts.py`. The ready-made sizes stay as they were. |
+| 8.3 Sound | **Done** | HDA (QEMU `intel-hda` and `ich9-intel-hda`) and AC97 play the test tune completely; the visualizer follows it. The tap and the FFT were done in Phase 7. |
+| 8.4 Moving backgrounds | **Done** | `gui/livewall.c`: Drift, Mist and Fireflies, drawn at a quarter of the size every 32 ms and enlarged. They rest when a window fills the screen, during Home, the overview, a Flow change or a drag, and with Reduce motion; they slow to 64 or 128 ms, and stop, when the computer is too slow. |
+
+How it fits in: text in a size that is not ready-made is drawn from the glyph store, so a letter is rendered once per size.
+A moving background asks for a whole frame only when its next picture is due and nothing covers it; glass keeps its blurred
+copy for 4 s, so windows are not put together anew for every picture.
+
+Differences from the plan:
+
+- The equalizer is not in this phase: the plan's text for Phase 8 does not name it.
+- No video backgrounds, as the plan says.
+- `space.unit` stays read-only (above).
+
+Fixed on the way:
+
+- A background in a picture format CareOS did read for Photos could not be used (8.1).
+- The first version of the picture task lost 2 MB with every picture: a task's stack is only given back when it is reaped.
+  One task is now started again for each picture.
+- The first version of the moving background did not rest behind a filled window: the bars and the round window corners
+  counted as "seen".
+
+**Results.** VirtualBox, 1920x1080, 20 windows: all runs 62 fps and PASS. Phase 7 and Phase 8 one after the other, alone.
+
+| Run | Phase 7, mean / p95 in ms | Phase 8 |
+|---|---|---|
+| Moving at 75% zoom | 7.6 / 10.5 | 7.7 / 10.7, 7.7 / 10.5 |
+| Zooming | 7.4 / 10.8 | 7.7 / 10.7, 7.7 / 11.7 |
+| Flying | 8.8 / 13.6 | 8.1 / 11.8, 8.3 / 11.5 |
+| Windows opening and closing | 7.8 / 11.0 | 7.8 / 10.9, 7.6 / 10.6 |
+| Classic, four windows: composing | 2.9 | 2.9, 2.9 |
+
+- A moving background costs 5 to 7 ms for each of its pictures (QEMU and VirtualBox), 30 times a second. Over the Classic
+  benchmark it added 1.6 ms a frame on average; the benchmark moves windows itself, so it does not rest there.
+- Waits of the desktop while backgrounds were set (QEMU): 12-megapixel JPEG at most 36 ms, PNG, WebP, GIF and a broken JPEG at most 28 ms (a frame alone takes 16).
+- Covered for 9 s, Drift changed by 0.0 in both looks; the log shows 36 rests and no picture a second.
+- Classic against Phase 7: Home, desktop, Files, Calculator, Terminal and Editor identical apart from blinking cursors. Settings
+  > Appearance has the new Moving row.
+- Host tests: 92 of 94 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
+- The release image boots to the login screen.
+- Not looked at: real hardware and speakers, a 4K screen, scripts other than Latin, Greek and Cyrillic, two users choosing
+  pictures at once, a photo on a disk slower than QEMU's.
+
+### Phases 9 and 10
+
+| Item | Status | Where, and what is left |
+|---|---|---|
 | 9 Looks, theme packs | **Partial** | Theme Studio and `.ctheme` packages carry four colours and the widget choice. Wallpapers, widgets and layouts are new. |
 | 9 Pip theming | **Partial** | Pip has a local, validated action list (`gui/pip/`). Theme actions join it. |
 | 10 VirtIO-GPU | **Missing** | The shared VirtIO PCI code exists (`drivers/virtio_pci.c`). The plan lists a VMSVGA driver as future work: it is already **done**. |

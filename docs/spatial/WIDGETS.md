@@ -53,7 +53,7 @@ widget "Clock" {
 
 All of them take `width`, `height`, `grow`, `visible`, `opacity`, `color`, `background`, `border`, `radius`. `track` is the part of a bar that is not filled.
 
-The fonts come in fixed sizes until Phase 8. The nearest one is used: up to 64 for text, up to 168 for digits.
+Text is drawn at the size you give, with Latin, Greek and Cyrillic letters. The sizes that were ready-made before stay exactly as they were.
 
 ## What can be shown
 

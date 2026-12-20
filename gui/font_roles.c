@@ -44,6 +44,9 @@ u32  font_roles_scale(void) { return s_text_pct; }
 #ifndef HOST_TEST
 #include "gui.h"
 #include "font.h"
+#include "theme.h"
+#include "look.h"
+#include "vtext.h"
 
 extern const font_family_t font_onest, font_onest_bold;        /* UI: Onest 500 / 700 */
 extern const font_family_t font_onest_semibold;                /* UI strong: Onest 600 */
@@ -93,6 +96,8 @@ static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight
     case FONT_ROLE_DISPLAY:
         return &(w == FONT_W_BOLD ? &font_bricolage_xbold : &font_bricolage_bold)->faces[slot];
     case FONT_ROLE_MONO:
+        if (theme_num(LK_FONT_MONO) == 1)
+            return &(w == FONT_W_BOLD ? &font_ibm_plex_mono_bold : &font_ibm_plex_mono)->faces[font_role_fallback_size(FONT_ROLE_MONO, slot)];
         return &(w == FONT_W_BOLD ? &font_jetbrains_mono_bold : &font_jetbrains_mono)
                     ->faces[font_role_fallback_size(FONT_ROLE_MONO, slot)];
     default:
@@ -219,4 +224,9 @@ void gfx_str_head(i32 x, i32 y, const char *s, u32 fg, u32 px) { gfx_str_face(x,
 i32  gfx_str_head_width(const char *s, u32 px) { return gfx_str_face_width_n(s, 0xFFFFFFFFu, head_face(px)); }
 i32  gfx_head_line_h(u32 px) { return (i32)head_face(px)->line_h * (i32)GFX_FONT_SCALE; }
 i32  gfx_head_baseline(u32 px) { return (i32)head_face(px)->baseline * (i32)GFX_FONT_SCALE; }
+/* Page titles: font.size.title. 24 px is there ready-made, the others are drawn when needed. */
+static vstyle_t title_style(void) { return (vstyle_t){ VF_DISPLAY, (i32)font_head_px_scaled((u32)theme_num(LK_FONT_TITLE), s_text_pct), -20 }; }
+static bool title_made(const char *s) { return (theme_num(LK_FONT_TITLE) == 24 && vtext_plain(s)) || !vtext_ready(VF_DISPLAY); }
+void gfx_title(i32 x, i32 y, const char *s, u32 fg) { if (title_made(s)) gfx_str_head(x, y, s, fg, 24); else vtext_at(title_style(), x, y, s, fg); }
+i32  gfx_title_h(void) { return title_made("") ? gfx_head_line_h(24) : vtext_line_h(title_style()); }
 #endif /* HOST_TEST */

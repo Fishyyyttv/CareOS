@@ -5,6 +5,7 @@
  * sqrt out of the loop. Channels accumulate at 8.8 fixed point and an ordered
  * dither on the way out stops the long gradients from banding. */
 #include "care_wallpaper.h"
+#include "livewall.h"
 #include "theme_defaults.h"
 
 #define ART_W 1440
@@ -37,12 +38,12 @@ static const ell_t DUNE_B = { 1200, 1040, 900, 400 };
 /* -- Colours ----------------------------------------------------------------------- */
 const char *care_wallpaper_name(u32 s) {
     static const char *const N[CARE_WALL_COLORS] = { "Arc", "Dunes", "Plain" };
-    return s < CARE_WALL_COLORS ? N[s] : s < CARE_WALL_COUNT ? CD_WALLS[s - CARE_WALL_COLORS].name : N[0];
+    return s < CARE_WALL_COLORS ? N[s] : s < CARE_WALL_LIVE ? CD_WALLS[s - CARE_WALL_COLORS].name : s < CARE_WALL_COUNT ? livewall_name(s - CARE_WALL_LIVE) : N[0];
 }
 u32 care_wallpaper_style(u32 setting) {
     return setting >= WALLPAPER_CARE && setting - WALLPAPER_CARE < CARE_WALL_COUNT ? setting - WALLPAPER_CARE : CARE_WALL_ARC;
 }
-u32 care_wallpaper_color(u32 s) { return s >= CARE_WALL_COLORS && s < CARE_WALL_COUNT ? CD_WALLS[s - CARE_WALL_COLORS].color : 0; }
+u32 care_wallpaper_color(u32 s) { return s >= CARE_WALL_COLORS && s < CARE_WALL_LIVE ? CD_WALLS[s - CARE_WALL_COLORS].color : 0; }
 
 static u32 mix256(u32 a, u32 b, u32 t) {
     u32 out = 0;
@@ -129,6 +130,10 @@ static void ellipse_row(const ell_t *e, u32 sx, u32 sy, u32 sr, u32 y, u32 w, u3
 
 void care_wallpaper_render(u32 *dst, u32 w, u32 h, u32 stride, bool dark, u32 accent, u32 style) {
     if (!dst || w == 0 || h == 0) return;
+    if (style >= CARE_WALL_LIVE && style < CARE_WALL_COUNT) {
+        if (stride == w && livewall_still(dst, (i32)w, (i32)h, style - CARE_WALL_LIVE, dark, accent, LIVE_T0)) return;
+        style = CARE_WALL_PLAIN;
+    }
     if (w > MAX_W) w = MAX_W;
     u32 sx = (u32)(((u64)w << 16) / ART_W);
     u32 sy = (u32)(((u64)h << 16) / ART_H);

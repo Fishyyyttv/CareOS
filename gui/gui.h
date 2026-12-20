@@ -244,6 +244,8 @@ void gfx_str_huge(i32 x, i32 y, const char *s, u32 fg);   /* 120 px */
 i32  gfx_str_huge_width(const char *s);
 /* CareOS Next headings, Bricolage 700 at 24 / 26 / 30 / 34 / 36 px (nearest). */
 void gfx_str_head(i32 x, i32 y, const char *s, u32 fg, u32 px);
+void gfx_title(i32 x, i32 y, const char *s, u32 fg);      /* page titles, at font.size.title */
+i32  gfx_title_h(void);
 i32  gfx_str_head_width(const char *s, u32 px);
 i32  gfx_head_line_h(u32 px);
 i32  gfx_head_baseline(u32 px);
@@ -607,7 +609,9 @@ bool overview_covers_scene(void);            /* its thumbnails replace the windo
 void overview_draw(mouse_t *m);
 bool overview_handle_mouse(mouse_t *m);      /* true when it consumed the event */
 bool overview_key(char c);                   /* true when it consumed the key */
+bool gfx_wallpaper_cache_valid(void);
 bool gfx_wallpaper_cache_blit(void);
+bool gui_wall_gave_up(void);                              /* the moving background rests: too slow a machine */
 void gfx_wallpaper_cache_capture(void);
 /* Parallax variant of the cache blit: shifts the cached backdrop a few px
  * opposite the cursor (edge-clamped) for depth, still one pass, no re-render. */

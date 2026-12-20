@@ -281,7 +281,7 @@ C_SRC     := kernel/kernel.c       \
              gui/layers.c          \
              gui/cwidget.c         \
              gui/wsource.c         \
-             gui/wdraw.c           \
+             gui/wdraw.c gui/vfont.c gui/vtext.c gui/livewall.c gui/image_photo.c           \
              gui/widgethost.c      \
              gui/flowmap.c         \
              gui/shellguard.c      \
@@ -451,6 +451,9 @@ FF_OBJ    := $(FF_SRC:.c=.o)
 WEB_FONT_SRC := fonts/IBMPlexSans-Regular.ttf fonts/IBMPlexSans-Bold.ttf \
                 fonts/IBMPlexMono-Regular.ttf fonts/IBMPlexMono-Bold.ttf
 WEB_FONT_OBJ := web/font_sans.o web/font_sans_bold.o web/font_mono.o web/font_mono_bold.o web/font_fallback.o
+# Text at any size (gui/vfont.c): static cuts made by tools/cut-fonts.py.
+WEB_FONT_SRC += $(wildcard fonts/scaled/*.ttf)
+WEB_FONT_OBJ += $(patsubst fonts/scaled/%.ttf,web/vf_%.o,$(wildcard fonts/scaled/*.ttf))
 
 ASM_OBJ   := $(ASM_SRC:.asm=.o)
 C_OBJ     := $(C_SRC:.c=.o)
@@ -485,7 +488,7 @@ WIDGET_BUNDLE := widgets/builtin.bundle
 # requires rebuilding those objects: make clean, or rm apps/*.o.
 FP_OBJ    := $(patsubst %.c,%.o,$(filter apps/%.c,$(C_SRC)))
 $(FP_OBJ): CFLAGS := $(FP_CFLAGS)
-gui/scale.o gui/mip.o gui/frost.o gui/flight.o gui/palette.o: CFLAGS := $(FP_CFLAGS)
+gui/scale.o gui/mip.o gui/frost.o gui/flight.o gui/palette.o gui/vfont.o gui/livewall.o: CFLAGS := $(FP_CFLAGS)
 tests/web_smoke.o: CFLAGS := $(FP_CFLAGS) -DLEXBOR_STATIC
 $(WEB_OBJ): CFLAGS := $(FP_CFLAGS) -Iweb/engine -Iweb/third_party -DLEXBOR_STATIC -DNDEBUG $(if $(filter 1,$(QA_SLOWJS)),-DWEB_SLOW_CPU=20,)
 $(filter web/third_party/quickjs/%,$(WEB_OBJ)): CFLAGS += -DCAREOS -D__STDC_NO_ATOMICS__=1
@@ -538,6 +541,10 @@ web/font_mono_bold.o: fonts/IBMPlexMono-Bold.ttf
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
 	  --redefine-sym _binary_fonts_IBMPlexMono_Bold_ttf_start=web_font_mono_bold_start \
 	  --redefine-sym _binary_fonts_IBMPlexMono_Bold_ttf_end=web_font_mono_bold_end $< $@
+web/vf_%.o: fonts/scaled/%.ttf
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+	  --redefine-sym _binary_fonts_scaled_$*_ttf_start=vf_$*_start \
+	  --redefine-sym _binary_fonts_scaled_$*_ttf_end=vf_$*_end $< $@
 web/font_fallback.o: fonts/Unifont.otf
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
 	  --redefine-sym _binary_fonts_Unifont_otf_start=web_font_fallback_start \
@@ -791,6 +798,11 @@ $(HOST_TEST_DIR)/test_spectrum: kernel/spectrum.h
 HT_SRC_dhcp := net/dhcp.c
 $(HOST_TEST_DIR)/test_dhcp: HOST_CFLAGS += -Inet
 $(HOST_TEST_DIR)/test_dhcp: net/dhcp.h
+HT_SRC_vfont := gui/vfont.c
+$(HOST_TEST_DIR)/test_vfont: gui/vfont.h web/third_party/stb_truetype.h
+HT_SRC_livewall := gui/livewall.c gui/scale.c
+$(HOST_TEST_DIR)/test_livewall: gui/livewall.h
+HT_SRC_image_photo := gui/image_photo.c gui/image_qoi.c
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
 $(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
@@ -812,7 +824,7 @@ HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap tex
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
 HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip palette look theme_build
-HOST_TESTS    += sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp
+HOST_TESTS    += sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp vfont livewall image_photo
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h
@@ -909,7 +921,7 @@ HT_SRC_frost := gui/frost.c gui/glass.c gui/mip.c gui/scale.c
 HT_SRC_shadow9 := gui/shadow9.c
 $(HOST_TEST_DIR)/test_frost: gui/frost.h
 $(HOST_TEST_DIR)/test_shadow9: gui/shadow9.h
-HT_SRC_care_wallpaper := gui/care_wallpaper.c
+HT_SRC_care_wallpaper := gui/care_wallpaper.c gui/livewall.c gui/scale.c
 HT_SRC_font_roles := gui/font_roles.c
 HT_SRC_ui_icons := gui/ui_icons.c
 HT_SRC_ui_glyph := gui/ui_glyph_raster.c

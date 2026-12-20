@@ -2,6 +2,7 @@
  * CareOS gui/gui.c -- main GUI entry point with splash, login, and desktop
  * ============================================================================= */
 #include "theme.h"
+#include "livewall.h"
 #include "canvas.h"
 #include "pip/pip.h"
 #include "../apps/media_play.h"
@@ -78,6 +79,8 @@ void gui_init(u32 *fb, u32 w, u32 h, u32 pitch) {
     wm_init();
     serial_write("  [gui_init] done\n");
 }
+
+#define LIVE_FROST_MS 4000u
 
 static void draw_elite_wallpaper(void) {
     i32 sw = (i32)SCREEN_W;
@@ -228,20 +231,27 @@ static bool backdrop_rebuild_due(u32 now) {
 /* The backdrop alone (kept cached). Overview covers the windows with its
  * thumbnails, so while it is up only this layer is needed underneath.
  * shows: the parts to paint when the cached picture is used, or NULL for all. */
+static struct { bool due, gave_up; u32 pace, last_ms, frost_ms, sum_us, n, drawn, draw_us, worst_us, style; } s_live = { .pace = 32 };
+
 static void render_backdrop(mouse_t *mouse, u32 now, const blit_region_t *shows) {
     u32 instant = desktop_layer_key() ^ (g_theme->is_dark ? 0x80000000u : 0u) ^ (glass_on() ? 0x40000000u : 0u);
     u32 slow = widgets_layer_key();
     /* A partial pass never rebuilds (the frame decision upgrades to a whole
      * frame when a rebuild is due), and leaves the keys for that frame. */
-    bool rebuild = !gfx_frame_partial() && backdrop_rebuild_due(now);
+    bool rebuild = !gfx_frame_partial() && (s_live.due || backdrop_rebuild_due(now));
     if (!gfx_frame_partial()) s_bd_instant = instant;
     if (rebuild) s_bd_slow = slow;
 
     if (rebuild || !(shows ? gfx_desktop_cache_blit_region(shows) : gfx_desktop_cache_blit())) {
-        if (!gfx_wallpaper_cache_blit()) {
+        if (!gfx_frame_partial() && wallpaper_is_live() && wallpaper_live_draw()) {
+            /* Glass keeps its blurred copy for a few seconds: every window is put together
+             * anew for another one, and through the tint the difference cannot be seen. */
+            if (!gfx_wallpaper_cache_valid() || (glass_on() && now - s_live.frost_ms >= LIVE_FROST_MS)) { gfx_wallpaper_cache_capture(); s_live.frost_ms = now; }
+        } else if (!gfx_wallpaper_cache_blit()) {
             draw_elite_wallpaper();
             gfx_wallpaper_cache_capture();
         }
+        s_live.due = false;
         desktop_draw();
         widgets_draw(mouse);
         widgethost_bake();
@@ -249,6 +259,47 @@ static void render_backdrop(mouse_t *mouse, u32 now, const blit_region_t *shows)
         s_bd_last_ms = now;
     }
 }
+
+static bool scene_slide_active(void);
+static bool fade_on(void);
+/* Is enough of it in sight? A filled window leaves only its round corners and what
+ * shines through the bars, and that is not worth a whole frame thirty times a second. */
+static bool live_seen(void) {
+    rect_t f = shell_free(); i32 k = CDL_R_WINDOW + 2;
+    return wm_backdrop_seen(rect_make(f.x + k, f.y + k, f.w - 2 * k, f.h - 2 * k));
+}
+/* A background that moves (gui/livewall.h): asks for a whole frame when its next
+ * picture is due. It rests whenever nobody would see it, and while something else
+ * needs the frame: a window being dragged, the camera, a fade, a Flow change. */
+static bool live_tick(u32 now) {
+    if (!wallpaper_is_live()) { s_live.gave_up = false; s_live.pace = 32; s_live.drawn = 0; return false; }
+    if (s_live.style != wallpaper_style()) { s_live.style = wallpaper_style(); s_live.gave_up = false; s_live.pace = 32; s_live.n = s_live.sum_us = s_live.drawn = 0; }
+    u32 gone = now - s_live.last_ms;
+    if (gone + 4 < s_live.pace) return false;                      /* the beat comes every 16 ms, not exactly */
+    bool rest = s_live.gave_up || motion_reduced() || canvas_moving() || wm_busy() || fade_on() || scene_slide_active() || overview_visible() ||
+                launcher_open || launcher_animating() || wm_direct_active() || !live_seen();
+    s_live.last_ms = now;
+    if (rest) return false;
+    wallpaper_live_step(gone > 2 * s_live.pace ? s_live.pace : gone);
+    s_live.due = true;
+    gui_damage(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
+    return true;
+}
+/* After the flip of a frame with a new picture in it: how the machine copes. */
+static void live_note(u32 us) {
+    s_live.sum_us += us; s_live.drawn++;
+    if (us > s_live.worst_us) s_live.worst_us = us;
+    if (++s_live.n < 16) return;
+    u32 mean = s_live.sum_us / s_live.n, pace = livewall_pace(mean, s_live.pace);
+    if (pace != s_live.pace || s_live.drawn == 64) {
+        char b[128];
+        ksprintf(b, "[wall] moving: %u us a frame, worst %u us, every %u ms%s\n", mean, s_live.worst_us, pace, pace ? "" : ": too slow, it rests");
+        serial_write(b);
+    }
+    if (pace) s_live.pace = pace; else s_live.gave_up = true;
+    s_live.n = s_live.sum_us = s_live.worst_us = 0;
+}
+bool gui_wall_gave_up(void) { return s_live.gave_up; }
 
 static void render_scene(mouse_t *mouse, u32 now) {
     wm_plan_frame();
@@ -266,6 +317,7 @@ static struct { u32 *old; u32 w, h, t, last_ms, frames, sum_us, worst_us, first_
 static bool s_desktop_up;                         /* the desktop loop is what draws */
 
 static bool scene_slide_active(void);
+static bool fade_on(void) { return s_fade.old != NULL; }
 static void fade_end(void) { if (s_fade.old) kfree(s_fade.old); s_fade.old = NULL; }
 
 void gui_fade_begin(void) {
@@ -1122,6 +1174,8 @@ void gui_run(void) {
                 }
             }
 
+            if (live_tick(timer_ms())) { partial_req = true; g_redraw_why |= 1u << 27; }
+
             switch (widgethost_tick(&mouse, timer_ms())) {          /* the widgets: what they show has changed */
             case WH_WHOLE: needs_redraw = true; g_redraw_why |= 1u << 26; break;
             case WH_PART:  partial_req = true;  g_redraw_why |= 1u << 26; break;
@@ -1178,6 +1232,7 @@ void gui_run(void) {
                     nbox = 0;                        /* make NO_PARTIAL=1: always whole frames (A/B, kill switch) */
 #endif
                 }
+                bool live = s_live.due;
                 ui_frame_begin();
                 latecursor_frame_begin(mouse.x, mouse.y);
                 if (!nbox) {
@@ -1200,6 +1255,7 @@ void gui_run(void) {
                 damage_reset(&g_damage);
                 perf_frame_end();
                 fade_note(perf_now_us() - frame_us0);
+                if (live) live_note((u32)(perf_now_us() - frame_us0));
                 ui_frame_end((u32)(timer_ms() - frame_now));
                 motion_pressure_note((u32)(timer_ms() - frame_now));
                 needs_redraw = false;

@@ -68,6 +68,8 @@ image_t *res_image_sized(const char *path, u32 w, u32 h);
  * slots rather than memory: the image stays pinned until the next flush. */
 void res_retain(image_t *img);
 void res_release(image_t *img);
+/* Hand over a picture read elsewhere, as if res_image(path) had loaded it. Takes img. */
+void res_put(const char *path, image_t *img);
 
 /* -- Invalidation ----------------------------------------------------------
  * res_forget() after overwriting a file so the next draw sees the new bytes;

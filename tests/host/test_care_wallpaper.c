@@ -75,7 +75,7 @@ int main(void) {
             { "Cyan", 0, 16 }, { "Blue", 0, 16 }, { "Indigo", 0, 8 }, { "Purple", 0, 8 }, { "Magenta", 16, 8 }, { "Pink", 16, 8 },
         };
         u32 seen[2][16];
-        assert(CARE_WALL_COUNT - CARE_WALL_COLORS == 12);
+        assert(CARE_WALL_LIVE - CARE_WALL_COLORS == 12 && CARE_WALL_COUNT - CARE_WALL_LIVE == 3);
         for (u32 k = 0; k < 12; k++) {
             u32 st = CARE_WALL_COLORS + k;
             assert(!strcmp(care_wallpaper_name(st), HUE[k].name));
@@ -97,6 +97,16 @@ int main(void) {
             assert(ch(seen[0][k], 16) + ch(seen[0][k], 8) + ch(seen[0][k], 0) > ch(seen[1][k], 16) + ch(seen[1][k], 8) + ch(seen[1][k], 0) + 60);
         }
         assert(!strcmp(care_wallpaper_name(CARE_WALL_ARC), "Arc") && !strcmp(care_wallpaper_name(CARE_WALL_COUNT), "Arc"));
+        /* The ones that move: named, drawn from the accent, with a still picture here. */
+        static const char *const LIVE[] = { "Drift", "Mist", "Fireflies" };
+        for (u32 k = 0; k < 3; k++) {
+            u32 st = CARE_WALL_LIVE + k, differ = 0;
+            assert(!strcmp(care_wallpaper_name(st), LIVE[k]) && !care_wallpaper_color(st) && care_wallpaper_style(WALLPAPER_CARE + st) == st);
+            care_wallpaper_render(buf, w, h, w, true, coral, st); u32 was = buf[850 * w + 700];
+            for (u32 i = 1; i < h; i++) differ += buf[i * w + 700] != buf[700];
+            assert(differ > h / 4);
+            care_wallpaper_render(buf, w, h, w, false, coral, st); assert(buf[850 * w + 700] != was);
+        }
         /* What was saved: the old photos and anything unknown are Arc now. */
         assert(care_wallpaper_style(0) == CARE_WALL_ARC && care_wallpaper_style(5) == CARE_WALL_ARC);
         assert(care_wallpaper_style(WALLPAPER_CARE + 1) == CARE_WALL_DUNES && care_wallpaper_style(WALLPAPER_CARE + CARE_WALL_COUNT) == CARE_WALL_ARC);

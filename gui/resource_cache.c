@@ -221,6 +221,16 @@ image_t *res_image_sized(const char *path, u32 w, u32 h) {
     return scaled;
 }
 
+void res_put(const char *path, image_t *img) {
+    char key[RES_KEY_MAX];
+    if (!img) return;
+    if (!cache_ready || !key_make(key, path, 0, 0, false)) { image_free(img); return; }
+    res_entry_t *e = cache_find(key);
+    if (e && e->img && e->img->refs > 0) { image_free(img); return; }      /* in use: it stays */
+    if (e) entry_drop(e);
+    if (!cache_insert(key, img)) image_free(img);
+}
+
 /* -- Pinning --------------------------------------------------------------- */
 
 void res_retain(image_t *img)  { if (img) img->refs++; }

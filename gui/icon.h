@@ -100,6 +100,9 @@ bool     wallpaper_is_quiet(void);       /* close to the theme's ground: its ink
 /* The v10 Care background (settings value WALLPAPER_CARE, care_wallpaper.h):
  * procedural, so it has no archive image. The full-size render is cached per
  * size + theme; the preview draws a small cached render for the picker. */
+bool     wallpaper_is_live(void);        /* one of those that move */
+bool     wallpaper_live_draw(void);      /* the whole screen, at the moment its clock shows; false: not possible */
+void     wallpaper_live_step(u32 ms);    /* moves that clock on */
 bool     wallpaper_is_care(void);
 void     wallpaper_care_draw(i32 x, i32 y, i32 w, i32 h);
 void     wallpaper_care_preview(i32 x, i32 y, i32 w, i32 h, u32 style);

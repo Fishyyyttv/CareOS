@@ -15,6 +15,7 @@
 #include "kernel.h"
 #include "gui.h"
 #include "image.h"
+#include "image_photo.h"
 #include "image_qoi.h"
 
 /* -- Destination binding ---------------------------------------------------
@@ -265,6 +266,16 @@ image_t *image_load_mem(const u8 *data, u32 len, bool copy_always) {
     if (data[0] == 'B' && data[1] == 'M') {
         img = image_decode_bmp(data, len);
         if (img) return img;
+    }
+
+    if (photo_is(data, len)) {
+        u32 w, h, *px = photo_decode(data, len, &w, &h);
+        img = px && image_dim_ok(w, h) ? image_alloc_header(w, h, IMG_FMT_ARGB32) : NULL;
+        if (!img) { if (px) kfree(px); return NULL; }
+        img->pixels = px;
+        img->flags  = IMG_OWNS_PIXELS | IMG_HAS_ALPHA;
+        image_classify_alpha(img);
+        return img;
     }
 
     /* TGA has no magic at offset 0. Try it last so a malformed BMP/CRI is

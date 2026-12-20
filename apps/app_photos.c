@@ -1,7 +1,6 @@
 /* CareOS v9 -- apps/app_photos.c -- Photos: view, crop and draw on images
  *
- * Reads .bmp .tga .cri .qoi through gui/image.c and .png .jpg .gif through the
- * stb_image decoder in web/engine (web_image_decode). Whatever was opened is
+ * Reads pictures through gui/image.c (.bmp .tga .cri .qoi .png .jpg .gif .webp). Whatever was opened is
  * copied into one editable 0xAARRGGBB image owned by this window; edits touch
  * only that copy, and Save writes a new 24-bit .bmp next to the original, so the
  * source file is never overwritten.
@@ -138,21 +137,6 @@ static image_t *ph_editable(image_t *img, bool *shrunk) {
     return c;
 }
 
-static image_t *ph_decode_qoi(const u8 *b, u32 len) {
-    if (len < 22) return NULL;
-    u32 w = ((u32)b[4] << 24) | ((u32)b[5] << 16) | ((u32)b[6] << 8) | b[7];
-    u32 h = ((u32)b[8] << 24) | ((u32)b[9] << 16) | ((u32)b[10] << 8) | b[11];
-    if (!w || !h || w > IMAGE_MAX_DIM || h > IMAGE_MAX_DIM) return NULL;
-    image_t *img = image_create(w, h);
-    if (!img) return NULL;
-    u32 qw, qh;
-    if (qoi_decode_argb(b, len, img->pixels, w * h * 4u, &qw, &qh) != 0) {
-        image_free(img);
-        return NULL;
-    }
-    return img;
-}
-
 static void ph_snapshot(ph_t *s) {
     if (!s->img) return;
     if (s->undo) { image_free(s->undo); s->undo = NULL; }
@@ -181,18 +165,7 @@ static image_t *ph_decode_path(const char *path) {
     const u8 *b = (const u8 *)vfs_file_str(n);
     u32 len = n->size;
     if (!b) return NULL;
-    image_t *img = NULL;
-    if (b[0] == 'q' && b[1] == 'o' && b[2] == 'i' && b[3] == 'f') img = ph_decode_qoi(b, len);
-    else img = image_load_mem(b, len, true);
-    if (!img) {
-        int dw = 0, dh = 0, shrink = 1;
-        uint32_t *px = web_image_decode(b, len, &dw, &dh, &shrink);
-        if (px) {
-            img = image_create((u32)dw, (u32)dh);
-            if (img) kmemcpy(img->pixels, px, (size_t)dw * dh * 4u);
-            web_image_free(px);
-        }
-    }
+    image_t *img = image_load_mem(b, len, true);
     return img;
 }
 
@@ -203,18 +176,7 @@ static bool ph_load(window_t *w, ph_t *s, const char *path) {
     u32 len = n->size;
     if (!b) { ph_say(s, "Can't read that file", g_theme->error); return false; }
 
-    image_t *img = NULL;
-    if (b[0] == 'q' && b[1] == 'o' && b[2] == 'i' && b[3] == 'f') img = ph_decode_qoi(b, len);
-    else img = image_load_mem(b, len, true);
-    if (!img) {                                  /* PNG / JPEG / GIF */
-        int dw = 0, dh = 0, shrink = 1;
-        uint32_t *px = web_image_decode(b, len, &dw, &dh, &shrink);
-        if (px) {
-            img = image_create((u32)dw, (u32)dh);
-            if (img) kmemcpy(img->pixels, px, (size_t)dw * dh * 4u);
-            web_image_free(px);
-        }
-    }
+    image_t *img = image_load_mem(b, len, true);
     if (!img) { ph_say(s, "Unsupported or damaged image", g_theme->error); return false; }
 
     bool shrunk;

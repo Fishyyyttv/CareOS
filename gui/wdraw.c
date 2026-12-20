@@ -4,46 +4,74 @@
 #include "image.h"
 #include "perf.h"
 #include "wallpics.h"
+#include "vtext.h"
+#include "font.h"
+#include "font_roles.h"
 
 u32 *wallpics_shrink(const image_t *img, i32 w, i32 h);
 
 /* ---- Text --------------------------------------------------------------------------
- * The typefaces come in fixed sizes (until Phase 8): the nearest one is used. */
-enum { FA_ROLE, FA_HEAD, FA_CLOCK };
-typedef struct { u8 kind, role, slot; i32 px; } face_t;
+ * The interface's own sizes are ready-made. Every other size, and letters outside ASCII,
+ * are drawn from the outlines (gui/vtext.c). */
+enum { FA_ROLE, FA_HEAD, FA_CLOCK, FA_ANY, FA_DIGITS };      /* DIGITS: any size, the height of the digits alone, like CLOCK */
+typedef struct { u8 kind, role, slot; i32 px; vstyle_t any; } face_t;
 
 static bool clock_only(const char *s) {
     for (; *s; s++) if (!((*s >= '0' && *s <= '9') || *s == ':' || *s == ' ' || *s == 'A' || *s == 'P' || *s == 'M')) return false;
     return true;
 }
-static face_t face(const char *s, u32 font, i32 size) {
-    static const face_t MONO[] = { { FA_ROLE, FONT_ROLE_MONO, 0, 11 }, { FA_ROLE, FONT_ROLE_MONO, 1, 13 }, { FA_ROLE, FONT_ROLE_MONO, 2, 14 }, { FA_ROLE, FONT_ROLE_MONO, 3, 16 }, { FA_ROLE, FONT_ROLE_MONO, 4, 20 } };
-    static const face_t UI[] = { { FA_ROLE, FONT_ROLE_UI, 0, 11 }, { FA_ROLE, FONT_ROLE_UI, 1, 13 }, { FA_ROLE, FONT_ROLE_UI, 2, 15 }, { FA_ROLE, FONT_ROLE_UI, 3, 17 }, { FA_ROLE, FONT_ROLE_UI, 4, 20 } };
-    static const face_t BIG[] = { { FA_ROLE, FONT_ROLE_DISPLAY, 0, 17 }, { FA_ROLE, FONT_ROLE_DISPLAY, 1, 22 }, { FA_HEAD, 0, 24, 24 }, { FA_HEAD, 0, 26, 26 }, { FA_ROLE, FONT_ROLE_DISPLAY, 2, 28 }, { FA_HEAD, 0, 30, 30 },
-                                  { FA_HEAD, 0, 34, 34 }, { FA_HEAD, 0, 36, 36 }, { FA_ROLE, FONT_ROLE_DISPLAY, 3, 52 }, { FA_ROLE, FONT_ROLE_DISPLAY, 4, 64 },
-                                  { FA_CLOCK, 0, 0, 72 }, { FA_CLOCK, 0, 1, 96 }, { FA_CLOCK, 0, 2, 120 }, { FA_CLOCK, 0, 3, 144 }, { FA_CLOCK, 0, 4, 168 } };
-    const face_t *t = font == CW_FONT_MONO ? MONO : font == CW_FONT_UI && size < 22 ? UI : BIG;
-    u32 n = t == BIG ? (clock_only(s) ? 15u : 10u) : 5u, best = 0;
-    for (u32 i = 1; i < n; i++) if (kabs(t[i].px - size) <= kabs(t[best].px - size)) best = i;
-    return t[best];
+static vstyle_t any(u32 font, i32 size, bool bold) {
+    i32 px = size * (i32)font_roles_scale() / 100;
+    if (font == CW_FONT_MONO) return (vstyle_t){ bold ? VF_MONO_BOLD : VF_MONO, size, 0 };
+    if (font == CW_FONT_UI && size < 22) return (vstyle_t){ bold ? VF_UI_BOLD : VF_UI, px, 0 };
+    if (size < 48) return (vstyle_t){ VF_DISPLAY, px, -20 };
+    return (vstyle_t){ VF_DISPLAY_BIG, size, size < 68 ? -20 : -40 };
 }
-static i32 text_h(face_t f) { return f.kind == FA_CLOCK ? gfx_clock_cap_h(f.slot) : f.kind == FA_HEAD ? gfx_head_line_h(f.slot) : gfx_role_line_h((font_role_t)f.role, f.slot); }
+static face_t face(const char *s, u32 font, i32 size, bool bold) {
+    static const face_t MONO[] = { { FA_ROLE, FONT_ROLE_MONO, 0, 11, { 0 } }, { FA_ROLE, FONT_ROLE_MONO, 1, 13, { 0 } }, { FA_ROLE, FONT_ROLE_MONO, 3, 16, { 0 } }, { FA_ROLE, FONT_ROLE_MONO, 4, 20, { 0 } } };
+    static const face_t UI[] = { { FA_ROLE, FONT_ROLE_UI, 0, 11, { 0 } }, { FA_ROLE, FONT_ROLE_UI, 1, 13, { 0 } }, { FA_ROLE, FONT_ROLE_UI, 2, 15, { 0 } }, { FA_ROLE, FONT_ROLE_UI, 3, 17, { 0 } }, { FA_ROLE, FONT_ROLE_UI, 4, 20, { 0 } } };
+    static const face_t BIG[] = { { FA_ROLE, FONT_ROLE_DISPLAY, 0, 17, { 0 } }, { FA_ROLE, FONT_ROLE_DISPLAY, 1, 22, { 0 } }, { FA_HEAD, 0, 24, 24, { 0 } }, { FA_HEAD, 0, 26, 26, { 0 } }, { FA_ROLE, FONT_ROLE_DISPLAY, 2, 28, { 0 } }, { FA_HEAD, 0, 30, 30, { 0 } },
+                                  { FA_HEAD, 0, 34, 34, { 0 } }, { FA_HEAD, 0, 36, 36, { 0 } }, { FA_ROLE, FONT_ROLE_DISPLAY, 3, 52, { 0 } }, { FA_ROLE, FONT_ROLE_DISPLAY, 4, 64, { 0 } },
+                                  { FA_CLOCK, 0, 0, 72, { 0 } }, { FA_CLOCK, 0, 1, 96, { 0 } }, { FA_CLOCK, 0, 2, 120, { 0 } }, { FA_CLOCK, 0, 3, 144, { 0 } }, { FA_CLOCK, 0, 4, 168, { 0 } } };
+    const face_t *t = font == CW_FONT_MONO ? MONO : font == CW_FONT_UI && size < 22 ? UI : BIG;
+    bool digits = t == BIG && clock_only(s);
+    u32 n = t == BIG ? (digits ? 15u : 10u) : t == MONO ? 4u : 5u, best = 0;
+    for (u32 i = 1; i < n; i++) if (kabs(t[i].px - size) <= kabs(t[best].px - size)) best = i;
+    face_t f = t[best];
+    f.any = any(font, size, bold);
+    /* Another typeface chosen in Settings exists in its own sizes only: the nearest. */
+    if ((f.px == size && vtext_plain(s)) || (t == UI && font_active_index() && vtext_plain(s)) || !vtext_ready(f.any.face)) return f;
+    f.kind = digits && size > 64 ? FA_DIGITS : FA_ANY;
+    return f;
+}
+static i32 text_h(face_t f) {
+    return f.kind == FA_ANY ? vtext_line_h(f.any) : f.kind == FA_DIGITS ? vtext_cap_h(f.any) : f.kind == FA_CLOCK ? gfx_clock_cap_h(f.slot) :
+           f.kind == FA_HEAD ? gfx_head_line_h(f.slot) : gfx_role_line_h((font_role_t)f.role, f.slot);
+}
 static i32 text_w(face_t f, const char *s, bool bold) {
-    return f.kind == FA_CLOCK ? gfx_str_clock_width(s, f.slot) : f.kind == FA_HEAD ? gfx_str_head_width(s, f.slot)
+    return f.kind >= FA_ANY ? vtext_width(f.any, s) : f.kind == FA_CLOCK ? gfx_str_clock_width(s, f.slot) : f.kind == FA_HEAD ? gfx_str_head_width(s, f.slot)
                               : gfx_str_role_width(s, (font_role_t)f.role, f.slot, bold ? FONT_W_BOLD : FONT_W_REGULAR);
 }
 static void text_at(face_t f, i32 x, i32 y, i32 room, const char *s, u32 c, bool bold) {
-    if (f.kind == FA_CLOCK) gfx_str_clock(x, y - gfx_clock_cap_top(f.slot), s, c, f.slot);
+    if (f.kind == FA_ANY) vtext_room(f.any, x, y, room, s, c);
+    else if (f.kind == FA_DIGITS) vtext_base(f.any, x, y + vtext_cap_h(f.any), s, c);
+    else if (f.kind == FA_CLOCK) gfx_str_clock(x, y - gfx_clock_cap_top(f.slot), s, c, f.slot);
     else if (f.kind == FA_HEAD) gfx_str_head(x, y, s, c, f.slot);
     else gfx_str_role_fit(x, y, room, s, c, (font_role_t)f.role, f.slot, bold ? FONT_W_BOLD : FONT_W_REGULAR);
 }
+/* The height of s wrapped at w, drawn too unless c is COL_TRANSPARENT; 0: kept on one line. */
+static i32 text_wrap(face_t f, i32 x, i32 y, i32 w, const char *s, u32 c, bool bold) {
+    if (f.kind == FA_CLOCK || f.kind == FA_DIGITS) return 0;
+    if (f.kind == FA_ROLE) return gfx_str_role_wrap(x, y, w, s, c, (font_role_t)f.role, f.slot, bold ? FONT_W_BOLD : FONT_W_REGULAR, 2);
+    return vtext_ready(f.any.face) ? vtext_wrap(f.any, x, y, w, s, c, 2) : 0;
+}
 void wdraw_measure(void *u, const char *s, u32 font, i32 size, bool bold, i32 wrap_w, i32 *w, i32 *h) {
     (void)u;
-    face_t f = face(s, font, size);
+    face_t f = face(s, font, size, bold);
     *w = text_w(f, s, bold); *h = text_h(f);
-    if (wrap_w > 0 && *w > wrap_w && f.kind == FA_ROLE) {
-        *w = wrap_w;
-        *h = gfx_str_role_wrap(0, 0, wrap_w, s, COL_TRANSPARENT, (font_role_t)f.role, f.slot, bold ? FONT_W_BOLD : FONT_W_REGULAR, 2);
+    if (wrap_w > 0 && *w > wrap_w) {
+        i32 all = text_wrap(f, 0, 0, wrap_w, s, COL_TRANSPARENT, bold);
+        if (all) { *w = wrap_w; *h = all; }
     }
 }
 
@@ -167,12 +195,9 @@ static void inside(wdraw_t *d, u32 me) {
 
     switch (t->kind) {
     case CK_TEXT: {
-        face_t f = face(text, t->font, t->size);
+        face_t f = face(text, t->font, t->size, t->bold);
         i32 tw = text_w(f, text, t->bold), at = x, ic = src[0] ? t->size * 5 / 4 : 0;
-        if (t->wrap && tw > w && f.kind == FA_ROLE) {
-            gfx_str_role_wrap(x, y, w, text, ink, (font_role_t)f.role, f.slot, t->bold ? FONT_W_BOLD : FONT_W_REGULAR, 2);
-            break;
-        }
+        if (t->wrap && tw > w && text_wrap(f, x, y, w, text, ink, t->bold)) break;
         i32 all = tw + (ic ? ic + (tw ? 6 : 0) : 0);
         if (all < w) at += t->align == CW_CENTER ? (w - all) / 2 : t->align == CW_END ? w - all : 0;
         if (ic && icon_of(src) >= 0) ui_glyph((ui_glyph_t)icon_of(src), at, y + (h - ic) / 2, ic, ink);
@@ -180,7 +205,7 @@ static void inside(wdraw_t *d, u32 me) {
         if (text[0]) text_at(f, at, y + (h - text_h(f)) / 2, x + w - at, text, ink, t->bold);
         break; }
     case CK_BUTTON: {
-        face_t f = face(text, t->font, t->size);
+        face_t f = face(text, t->font, t->size, t->bold);
         i32 tw = text[0] ? text_w(f, text, t->bold) : 0, ic = src[0] ? t->size * 5 / 4 : 0, all = tw + ic + (tw && ic ? 6 : 0);
         i32 at = x + (w > all ? (w - all) / 2 : 0);
         if (ic && icon_of(src) >= 0) ui_glyph((ui_glyph_t)icon_of(src), at, y + (h - ic) / 2, ic, ink);
@@ -189,7 +214,7 @@ static void inside(wdraw_t *d, u32 me) {
     case CK_INPUT: {
         bool me_on = (int)me == d->focus;
         const char *s = me_on && d->typed[0] ? d->typed : text;
-        face_t f = face(s, t->font, t->size);
+        face_t f = face(s, t->font, t->size, false);
         i32 ty = y + (h - text_h(f)) / 2, room = w - 20, tw = text_w(f, s, false);
         if (me_on && d->typed[0]) while (tw > room && *s) { s++; tw = text_w(f, s, false); }       /* the end is what is being written */
         if (s[0]) text_at(f, x + 10, ty, room, s, me_on && d->typed[0] ? ink : g_theme->dim, false);

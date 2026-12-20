@@ -162,7 +162,7 @@ void img_free_all(page_t *pg) {
 }
 
 /* ---- Native-app entry point (apps/app_photos.c) ----------------------------
- * Decode PNG / JPEG / GIF / BMP to 0xAARRGGBB, top-down. Anything over
+ * Decode PNG / JPEG / GIF / BMP / WebP to 0xAARRGGBB, top-down. Anything over
  * PHOTO_KEEP_PIXELS is box-halved until it fits, so an editable copy plus its
  * undo snapshot stay a few MiB each; *shrink reports the divisor used (1 = none).
  * The buffer is malloc()ed; release it with web_image_free(). */
@@ -172,9 +172,15 @@ uint32_t *web_image_decode(const unsigned char *data, size_t len,
                            int *ow, int *oh, int *shrink) {
     int w, h, comp;
     if (!data || len == 0 || len > 0x7fffffffu) return NULL;
-    if (!stbi_info_from_memory(data, (int)len, &w, &h, &comp) || w <= 0 || h <= 0 ||
-        (size_t)w * h > IMG_MAX_PIXELS) return NULL;
-    unsigned char *rgba = stbi_load_from_memory(data, (int)len, &w, &h, &comp, 4);
+    unsigned char *rgba;
+    if (len > 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) {
+        if (!WebPGetInfo(data, len, &w, &h) || w <= 0 || h <= 0 || (size_t)w * h > IMG_MAX_PIXELS) return NULL;
+        rgba = WebPDecodeRGBA(data, len, &w, &h);
+    } else {
+        if (!stbi_info_from_memory(data, (int)len, &w, &h, &comp) || w <= 0 || h <= 0 ||
+            (size_t)w * h > IMG_MAX_PIXELS) return NULL;
+        rgba = stbi_load_from_memory(data, (int)len, &w, &h, &comp, 4);
+    }
     if (!rgba) return NULL;
     int step = 1;
     while ((size_t)(w / step) * (h / step) > PHOTO_KEEP_PIXELS && step < 16) step *= 2;

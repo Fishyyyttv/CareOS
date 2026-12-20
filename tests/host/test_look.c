@@ -33,7 +33,9 @@ static void values_are_checked(void) {
     assert(look_put(&k, LK_WALL_PATH, "/home/ada/pink.png") && !strcmp(look_text(&k, LK_WALL_PATH), "/home/ada/pink.png"));
     char big[200]; memset(big, 'x', sizeof big); big[199] = 0;
     assert(!look_put(&k, LK_WALL_PATH, big) && !look_put(&k, LK_WALL_PATH, "a\nb") && !strcmp(look_text(&k, LK_WALL_PATH), "/home/ada/pink.png"));
-    assert(!look_put(&k, LK_SPACE, "8") && !look_put(&k, LK_FONT_MONO, "Comic"));          /* fixed for now */
+    assert(!look_put(&k, LK_SPACE, "8") && !look_put(&k, LK_FONT_MONO, "Comic"));          /* a fixed one, and no such typeface */
+    assert(!strcmp(shown(&k, "font.mono"), "jetbrains") && look_put(&k, LK_FONT_MONO, "plex") && look_num(&k, LK_FONT_MONO) == 1);
+    assert(look_num(&k, LK_FONT_TITLE) == 24 && look_put(&k, LK_FONT_TITLE, "33") && !look_put(&k, LK_FONT_TITLE, "90") && look_num(&k, LK_FONT_TITLE) == 33);
     assert(!look_put(&k, -1, "1") && !look_put(&k, LK_COUNT, "1"));
     look_clear(&k, LK_R_WINDOW); assert(look_num(&k, LK_R_WINDOW) == 12 && !look_is_set(&k, LK_R_WINDOW));
 }

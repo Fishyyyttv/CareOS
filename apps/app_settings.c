@@ -548,13 +548,21 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         if (cols < 1) cols = 1;
         i32 n = 0;
         for (u32 t = 0; t < CARE_WALL_COUNT; t++) {
+            if (t == CARE_WALL_LIVE) {
+                y += ((n + cols - 1) / cols) * (wh + gap) + 6; n = 0;
+                heading(p, x, y, "Moving"); y += lh(1) + 10;
+            }
             i32 wx = x + (n % cols) * (ww + gap), wy = y + (n / cols) * (wh + gap);
             wallpaper_care_preview(wx, wy, ww, wh, t); gfx_rect_outline(wx, wy, ww, wh, g_theme->line);
             if (!own && wallpaper_style() == t) wall_ring(wx, wy, ww, wh);
             hit(rect_make(wx, wy, ww, wh), A_WALL, (i16)(WALLPAPER_CARE + t), true);
             n++;
         }
-        y += ((n + cols - 1) / cols) * (wh + gap) + 6;
+        y += ((n + cols - 1) / cols) * (wh + gap) + 2;
+        txt(x, y, motion_reduced() ? "They stand still while Reduce motion is on." :
+                  wallpaper_is_live() && gui_wall_gave_up() ? "It stands still: this computer is too slow to move it." :
+                  "They rest when a window covers them or the computer is busy.", p->muted, 0, false);
+        y += gfx_role_line_h(FONT_ROLE_UI, 0) + 14;
 
         heading(p, x, y, "Your pictures"); y += lh(1) + 10;
         u32 np = wallpics_scan();
@@ -1310,8 +1318,8 @@ void app_settings_draw(window_t *w){
     i32 mx = cr.x + sb + 1 + padx, mw = cr.x + cr.w - padx - mx;
     i32 top = cr.y + (cr.h < 380 ? 12 : 22);
     u32 sec = w->settings_tab;
-    gfx_str_head(mx, top, SETTINGS_SECTIONS[sec].title, p.ink, 24);   /* canvas: 24 px page title */
-    i32 title_h = gfx_head_line_h(24);
+    gfx_title(mx, top, SETTINGS_SECTIONS[sec].title, p.ink);          /* canvas: 24 px page title */
+    i32 title_h = gfx_title_h();
     i32 body_top = top + title_h + 16;
     s_view = rect_make(cr.x + sb + 1, body_top, cr.w - sb - 1, cr.y + cr.h - body_top);
     i32 max_scroll = s_content_h - s_view.h + 22;

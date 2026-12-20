@@ -10,6 +10,7 @@
 #include "theme.h"
 #include "../gui/canvas.h"
 #include "apps_common.h"
+#include "../gui/look.h"
 #include "version.h"
 #include "native.h"
 #include "klog.h"
@@ -235,7 +236,7 @@ static u32 term_rows_cb(const char *line, u32 len, void *ctx) {
 
 /* Re-wrap only when the text, width, font or scale changed. */
 static void term_relayout(window_t *w, term_state_t *st, const term_metrics_t *m) {
-    u32 font = font_active_index(), scale = GFX_FONT_SCALE;
+    u32 font = font_active_index() | (u32)theme_num(LK_FONT_MONO) << 8, scale = GFX_FONT_SCALE;
     i32 width = m->text_w;
     if (st->lines && st->key_len == w->text_len && st->key_width == width &&
         st->key_font == font && st->key_scale == scale) return;
