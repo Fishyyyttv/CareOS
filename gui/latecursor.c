@@ -59,6 +59,7 @@ void latecursor_frame_end(void) { s_valid = true; }
 static void move_to(i32 x, i32 y) {
     rect_t was = s_box, now = pointer_box(x, y);
     gfx_ctx_t saved;
+    gfx_present_settle();                   /* the host may still be reading the last frame */
     gfx_target_begin(&g_screen_buf, &saved);
     gfx_blit_argb(was.x, was.y, s_under, was.w, was.h, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
     gfx_snapshot_rect(now.x, now.y, now.w, now.h, s_under);

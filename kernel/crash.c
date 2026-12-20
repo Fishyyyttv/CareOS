@@ -202,6 +202,7 @@ void crash_panic(u32 code, const char *msg, const registers_t *r, u64 caller) {
 
     pface = font_face_at(FONT_BODY);
     px0 = 24; py = 20;
+    vgpu_handoff();                          /* the panic is drawn into the framebuffer: show it */
     if (FRAMEBUFFER && SCREEN_W && SCREEN_H) {
         u32 pitch = SCREEN_PITCH / 4;
         for (u32 y = 0; y < SCREEN_H; y++)

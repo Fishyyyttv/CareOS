@@ -150,6 +150,7 @@ static void shell_draw_all(mouse_t *mouse);
 void gui_desktop_fade_in(mouse_t *m);
 static void desktop_fade_in(mouse_t *mouse) { gui_desktop_fade_in(mouse); }
 void gui_desktop_fade_in(mouse_t *mouse) {
+    gfx_present_settle();
     for (int step = 10; step >= 0; step--) {
         gui_wallpaper_draw();
         desktop_draw();
@@ -170,6 +171,7 @@ void gui_desktop_fade_in(mouse_t *mouse) {
  * movement ends it, as before. About 25 pictures a second, each costed once in
  * the serial log. */
 static void run_rest_screen(mouse_t *mouse) {
+    gfx_present_settle();                  /* it paints the screen buffer at once */
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
     bool still = motion_reduced();
     i32 qw = (sw + 3) / 4, qh = (sh + 3) / 4;                    /* the mist is worked out at a quarter size, as on the desktop */
@@ -1268,6 +1270,7 @@ void gui_run(void) {
                 s_last_beat = beat;
                 if (!needs_redraw && !partial_req && wm_surfaces_due()) { partial_req = true; g_redraw_why |= 1u << 22; }
                 if (needs_redraw || partial_req) {
+                    gfx_present_settle();   /* the host may still be reading the last frame */
                     perf_frame_begin(); frame_us0 = perf_now_us();
                     if (needs_redraw) inspect_frame_begin();
                     wm_render_surfaces(g_inspect_on ? 0xFFFFFFFFu :
@@ -1322,7 +1325,7 @@ void gui_run(void) {
                 perf_compose_end();
                 perf_note_redraw_why(g_redraw_why | (needs_redraw && !activity ? 1u << 17 : 0u) | (nbox ? 1u : 0u));
                 g_redraw_why = 0;
-                gfx_flip();
+                gfx_flip_deferred();      /* settled before the next frame paints */
                 gfx_frame_clip_clear();
                 if (!mouse_is_relative()) latecursor_frame_end();
                 perf_note_input(mouse_take_oldest());

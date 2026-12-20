@@ -400,9 +400,10 @@ void perf_bench_step(void) {
                   (int)fps, (int)(p95 / 1000u), (int)(s_bench_worst / 1000u),
                   (int)s_bench_over, (int)borrowed_alive, delta_text, pass ? "PASS" : "FAIL");
         serial_write(line);
-        ksprintf(line, "[gpu-bench] path=%s flips=%d flip_mean_us=%d flip_worst_us=%d\n",
-                 (gfx_gpu_present && gpu_active()) ? (gpu_gmr_active() ? "gmr" : "gpu") : "cpu", (int)gfx_flip_count,
-                 (int)(gfx_flip_count ? gfx_flip_us_total / gfx_flip_count : 0), (int)gfx_flip_us_worst);
+        ksprintf(line, "[gpu-bench] path=%s flips=%d flip_mean_us=%d flip_worst_us=%d settles=%d settle_mean_us=%d settle_worst_us=%d\n",
+                 gfx_present_path(), (int)gfx_flip_count,
+                 (int)(gfx_flip_count ? gfx_flip_us_total / gfx_flip_count : 0), (int)gfx_flip_us_worst,
+                 (int)gfx_settle_count, (int)(gfx_settle_count ? gfx_settle_us_total / gfx_settle_count : 0), (int)gfx_settle_us_worst);
         serial_write(line);
         {
             u32 nf = s_bench_frames ? s_bench_frames : 1u;
@@ -450,12 +451,12 @@ void perf_bench_step(void) {
         u32 ran = timer_ms() - s_pan_t0;
         if (ran < BENCH_PAN_MS) return;
         bench_pan_report(ran);
-        if (!s_pan_cpu && gfx_gmr_present && gfx_gpu_present && gpu_active() && gpu_gmr_active()) {
-            s_pan_cpu = true; gfx_gmr_present = false;
+        if (!s_pan_cpu && gfx_backend_on()) {
+            s_pan_cpu = true; gfx_backend_pause(true);
             bench_pan_begin();
             return;
         }
-        if (s_pan_cpu) { s_pan_cpu = false; gfx_gmr_present = true; }
+        if (s_pan_cpu) { s_pan_cpu = false; gfx_backend_pause(false); }
         bench_copy_report();
         bench_scale_report();
         bench_canvas_begin();
@@ -490,7 +491,7 @@ static void bench_pan_begin(void) {
 static void bench_pan_report(u32 elapsed) {
     char line[200];
     ksprintf(line, "[pan-bench] present=%s fps=%d mean_us=%d p95_us=%d compose_us=%d present_us=%d late=%d/%d\n",
-             s_pan_cpu || !gpu_gmr_active() ? "cpu" : "gmr",
+             s_pan_cpu || !gfx_backend_on() ? "cpu" : gfx_present_path(),
              (int)(s_pan_frames * 1000u / (elapsed ? elapsed : 1u)), (int)perf_ring_avg(&s_pan_all),
              (int)perf_ring_pct(&s_pan_all, 95), (int)perf_ring_avg(&s_pan_compose),
              (int)perf_ring_avg(&s_pan_present), (int)s_pan_late, (int)s_pan_frames);

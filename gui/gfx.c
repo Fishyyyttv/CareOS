@@ -16,6 +16,7 @@
 #include "shadow.h"
 #include "frost.h"
 #include "perf.h"
+#include "render_backend.h"
 #define GFX_TRANSPARENT 0xFFFFFFFF  /* internal skip-pixel sentinel */
 
 u32  SCREEN_W     = 1920;
@@ -51,7 +52,10 @@ bool gfx_gpu_present = false;
 #define GMR_PRESENT_DEFAULT 0
 #endif
 bool gfx_gmr_present = GMR_PRESENT_DEFAULT;
-static bool gmr_tried = false, gmr_on = false;
+/* The present backend bound to the back buffer (render_backend.h), or NULL: then
+ * the CPU copies damaged rects into the framebuffer. */
+static bool be_tried = false, be_paused = false, be_full = false;
+static const render_backend_t *be = NULL;
 
 u32  gfx_flip_count = 0;
 u64  gfx_flip_us_total = 0;
@@ -142,26 +146,73 @@ void gfx_dirty(i32 x, i32 y, i32 w, i32 h) {
     dirty_rects[dirty_count++] = (dirty_rect_t){x, y, w, h};
 }
 
-/* Bind lazily: the first flips run before gpu_init(), and gfx_init() resets this. */
-static void gmr_try_bind(void) {
-    if (gmr_tried || !gfx_gpu_present || !gfx_gmr_present || !gpu_active()) return;
-    gmr_tried = true;
+/* Bind lazily: the first flips run before the drivers start, and gfx_init() resets this. */
+static void be_try_bind(void) {
+    if (be_tried) return;
+    const render_backend_t *want = render_backend_pick();
+    if (!want) return;                       /* maybe later: a device not up yet */
+    be_tried = true;
     if (!BACKBUFFER || gfx_direct_mode || FB_BPP != 32 ||
         FB_R_SHIFT != 16 || FB_G_SHIFT != 8 || FB_B_SHIFT != 0) {
-        serial_write("[gpu] gmr present: unsupported framebuffer layout\n");
+        serial_write("[gfx] present backend: unsupported framebuffer layout\n");
         return;
     }
-    gmr_on = gpu_gmr_bind(BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4u, SCREEN_W * 4u);
-    serial_write(gmr_on ? "[gpu] gmr present on\n" : "[gpu] gmr present off (CPU copy)\n");
+    if (want->bind(BACKBUFFER, SCREEN_W, SCREEN_H)) { be = want; be_full = true; }
+    serial_write("[gfx] present: "); serial_write(be ? be->name : "cpu copy"); serial_write("\n");
 }
 
-/* Present one rect: the host pulls it from the GMR when bound, otherwise (or if
- * the blit could not be queued) the CPU copies it into VRAM. */
-static void present_rect(u8 *fb, i32 x, i32 y, i32 w, i32 h, bool gpu, bool gmr) {
-    if (gmr && gpu_blit_rect(x, y, w, h)) return;
+/* Is the backend presenting this frame? */
+static bool be_use(void) { return be && !be_paused && be->usable(); }
+
+const char *gfx_present_path(void) {
+    if (be_use()) return be->name;
+    return (gfx_gpu_present && gpu_active()) ? "gpu" : "cpu";
+}
+bool gfx_backend_on(void) { return be_use(); }
+/* Present with the CPU copy for a while (the benchmark compares both); the
+ * backend takes the whole screen again when it comes back. */
+void gfx_backend_pause(bool paused) {
+    if (be_paused && !paused) be_full = true;
+    be_paused = paused;
+}
+
+/* Present one rect: the backend takes it when bound, otherwise (or if it
+ * refused the rect) the CPU copies it into the framebuffer. */
+static void present_rect(u8 *fb, i32 x, i32 y, i32 w, i32 h, bool gpu, bool use_be) {
+    if (use_be && be->present(x, y, w, h)) return;
     blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
                    x, y, w, h, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
     if (gpu) gpu_update_rect(x, y, w, h);
+}
+
+/* One doorbell per frame, not per rect. A backend makes the host read the back
+ * buffer itself, so it waits until the host has: otherwise the next frame is
+ * already being painted over what the host is still copying, and half-drawn
+ * frames reach the screen (seen as flicker on screens that repaint every frame). */
+static bool flip_defer = false;
+static void present_end(bool gpu, bool use_be) {
+    if (use_be) { if (flip_defer && be->kick) be->kick(); else be->end_frame(); }
+    else if (gpu) gpu_flush();
+}
+
+/* Wait for a frame sent with gfx_flip_deferred(): call before painting the screen buffer. */
+u32 gfx_settle_count = 0, gfx_settle_us_total = 0, gfx_settle_us_worst = 0;   /* waits that happened */
+void gfx_present_settle(void) {
+    if (!be || !be->settle) return;
+    u64 t0 = perf_now_us();
+    be->settle();
+    u32 us = (u32)(perf_now_us() - t0);
+    if (us < 2) return;                      /* nothing was in flight */
+    gfx_settle_count++; gfx_settle_us_total += us;
+    if (us > gfx_settle_us_worst) gfx_settle_us_worst = us;
+}
+
+/* The desktop loop's flip: it settles before its next frame (and the late cursor
+ * before it draws), so the host's copy overlaps the time between frames. */
+void gfx_flip_deferred(void) {
+    flip_defer = true;
+    gfx_flip();
+    flip_defer = false;
 }
 
 /* Present the backbuffer. Rows go through blit_copy_rows, which honours the
@@ -173,18 +224,20 @@ static void present_rect(u8 *fb, i32 x, i32 y, i32 w, i32 h, bool gpu, bool gmr)
  * task). Never while gfx_flip may be running. */
 void gfx_present_now(rect_t a, rect_t b) {
     if (!FRAMEBUFFER || !BACKBUFFER || gfx_direct_mode) return;
-    bool gpu = gfx_gpu_present && gpu_active(), gmr = gmr_on && gfx_gmr_present && gpu_gmr_active();
+    gfx_present_settle();
+    bool gpu = gfx_gpu_present && gpu_active(), use_be = be_use();
     rect_t q[2] = { a, b };
     for (int i = 0; i < 2; i++) {
         i32 x0 = q[i].x < 0 ? 0 : q[i].x, y0 = q[i].y < 0 ? 0 : q[i].y;
         i32 x1 = q[i].x + q[i].w > (i32)SCREEN_W ? (i32)SCREEN_W : q[i].x + q[i].w;
         i32 y1 = q[i].y + q[i].h > (i32)SCREEN_H ? (i32)SCREEN_H : q[i].y + q[i].h;
-        if (x0 < x1 && y0 < y1) present_rect((u8 *)FRAMEBUFFER, x0, y0, x1 - x0, y1 - y0, gpu, gmr);
+        if (x0 < x1 && y0 < y1) present_rect((u8 *)FRAMEBUFFER, x0, y0, x1 - x0, y1 - y0, gpu, use_be);
     }
-    if (gpu) { if (gmr) gpu_sync(); else gpu_flush(); }
+    present_end(gpu, use_be);
 }
 
 void gfx_flip(void) {
+    if (!flip_defer) gfx_present_settle();  /* a frame still in flight is finished first */
     latecursor_drop();                       /* what it knows is the frame before this one */
     if (!FRAMEBUFFER || !BACKBUFFER || gfx_direct_mode) {
         /* Direct mode draws straight into VRAM: VMSVGA still needs a full update. */
@@ -194,9 +247,9 @@ void gfx_flip(void) {
         dirty_reset(); return;
     }
     u8 *fb = (u8 *)FRAMEBUFFER;
-    gmr_try_bind();
+    be_try_bind();
 #ifdef GMR_DIAG
-    if (gmr_on) {                           /* known gradient: x -> red, y -> green */
+    if (be) {                           /* known gradient: x -> red, y -> green */
         for (u32 y = 0; y < SCREEN_H; y++)
             for (u32 x = 0; x < SCREEN_W; x++)
                 BACKBUFFER[y * SCREEN_W + x] = ((x * 255u / SCREEN_W) << 16) | ((y * 255u / SCREEN_H) << 8) | 0x40u;
@@ -205,29 +258,26 @@ void gfx_flip(void) {
 #endif
     u64 t0 = perf_now_us();
     bool gpu = gfx_gpu_present && gpu_active();
-    bool gmr = gmr_on && gfx_gmr_present && gpu_gmr_active();
+    bool use_be = be_use();
     u32 px = 0;
+    if (use_be && be_full) { dirty_full = true; fc_n = 0; be_full = false; }   /* just bound: all of it */
     if (fc_n) {                             /* partial frame: exactly the recomposed boxes */
         for (u32 i = 0; i < fc_n; i++) {
-            present_rect(fb, fc_list[i].x, fc_list[i].y, fc_list[i].w, fc_list[i].h, gpu, gmr);
+            present_rect(fb, fc_list[i].x, fc_list[i].y, fc_list[i].w, fc_list[i].h, gpu, use_be);
             px += (u32)(fc_list[i].w * fc_list[i].h);
         }
     } else if (dirty_full || dirty_count == 0) {
-        present_rect(fb, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H, gpu, gmr);
+        present_rect(fb, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H, gpu, use_be);
         px = SCREEN_W * SCREEN_H;
     } else {
         for (u32 i = 0; i < dirty_count; i++) {
             dirty_rect_t *d = &dirty_rects[i];
-            present_rect(fb, d->x, d->y, d->w, d->h, gpu, gmr);
+            present_rect(fb, d->x, d->y, d->w, d->h, gpu, use_be);
             px += (u32)(d->w * d->h);
         }
     }
     gfx_last_present_px = px; gfx_present_px_total += px;
-    /* One doorbell per frame, not per rect. A GMR blit makes the host read the
-     * backbuffer itself, so wait until it has: otherwise the next frame is already
-     * being painted over what the host is still copying, and half-drawn frames
-     * reach the screen (seen as flicker on screens that repaint every frame). */
-    if (gpu) { if (gmr) gpu_sync(); else gpu_flush(); }
+    present_end(gpu, use_be);
     u32 us = (u32)(perf_now_us() - t0);
     gfx_flip_count++; gfx_flip_us_total += us;
     if (us > gfx_flip_us_worst) gfx_flip_us_worst = us;
@@ -462,8 +512,8 @@ void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch) {
      * the previous screen-sized buffers first; they used to leak three full
      * frames per mode switch (~25 MB at 1080p, and ~3.7 MB at every VirtualBox
      * boot, which switches from GRUB's 640x480). */
-    if (gmr_on) { gpu_gmr_unbind(); gmr_on = false; }   /* host must stop reading it first */
-    gmr_tried = false;
+    if (be) { be->unbind(); be = NULL; }   /* host must stop reading it first */
+    be_tried = false;
     if (BACKBUFFER && !gfx_direct_mode) kfree(BACKBUFFER);
     if (WALLPAPER_CACHE) kfree(WALLPAPER_CACHE);
     if (DESKTOP_CACHE)   kfree(DESKTOP_CACHE);

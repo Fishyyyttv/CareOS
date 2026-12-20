@@ -259,6 +259,7 @@ C_SRC     := kernel/kernel.c       \
              drivers/storage/virtio_blk.c \
              drivers/storage/nvme.c \
              drivers/virtio_pci.c  \
+             drivers/virtio_gpu.c drivers/vgpu_cmd.c \
              drivers/net/virtio_net.c \
              drivers/net/e1000.c   \
              net/net.c             \
@@ -287,6 +288,7 @@ C_SRC     := kernel/kernel.c       \
              gui/cwidget.c         \
              gui/wsource.c         \
              gui/wdraw.c gui/vfont.c gui/vtext.c gui/livewall.c gui/image_photo.c gui/looks.c gui/looks_apply.c gui/rest_path.c \
+             gui/render_backend.c \
              gui/widgethost.c      \
              gui/flowmap.c         \
              gui/shellguard.c      \
@@ -850,6 +852,9 @@ HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
 $(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
+HOST_TESTS    += vgpu_cmd
+HT_SRC_vgpu_cmd := drivers/vgpu_cmd.c
+$(HOST_TEST_DIR)/test_vgpu_cmd: drivers/vgpu_cmd.h
 $(HOST_TEST_DIR)/test_svga_fifo: drivers/svga_fifo.h
 HOST_TESTS    += store_catalog
 HT_SRC_store_catalog := kernel/carevm.c

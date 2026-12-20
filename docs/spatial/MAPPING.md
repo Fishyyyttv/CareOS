@@ -552,11 +552,52 @@ Fixed on the way:
 - Host tests: 95 of 97 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
 - Not looked at: the rest screen in VirtualBox and on real hardware, a pack made on another computer, two monitors.
 
-### Phase 10
+### Phase 10: VirtIO-GPU and the present backend
+
+Try it: QEMU with `-vga virtio` (virtio-vga), or `-vga none -device virtio-gpu-pci`. About > Display says
+"VirtIO-GPU, host transfers". Boot with `novgpu` to compare with the CPU copy.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 10 VirtIO-GPU | **Missing** | The shared VirtIO PCI code exists (`drivers/virtio_pci.c`). The plan lists a VMSVGA driver as future work: it is already **done**. |
+| 10.1 VirtIO-GPU 2D | **Done** | `drivers/virtio_gpu.c`, commands in `drivers/vgpu_cmd.c` (pure, host-tested against the spec's byte layout). `RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING` pointing at the back buffer, `SET_SCANOUT`; each frame `TRANSFER_TO_HOST_2D` plus `RESOURCE_FLUSH` for the damaged rects only. Polled control queue, up to 64 requests in flight. Mode changes in Settings > Display rebuild the resource. A panic, or a host that stops answering for 100 ms, resets the device so the framebuffer shows again. |
+| 10.2 `render_backend_t` | **Done** | `gui/render_backend.h`: bind, unbind, present a rect, end a frame, and optionally send without waiting (kick) and wait later (settle). VirtIO-GPU and VMSVGA's GMR blits are the two backends; with none, or a rect a backend refuses, `gfx.c` copies with the CPU as before. A 3D backend (virgl, a real GPU) goes here. |
+| 10.3 VirtualBox | **Unchanged** | VMSVGA is already a driver (Phase 0); its default stays the CPU copy plus `UPDATE`, which measured faster there than GMR blits. |
+
+How it fits in: the host reads the back buffer itself, so the frame must not be painted over while it reads.
+The desktop's own frames are sent without waiting and settled just before the next frame starts (and before the
+late cursor draws); every other loop (fade-in, rest screen, boot) waits at the end of its frame.
+
+Differences from the plan:
+
+- `-device virtio-gpu-pci` next to another display card is left alone: only the card that shows the boot screen is used,
+  or the screen in use would stop changing. With no other card, CareOS now draws in RAM and that card shows it
+  (before this phase GRUB's text buffer at 0xA0000 was taken for a 1080p screen).
+- No cursor queue: the pointer is drawn into the frame, as on every other path.
+- Resolution with `virtio-gpu-pci` alone is the host's preferred mode (1280x800 by default); it cannot be changed in
+  Settings yet. With virtio-vga all modes work.
+
+Fixed on the way:
+
+- The first version waited for the host at the end of every frame: under KVM that made presenting slower than the
+  CPU copy (1.49 ms against 0.85). Measured, then the wait moved to the start of the next frame, where it is 2 µs on
+  average (35 µs at worst): the host is long done by then.
+- The wait used the microsecond clock, which is not calibrated that early in boot: the first command "timed out" at once.
+
+**Results.** QEMU 1920x1080, the pan benchmark runs both paths one after the other in the same boot.
+
+| QEMU | VirtIO-GPU present, mean | CPU copy | Pan test fps (VirtIO-GPU / CPU) |
+|---|---|---|---|
+| KVM | 0.08 ms | 0.84 ms | 62 / 62 |
+| No KVM (TCG) | 0.08 ms | 4.3 ms | 30 / 23 |
+
+- Without KVM the benchmark still fails the 60 fps test: composing alone takes about 22 ms there.
+- VirtualBox, 20 windows, Phase 9 and Phase 10 alternating, alone: all runs 61 or 62 fps and PASS, same times
+  (pan 5.1 / 5.1 ms, present 1.07 / 1.01 ms).
+- Classic against Phase 9 (standard VGA): identical apart from the blinking cursor.
+- virtio-vga against standard VGA, same steps: identical apart from the processor percentage.
+- Panic (QEMU NMI) on virtio-vga: the red panic screen shows. Settings > Display 1920x1080 to 1600x900: correct picture.
+- Host tests: 96 of 98 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
+- Not looked at: real hardware with a VirtIO GPU (cloud VMs), several scanouts, virgl.
 
 ## 6. The reference video
 

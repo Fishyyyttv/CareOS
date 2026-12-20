@@ -47,6 +47,7 @@ typedef struct {
 int  virtio_dev_init(pci_device_t *p, virtio_dev_t *vd, u32 want_features);
 int  virtio_vq_setup(virtio_dev_t *vd, u16 qidx, vq_t *q, void *mem /*VQ_BYTES, 4K aligned*/);
 void virtio_driver_ok(virtio_dev_t *vd);
+void virtio_reset(virtio_dev_t *vd);
 void virtio_notify(virtio_dev_t *vd, vq_t *q);
 u8   virtio_cfg_read8 (virtio_dev_t *vd, u32 off);
 u32  virtio_cfg_read32(virtio_dev_t *vd, u32 off);

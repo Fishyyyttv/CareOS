@@ -148,6 +148,12 @@ int virtio_vq_setup(virtio_dev_t *vd, u16 qidx, vq_t *q, void *mem) {
     return 0;
 }
 
+/* Back to the state before init; the device drops its queues and what it showed. */
+void virtio_reset(virtio_dev_t *vd) {
+    st_set(vd, 0);
+    for (u32 i = 0; i < SPIN && st_get(vd) != 0; i++) __asm__ volatile("pause");
+}
+
 void virtio_driver_ok(virtio_dev_t *vd) {
     st_set(vd, st_get(vd) | VIRTIO_STATUS_DRIVER_OK);
 }

@@ -915,6 +915,18 @@ bool gpu_gmr_bind(void *buf, size_t bytes, u32 pitch);   /* register the CPU bac
 void gpu_gmr_unbind(void);
 bool gpu_gmr_active(void);
 bool gpu_blit_rect(i32 x, i32 y, i32 w, i32 h);        /* host pulls the rect from the GMR */
+/* -- VirtIO-GPU 2D driver (drivers/virtio_gpu.c): QEMU's virtio-vga --------- */
+bool vgpu_init(u32 fb_addr);                            /* false => stay on GRUB/VBE fb */
+u32 *vgpu_boot_display(u32 *w, u32 *h);                 /* no usable fb: a RAM screen only this card shows */
+bool vgpu_active(void);
+bool vgpu_bound(void);
+bool vgpu_bind(u32 *buf, u32 w, u32 h);                 /* the back buffer becomes the scanout */
+void vgpu_unbind(void);
+bool vgpu_present_rect(i32 x, i32 y, i32 w, i32 h);     /* queue transfer + flush of one rect */
+void vgpu_end_frame(void);                              /* doorbell, then wait for the host */
+void vgpu_kick(void);                                   /* doorbell only: wait in vgpu_settle */
+void vgpu_settle(void);                                 /* wait for a kicked frame, if any */
+void vgpu_handoff(void);                                /* reset: the VGA framebuffer shows again */
 /* -- CareHub prefs: keyboard layout and first-run privacy choices (kernel/carehub_cfg.c) -- */
 fs_node_t *carehub_home_file(const char *name, bool create);   /* ~/<name> of the signed-in user, or NULL */
 void carehub_cfg_load(void);                                   /* applies the saved keyboard layout */

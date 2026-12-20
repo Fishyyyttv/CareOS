@@ -41,7 +41,7 @@ void app_about_draw(window_t *w) {
     } else kstrcpy(net, "Not connected");
     u32 s = timer_ms() / 1000u;
     if (s >= 3600) ksprintf(up, "%u hr %u min", s / 3600u, (s / 60u) % 60u); else ksprintf(up, "%u min %u s", s / 60u, s % 60u);
-    const char *present = gfx_gmr_present ? "VMSVGA, GMR blits" : gfx_gpu_present ? "VMSVGA" : "Linear framebuffer (software)";
+    const char *present = gfx_vgpu_present && vgpu_active() ? "VirtIO-GPU, host transfers" : gfx_gmr_present ? "VMSVGA, GMR blits" : gfx_gpu_present ? "VMSVGA" : "Linear framebuffer (software)";
     const char *rows[][2] = {
         { "Signed in as", user }, { "Display", disp }, { "Graphics", present }, { "Memory", mem },
         { "Network", net }, { "Sound", mixer_has_backend() ? mixer_backend_name() : "PC speaker only" },

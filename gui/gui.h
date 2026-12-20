@@ -576,6 +576,13 @@ void gui_set_brightness_live(u32 pct);         /* software dim, not saved */
 void gfx_init(u32 *fb, u32 w, u32 h, u32 pitch);
 extern bool gfx_gpu_present;                        /* present via VMSVGA when up */
 extern bool gfx_gmr_present;                        /* present via GMR blits when bound */
+extern bool gfx_vgpu_present;                       /* present via VirtIO-GPU when up ("novgpu" turns it off) */
+const char *gfx_present_path(void);                 /* "virtio-gpu", "gmr", "gpu" (VMSVGA copy) or "cpu" */
+bool gfx_backend_on(void);                          /* a device reads the back buffer itself */
+void gfx_backend_pause(bool paused);                /* CPU copy for a while (benchmark A/B) */
+void gfx_flip_deferred(void);                       /* the desktop loop's flip: no wait for the host */
+void gfx_present_settle(void);                      /* wait for it: before painting the screen buffer */
+extern u32 gfx_settle_count, gfx_settle_us_total, gfx_settle_us_worst;
 extern u32  gfx_flip_count, gfx_flip_us_worst;      /* flip stats (reset by perf-bench) */
 extern u64  gfx_flip_us_total;
 /* v0.10 partial frames: compose and present only a damage box (gui/damage.c). */

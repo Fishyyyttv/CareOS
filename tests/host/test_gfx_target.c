@@ -22,6 +22,7 @@ void  font_init(void) {}
 u64   perf_now_us(void) { return 0; }
 bool  gpu_active(void) { return false; }
 bool  gpu_gmr_active(void) { return false; }
+const struct render_backend *render_backend_pick(void) { return 0; }   /* no device: CPU copy */
 void latecursor_drop(void) {}
 bool g_inspect_on = false;
 static theme_t s_theme;

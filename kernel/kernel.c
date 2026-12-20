@@ -475,6 +475,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
                 for (u32 k = 0; cl[k]; k++)
                     if (cl[k] == 'n' && cl[k+1] == 'o' && cl[k+2] == 'g' && cl[k+3] == 'p' && cl[k+4] == 'u') want_gpu = false;
                     else if (cl[k] == 'n' && cl[k+1] == 'o' && cl[k+2] == 'g' && cl[k+3] == 'm' && cl[k+4] == 'r') gfx_gmr_present = false;
+                    else if (cl[k] == 'n' && cl[k+1] == 'o' && cl[k+2] == 'v' && cl[k+3] == 'g' && cl[k+4] == 'p' && cl[k+5] == 'u') gfx_vgpu_present = false;
             }
 
             if (tag->type == MB2_TAG_FRAMEBUFFER) {
@@ -571,6 +572,19 @@ void kernel_main(u64 magic, u64 mbi_addr){
         }
     }
 
+    /* Still nothing drawable (no VGA card: GRUB leaves a text-mode buffer at
+     * 0xA0000): a VirtIO GPU can show a screen drawn in RAM. */
+    bool fb_in_ram = false;
+    if (want_gpu && gfx_vgpu_present &&
+        (!fb_addr || fb_w == 0 || (fb_bpp != 32 && fb_bpp != 24) || fb_addr < 0x100000u)) {
+        u32 vw = 0, vh = 0, *ram = vgpu_boot_display(&vw, &vh);
+        if (ram) {
+            fb_addr = (u64)(uintptr_t)ram; fb_w = vw; fb_h = vh; fb_bpp = 32; fb_pitch = vw * 4u;
+            fb_r_pos = 16; fb_g_pos = 8; fb_b_pos = 0;
+            fb_in_ram = true;
+        }
+    }
+
     if (!fb_addr || fb_w == 0) {
         serial_write("[FATAL] No framebuffer found\n");
         terminal_write_colored("FATAL: No framebuffer found. Check GRUB gfxpayload.\n",
@@ -580,13 +594,14 @@ void kernel_main(u64 magic, u64 mbi_addr){
     }
     { pci_device_t *dv = pci_find_class(0x03, 0x00); if (dv) pci_claim(dv, "Framebuffer"); }   /* Monitor > Devices; vmsvga renames it */
 
-    if ((u32)fb_addr >= 0x100000u)
+    if ((u32)fb_addr >= 0x100000u && !fb_in_ram)
         paging_map_framebuffer((u32)fb_addr, fb_h * fb_pitch);
 
     slog_u32("  FB ready: bpp=", fb_bpp);
 
     if (!want_gpu) serial_write("[gpu] disabled by nogpu boot parameter\n");
     else if (gpu_init((u32)fb_addr, fb_w, fb_h, fb_pitch)) slog_ok("GPU");
+    else if (gfx_vgpu_present && vgpu_init((u32)fb_addr)) slog_ok("VirtIO GPU");
 
     /* Stage 5: GUI */
     slog_stage(5, "GUI launch");
