@@ -166,8 +166,8 @@ A **separate, independent** text-mode (VGA terminal) shell, only reached if `gui
 A real, from-scratch stack — not a vendored library.
 
 - **`net.c`** (772 ln): Ethernet framing, ARP (32-entry cache), IPv4 (checksum; **no fragmentation**), ICMP echo, UDP send, minimal hand-rolled **TCP** (SYN/ACK/PSH/FIN, blocking 3-way-handshake with 500-tick deadline, **no retransmission/congestion control/proper windowing**), 16-socket table, real UDP **DNS** resolution (`dns_query_a`, name-compression aware) with a small hardcoded fallback table tried first, and `http_get` (HTTP/1.0 client for the browser and `curl` shell command).
-- **DHCP is fully simulated**: `net_dhcp_renew()` sends no packets at all — just hardcodes `10.0.2.15/24` gw `10.0.2.2` (QEMU user-net defaults) whenever the link/Wi-Fi is "up."
-- **Wi-Fi is entirely fake**: no wireless driver exists; `wifi scan/connect/disconnect` just flip a settings flag and call the same fake DHCP path (cosmetic; CareOS only ever runs on emulated wired e1000 hardware).
+- **DHCP** (`dhcp.c`, run by the task `network` in `net.c`): discover, request, renewal, rebinding, again on every link-up. `10.0.2.15/24` gw `10.0.2.2` is only the fallback when no server answers.
+- **Wi-Fi is entirely fake**: no wireless driver exists; `wifi scan/connect/disconnect` just flip a settings flag and ask DHCP again on the wired link (cosmetic; CareOS only ever runs on emulated wired e1000 hardware).
 - **`sha256.c`, `aes_gcm.c`, `x25519.c`**: real from-scratch crypto primitives — no OpenSSL/mbedTLS dependency (an earlier spec proposed vendoring mbedTLS; the team built their own instead).
 - **`tls.c`** (599 ln): a genuine **TLS 1.3 client** (RFC 8446) — x25519 key exchange, full handshake state machine, HKDF key schedule. **Certificate verification is explicitly skipped ("trust all")** by the file's own header comment — no PKI trust chain checking. `https_get` is declared but its wiring into the browser UI wasn't confirmed during the audit.
 

@@ -913,6 +913,13 @@ void gui_run(void) {
             /* The browser fetch worker owns the NIC while it runs (it polls it
              * itself); poll here only when the network is free. */
             if (now - last_netmon >= 100 && net_trylock()) { net_poll(); net_unlock(); last_netmon = now; }
+            static u32 net_seen;
+            if (net_changes() != net_seen) {          /* an address came or went: Settings and the Shelf show it */
+                void app_settings_net_changed(void);
+                net_seen = net_changes();
+                app_settings_net_changed();
+                wm_touch_app(APP_SETTINGS); activity = true; g_redraw_why |= 1u << 12;
+            }
             static u32 last_media;
             for (int bi = 0; bi < MAX_WINDOWS; bi++) {
                 window_t *bw = wm_get_window(bi);

@@ -266,6 +266,14 @@ static const char *const DIAG_LABEL[DG_N] = { "Cable and link", "Address from DH
 static u8   s_dg_st[DG_N];          /* 0 not run, 1 ok, 2 failed, 3 skipped */
 static char s_dg_meta[DG_N][40];
 static bool s_dg_ran;
+static bool s_dg_wait;              /* DHCP is being asked: run again when the answer is there */
+
+static void fmt_left(u32 s, char *out) {
+    if (s >= 2u * 86400u) ksprintf(out, "%u days left", s / 86400u);
+    else if (s >= 7200u) ksprintf(out, "%u h left", s / 3600u);
+    else if (s >= 120u) ksprintf(out, "%u min left", s / 60u);
+    else ksprintf(out, "%u s left", s);
+}
 
 static void fmt_speed(u32 mbps, char *out) {
     char b[12];
@@ -276,7 +284,8 @@ static void fmt_speed(u32 mbps, char *out) {
 static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     i32 y0 = y;
-    bool nic = e1000_is_up(), up = net_is_up();
+    net_status_t net; net_status(&net);
+    bool nic = e1000_is_up(), up = net.ip != 0, sure = up && net.how != NET_FALLBACK;
     u32 mbps = e1000_link_mbps();
     char ip[24], gw[24], dns[24], line[96], sp[16];
 
@@ -285,8 +294,9 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     card(p, x, y, cw, gh);
     gfx_rect_rounded(x + SP, y + 12, 40, 40, TK_R(11), nic ? g_theme->ac_soft : g_theme->card);
     ui_glyph(UI_GLYPH_WIRED, x + SP + 10, y + 22, 20, nic ? g_theme->ac_tx : p->ink2);
-    const char *st = up ? "Connected" : (nic && mbps) ? "No address" : "Not connected";
-    u32 sc = up ? g_theme->success : (nic && mbps) ? g_theme->warning : g_theme->tx3;
+    const char *st = sure ? "Connected" : up ? "No DHCP answer" : net.how == NET_ASKING ? "Asking for an address" :
+                     net.how == NET_MANUAL ? "Turned off" : "Not connected";
+    u32 sc = sure ? g_theme->success : (nic && mbps) ? g_theme->warning : g_theme->tx3;
     i32 stw = txt_w(st, 1, true), stx = x + cw - SP - stw;
     gfx_circle_fill(stx - 7 - 4, y + 32, 4, sc);
     txt(stx, gfx_role_label_y(y, 64, FONT_ROLE_UI, 1, FONT_W_BOLD), st, sc, 1, true);
@@ -303,8 +313,11 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
             dot_text(tx, ty + lh(1), line, p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, true);
         else gfx_str_role_fit(tx, ty + lh(1), tmax, nic ? "Intel PRO/1000 (e1000)" : line, p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     }
-    if (up) { term_ip_to_str(net_get_ip(), ip); kstrcpy(line, ip); kstrcat(line, "|DHCP"); }
-    else kstrcpy(line, "None");
+    if (up) {
+        term_ip_to_str(net.ip, ip); kstrcpy(line, ip);
+        if (net.how == NET_DHCP) { kstrcat(line, "|DHCP|"); fmt_left(net.left_s, line + kstrlen(line)); }
+        else kstrcat(line, net.how == NET_FALLBACK ? "|default, still asking" : "|set by hand");
+    } else kstrcpy(line, net.how == NET_ASKING ? "None yet" : "None");
     i32 ry = y + 64;
     row_sep(p, x + 1, ry, cw - 2);
     txt(x + SP, gfx_role_label_y(ry, 40, FONT_ROLE_UI, 1, FONT_W_REGULAR), "Address", p->ink2, 1, false);
@@ -314,8 +327,8 @@ static i32 sec_network(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     }
     ry += 40;
     row_sep(p, x + 1, ry, cw - 2);
-    if (up && net_get_gateway()) term_ip_to_str(net_get_gateway(), gw); else kstrcpy(gw, "none");
-    if (net_get_dns_server()) term_ip_to_str(net_get_dns_server(), dns); else kstrcpy(dns, "none");
+    if (net.gateway) term_ip_to_str(net.gateway, gw); else kstrcpy(gw, "none");
+    if (net.dns) term_ip_to_str(net.dns, dns); else kstrcpy(dns, "none");
     kstrcpy(line, gw); kstrcat(line, "|"); kstrcat(line, dns);
     {
         i32 lw = dot_text(0, 0, "Gateway|DNS", 0, FONT_ROLE_UI, 1, FONT_W_REGULAR, false);
@@ -1371,15 +1384,19 @@ extern void arp_request(u32 tgt);
  * skipped. The gateway step asks for its hardware address (ARP). */
 static void run_diagnostics(void) {
     char a[24];
-    s_dg_ran = true;
+    s_dg_ran = true; s_dg_wait = false;
     for (u32 i = 0; i < DG_N; i++) { s_dg_st[i] = 3; kstrcpy(s_dg_meta[i], "skipped"); }
     u32 mbps = e1000_link_mbps();
     if (!e1000_is_up()) { s_dg_st[DG_LINK] = 2; kstrcpy(s_dg_meta[DG_LINK], "no adapter"); return; }
     if (!mbps) { s_dg_st[DG_LINK] = 2; kstrcpy(s_dg_meta[DG_LINK], "down"); return; }
     s_dg_st[DG_LINK] = 1;
     kstrcpy(s_dg_meta[DG_LINK], "up|"); kutoa(mbps, a, 10); kstrcat(s_dg_meta[DG_LINK], a); kstrcat(s_dg_meta[DG_LINK], " Mb/s");
-    if (!net_is_up()) { s_dg_st[DG_ADDR] = 2; kstrcpy(s_dg_meta[DG_ADDR], "none"); return; }
-    s_dg_st[DG_ADDR] = 1; term_ip_to_str(net_get_ip(), s_dg_meta[DG_ADDR]);
+    net_status_t net; net_status(&net);
+    if (net.how == NET_ASKING) { kstrcpy(s_dg_meta[DG_ADDR], "asking"); s_dg_wait = true; return; }
+    if (!net.ip) { s_dg_st[DG_ADDR] = 2; kstrcpy(s_dg_meta[DG_ADDR], "none"); return; }
+    if (net.how == NET_FALLBACK) { s_dg_st[DG_ADDR] = 2; kstrcpy(s_dg_meta[DG_ADDR], "no answer, using "); }      /* and it may do */
+    else s_dg_st[DG_ADDR] = net.how == NET_DHCP ? 1 : 3;
+    term_ip_to_str(net.ip, s_dg_meta[DG_ADDR] + (net.how == NET_FALLBACK ? kstrlen(s_dg_meta[DG_ADDR]) : 0));
     if (!net_trylock()) {
         s_dg_st[DG_GW] = 2; kstrcpy(s_dg_meta[DG_GW], "network busy, try again");
         return;
@@ -1395,12 +1412,15 @@ static void run_diagnostics(void) {
         if (arp_lookup(gw)) { s_dg_st[DG_GW] = 1; term_ip_to_str(gw, s_dg_meta[DG_GW]); }
         else { s_dg_st[DG_GW] = 2; kstrcpy(s_dg_meta[DG_GW], "no answer"); }
     }
+    if (s_dg_st[DG_GW] != 1) { net_unlock(); return; }
     u32 addr = 0;
     int rc = dns_resolve("example.com", &addr);
     net_unlock();
     if (rc == 0 && addr) { s_dg_st[DG_DNS] = 1; kstrcpy(s_dg_meta[DG_DNS], "example.com"); }
     else { s_dg_st[DG_DNS] = 2; kstrcpy(s_dg_meta[DG_DNS], net_get_dns_server() ? "no answer" : "no DNS server"); }
 }
+
+void app_settings_net_changed(void) { if (s_dg_wait) run_diagnostics(); }
 
 static void apply_password(window_t *w) {
     int rc = user_change_password(user_current_name(),
@@ -1539,7 +1559,8 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     }
     case A_DHCP:
         if (net_trylock()) { net_dhcp_renew(); net_unlock(); }
-        run_diagnostics();
+        s_dg_wait = true;                      /* the next change of the network brings the result */
+        for (u32 i = DG_ADDR; i < DG_N; i++) { s_dg_st[i] = 3; kstrcpy(s_dg_meta[i], i == DG_ADDR ? "asking" : "skipped"); }
         break;
     case A_FASTBOOT: settings_set_boot_fast(!cfg->boot_fast); break;
     case A_PIP_ON: {

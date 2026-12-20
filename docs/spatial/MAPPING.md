@@ -404,7 +404,7 @@ Fixed on the way:
 - Not looked at: the pin button, moving a window between regions, a session restored in both modes, the start screen in
   Daylight, a hanging shell, real hardware.
 
-Known and older than this phase: the network address, router and DNS are fixed values, `net_dhcp_renew` in `net/net.c` asks nobody.
+Known and older than this phase: the network address, router and DNS were fixed values (fixed after Phase 7: `net/dhcp.c`).
 Files, Settings (Storage) and About say nothing is kept when there is no ext2 disk, although the home folder is.
 
 ### Phase 7: Widgets

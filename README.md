@@ -851,7 +851,7 @@ The stack has **16 socket slots**, each with a **64 KiB receive buffer**. The AR
 
 ### QEMU addressing
 
-The baseline is QEMU user-mode networking:
+The address comes from DHCP. The default QEMU user network gives these, and CareOS falls back to the same ones when the link is up and no DHCP server answers for 8 seconds:
 
 | Value | Default role |
 | --- | --- |
@@ -860,7 +860,7 @@ The baseline is QEMU user-mode networking:
 | `10.0.2.2` | Gateway/host-facing address in the QEMU user network |
 | `10.0.2.3` | QEMU DNS service |
 
-Despite its name, **`net_dhcp_renew()` assigns the expected QEMU settings; it does not perform a general DHCP exchange**. Similarly, the Wi-Fi command stores a profile and its scan list is simulated. Actual frame transport in the normal VM uses e1000 Ethernet.
+`net/dhcp.c` is the client (discover, offer, request, ack, renewal, rebinding; host test `dhcp`). The task `network` in `net/net.c` runs it, so booting never waits for a server, and it asks again whenever the link comes up. `network --status` in the Terminal and Settings, Network show where the address is from. The Wi-Fi command stores a profile and its scan list is simulated. Actual frame transport in the normal VM uses e1000 Ethernet.
 
 ### TLS and crypto
 

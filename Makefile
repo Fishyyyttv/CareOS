@@ -257,6 +257,7 @@ C_SRC     := kernel/kernel.c       \
              drivers/net/virtio_net.c \
              drivers/net/e1000.c   \
              net/net.c             \
+             net/dhcp.c            \
              net/sha256.c          \
              net/aes_gcm.c         \
              net/x25519.c          \
@@ -787,6 +788,9 @@ $(HOST_TEST_DIR)/test_cwidget: gui/cwidget.h
 HT_SRC_spectrum := kernel/spectrum.c
 $(HOST_TEST_DIR)/test_spectrum: HOST_LIBS := -lm
 $(HOST_TEST_DIR)/test_spectrum: kernel/spectrum.h
+HT_SRC_dhcp := net/dhcp.c
+$(HOST_TEST_DIR)/test_dhcp: HOST_CFLAGS += -Inet
+$(HOST_TEST_DIR)/test_dhcp: net/dhcp.h
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
 $(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
@@ -808,7 +812,7 @@ HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap tex
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
 HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip palette look theme_build
-HOST_TESTS    += sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped
+HOST_TESTS    += sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

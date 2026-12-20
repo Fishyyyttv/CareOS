@@ -71,6 +71,7 @@ static __attribute__((noreturn, used)) void hang_escape(void) {
     G.armed = false;
     G.pause_depth = 0;
     mark(G.inst);
+    net_lock_drop();                           /* it may have been waiting for an answer */
     g_target = G.target;                       /* an app may have been drawing off screen */
     gfx_clear_clip_base();
     gui_damage_full();

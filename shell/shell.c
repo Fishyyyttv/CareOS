@@ -546,7 +546,7 @@ static void exec_cmd(char *line){
              const char *pw=(argc>=4)?argv[3]:"";
              settings_set_wifi_profile(argv[2],pw,true);
              if(net_dhcp_renew()==0){
-                 terminal_write("wifi: connected to "); terminal_write(argv[2]); terminal_write("\n");
+                 terminal_write("wifi: profile saved, asking for an address\n");
              } else {
                  terminal_write("wifi: profile saved, link unavailable right now\n");
              }
