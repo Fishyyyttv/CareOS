@@ -35,6 +35,7 @@ static bool     s_spatial, s_wheel = true, s_wall = true;
 static app_id_t s_pin[FLOW_MAX][SP_PIN_MAX];
 static u8       s_npin[FLOW_MAX];
 static bool     s_ready;
+static char     s_look[24];                    /* the Look last chosen; "" none, or changed since */
 
 static void pin_defaults(u32 flow) {
     static const app_id_t DEF[4][4] = {
@@ -51,7 +52,8 @@ static void pin_defaults(u32 flow) {
 static void defaults(void) {
     for (u32 i = 0; i < KM_COUNT; i++) s_key[i] = KEY_DEF[i];
     for (u32 f = 0; f < FLOW_MAX; f++) pin_defaults(f);
-    s_spatial = false; s_wheel = s_wall = true;
+    s_spatial = true; s_wheel = s_wall = true;   /* Spatial is the desktop for new users (Phase 9) */
+    s_look[0] = 0;
     s_ready = true;
 }
 
@@ -72,6 +74,7 @@ static void save(void) {
         n += (u32)kstrlen(buf + n);
     }
     if (n + 16 < SP_FILE_MAX) { ksprintf(buf + n, "canvas %u %u %u\n", s_spatial ? 1u : 0u, s_wheel ? 1u : 0u, s_wall ? 1u : 0u); n += (u32)kstrlen(buf + n); }
+    if (s_look[0] && n + 32 < SP_FILE_MAX) { ksprintf(buf + n, "look %s\n", s_look); n += (u32)kstrlen(buf + n); }
     n += np_serialize(notify_prefs(), buf + n, SP_FILE_MAX - n);
     vfs_write_atomic(f, buf, n);
 }
@@ -93,6 +96,9 @@ static void parse_line(const char *p, const char *end) {
         }
     } else if (word_is(p, end, "canvas")) {
         if (end - p == 10 || end - p == 12) { s_spatial = p[7] == '1'; s_wheel = p[9] != '0'; s_wall = end - p == 10 || p[11] != '0'; }
+    } else if (word_is(p, end, "look")) {
+        u32 l = (u32)(end - p) - 5;
+        if (end - p > 5 && l < sizeof s_look) { kmemcpy(s_look, p + 5, l); s_look[l] = 0; }
     } else if (word_is(p, end, "night")) {
         p += 6;
         u32 v[3], nv = 0;
@@ -162,6 +168,13 @@ bool shellprefs_spatial(void) { return s_spatial; }
 bool shellprefs_wheel_zooms(void) { return s_wheel; }
 void shellprefs_set_spatial(bool on) { s_spatial = on; canvas_enable(on); save(); }
 void shellprefs_set_wheel_zooms(bool on) { s_wheel = on; save(); }
+const char *shellprefs_look(void) { return s_look; }
+void shellprefs_set_look(const char *name) {
+    u32 i = 0;
+    for (; name && name[i] && i + 1 < sizeof s_look; i++) s_look[i] = name[i];
+    s_look[i] = 0;
+    save();
+}
 bool shellprefs_wall_colors(void) { return s_wall; }
 void shellprefs_set_wall_colors(bool on) { s_wall = on; theme_refresh(); save(); }
 

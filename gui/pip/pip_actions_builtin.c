@@ -1,4 +1,7 @@
 /* gui/pip/pip_actions_builtin.c -- the actions Pip ships with, wired to real apps. */
+#include "pip_look.h"
+#include "../looks_apply.h"
+#include "../theme.h"
 #include "pip.h"
 #include "pip_chat.h"
 #include "pip_assist.h"
@@ -66,6 +69,28 @@ static bool act_theme(const char *args, char *out, u32 cap) {
     app_settings_apply_theme(mode);
     put(out, cap, mode == 0 ? "Dark mode is on." : mode == 1 ? "Light mode is on." : "Auto theme is on.");
     return true;
+}
+/* The look: one token, "mode" or "accent" (gui/looks_apply.c checks it again). */
+static bool act_look_set(const char *args, char *out, u32 cap) {
+    char t[24], v[24];
+    pip_arg_get(args, "token", t, sizeof t); pip_arg_get(args, "value", v, sizeof v);
+    if (looks_set(t, v)) { put(out, cap, "Done."); return true; }
+    put(out, cap, "That value is outside what the look allows.");
+    return false;
+}
+static bool act_look_apply(const char *args, char *out, u32 cap) {
+    char n[24]; pip_arg_get(args, "name", n, sizeof n);
+    int i = looks_find(n);
+    if (i < 0 || !looks_apply((u32)i)) { put(out, cap, "There is no Look with that name."); return false; }
+    put(out, cap, "Done.");
+    return true;
+}
+static bool act_look_reset(const char *args, char *out, u32 cap) {
+    (void)args;
+    int i = looks_find("Dusk");
+    bool ok = i >= 0 && theme_unset("all") && looks_apply((u32)i);
+    put(out, cap, ok ? "Back to how CareOS looks out of the box." : "Could not reset the look.");
+    return ok;
 }
 static bool act_dnd(const char *args, char *out, u32 cap) {
     char m[8]; pip_arg_get(args, "on", m, sizeof m);
@@ -221,6 +246,9 @@ void pip_actions_builtin_init(void) {
     pip_register_action("files.find", "search your home folder for a name", "name:str!", PIP_PERM_READ_FILES, false, act_find);
     pip_register_action("notes.create", "create a note in ~/Notes", "title:str!,text:str", PIP_PERM_WRITE_FILES, false, act_note_create);
     pip_register_action("settings.theme", "switch dark / light / auto", "mode:str!", PIP_PERM_SETTINGS, false, act_theme);
+    pip_register_action("look.set", "change one part of the look within its limits", "token:str!,value:str!", PIP_PERM_SETTINGS, false, act_look_set);
+    pip_register_action("look.apply", "put one of the built-in Looks in force", "name:str!", PIP_PERM_SETTINGS, false, act_look_apply);
+    pip_register_action("look.reset", "back to the designed look", "", PIP_PERM_SETTINGS, false, act_look_reset);
     pip_register_action("settings.dnd", "turn Do Not Disturb on or off", "on:str!", PIP_PERM_SETTINGS, false, act_dnd);
     pip_register_action("session.lock", "lock the screen", "", PIP_PERM_SESSION, false, act_lock);
     pip_register_action("careflow.list", "list your CareFlow automation rules", "", PIP_PERM_READ_SYSTEM, false, act_flow_list);
@@ -305,6 +333,27 @@ bool pip_actions_chat(const char *text, char *reply, u32 cap) {
     if (has(low, "careflow") || has(low, "automation") || cf_ieq(low, "my rules")) {
         if (has(low, "list") || has(low, "what") || has(low, "show")) { chat_result(pip_action_invoke("careflow.list", "", reply, cap), reply); return true; }
         chat_result(pip_action_invoke("app.open", "app=CareFlow", reply, cap), reply); return true;
+    }
+    /* The look: "make it darker and calmer", "purple", "use the Aurora look". Words
+     * only, no network; each change goes through the validated action. */
+    {
+        static pip_look_now_t now;
+        static pip_look_plan_t plan;
+        now.dark = g_theme->is_dark;
+        for (int i = 0; i < LK_COUNT; i++) now.num[i] = theme_num(i);
+        if (pip_look_plan(text, &now, &plan)) {
+            pip_ar_t r = PIP_AR_OK;
+            char args[80];
+            if (plan.preset >= 0) { ksprintf(args, "name=%s", looks_at((u32)plan.preset)->name); r = pip_action_invoke("look.apply", args, reply, cap); }
+            else if (plan.reset) r = pip_action_invoke("look.reset", "", reply, cap);
+            for (u32 i = 0; i < plan.n && r == PIP_AR_OK; i++) {
+                ksprintf(args, "token=%s; value=%s", plan.c[i].token, plan.c[i].value);
+                r = pip_action_invoke("look.set", args, reply, cap);
+            }
+            if (r == PIP_AR_OK) kstrcpy(reply, plan.say);
+            chat_result(r, reply);
+            return true;
+        }
     }
     /* "run <action.name> key=value; key=value" */
     if (low[0] == 'r' && low[1] == 'u' && low[2] == 'n' && low[3] == ' ') {

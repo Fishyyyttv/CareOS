@@ -28,7 +28,7 @@ Status words: **Done** = exists and does what the plan asks. **Partial** = exist
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | CareOS Next (November) is deliberately opaque: no glass, no top bar, one bottom Shelf. This plan brings back glass, a top bar, a left rail and a command bar. Replace Next, or keep both? | Keep both. Next becomes the Classic mode the plan asks for in Phase 9; Spatial gets its own shell layout. |
+| 1 | CareOS Next (November) is deliberately opaque: no glass, no top bar, one bottom Shelf. This plan brings back glass, a top bar, a left rail and a command bar. Replace Next, or keep both? | Keep both. Next becomes the Classic mode the plan asks for in Phase 9; Spatial gets its own shell layout. Since Phase 9 Spatial is the default for new users. |
 | 2 | When does Spatial become the default? | After Phase 4 passes its frame-time test. Until then it is a switch in Settings, so every build stays usable. |
 | 3 | "60 fps at 1080p in QEMU": QEMU runs here without hardware acceleration (details in section 3). Which machine is the pass/fail target? | VirtualBox, which is what you run day to day, plus QEMU with KVM once enabled. Plain QEMU is measured and reported, not gated. |
 | 4 | Care+Arrow snaps windows today; the plan wants it to fly to the next window. | In Spatial mode Care+Arrow flies and Care+Shift+Arrow snaps. Classic mode keeps today's keys. |
@@ -502,12 +502,60 @@ Fixed on the way:
 - Not looked at: real hardware and speakers, a 4K screen, scripts other than Latin, Greek and Cyrillic, two users choosing
   pictures at once, a photo on a disk slower than QEMU's.
 
-### Phases 9 and 10
+### Phase 9: Looks, the settings for every token, look packs, Pip theming, classic mode
+
+Try it: Settings > Appearance. Rest the pointer on a Look to try it, click to keep it. Scroll down to "Every part of the
+look" (Show all) and "Look packs" (Export, Use). Ask Pip "make it darker and calmer", "purple", "a bit rounder",
+"use the aurora look" or "reset my look". Leave the computer alone for five minutes to see the rest screen.
 
 | Item | Status | Where, and what is left |
 |---|---|---|
-| 9 Looks, theme packs | **Partial** | Theme Studio and `.ctheme` packages carry four colours and the widget choice. Wallpapers, widgets and layouts are new. |
-| 9 Pip theming | **Partial** | Pip has a local, validated action list (`gui/pip/`). Theme actions join it. |
+| 9.1 Looks gallery | **Done** | `gui/looks.c` (pure, host-tested): Dusk, Daylight, Aurora, Ember, Paper, Neon, Forest and Classic. Each sets light or dark, a background, an accent, token changes, widgets and the layout. `gui/looks_apply.c` applies them with the 300 ms fade. In Settings they are a row of cards with chevrons; every card is a small drawing of the Look in its own colours (background drawn once and kept). Resting the pointer on a card for 450 ms tries it on the whole desktop; moving away puts the old look back after 250 ms. |
+| 9.2 Settings app | **Done** | "Every part of the look" lists each token by kind: colours as a swatch plus a `#rrggbb` field, words as a segmented choice, numbers with − and + inside the token's allowed range, each with its own undo. `space.unit` (fixed), `font.ui` (under Font) and `wallpaper.path` (the pictures above) are shown but not edited there. The "Colors from wallpaper" switch existed already. **Per-monitor targets are not done**: CareOS drives one display. |
+| 9.3 Look packs | **Done** | One `.carelook` file: a text header (`CARELOOK 1`, name, mode, background or picture, accent, layout, widgets), the tokens, then up to 12 files (pictures and `.cwidget`). Limits 12 MB a file, 24 MB a pack, names `[A-Za-z0-9._-]` only. Export writes `~/My look.carelook`; packs in home, Downloads and Documents get a Use button. Import never overwrites a file of yours: identical files are reused, others are renamed `look-<name>`. A damaged, newer or too-large pack is refused with the reason. |
+| 9.4 Pip theming | **Done** | `gui/pip/pip_look.c` (pure, host-tested) turns a phrase into token changes; the actions `look.set`, `look.apply` and `look.reset` go through the validated action list, which checks each value against the token's range. Offline. It only acts on a phrase about the look: "play green day" or "good night pip" do not change anything. |
+| 9.5 Classic mode | **Done** | Settings > Appearance > "Spatial desktop". **Spatial is now the default for new users**; a saved choice is kept. Off is the opaque Next desktop: zoom 1.0, one screen for each Flow. The Terminal's `canvas on/off` now saves the choice too. |
+| Rest screen | **Done** (asked for with Phase 9) | Replaces the green Matrix screensaver: the desktop fades through dark into a slow Mist in the accent colour with a large clock and the date, which drift slowly so no pixel stays lit. With Reduce motion the mist stands still and the clock moves once a minute. Any key, click or movement of more than 10 px ends it. `gui/rest_path.c` (pure, host-tested). |
+
+How it fits in: a Look is token changes plus the settings that already existed (background, accent, widgets, layout),
+so trying one is one theme change and one fade; the preview cards are drawn from the same tokens. Nothing is drawn
+every frame that does not change: the rest screen draws its mist at a quarter of the size, 25 times a second.
+
+Differences from the plan:
+
+- Per-monitor background targets: CareOS has one display output, so there is nothing to target yet.
+- Trying a Look by hovering changes colours, background and tokens only; widgets and the layout change when you click.
+- The Classic Look sets the classic layout; the other seven set Spatial.
+
+Fixed on the way:
+
+- "play green day" turned the accent green (any short phrase of known words counted). Now every word must be about the look.
+- The first rest screen took 33.7 ms a picture (mist at full size 26.7 ms). Measured, then drawn at a quarter of the size: 6.8 ms, worst 14.3 ms (QEMU).
+- Light Looks were previewed on a dark background.
+- Editing a colour field started with the old value in it, so typing added to it. It now starts empty.
+
+**Results.** VirtualBox, 1920x1080, 20 windows: all runs 61 or 62 fps and PASS. Phase 8 and Phase 9 one after the other, alone, twice.
+
+| Run | Phase 8, mean / p95 in ms | Phase 9 |
+|---|---|---|
+| Moving at 75% zoom | 8.2 / 11.0, 8.2 / 11.3 | 8.2 / 11.4, 8.6 / 12.4 |
+| Zooming | 8.0 / 11.1, 7.9 / 11.6 | 8.1 / 11.8, 8.0 / 11.7 |
+| Flying | 8.5 / 12.6, 8.6 / 12.5 | 8.7 / 12.9, 8.6 / 13.2 |
+| Windows opening and closing | 8.1 / 11.2, 8.3 / 11.4 | 8.1 / 11.1, 8.1 / 11.3 |
+| Classic, four windows: composing | 3.2, 3.2 | 3.0, 3.0 |
+
+- Classic against Phase 8 (QEMU, both switched to classic): Home, desktop, Files, Calculator and Editor identical; Terminal
+  differs only in its blinking cursor; Settings > Appearance has the new Looks, tokens and packs.
+- QEMU: clicking Aurora applies it; resting on Ember turns the desktop orange and moving away brings Aurora back
+  (pixel (15,19,29) → (192,105,56) → (15,19,29)); Export then Use of the pack; title size 24 → 25 and speed 1 → 1.15 with
+  the steppers; Pip phrases above. No panics.
+- Host tests: 95 of 97 pass. `careui` and `ui_glyph` fail as they did before Phase 0.
+- Not looked at: the rest screen in VirtualBox and on real hardware, a pack made on another computer, two monitors.
+
+### Phase 10
+
+| Item | Status | Where, and what is left |
+|---|---|---|
 | 10 VirtIO-GPU | **Missing** | The shared VirtIO PCI code exists (`drivers/virtio_pci.c`). The plan lists a VMSVGA driver as future work: it is already **done**. |
 
 ## 6. The reference video

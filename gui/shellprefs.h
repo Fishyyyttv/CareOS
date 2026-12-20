@@ -19,6 +19,8 @@ void        keymap_label(u32 act, char *out);  /* "Super L"; out holds at least 
 
 bool shellprefs_spatial(void);                 /* the canvas is this user's desktop */
 void shellprefs_set_spatial(bool on);
+const char *shellprefs_look(void);             /* the Look last chosen (gui/looks.h), "" when none */
+void shellprefs_set_look(const char *name);
 bool shellprefs_wheel_zooms(void);             /* the wheel over empty canvas zooms */
 void shellprefs_set_wheel_zooms(bool on);
 bool shellprefs_wall_colors(void);             /* on the canvas, colours come from a photo wallpaper */

@@ -14,6 +14,7 @@ LIBGCC    := $(shell gcc -print-libgcc-file-name 2>/dev/null)
 #   PERF_BENCH=1    run the 10 s compositor benchmark 3 s after the desktop
 #   QA_LAYOUT=1     cycle every app at its minimum size for screenshots
 #   QA_SLOWJS=1     page scripts get 20x the time (QEMU without acceleration is ~30x slower than a PC)
+#   QA_REST=1       the rest screen after 15 idle seconds, not five minutes (headless QA only)
 SMOKE        ?= 0
 QA_AUTOLOGIN ?= 0
 PERF_BENCH   ?= 0
@@ -66,6 +67,10 @@ BUILD_DEFS += -DGMR_DIAG
 endif
 ifeq ($(PERF_BENCH),1)
 BUILD_DEFS += -DCAREOS_PERF_BENCH_AT_BOOT
+endif
+QA_REST ?= 0
+ifeq ($(QA_REST),1)
+BUILD_DEFS += -DCAREOS_QA_REST
 endif
 PERF_HUD ?= 0
 NO_PARTIAL ?= 0
@@ -281,7 +286,7 @@ C_SRC     := kernel/kernel.c       \
              gui/layers.c          \
              gui/cwidget.c         \
              gui/wsource.c         \
-             gui/wdraw.c gui/vfont.c gui/vtext.c gui/livewall.c gui/image_photo.c           \
+             gui/wdraw.c gui/vfont.c gui/vtext.c gui/livewall.c gui/image_photo.c gui/looks.c gui/looks_apply.c gui/rest_path.c \
              gui/widgethost.c      \
              gui/flowmap.c         \
              gui/shellguard.c      \
@@ -356,7 +361,7 @@ C_SRC     := kernel/kernel.c       \
              gui/pip/pip_chat.c    \
              gui/pip/pip_actions.c \
              gui/pip/pip_diag.c    \
-             gui/pip/pip_actions_builtin.c \
+             gui/pip/pip_actions_builtin.c gui/pip/pip_look.c \
              gui/careflow/careflow.c \
              gui/careflow/careflow_runner.c \
              gui/session/common.c \
@@ -803,6 +808,12 @@ $(HOST_TEST_DIR)/test_vfont: gui/vfont.h web/third_party/stb_truetype.h
 HT_SRC_livewall := gui/livewall.c gui/scale.c
 $(HOST_TEST_DIR)/test_livewall: gui/livewall.h
 HT_SRC_image_photo := gui/image_photo.c gui/image_qoi.c
+HT_SRC_looks := gui/looks.c gui/look.c gui/theme_pkg.c
+HT_SRC_rest_path := gui/rest_path.c
+$(HOST_TEST_DIR)/test_rest_path: gui/rest_path.h
+$(HOST_TEST_DIR)/test_looks: gui/looks.h gui/look.h
+HT_SRC_pip_look := gui/pip/pip_look.c gui/looks.c gui/look.c gui/theme_pkg.c
+$(HOST_TEST_DIR)/test_pip_look: gui/pip/pip_look.h
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
 $(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
@@ -824,7 +835,7 @@ HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap tex
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
 HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip palette look theme_build
-HOST_TESTS    += sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp vfont livewall image_photo
+HOST_TESTS    += sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp vfont livewall image_photo looks pip_look rest_path
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

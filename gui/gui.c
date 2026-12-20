@@ -3,6 +3,11 @@
  * ============================================================================= */
 #include "theme.h"
 #include "livewall.h"
+#include "rest_path.h"
+#include "scale.h"
+#include "vtext.h"
+#include "motion.h"
+#include "theme_defaults.h"
 #include "canvas.h"
 #include "pip/pip.h"
 #include "../apps/media_play.h"
@@ -46,6 +51,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "careshell.h"
 #include "curtain.h"
 #include "wallpics.h"
+#include "looks_apply.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -156,50 +162,117 @@ void gui_desktop_fade_in(mouse_t *mouse) {
     }
 }
 
-static void run_matrix_screensaver(mouse_t *mouse) {
-    i32 sw = (i32)SCREEN_W;
-    i32 sh = (i32)SCREEN_H;
-    /* The rain falls one text line per frame and the green trail sits exactly
-     * one line above the white head, so the vertical step is the live line
-     * height. The 14px column pitch stays put -- that is horizontal spacing
-     * and the body advance has not changed. */
-    i32 cell = FONT_H * (i32)GFX_FONT_SCALE;
-    u32 cols = sw / 14;
-    if (cols > 256) cols = 256;
-    static i32 drops[256];
-    for (u32 i = 0; i < cols; i++) drops[i] = -((i32)((timer_ms() + i * 17) % sh) / cell);
+/* -- The rest screen (away from the keyboard) ------------------------------------
+ * After five idle minutes: the theme's accent as slow mist, dimmed, with the time
+ * and the date large and quiet. The clock drifts over minutes so nothing burns
+ * in; with Reduce motion the mist stands still and the clock steps once a minute.
+ * It fades in from the desktop through dark, and any key, click or real mouse
+ * movement ends it, as before. About 25 pictures a second, each costed once in
+ * the serial log. */
+static void run_rest_screen(mouse_t *mouse) {
+    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
+    bool still = motion_reduced();
+    i32 qw = (sw + 3) / 4, qh = (sh + 3) / 4;                    /* the mist is worked out at a quarter size, as on the desktop */
+    u32 *was = (u32 *)kmalloc((size_t)sw * sh * 4u), *bg = (u32 *)kmalloc((size_t)sw * sh * 4u), *q = (u32 *)kmalloc((size_t)qw * qh * 4u);
+    if (was) gfx_screen_copy(was);
+    u32 accent = g_theme->ac, start = timer_ms(), frames = 0, sum_us = 0, worst_us = 0;
+    bool have_bg = false;
+    const vstyle_t BIG = { VF_DISPLAY_BIG, sh / 6, -20 }, SMALL = { VF_UI, sh / 38 > 14 ? sh / 38 : 14, 0 };
+    bool vt = vtext_ready(VF_DISPLAY_BIG) && vtext_ready(VF_UI);
+    static const char *const DAY[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *const MON[12] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                         "September", "October", "November", "December" };
 
     mouse_update(mouse);
     keyboard_flush();
     i32 last_lx = mouse->x, last_ly = mouse->y;
 
-    gfx_clear(COL_BLACK);
-
     while (1) {
-        __asm__ volatile("sti; hlt");
         if (keyboard_haschar()) { keyboard_flush(); break; }
         mouse_update(mouse);
         if (mouse->left_clicked || mouse->right_clicked || kabs(mouse->x - last_lx) > 10 || kabs(mouse->y - last_ly) > 10) break;
-        
-        gfx_rect_blend(0, 0, sw, sh, COL_BLACK, 25); /* Trail effect */
+        u32 t0 = timer_ms(), el = t0 - start;
+        u64 c0 = perf_now_us();
+        u32 f = rest_fade(el, still);
 
-        for (u32 i = 0; i < cols; i++) {
-            char str[2]; 
-            str[0] = 33 + (timer_ms() / 100 + i * 17) % 94; 
-            str[1] = 0;
-            
-            i32 dy = drops[i] * cell;
-            if (dy > 0) {
-                gfx_str_bg_none((i32)i * 14, dy, str, COL_WHITE); /* Leading char is white */
-                gfx_str_bg_none((i32)i * 14, dy - cell, str, COL_GREEN); /* Trail is green */
+        if (f < 128 && was) {                                     /* the desktop sinks into the dark */
+            gfx_blit_argb(0, 0, was, sw, sh, 0, 0, sw, sh);
+            gfx_rect_blend(0, 0, sw, sh, CD_VEIL, (u8)(f * 2));
+        } else {
+#ifdef CAREOS_QA_REST
+            u64 q0 = perf_now_us();
+#endif
+            if (bg && q && (!have_bg || !still)) {
+                have_bg = livewall_draw(q, qw, qh, LIVE_MIST, true, accent, still ? LIVE_T0 : LIVE_T0 + el / 2);
+                /* dimmed here, sixteen times fewer pixels than on the screen: calmer, and the clock reads */
+                const u32 vr = CD_VEIL >> 16 & 255, vg = CD_VEIL >> 8 & 255, vb = CD_VEIL & 255, A = 96;
+                for (i32 i = 0; have_bg && i < qw * qh; i++) {
+                    u32 c = q[i];
+                    q[i] = (((c >> 16 & 255) * (255 - A) + vr * A) / 255) << 16 | (((c >> 8 & 255) * (255 - A) + vg * A) / 255) << 8 |
+                           (((c & 255) * (255 - A) + vb * A) / 255);
+                }
+                if (have_bg) have_bg = scale_bilinear(bg, (u32)sw, (blit_box_t){ 0, 0, sw, sh }, q, qw, qh, (u32)qw, -24576, -24576, 16384, 16384);
             }
-            drops[i]++;
-            if (dy > sh && ((timer_ms() + i) % 100 > 95)) drops[i] = 0;
+#ifdef CAREOS_QA_REST
+            u64 q1 = perf_now_us();
+#endif
+            if (have_bg) gfx_blit_argb(0, 0, bg, sw, sh, 0, 0, sw, sh);
+            else gfx_rect(0, 0, sw, sh, CD_DUSK_BG);
+#ifdef CAREOS_QA_REST
+            u64 q2 = perf_now_us();
+#endif
+#ifdef CAREOS_QA_REST
+            u64 q3 = perf_now_us();
+            static u32 qa[4], qn;
+            qa[0] += (u32)(q1 - q0); qa[1] += (u32)(q2 - q1); qa[2] += (u32)(q3 - q2);
+            if (++qn == 64) { char b[96]; ksprintf(b, "[rest] mist %u blit %u veil %u us\n", qa[0] / 64, qa[1] / 64, qa[2] / 64); serial_write(b); }
+#endif
+
+            rtc_time_t t; clock_read_local(&t);
+            const careos_settings_t *cfg = settings_get();
+            char hm[8], date[48];
+            u32 hr = t.hour;
+            if (!cfg->clock_24h) { hr %= 12; if (!hr) hr = 12; }
+            ksprintf(hm, cfg->clock_24h ? "%02u:%02u" : "%u:%02u", hr, (u32)t.minute);
+            i32 wd = clock_day_of_week(t.year, t.month, t.day);
+            ksprintf(date, "%s, %u %s", DAY[wd >= 0 && wd < 7 ? wd : 0], (u32)t.day, MON[t.month >= 1 && t.month <= 12 ? t.month - 1 : 0]);
+            i32 bw, bh, x, y, dh;
+            if (vt) {
+                const char *ap = cfg->clock_24h ? "" : t.hour < 12 ? "AM" : "PM";
+                i32 gap = ap[0] ? SMALL.px / 2 : 0, wa = ap[0] ? vtext_width(SMALL, ap) + gap : 0;
+                i32 w1 = vtext_width(BIG, hm) + wa, w2 = vtext_width(SMALL, date);
+                bw = w1 > w2 ? w1 : w2; dh = vtext_line_h(SMALL); bh = vtext_line_h(BIG) + dh;
+                rest_place(el, sw, sh, bw, bh, still, &x, &y);
+                i32 base = y + vtext_cap_h(BIG) + (vtext_line_h(BIG) - vtext_cap_h(BIG)) / 2, tx = x + (bw - w1) / 2;
+                vtext_base(BIG, tx, base, hm, CD_DUSK_INK);
+                if (ap[0]) vtext_base(SMALL, tx + w1 - wa + gap, base, ap, CD_DUSK_INK2);
+                vtext_at(SMALL, x + (bw - w2) / 2, y + bh - dh, date, CD_DUSK_INK2);
+            } else {
+                bw = gfx_str_role_width(date, FONT_ROLE_UI, 1, FONT_W_BOLD); bh = 60;
+                rest_place(el, sw, sh, bw, bh, still, &x, &y);
+                gfx_str_role(x, y, hm, CD_DUSK_INK, FONT_ROLE_UI, 1, FONT_W_BOLD);
+                gfx_str_role(x, y + 30, date, CD_DUSK_INK2, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            }
+            if (f < 255) gfx_rect_blend(0, 0, sw, sh, CD_VEIL, (u8)((255 - f) * 2 > 255 ? 255 : (255 - f) * 2));
         }
-        
+#ifdef CAREOS_QA_REST
+        u64 qf = perf_now_us();
+#endif
         gfx_flip();
-        timer_wait(35);
+#ifdef CAREOS_QA_REST
+        { static u32 fs, fn; fs += (u32)(perf_now_us() - qf); if (++fn == 64) { char b[48]; ksprintf(b, "[rest] flip %u us\n", fs / 64); serial_write(b); } }
+#endif
+
+        u32 us = (u32)(perf_now_us() - c0);
+        if (f == 255) { sum_us += us; if (us > worst_us) worst_us = us; if (++frames == 64) {
+            char b[96]; ksprintf(b, "[rest] %u us a picture, worst %u us\n", sum_us / 64, worst_us); serial_write(b);
+        } }
+        u32 spent = timer_ms() - t0;
+        timer_wait(spent < 40 ? 40 - spent : 1);                  /* about 25 a second; still: the same */
     }
+    if (was) kfree(was);
+    if (bg) kfree(bg);
+    if (q) kfree(q);
 }
 
 /* -- Desktop scene -----------------------------------------------------------
@@ -913,8 +986,8 @@ void gui_run(void) {
                 g_last_activity_tick = timer_ms();
                 needs_redraw = true;
             } else if (now - g_last_activity_tick > GUI_SCREENSAVER_MS) {
-                /* Show Matrix screensaver after five minutes. */
-                run_matrix_screensaver(&mouse);
+                /* The rest screen after five minutes. */
+                run_rest_screen(&mouse);
                 g_last_activity_tick = timer_ms();
                 needs_redraw = true;
             }
@@ -929,6 +1002,7 @@ void gui_run(void) {
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
             if (wallpics_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }       /* a thumbnail for Settings > Appearance */
+            if (looks_hover_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }   /* a Look tried on in Settings */
             { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }

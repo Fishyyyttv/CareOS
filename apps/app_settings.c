@@ -35,6 +35,8 @@
 #include "../gui/userprefs.h"
 #include "../gui/wallpics.h"
 #include "../gui/widgethost.h"
+#include "../gui/looks_apply.h"
+#include "../gui/look.h"
 #include "../gui/careflow/careflow_runner.h"
 
 extern void term_ip_to_str(u32 ip, char *out);
@@ -48,10 +50,12 @@ enum {
     A_FOLLOW, A_MOTION, A_CAREKEY, A_KEYMAP, A_KEYRESET, A_FLOW_ACCENT, A_FLOW_FOCUS, A_FLOW_RENAME, A_FLOW_DEL, A_FLOW_NEW,
     A_UISOUND, A_NIGHT, A_NIGHT_LEVEL, A_NIGHT_SCHED, A_UPD_CHECK, A_EMPTY_TRASH, A_SHOW_PICS,
     A_NOTE_APP,
-    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR, A_WIDGET, A_WIDGET_EDIT, A_WIDGET_DIR
+    A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR, A_WIDGET, A_WIDGET_EDIT, A_WIDGET_DIR,
+    A_LOOK, A_LOOK_SCROLL, A_TOKENS, A_TOK_DEC, A_TOK_INC, A_TOK_WORD, A_TOK_EDIT, A_TOK_RESET, A_TOK_ALL_RESET,
+    A_PACK_EXPORT, A_PACK_IMPORT
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
-#define SHIT_MAX 128
+#define SHIT_MAX 256
 static shit_t s_hits[SHIT_MAX];
 static u32    s_nhits;
 static rect_t s_view;               /* main content viewport (clip) */
@@ -73,6 +77,7 @@ static void hit(rect_t r, u8 act, i16 arg, bool content) {
 #define F_NAME   1u
 #define F_OLDPW  2u
 #define F_NEWPW  3u
+#define F_TOKEN  4u
 
 static void settings_set_status(window_t *w, const char *msg, u32 color) {
     kstrncpy(w->settings_status, msg, sizeof(w->settings_status) - 1);
@@ -440,7 +445,7 @@ static i32 sec_display(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     heading(p, x, y, "Desktop"); y += lh(1) + 10;
     bool sp = shellprefs_spatial();
     card(p, x, y, cw, SR * (sp ? 2 : 1));
-    row_label(p, x + SP, y, cw - 120, "Spatial desktop (preview)", "Windows sit on an endless canvas you can zoom and move around");
+    row_label(p, x + SP, y, cw - 120, "Spatial desktop", sp ? "Windows sit on an endless canvas you can zoom and move around" : "Off: a classic desktop, one screen for each Flow");
     toggle(x + cw - SP - UI_TOGGLE_W, y + (SR - UI_TOGGLE_H) / 2, sp, A_SPATIAL, true);
     if (sp) {
         row_sep(p, x + 1, y + SR, cw - 2);
@@ -500,9 +505,237 @@ static void wall_ring(i32 x, i32 y, i32 w, i32 h) {
     gfx_rect_rounded_outline(x - 2, y - 2, w + 4, h + 4, TK_R_BUTTON + 2, g_theme->ac);
 }
 
+/* ---- Looks, every token, look packs (Phase 9) ---------------------------------- */
+static int  s_look_first;                 /* the first card the carousel shows */
+static bool s_tok_open;                   /* "Every part of the look" is open */
+static int  s_tok_id = -1;                /* the colour being typed */
+static char s_tok_buf[16];
+static char s_pack_msg[120];
+
+/* A token of a Look, as a number; dflt when the Look leaves it alone. */
+static i32 look_tok(const look_preset_t *l, int id, i32 dflt) {
+    const char *t = l->tokens; char nm[32], v[32];
+    static look_t k;
+    while (looks_next_token(&t, nm, sizeof nm, v, sizeof v))
+        if (look_find(nm) == id) { look_init(&k); if (look_put(&k, id, v)) return look_num(&k, id); }
+    return dflt;
+}
+static u32 look_accent(const look_preset_t *l) {
+    for (u32 i = 0; i < 12; i++) if (!kstrcmp(CD_WALLS[i].name, l->accent)) return CD_WALLS[i].color;
+    return g_theme->ac;
+}
+/* One Look in miniature: its background, a window with its corners and colours, the
+ * accent, its widgets and its layout (a Shelf strip, or the classic bar). */
+static void look_card(const spal_t *p, i32 x, i32 y, i32 w, i32 ph, u32 i, bool cur, bool trying) {
+    const look_preset_t *l = looks_at(i);
+    i32 cx0 = x > s_view.x ? x : s_view.x, cy0 = y > s_view.y ? y : s_view.y;
+    i32 cx1 = x + w < s_view.x + s_view.w ? x + w : s_view.x + s_view.w;
+    i32 cy1 = y + ph < s_view.y + s_view.h ? y + ph : s_view.y + s_view.h;
+    if (cx1 > cx0 && cy1 > cy0) {
+        gfx_set_clip(cx0, cy0, cx1 - cx0, cy1 - cy0);
+        /* its background in its own mode and accent, made once and kept */
+        static struct { u32 *px; i32 w, h; u32 gen; } cache[8];
+        const u32 *bgpx = NULL;
+        if (i < 8) {
+            if (!cache[i].px || cache[i].w != w || cache[i].h != ph || cache[i].gen != theme_generation() + 1) {
+                if (cache[i].px && cache[i].w * cache[i].h < w * ph) { kfree(cache[i].px); cache[i].px = NULL; }
+                if (!cache[i].px) cache[i].px = (u32 *)kmalloc((size_t)w * (size_t)ph * 4u);
+                if (cache[i].px) {
+                    care_wallpaper_render(cache[i].px, (u32)w, (u32)ph, (u32)w, l->dark, look_accent(l), l->wall);
+                    cache[i].w = w; cache[i].h = ph; cache[i].gen = theme_generation() + 1;
+                }
+            }
+            bgpx = cache[i].px;
+        }
+        if (bgpx) gfx_blit_argb_rounded(x, y, bgpx, w, ph, TK_R_CONTROL);
+        else wallpaper_care_preview(x, y, w, ph, l->wall);
+        i32 r = look_tok(l, LK_R_WINDOW, 12) / 2; if (r < 2) r = 2;
+        i32 ww = w * 52 / 100, wh = ph * 50 / 100, wx = x + 14, wy = y + 14;
+        u32 win = l->dark ? CD_DUSK_WIN : CD_WHITE, edge = l->dark ? CD_DUSK_EDGE : CD_DAY_EDGE;
+        gfx_rect_rounded(wx, wy, ww, wh, r, win);
+        gfx_rect_rounded_outline(wx, wy, ww, wh, r, edge);
+        gfx_rect_rounded(wx + 8, wy + wh - 16, 30, 9, 4, look_accent(l));
+        gfx_rect(wx + 8, wy + 9, ww / 2, 3, l->dark ? CD_DUSK_INK3 : CD_DAY_INK2);
+        u32 nw = 0; const char *wl = l->widgets; char word[24];
+        while (looks_next_word(&wl, word, sizeof word)) {
+            gfx_rect_rounded(x + w - 14 - 22, y + 12 + (i32)nw * 26, 22, 22, TK_R(6), ui_mix(win, look_accent(l), 40));
+            nw++;
+        }
+        if (l->spatial) gfx_rect_rounded(x + w / 2 - 34, y + ph - 14, 68, 9, 4, l->dark ? CD_DUSK_PANE : CD_DAY_SHELF);
+        else gfx_rect(x + 1, y + ph - 11, w - 2, 10, l->dark ? CD_DUSK_PANE : CD_DAY_SHELF);
+        gfx_set_clip(s_view.x, s_view.y, s_view.w, s_view.h);
+    }
+    gfx_rect_rounded_outline(x, y, w, ph, TK_R_CONTROL, p->line);
+    if (cur || trying) {
+        gfx_rect_rounded_outline(x - 3, y - 3, w + 6, ph + 6, TK_R_CONTROL + 3, g_theme->ac);
+        if (cur) gfx_rect_rounded_outline(x - 2, y - 2, w + 4, ph + 4, TK_R_CONTROL + 2, g_theme->ac);
+    }
+    txt(x, y + ph + 8, l->name, p->ink, 1, true);
+    gfx_str_role_fit(x, y + ph + 8 + lh(1), w, l->blurb, p->muted, FONT_ROLE_UI, 0, FONT_W_REGULAR);
+}
+static i32 sec_looks(const spal_t *p, i32 x, i32 y, i32 cw) {
+    i32 y0 = y;
+    u32 n = looks_count();
+    int cur = looks_current(), tr = looks_trying();
+    heading(p, x, y, "Looks");
+    {
+        char m[64];
+        if (tr >= 0) ksprintf(m, "Trying %s: click to keep it", looks_at((u32)tr)->name);
+        else kstrcpy(m, "Rest the pointer on one to try it");
+        txt(x + cw - txt_w(m, 1, false), y, m, p->muted, 1, false);
+    }
+    y += lh(1) + 10;
+    const i32 CW = 172, PH = 100, GAP = 14;
+    i32 vis = (cw + GAP) / (CW + GAP);
+    if (vis < 1) vis = 1;
+    bool scroll = (i32)n > vis;
+    if (scroll) vis = (cw - 2 * 34 + GAP) / (CW + GAP);
+    if (vis < 1) vis = 1;
+    if (s_look_first > (i32)n - vis) s_look_first = (i32)n - vis;
+    if (s_look_first < 0) s_look_first = 0;
+    i32 cardw = scroll ? (cw - 2 * 34 - (vis - 1) * GAP) / vis : (cw - (vis - 1) * GAP) / vis;
+    if (cardw > 240) cardw = 240;
+    i32 cx = x + (scroll ? 34 : 0), th = PH + 8 + lh(1) + lh(0) + 4;
+    if (scroll) {
+        bool l = s_look_first > 0, r = s_look_first + vis < (i32)n;
+        ui_glyph(UI_GLYPH_CHEVRON_L, x + 4, y + PH / 2 - 10, 20, l ? p->ink : p->line);
+        ui_glyph(UI_GLYPH_CHEVRON_R, x + cw - 24, y + PH / 2 - 10, 20, r ? p->ink : p->line);
+        if (l) hit(rect_make(x, y, 30, PH), A_LOOK_SCROLL, -1, true);
+        if (r) hit(rect_make(x + cw - 30, y, 30, PH), A_LOOK_SCROLL, 1, true);
+    }
+    for (i32 k = 0; k < vis && s_look_first + k < (i32)n; k++) {
+        u32 i = (u32)(s_look_first + k);
+        i32 lx = cx + k * (cardw + GAP);
+        look_card(p, lx, y, cardw, PH, i, cur == (int)i && tr < 0, tr == (int)i);
+        rect_t r = rect_make(lx, y, cardw, th);
+        hit(r, A_LOOK, (i16)i, true);
+        if (r.y >= s_view.y && r.y + PH <= s_view.y + s_view.h) looks_hover_add((int)i, r);
+    }
+    y += th + 18;
+    return y - y0;
+}
+
+/* A token's value as people read it: "0.84", "12", "#3b7bf0", "fit". */
+static void tok_show(int id, char *out) {
+    const look_def_t *d = look_def(id);
+    i32 v = theme_num(id);
+    switch (d->type) {
+    case LT_COLOR: out[0] = '#'; theme_color_hex((u32)v, out + 1); break;
+    case LT_WHOLE: ksprintf(out, "%d", v); break;
+    case LT_RATIO: {
+        u32 a = (u32)(v < 0 ? 0 : v);
+        ksprintf(out, "%u.%u%u", a / 1000, a / 100 % 10, a / 10 % 10);
+        u32 n = (u32)kstrlen(out); while (out[n - 1] == '0') out[--n] = 0;
+        if (out[n - 1] == '.') out[n - 1] = 0;
+        break;
+    }
+    case LT_WORD: {
+        const char *w = d->words; u32 k = 0, at = 0, o = 0;
+        for (; w[at]; at++) { if (w[at] == ' ') { k++; continue; } if ((i32)k == v && o < 23) out[o++] = w[at]; }
+        out[o] = 0;
+        break;
+    }
+    default: kstrcpy(out, theme_text(id)[0] ? theme_text(id) : "(none)"); break;
+    }
+}
+static u32 words_of(const char *w, const char **out, char store[][16], u32 max) {
+    u32 n = 0, k = 0;
+    for (; *w && n < max; w++) {
+        if (*w == ' ') { if (k) { store[n][k] = 0; out[n] = store[n]; n++; k = 0; } continue; }
+        if (k < 15) store[n][k++] = *w;
+    }
+    if (k && n < max) { store[n][k] = 0; out[n] = store[n]; n++; }
+    return n;
+}
+static i32 tok_step(const look_def_t *d) {
+    if (d->type == LT_WHOLE) { i32 s = (d->hi - d->lo) / 12; return s < 1 ? 1 : s; }
+    i32 s = (d->hi - d->lo) / 20; s -= s % 50; return s < 50 ? 50 : s;
+}
+static i32 sec_tokens(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
+    i32 y0 = y;
+    heading(p, x, y, "Every part of the look"); y += lh(1) + 10;
+    card(p, x, y, cw, SR);
+    row_label(p, x + SP, y, cw - 200, "Design tokens", s_tok_open ? "Colours, corners, glass, shadows, type and motion. Changes show at once." :
+              "Every colour, corner, shadow, font and speed, one by one");
+    i32 bx = row_button(p, x, y, cw, SR, s_tok_open ? "Hide" : "Show all", false, A_TOKENS, 0);
+    if (s_tok_open) sbutton(p, bx - 10 - sbtn_w("Reset all"), y + (SR - 40) / 2, "Reset all", false, A_TOK_ALL_RESET, 0, true);
+    y += SR;
+    if (!s_tok_open) return y - y0 + 16;
+    y += 8;
+    card(p, x, y, cw, SR * LK_COUNT);
+    for (int i = 0; i < LK_COUNT; i++) {
+        const look_def_t *d = look_def(i);
+        i32 ry = y + i * SR, right = x + cw - SP;
+        if (i) row_sep(p, x + 1, ry, cw - 2);
+        char val[48]; tok_show(i, val);
+        bool changed = theme_changed(d->name);
+        row_label(p, x + SP, ry, cw / 2 - 20, d->name, d->what);
+        if (changed && !d->fixed && i != LK_FONT_UI && i != LK_WALL_PATH) {
+            ui_glyph(UI_GLYPH_UNDO, right - 18, ry + (SR - 18) / 2, 18, p->muted);
+            hit(rect_make(right - 24, ry, 28, SR), A_TOK_RESET, (i16)i, true);
+            right -= 34;
+        }
+        if (d->fixed || i == LK_FONT_UI || i == LK_WALL_PATH) {
+            const char *why = d->fixed ? "fixed" : i == LK_FONT_UI ? "under Font above" : "pick one above";
+            char m[80]; ksprintf(m, "%s  (%s)", val, why);
+            gfx_str_role_fit(right - 260, ry + (SR - lh(1)) / 2, 260, m, p->muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+            i32 tw = txt_w(m, 1, false); (void)tw;
+            continue;
+        }
+        if (d->type == LT_COLOR) {
+            i32 fw = 110, fx = right - fw, fy = ry + (SR - TK_BTN_SM_H) / 2;
+            bool editing = s_tok_id == i && w->settings_field == F_TOKEN;
+            field(p, rect_make(fx, fy, fw, TK_BTN_SM_H), editing ? s_tok_buf : val, "#rrggbb", editing, false);
+            hit(rect_make(fx, fy, fw, TK_BTN_SM_H), A_TOK_EDIT, (i16)i, true);
+            gfx_rect_rounded(fx - 34, ry + (SR - 24) / 2, 24, 24, TK_R(6), (u32)theme_num(i));
+            gfx_rect_rounded_outline(fx - 34, ry + (SR - 24) / 2, 24, 24, TK_R(6), p->line);
+        } else if (d->type == LT_WORD) {
+            const char *lab[6]; static char store[6][16];
+            u32 nw = words_of(d->words, lab, store, 6);
+            i32 sw = seg_w(lab, nw);
+            segmented(p, right - sw, ry + (SR - 44) / 2, lab, nw, (u32)theme_num(i), A_TOK_WORD, true);
+            /* segmented() hits carry the word; the token rides in the high bits */
+            for (u32 k = 0; k < s_nhits; k++) if (s_hits[k].act == A_TOK_WORD && s_hits[k].arg < 16) s_hits[k].arg = (i16)(i * 16 + s_hits[k].arg);
+        } else {
+            i32 bw = 32, vy = ry + (SR - TK_BTN_SM_H) / 2;
+            i32 vw = 64, vx = right - bw - vw;
+            bool lo = theme_num(i) <= d->lo, hi = theme_num(i) >= d->hi;
+            ui_button(rect_make(right - bw, vy, bw, TK_BTN_SM_H), "+", UI_BTN_SECONDARY, hi ? UI_DISABLED : UI_NORMAL);
+            ui_button(rect_make(vx - bw, vy, bw, TK_BTN_SM_H), "-", UI_BTN_SECONDARY, lo ? UI_DISABLED : UI_NORMAL);
+            i32 tw = txt_w(val, 1, true);
+            txt(vx + (vw - tw) / 2, ry + (SR - lh(1)) / 2, val, p->ink, 1, true);
+            if (!hi) hit(rect_make(right - bw, ry, bw, SR), A_TOK_INC, (i16)i, true);
+            if (!lo) hit(rect_make(vx - bw, ry, bw, SR), A_TOK_DEC, (i16)i, true);
+        }
+    }
+    y += SR * LK_COUNT;
+    return y - y0 + 16;
+}
+static i32 sec_packs(const spal_t *p, i32 x, i32 y, i32 cw) {
+    i32 y0 = y;
+    heading(p, x, y, "Look packs"); y += lh(1) + 10;
+    u32 n = looks_packs_scan();
+    i32 rows = 1 + (i32)n;
+    card(p, x, y, cw, SR * rows);
+    row_label(p, x + SP, y, cw - 200, "Share this look",
+              s_pack_msg[0] ? s_pack_msg : "One file with the colours, background, widgets and layout");
+    row_button(p, x, y, cw, SR, "Export", true, A_PACK_EXPORT, 0);
+    for (u32 i = 0; i < n; i++) {
+        i32 ry = y + SR * (i32)(i + 1);
+        row_sep(p, x + 1, ry, cw - 2);
+        row_label(p, x + SP, ry, cw - 160, looks_pack_name(i), looks_pack_path(i));
+        row_button(p, x, ry, cw, SR, "Use", false, A_PACK_IMPORT, (i16)i);
+    }
+    y += SR * rows + 6;
+    txt(x, y, "Packs in your home folder, Downloads and Documents show up here.", p->muted, 0, false);
+    y += gfx_role_line_h(FONT_ROLE_UI, 0) + 14;
+    return y - y0;
+}
+
 static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     i32 y0 = y;
+    y += sec_looks(p, x, y, cw);
     const careos_settings_t *cfg = settings_get();
     /* Theme cards (canvas ".tcard"): 8 px padding, 1.5 px edge, a 74 px
      * preview, the name under it; 10 px apart. */
@@ -651,7 +884,9 @@ static i32 sec_appearance(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
         if (fits) segmented(p, x + cw - SP - segw, fy + (SR - 44) / 2, fn, nf, cur, A_FONT, true);
         else hit(rect_make(x, fy, cw, SR), A_FONT, (i16)((cur + 1) % nf), true);   /* narrow: click cycles */
     }
-    y += ch;
+    y += ch + 16;
+    y += sec_tokens(w, p, x, y, cw);
+    y += sec_packs(p, x, y, cw);
     return y - y0;
 }
 
@@ -1274,6 +1509,7 @@ void app_settings_draw(window_t *w){
     rect_t cr = wm_client_rect(w);
     spal_t p = spal();
     s_nhits = 0;
+    looks_hover_begin();                              /* the Looks page adds its cards again */
     if (w->settings_tab >= SET_COUNT) w->settings_tab = 0;
 
     /* Canvas ".side": 168 px, --pane, padding 10 / 8, 34 px rows 2 px apart.
@@ -1456,19 +1692,63 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_SECTION: w->settings_tab = (u32)h->arg; w->scroll = 0; w->settings_status[0] = '\0'; s_stor_valid = false; break;
     case A_SEARCH:  w->settings_field = F_SEARCH; break;
     case A_ACCOUNT: w->settings_tab = SET_ACCOUNTS; w->scroll = 0; break;
-    case A_THEME:   apply_theme_mode((u32)h->arg); break;
+    case A_THEME:   apply_theme_mode((u32)h->arg); shellprefs_set_look(""); break;
+    case A_LOOK:    looks_apply((u32)h->arg); break;
+    case A_LOOK_SCROLL: s_look_first += h->arg; break;
+    case A_TOKENS:  s_tok_open = !s_tok_open; break;
+    case A_TOK_ALL_RESET: theme_unset("all"); shellprefs_set_look(""); break;
+    case A_TOK_RESET: theme_unset(look_def(h->arg)->name); shellprefs_set_look(""); break;
+    case A_TOK_DEC: case A_TOK_INC: {
+        const look_def_t *d = look_def(h->arg);
+        i32 v = theme_num(h->arg) + (h->act == A_TOK_INC ? tok_step(d) : -tok_step(d));
+        if (v < d->lo) v = d->lo;
+        if (v > d->hi) v = d->hi;
+        char s[24];
+        if (d->type == LT_RATIO) ksprintf(s, "%u.%u%u%u", (u32)v / 1000, (u32)v / 100 % 10, (u32)v / 10 % 10, (u32)v % 10);
+        else ksprintf(s, "%d", v);
+        looks_set(d->name, s);
+        break;
+    }
+    case A_TOK_WORD: {
+        int id = h->arg / 16; u32 k = (u32)(h->arg % 16);
+        const char *lab[6]; static char store[6][16];
+        if (k < words_of(look_def(id)->words, lab, store, 6)) looks_set(look_def(id)->name, lab[k]);
+        break;
+    }
+    case A_TOK_EDIT:
+        if (s_tok_id != h->arg || w->settings_field != F_TOKEN) {
+            s_tok_id = h->arg; w->settings_field = F_TOKEN;
+            s_tok_buf[0] = 0;                     /* typed afresh; the field shows the format meanwhile */
+        }
+        break;
+    case A_PACK_EXPORT: {
+        char path[96]; const char *why;
+        if (looks_export(path, sizeof path, &why)) ksprintf(s_pack_msg, "Saved as %s", path);
+        else kstrcpy(s_pack_msg, why);
+        s_pack_msg[sizeof s_pack_msg - 1] = 0;
+        break;
+    }
+    case A_PACK_IMPORT: {
+        const char *why;
+        if (looks_import(looks_pack_path((u32)h->arg), &why)) ksprintf(s_pack_msg, "Using %s", looks_pack_name((u32)h->arg));
+        else kstrcpy(s_pack_msg, why);
+        break;
+    }
     case A_WALL:
         wallpics_none();                                  /* a picture of their own comes first otherwise */
         settings_set_wallpaper((u32)h->arg);
+        shellprefs_set_look("");
         break;
     case A_OWNPIC:
         if (!wallpics_use(wallpics_path((u32)h->arg))) settings_set_status(w, "That picture can't be opened", g_theme->error);
+        else shellprefs_set_look("");
         break;
     case A_OWNDIR: { char dl[96]; careflow_downloads_path(dl); app_files_open_path(dl); } break;
     case A_WALLCOLORS: shellprefs_set_wall_colors(!shellprefs_wall_colors()); break;
     case A_ACCENT:
         if (wm_flow_follow()) wm_flow_set_accent(g_current_desktop, (u32)h->arg);
         else settings_set_accent((u32)h->arg);
+        shellprefs_set_look("");
         gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
         break;
     case A_FOLLOW:  wm_flow_set_follow(!wm_flow_follow()); gfx_dirty(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); break;
@@ -1642,6 +1922,15 @@ void app_settings_key(window_t *w, char c) {
         return;
     }
     switch (w->settings_field) {
+    case F_TOKEN:
+        if (c == '\n') {
+            if (s_tok_id >= 0 && !looks_set(look_def(s_tok_id)->name, s_tok_buf))
+                settings_set_status(w, "Type a colour as #rrggbb", g_theme->warning);
+            w->settings_field = F_SEARCH; s_tok_id = -1;
+            return;
+        }
+        edit_buf(s_tok_buf, 8, NULL, c);
+        return;
     case F_NAME:
         if (c == '\n') { save_name(w); return; }
         edit_buf(s_name, sizeof s_name, NULL, c);

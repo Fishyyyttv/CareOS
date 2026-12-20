@@ -10,6 +10,7 @@
 #include "theme.h"
 #include "../gui/canvas.h"
 #include "apps_common.h"
+#include "shellprefs.h"
 #include "../gui/look.h"
 #include "version.h"
 #include "native.h"
@@ -916,7 +917,7 @@ static void term_exec(window_t *w,char *line){
         const camera_t *c = canvas_camera();
         char b[96];
         if(!kstrcmp(a,"on") || !kstrcmp(a,"off")) {
-            canvas_enable(a[1] == 'n');
+            shellprefs_set_spatial(a[1] == 'n');   /* kept, as the Settings switch keeps it */
             term_out(w, canvas_on() ? "canvas on\n" : "canvas off\n");
         } else if(!kstrcmp(a,"demo")) {
             int n = argc >= 3 ? katoi(argv[2]) : 12;

@@ -174,7 +174,11 @@ extern volatile bool g_lock_request;
  * Kept short so windows feel snappy rather than floaty. */
 #define CDL_ANIM_MS       160
 #define NOTIFY_LIFE_MS      5000u               /* toast on screen */
+#ifdef CAREOS_QA_REST
+#define GUI_SCREENSAVER_MS  15000u                /* QA_REST=1: the rest screen in seconds */
+#else
 #define GUI_SCREENSAVER_MS  (5u * 60u * 1000u)  /* matches the old observed 5 min */
+#endif
 #define GUI_AUTOLOCK_MS     (10u * 60u * 1000u) /* was really 100 min before */
 #define GUI_FRAME_MIN_MS    16u                  /* approximately 60 presents/s */
 #define WM_RENDER_BUDGET_US 8000u                /* of a frame, for windows that may have changed */
