@@ -123,7 +123,7 @@ static bool s_stop_logged;
 __attribute__((noreturn)) static void die_by(int sig) {
     char b[12];
     lx_thread_t *t = lx_thread_current();
-    if (t) { t->exit_word = (u32)sig; t->exit_set = true; }
+    if (t) { t->exit_word = (u32)sig; t->exit_set = true; lx_group_exit((u32)sig); }
     serial_write("[linux] "); serial_write(task_current()->name); serial_write(" killed by signal ");
     kutoa((u32)sig, b, 10); serial_write(b); serial_write("\n");
     task_exit_with_status(128 + sig);
@@ -237,7 +237,10 @@ bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr) {
     if ((t->sigmask & BIT(sig)) || a->handler == SIG_IGN) {     /* forced: blocked/ignored faults kill */
         a->handler = SIG_DFL; t->sigmask &= ~BIT(sig);
     }
-    if (a->handler == SIG_DFL) { t->exit_word = (u32)sig; t->exit_set = true; return false; }   /* crash path kills */
+    if (a->handler == SIG_DFL) {                                  /* the crash path kills this thread */
+        t->exit_word = (u32)sig; t->exit_set = true; lx_group_exit((u32)sig);
+        return false;
+    }
     lx_kinfo_t k = { code, 0, 0, addr };
     lx_signal_send_thread(t, sig, &k);
     lx_signal_deliver(r);
@@ -363,19 +366,34 @@ static int send_self(int sig, i32 code, bool thread) {
 }
 
 /* Phase 2, Task 2: one process per run is all there is to signal; Task 3 adds the process table. */
+/* kill(0) and kill(-1) mean this process here: there are no process groups yet. */
 i64 lx_sys_kill(u64 pid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     (void)c; (void)d; (void)e; (void)f;
     i64 p = (i64)(i32)pid;
     if (p == 0 || p == -1 || p == (i64)cur_pid() || p == -(i64)cur_pid()) return send_self((int)sig, SI_USER, false);
-    return -LX_ESRCH;
+    if (!valid_sig(sig) && sig) return -LX_EINVAL;
+    lx_proc_t *q = lx_proc_find((u32)(p < 0 ? -p : p));
+    if (!q || q->state != LX_PS_ALIVE) return -LX_ESRCH;
+    if (!sig) return 0;
+    lx_kinfo_t k = { SI_USER, cur_pid(), (u32)lx_sys_getuid(0, 0, 0, 0, 0, 0), 0 };
+    return lx_signal_send_proc(q, (int)sig, &k);
+}
+static i64 to_thread(u32 tgid, u32 tid, int sig) {
+    lx_thread_t *t = (lx_thread_t *)task_slot_lx((int)tid - 1);
+    if (!t || task_slot_dead((int)tid - 1) || (tgid && t->proc->pid != tgid)) return -LX_ESRCH;
+    if (!sig) return 0;
+    if (!valid_sig((u64)sig)) return -LX_EINVAL;
+    lx_kinfo_t k = { SI_TKILL, cur_pid(), (u32)lx_sys_getuid(0, 0, 0, 0, 0, 0), 0 };
+    lx_signal_send_thread(t, sig, &k);
+    return 0;
 }
 i64 lx_sys_tkill(u64 tid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     (void)c; (void)d; (void)e; (void)f;
     if ((i32)tid <= 0) return -LX_EINVAL;
-    return (u32)tid == cur_pid() ? send_self((int)sig, SI_TKILL, true) : -LX_ESRCH;
+    return to_thread(0, (u32)tid, (int)sig);
 }
 i64 lx_sys_tgkill(u64 tgid, u64 tid, u64 sig, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     if ((i32)tgid <= 0 || (i32)tid <= 0) return -LX_EINVAL;
-    return ((u32)tid == cur_pid() && (u32)tgid == cur_pid()) ? send_self((int)sig, SI_TKILL, true) : -LX_ESRCH;
+    return to_thread((u32)tgid, (u32)tid, (int)sig);
 }

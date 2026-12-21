@@ -163,10 +163,10 @@ void linux_selftest(void) {
         s_as_uid = -1;
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test" };
-        static const int times[] = { 50, 10 };
+        static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test", "/System/linux/pthread_test" };
+        static const int times[] = { 50, 10, 3 };
         u32 before = pmm_free_count();
-        for (u32 k = 0; k < 2; k++)
+        for (u32 k = 0; k < 3; k++)
             for (int i = 0; vfs_resolve_path(loop[k]) && i < times[k]; i++) {
                 char *argv[1] = { (char *)loop[k] };
                 linux_run(argv[0], 1, argv, "abc\n", out, sizeof out);

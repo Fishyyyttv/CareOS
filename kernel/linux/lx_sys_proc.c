@@ -5,9 +5,29 @@
 
 i64 lx_sys_exit(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
-    lx_thread_t *t = lx_thread_current();
-    if (t) { t->exit_word = (u32)(code & 0xFF) << 8; t->exit_set = true; }
-    task_exit_with_status((int)(code & 0xFF));
+    lx_thread_exit((u32)code);
+}
+i64 lx_sys_exit_group(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    lx_group_exit((u32)(code & 0xFF) << 8);
+    lx_thread_exit((u32)code);
+}
+i64 lx_sys_set_robust_list(u64 head, u64 len, u64 c, u64 d, u64 e, u64 f) {
+    (void)c; (void)d; (void)e; (void)f;
+    if (len != 24) return -LX_EINVAL;
+    lx_thread_current()->robust_head = head;
+    return 0;
+}
+i64 lx_sys_sched_getaffinity(u64 pid, u64 len, u64 umask, u64 d, u64 e, u64 f) {
+    (void)pid; (void)d; (void)e; (void)f;
+    if (len < 8 || (len & 7)) return -LX_EINVAL;
+    u64 m = 1;                                       /* user threads run on the BSP only */
+    return copy_to_user((void *)(uintptr_t)umask, &m, 8) ? -LX_EFAULT : 8;
+}
+i64 lx_sys_sched_yield(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    task_yield();
+    return 0;
 }
 
 i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
@@ -51,7 +71,8 @@ i64 lx_sys_arch_prctl(u64 code, u64 addr, u64 c, u64 d, u64 e, u64 f) {
 }
 
 i64 lx_sys_set_tid_address(u64 ptr, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    u64 a = 0; UNUSED6; (void)ptr;      /* clear_child_tid matters once threads exist (phase 2) */
+    u64 a = 0; UNUSED6;
+    lx_thread_current()->clear_child_tid = ptr;
     return task_current()->id;
 }
 
@@ -100,7 +121,8 @@ i64 lx_sys_uname(u64 buf, u64 b, u64 c, u64 d, u64 e, u64 f) {
 
 /* Wall clock: RTC seconds at first use + the millisecond timer since then. */
 static u64 s_epoch_ms_at_boot;
-static u64 realtime_ms(void) {
+#define realtime_ms lx_realtime_ms
+u64 lx_realtime_ms(void) {
     if (!s_epoch_ms_at_boot) {
         u64 now = net_unix_time();
         if (now) s_epoch_ms_at_boot = now * 1000 - timer_ms();

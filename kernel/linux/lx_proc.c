@@ -92,7 +92,49 @@ static void unlist(lx_proc_t *p) {
     for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] == p) { s_tab[i] = 0; return; }
 }
 
-static u32 word_of(lx_thread_t *t) { return t->exit_set ? t->exit_word : 9u /* SIGKILL */; }
+static u32 word_of(lx_thread_t *t) {
+    if (t->proc->group_set) return t->proc->group_word;
+    return t->exit_set ? t->exit_word : 9u /* SIGKILL */;
+}
+
+lx_proc_t *lx_proc_find(u32 pid) {
+    u64 f; IRQ_OFF(f);
+    lx_proc_t *p = find_pid(pid);
+    IRQ_ON(f);
+    return p;
+}
+
+/* Every other thread of the caller's process ends now (it never runs user
+ * code again: task_kill takes it off the run queue wherever it was). */
+static void kill_siblings(void) {
+    lx_proc_t *p = lx_proc_current();
+    int self = task_current_idx();
+    u64 f; IRQ_OFF(f);
+    for (int i = 1; i < task_slots(); i++) {
+        lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
+        if (t && t->proc == p && i != self && !task_slot_dead(i)) task_kill(i);
+    }
+    IRQ_ON(f);
+}
+void lx_group_exit(u32 word) {
+    lx_proc_t *p = lx_proc_current();
+    if (!p) return;
+    if (!p->group_set) { p->group_set = true; p->group_word = word; }
+    kill_siblings();
+}
+
+void lx_robust_exit(lx_thread_t *t, u32 tid);
+__attribute__((noreturn)) void lx_thread_exit(u32 code) {
+    lx_thread_t *t = lx_thread_current();
+    u32 tid = task_current()->id;
+    lx_robust_exit(t, tid);
+    if (t->clear_child_tid) {                            /* pthread_join waits on this word */
+        u32 z = 0;
+        if (!copy_to_user((void *)(uintptr_t)t->clear_child_tid, &z, 4)) lx_futex_wake(t->proc->vm, t->clear_child_tid, 1);
+    }
+    t->exit_word = (code & 0xFF) << 8; t->exit_set = true;
+    task_exit_with_status((int)(code & 0xFF));
+}
 
 /* p's last thread is gone: it becomes a zombie, children become orphans. */
 static void proc_exit(lx_proc_t *p, u32 word, lx_proc_t **drop, u32 *ndrop) {
@@ -123,6 +165,7 @@ void lx_reap_dead(void) {
         lx_proc_t *p = t->proc;
         if (p->nthreads && --p->nthreads == 0 && p->state == LX_PS_ALIVE) proc_exit(p, word_of(t), drop, &ndrop);
         syscall_ui_cleanup(i);
+        lx_futex_forget(i);
         task_reap(i);                                   /* frees the thread, puts the process */
     }
     IRQ_ON(f);
@@ -165,9 +208,31 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
 int lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls) {
     lx_thread_t *th = lx_thread_current();
     lx_proc_t *p = th->proc;
-    if (flags & CLONE_THREAD) return -LX_EINVAL;               /* threads: Task 4 */
-    if ((flags & CLONE_VM) && !(flags & CLONE_VFORK)) return -LX_EINVAL;
     if (newsp >= LX_USER_MAX) return -LX_EINVAL;
+    if (flags & CLONE_THREAD) {                                 /* a thread: everything shared */
+        const u64 need = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+        if ((flags & need) != need || !newsp) return -LX_EINVAL;
+        lx_thread_t *ct = (lx_thread_t *)kmalloc(sizeof *ct);
+        if (!ct) return -LX_ENOMEM;
+        kmemset(ct, 0, sizeof *ct);
+        ct->proc = p; ct->sigmask = th->sigmask;
+        registers_t frame = *r;
+        frame.rax = 0; frame.rsp = newsp;
+        u64 fs = (flags & CLONE_SETTLS) ? tls : task_fs_base();
+        cred_t *pc = cred_of_current();
+        u64 f; IRQ_OFF(f);
+        p->refs++; p->nthreads++;
+        int tid = task_create_frame(task_current()->name, p->vm->dir, task_current_session(), &frame, fs, ct);
+        if (tid < 0) { p->refs--; p->nthreads--; IRQ_ON(f); kfree(ct); return -LX_EAGAIN; }
+        u32 ttid = (u32)tid + 1;
+        if (pc) cred_init_task(tid, pc->uid, pc->gid);
+        if (flags & CLONE_PARENT_SETTID) copy_to_user((void *)(uintptr_t)ptid, &ttid, 4);
+        if (flags & CLONE_CHILD_SETTID) copy_to_user((void *)(uintptr_t)ctid, &ttid, 4);
+        if (flags & CLONE_CHILD_CLEARTID) ct->clear_child_tid = ctid;
+        IRQ_ON(f);
+        return (int)ttid;
+    }
+    if ((flags & CLONE_VM) && !(flags & CLONE_VFORK)) return -LX_EINVAL;
 
     lx_vm_t *vm = lx_vm_fork(p->vm);
     if (!vm) return -LX_ENOMEM;
@@ -317,7 +382,8 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     if (ev) kfree(ev);
     if (rc) return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc;
 
-    lx_vm_t *old = p->vm;                         /* the point of no return */
+    kill_siblings();                              /* the point of no return */
+    lx_vm_t *old = p->vm;
     p->vm = vm;
     task_set_cr3((u64)vm->dir);
     lx_vm_put(old);

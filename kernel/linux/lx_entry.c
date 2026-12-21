@@ -46,7 +46,7 @@ static const struct { u16 nr; const char *name; } s_names[] = {
     {14,"rt_sigprocmask"},{16,"ioctl"},{17,"pread64"},{20,"writev"},{21,"access"},{22,"pipe"},
     {28,"madvise"},{32,"dup"},{33,"dup2"},{39,"getpid"},{41,"socket"},{56,"clone"},{57,"fork"},
     {59,"execve"},{60,"exit"},{61,"wait4"},{62,"kill"},{63,"uname"},{72,"fcntl"},{79,"getcwd"},
-    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{15,"rt_sigreturn"},{127,"rt_sigpending"},{128,"rt_sigtimedwait"},{130,"rt_sigsuspend"},{200,"tkill"},{234,"tgkill"},{58,"vfork"},{247,"waitid"},{109,"setpgid"},{111,"getpgrp"},{112,"setsid"},{121,"getpgid"},{124,"getsid"},{97,"getrlimit"},{102,"getuid"},
+    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{15,"rt_sigreturn"},{127,"rt_sigpending"},{128,"rt_sigtimedwait"},{130,"rt_sigsuspend"},{200,"tkill"},{234,"tgkill"},{58,"vfork"},{204,"sched_getaffinity"},{24,"sched_yield"},{435,"clone3"},{247,"waitid"},{109,"setpgid"},{111,"getpgrp"},{112,"setsid"},{121,"getpgid"},{124,"getsid"},{97,"getrlimit"},{102,"getuid"},
     {104,"getgid"},{107,"geteuid"},{108,"getegid"},{110,"getppid"},{131,"sigaltstack"},
     {158,"arch_prctl"},{186,"gettid"},{202,"futex"},{217,"getdents64"},{218,"set_tid_address"},
     {228,"clock_gettime"},{231,"exit_group"},{257,"openat"},{262,"newfstatat"},
@@ -107,6 +107,10 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [200] = lx_sys_tkill,
     [234] = lx_sys_tgkill,
     [56]  = lx_sys_clone,
+    [202] = lx_sys_futex,
+    [204] = lx_sys_sched_getaffinity,
+    [24]  = lx_sys_sched_yield,
+    [435] = lx_sys_nosys_quiet,      /* clone3: glibc falls back to clone */
     [57]  = lx_sys_fork,
     [58]  = lx_sys_vfork,
     [59]  = lx_sys_execve,
@@ -166,11 +170,11 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [201] = lx_sys_time,
     [218] = lx_sys_set_tid_address,
     [228] = lx_sys_clock_gettime,
-    [273] = lx_sys_zero,       /* set_robust_list */
+    [273] = lx_sys_set_robust_list,
     [302] = lx_sys_prlimit64,
     [318] = lx_sys_getrandom,
     [334] = lx_sys_nosys_quiet, /* rseq: glibc copes without it */
     [439] = lx_sys_faccessat,  /* faccessat2 */
     [60]  = lx_sys_exit,
-    [231] = lx_sys_exit,
+    [231] = lx_sys_exit_group,
 };

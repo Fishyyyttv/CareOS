@@ -164,6 +164,7 @@ typedef struct lx_proc {
     bool vfork_done;                  /* exec or exit happened (vfork parent waits) */
     u32 nthreads;
     u32 status;                       /* wait status word once a zombie */
+    bool group_set; u32 group_word;   /* exit_group / fatal signal: the whole process's status */
     lx_console_t *con;
     char exe[FS_PATH_MAX];
     lx_vm_t *vm;                      /* regions, brk, page directory */
@@ -185,6 +186,7 @@ typedef struct lx_thread {
     u64 sys_nr;                       /* its number, for SA_RESTART */
     u32 exit_word; bool exit_set;     /* wait status this thread ends the process with */
     u64 clear_child_tid;              /* CLONE_CHILD_CLEARTID / set_tid_address */
+    u64 robust_head;                  /* set_robust_list */
 } lx_thread_t;
 
 /* Processes (lx_proc.c). */
@@ -198,6 +200,14 @@ int  lx_image_build(fs_node_t *f, const char *path, const char *const *argv, con
                     u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp);
 int  lx_exec_lookup(u64 upath, char *abs, fs_node_t **out);   /* execve: resolve + CareOS x check */
 void lx_fd_close_on_exec(lx_proc_t *p);
+void lx_group_exit(u32 word);         /* end every other thread of this process; the caller exits next */
+__attribute__((noreturn)) void lx_thread_exit(u32 code);
+lx_proc_t *lx_proc_find(u32 pid);
+
+/* Futexes (lx_futex.c). */
+int  lx_futex_wake(lx_vm_t *vm, u64 uaddr, u32 n);
+void lx_futex_forget(int task_idx);
+u64  lx_realtime_ms(void);
 
 lx_thread_t *lx_thread_current(void);
 lx_proc_t   *lx_proc_current(void);
@@ -249,6 +259,8 @@ LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigs
 LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill);
 LX_SYS(lx_sys_clone); LX_SYS(lx_sys_fork); LX_SYS(lx_sys_vfork); LX_SYS(lx_sys_execve); LX_SYS(lx_sys_wait4);
 LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid);
+LX_SYS(lx_sys_futex); LX_SYS(lx_sys_exit_group); LX_SYS(lx_sys_set_robust_list); LX_SYS(lx_sys_sched_getaffinity);
+LX_SYS(lx_sys_sched_yield);
 lx_fd_t *lx_fd_get(u64 fd);
 void lx_fd_init(lx_proc_t *p);
 i64  lx_file_read(u64 fd, u64 buf, u64 n);
