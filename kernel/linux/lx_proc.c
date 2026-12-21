@@ -198,7 +198,7 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
     if (!c) return 0;
     kmemcpy(c->exe, p->exe, sizeof c->exe);
     kmemcpy(c->cwd, p->cwd, sizeof c->cwd);
-    kmemcpy(c->fd, p->fd, sizeof c->fd);
+    if (lx_fd_copy(c, p)) { lx_proc_put(c); return 0; }
     kmemcpy(c->sighand->act, p->sighand->act, sizeof c->sighand->act);
     c->con = p->con; if (c->con) c->con->refs++;
     c->ppid = p->pid; c->nthreads = 1;

@@ -328,7 +328,7 @@ typedef u64 pte_t;
 #define PTE_PCD     0x010
 
 /* -- Process / Task (cooperative) ----------------------------------------- */
-#define MAX_TASKS 32
+#define MAX_TASKS 512
 typedef void (*task_func_t)(void);
 
 typedef enum { TASK_READY, TASK_RUNNING, TASK_BLOCKED, TASK_DEAD } task_state_t;

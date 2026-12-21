@@ -88,7 +88,16 @@ typedef int (*ipc_bus_policy_t)(int task_idx, bool kernel_caller, const char *to
 void ipc_bus_set_policy(ipc_bus_policy_t fn);   /* NULL restores the default policy */
 
 /* -- wait queues ---------------------------------------------------------- */
-typedef struct { u32 mask; } wq_t;              /* bit n = task slot n is waiting */
+/* A set of task slots (one bit per slot). */
+typedef struct { u64 m[MAX_TASKS / 64]; } taskset_t;
+static inline void ts_add(taskset_t *s, u32 i) { s->m[i >> 6] |= 1ULL << (i & 63); }
+static inline void ts_del(taskset_t *s, u32 i) { s->m[i >> 6] &= ~(1ULL << (i & 63)); }
+static inline bool ts_has(const taskset_t *s, u32 i) { return (s->m[i >> 6] >> (i & 63)) & 1; }
+static inline bool ts_empty(const taskset_t *s) {
+    for (u32 w = 0; w < MAX_TASKS / 64; w++) if (s->m[w]) return false;
+    return true;
+}
+typedef struct { taskset_t waiting; } wq_t;     /* the task slots parked on it */
 void wq_wake_all(wq_t *q);
 
 /* -- kernel-level API (used by the syscall layer and by kernel tasks) ----- */

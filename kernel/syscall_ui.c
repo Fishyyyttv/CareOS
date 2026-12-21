@@ -21,7 +21,7 @@
 #define NOTIFY_PER_RUN 16
 
 static u8 s_posted[MAX_TASKS + 1];
-static u8 s_stream_owner[MIXER_MAX_STREAMS];   /* task id + 1; 0 = none */
+static u16 s_stream_owner[MIXER_MAX_STREAMS];  /* task id + 1; 0 = none */
 
 static u32 tid_now(void) { task_t *t = task_current(); return t ? t->id : 0; }
 static void app_name(char out[20]) {
@@ -36,7 +36,7 @@ static void app_name(char out[20]) {
 void syscall_ui_cleanup(int tid) {
     if (tid >= 0 && tid <= MAX_TASKS) s_posted[tid] = 0;
     for (int i = 0; i < MIXER_MAX_STREAMS; i++)
-        if (s_stream_owner[i] == (u8)(tid + 1)) { mixer_stream_close(i); s_stream_owner[i] = 0; }
+        if (s_stream_owner[i] == (u16)(tid + 1)) { mixer_stream_close(i); s_stream_owner[i] = 0; }
 }
 
 static void clamp_str(char *s, u32 max) { s[max - 1] = '\0'; }
@@ -109,7 +109,7 @@ static i64 do_screenshot(u64 mode, u64 outp, u64 cap) {
 }
 
 static bool owns(int id) {
-    return id > MIXER_SYSTEM_STREAM && id < MIXER_MAX_STREAMS && s_stream_owner[id] == (u8)(tid_now() + 1);
+    return id > MIXER_SYSTEM_STREAM && id < MIXER_MAX_STREAMS && s_stream_owner[id] == (u16)(tid_now() + 1);
 }
 
 static i64 do_mixer(u64 op, u64 a, u64 b) {
@@ -132,7 +132,7 @@ static i64 do_mixer(u64 op, u64 a, u64 b) {
         }
         int id = mixer_stream_open(nm);
         if (id <= MIXER_SYSTEM_STREAM) return -E_NOMEM;
-        if (!s_stream_owner[id]) s_stream_owner[id] = (u8)(tid_now() + 1);
+        if (!s_stream_owner[id]) s_stream_owner[id] = (u16)(tid_now() + 1);
         return owns(id) ? id : -E_PERM;
     }
     case CARE_MIX_CLOSE:

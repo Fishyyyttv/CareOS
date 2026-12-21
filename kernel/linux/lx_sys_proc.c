@@ -79,7 +79,7 @@ i64 lx_sys_set_tid_address(u64 ptr, u64 b, u64 c, u64 d, u64 e, u64 f) {
 static void rlimit_of(u64 res, u64 out[2]) {
     out[0] = out[1] = ~0ULL;                                   /* RLIM_INFINITY */
     if (res == 3) { out[0] = LX_STACK_SIZE; }                  /* RLIMIT_STACK */
-    if (res == 7) { out[0] = out[1] = 64; }                    /* RLIMIT_NOFILE (lx fd table) */
+    if (res == 7) { out[0] = out[1] = LX_FD_LIMIT; }           /* RLIMIT_NOFILE */
 }
 i64 lx_sys_prlimit64(u64 pid, u64 res, u64 newp, u64 oldp, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0, d = 0; UNUSED6; (void)newp;

@@ -43,6 +43,12 @@ static void tss_install(u32 gdt_slot) {
 }
 
 u64 lx_kstack_top;   /* read by the Linux syscall entry stub (kernel/linux/lx_entry.c) */
+/* Tasks made by task_create_frame (Linux fork children and threads) get a
+ * smaller kernel stack, so hundreds of threads fit in the heap; a canary at
+ * its bottom is checked whenever the task is switched out. */
+#define LX_KSTACK_SIZE (256u * 1024u)
+#define KSTACK_CANARY  0x6B737461636B21ULL
+#define KSTACK_TOP(t)  ((u64)(uintptr_t)(t)->kstack + ((t)->kstack_size ? (t)->kstack_size : TASK_STACK_SIZE))
 static void tss_set_kernel_stack(u64 rsp0) {
     kernel_tss.rsp0 = rsp0;
     lx_kstack_top = rsp0;
@@ -63,6 +69,7 @@ typedef struct tcb {
     u64  cr3;
 
     u8  *kstack;
+    u32  kstack_size;                /* 0 = TASK_STACK_SIZE */
     u8  *ustack;
 
     u64  entry;
@@ -221,11 +228,13 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     }
 
     if (cur->state == TASK_RUNNING) cur->state = TASK_READY;
+    if (cur->kstack_size && *(u64 *)cur->kstack != KSTACK_CANARY)
+        kernel_panic(0x5C0F, "kernel stack overflow in a Linux thread");
     tcb_t *nxt = &tasks[next];
     nxt->state = TASK_RUNNING;
     if (back != next + 1 || !nxt->ticks_remaining) nxt->ticks_remaining = nxt->timeslice;   /* an interrupted task keeps its rest */
 
-    tss_set_kernel_stack((u64)(nxt->kstack + TASK_STACK_SIZE));
+    tss_set_kernel_stack(KSTACK_TOP(nxt));
 
     current_task = next;
     if (!nxt->cr3) paging_switch_kernel();
@@ -403,7 +412,7 @@ static void fresh_stack(tcb_t *t) {
     for (int i = 0; i < 15; i++) *--sp = 0; /* 15 registers */
     t->rsp = (u64)sp;
 }
-u64 task_stack_top(int idx) { return (u64)(uintptr_t)tasks[idx].kstack + TASK_STACK_SIZE; }
+u64 task_stack_top(int idx) { return KSTACK_TOP(&tasks[idx]); }
 
 /* A kernel task that has died begins again, in its slot and on its stack. */
 bool task_restart(int idx, task_func_t fn) {
@@ -713,8 +722,9 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
         if (tasks[slot].state == TASK_DEAD && !tasks[slot].kstack) break;
     if (slot >= MAX_TASKS) { if (fl & 0x200) __asm__ volatile ("sti"); return -1; }
     tcb_t *t = &tasks[slot];
-    u8 *ks = (u8 *)kmalloc(TASK_STACK_SIZE);
+    u8 *ks = (u8 *)kmalloc(LX_KSTACK_SIZE);
     if (!ks) { if (fl & 0x200) __asm__ volatile ("sti"); return -1; }
+    *(u64 *)ks = KSTACK_CANARY;
     kmemset(t, 0, sizeof(tcb_t));
     t->id = slot + 1;
     kstrncpy(t->name, name, 31);
@@ -729,7 +739,8 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     t->fs_base = fs_base;
     t->lx = lx;
     t->kstack = ks;
-    u64 *sp = (u64 *)(ks + TASK_STACK_SIZE);
+    t->kstack_size = LX_KSTACK_SIZE;
+    u64 *sp = (u64 *)(ks + LX_KSTACK_SIZE);
     sp -= sizeof(registers_t) / 8;
     kmemcpy(sp, frame, sizeof(registers_t));
     *--sp = (u64)lx_frame_return;

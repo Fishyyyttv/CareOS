@@ -90,7 +90,7 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 
 
 /* Per-process memory regions (lx_mm.c, pure; host-tested). */
-#define LX_MM_MAX   256
+#define LX_MM_MAX   8192          /* regions per address space (Linux allows 65530) */
 #define LX_MAP_FAIL (~0ULL)
 typedef struct { u64 start, end; u32 prot, flags; } lx_region_t;
 typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur; } lx_mm_t;
@@ -105,7 +105,8 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 
 
 /* File descriptors (lx_sys_file.c). */
-#define LX_FD_MAX   64
+#define LX_FD_LIMIT 1024              /* RLIMIT_NOFILE */
+#define LX_FD_CHUNK 64
 #define LX_FD_FREE  0
 #define LX_FD_STDIO 1
 #define LX_FD_FILE  2
@@ -171,7 +172,7 @@ typedef struct lx_proc {
     lx_sighand_t *sighand;
     u64 pending;                      /* process-directed signals */
     lx_kinfo_t info[LX_NSIG + 1];
-    lx_fd_t fd[LX_FD_MAX];
+    lx_fd_t *fdc[LX_FD_LIMIT / LX_FD_CHUNK];   /* fd n is fdc[n/64][n%64]; chunks never move */
     char cwd[FS_PATH_MAX];
 } lx_proc_t;
 
@@ -200,6 +201,8 @@ int  lx_image_build(fs_node_t *f, const char *path, const char *const *argv, con
                     u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp);
 int  lx_exec_lookup(u64 upath, char *abs, fs_node_t **out);   /* execve: resolve + CareOS x check */
 void lx_fd_close_on_exec(lx_proc_t *p);
+int  lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src);   /* fork: 0 or -ENOMEM */
+void lx_fd_free(lx_proc_t *p);
 void lx_group_exit(u32 word);         /* end every other thread of this process; the caller exits next */
 __attribute__((noreturn)) void lx_thread_exit(u32 code);
 lx_proc_t *lx_proc_find(u32 pid);

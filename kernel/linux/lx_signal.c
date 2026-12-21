@@ -64,8 +64,10 @@ lx_proc_t *lx_proc_current(void) { lx_thread_t *t = lx_thread_current(); return 
 lx_proc_t *lx_proc_new(void) {
     lx_proc_t *p = (lx_proc_t *)kmalloc(sizeof *p);
     lx_sighand_t *h = (lx_sighand_t *)kmalloc(sizeof *h);
-    if (!p || !h) { if (p) kfree(p); if (h) kfree(h); return 0; }
-    kmemset(p, 0, sizeof *p); kmemset(h, 0, sizeof *h);
+    lx_fd_t *c0 = (lx_fd_t *)kmalloc(sizeof(lx_fd_t) * LX_FD_CHUNK);
+    if (!p || !h || !c0) { if (p) kfree(p); if (h) kfree(h); if (c0) kfree(c0); return 0; }
+    kmemset(p, 0, sizeof *p); kmemset(h, 0, sizeof *h); kmemset(c0, 0, sizeof(lx_fd_t) * LX_FD_CHUNK);
+    p->fdc[0] = c0;
     h->refs = 1; p->sighand = h; p->refs = 1;
     return p;
 }
@@ -80,6 +82,7 @@ void lx_proc_put(lx_proc_t *p) {
     if (!hleft) kfree(p->sighand);
     lx_vm_put(p->vm);
     lx_console_put(p->con);
+    lx_fd_free(p);
     kfree(p);
 }
 

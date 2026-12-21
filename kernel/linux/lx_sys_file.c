@@ -19,20 +19,67 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 
 static lx_proc_t *proc(void) { return lx_proc_current(); }
 
+#define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
+#define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
+
+/* The fd table: 64-entry chunks made as fds are needed, up to LX_FD_LIMIT.
+ * A chunk never moves, so a thread blocked inside read() keeps a valid
+ * lx_fd_t while another thread opens more files. */
+static lx_fd_t *slot(const lx_proc_t *p, u32 i) {
+    lx_fd_t *c = i < LX_FD_LIMIT ? p->fdc[i / LX_FD_CHUNK] : 0;
+    return c ? &c[i % LX_FD_CHUNK] : 0;
+}
+static lx_fd_t *slot_make(lx_proc_t *p, u32 i) {
+    if (i >= LX_FD_LIMIT) return 0;
+    u32 k = i / LX_FD_CHUNK;
+    if (!p->fdc[k]) {
+        lx_fd_t *c = (lx_fd_t *)kmalloc(sizeof(lx_fd_t) * LX_FD_CHUNK);
+        if (!c) return 0;
+        kmemset(c, 0, sizeof(lx_fd_t) * LX_FD_CHUNK);
+        u64 f; IRQ_OFF(f);
+        if (!p->fdc[k]) { p->fdc[k] = c; c = 0; }
+        IRQ_ON(f);
+        if (c) kfree(c);                               /* another thread made it first */
+    }
+    return &p->fdc[k][i % LX_FD_CHUNK];
+}
+
 lx_fd_t *lx_fd_get(u64 fd64) {
     i32 fd = (i32)fd64;                              /* Linux fds are ints: upper bits ignored */
     lx_proc_t *p = proc();
-    if (!p || fd < 0 || fd >= LX_FD_MAX || p->fd[fd].kind == LX_FD_FREE) return 0;
-    return &p->fd[fd];
+    if (!p || fd < 0) return 0;
+    lx_fd_t *x = slot(p, (u32)fd);
+    return x && x->kind != LX_FD_FREE ? x : 0;
 }
 
-void lx_fd_init(lx_proc_t *p) {
-    for (u32 i = 0; i < 3; i++) { p->fd[i].kind = LX_FD_STDIO; p->fd[i].std = (u8)i; }
+void lx_fd_init(lx_proc_t *p) {                    /* chunk 0 comes with the process */
+    for (u32 i = 0; i < 3; i++) { p->fdc[0][i].kind = LX_FD_STDIO; p->fdc[0][i].std = (u8)i; }
     kstrncpy(p->cwd, "/", sizeof p->cwd - 1);
 }
 
+int lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src) {
+    for (u32 k = 0; k < LX_FD_LIMIT / LX_FD_CHUNK; k++) {
+        if (!src->fdc[k]) continue;
+        if (!slot_make(dst, k * LX_FD_CHUNK)) return -LX_ENOMEM;
+        kmemcpy(dst->fdc[k], src->fdc[k], sizeof(lx_fd_t) * LX_FD_CHUNK);
+    }
+    return 0;
+}
+void lx_fd_free(lx_proc_t *p) {
+    for (u32 k = 0; k < LX_FD_LIMIT / LX_FD_CHUNK; k++) if (p->fdc[k]) { kfree(p->fdc[k]); p->fdc[k] = 0; }
+}
+
+/* The lowest free fd >= from, claimed (kind set) so another thread cannot take it too. */
 static int fd_alloc(lx_proc_t *p, u32 from) {
-    for (u32 i = from; i < LX_FD_MAX; i++) if (p->fd[i].kind == LX_FD_FREE) return (int)i;
+    for (u32 i = from; i < LX_FD_LIMIT; i++) {
+        lx_fd_t *s = slot_make(p, i);
+        if (!s) return i % LX_FD_CHUNK ? -LX_EMFILE : -LX_ENOMEM;
+        u64 f; IRQ_OFF(f);
+        bool mine = s->kind == LX_FD_FREE;
+        if (mine) { kmemset(s, 0, sizeof *s); s->kind = LX_FD_FILE; }
+        IRQ_ON(f);
+        if (mine) return (int)i;
+    }
     return -LX_EMFILE;
 }
 
@@ -134,8 +181,10 @@ int lx_exec_lookup(u64 upath, char *abs, fs_node_t **out) {
 }
 
 void lx_fd_close_on_exec(lx_proc_t *p) {
-    for (u32 i = 0; i < LX_FD_MAX; i++)
-        if (p->fd[i].kind != LX_FD_FREE && (p->fd[i].flags & O_CLOEXEC)) kmemset(&p->fd[i], 0, sizeof p->fd[i]);
+    for (u32 i = 0; i < LX_FD_LIMIT; i++) {
+        lx_fd_t *s = slot(p, i);
+        if (s && s->kind != LX_FD_FREE && (s->flags & O_CLOEXEC)) kmemset(s, 0, sizeof *s);
+    }
 }
 
 static int ensure_data(fs_node_t *n) {
@@ -157,7 +206,7 @@ static i64 do_open(i64 dirfd, u64 upath, u64 flags) {
     if ((rc = ensure_data(n))) return rc;
     int fd = fd_alloc(p, 0);
     if (fd < 0) return fd;
-    lx_fd_t *f = &p->fd[fd];
+    lx_fd_t *f = slot(p, (u32)fd);
     kmemset(f, 0, sizeof *f);
     f->kind = n->type == FS_DIR ? LX_FD_DIR : LX_FD_FILE;
     f->node = n; f->flags = (u32)flags;
@@ -182,7 +231,9 @@ i64 lx_sys_close(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
 static i64 dup_to(u64 oldfd, int newfd) {
     lx_fd_t *x = lx_fd_get(oldfd);
     if (!x) return -LX_EBADF;
-    proc()->fd[newfd] = *x;
+    lx_fd_t *d = slot_make(proc(), (u32)newfd);
+    if (!d) return -LX_ENOMEM;
+    *d = *x;
     return newfd;
 }
 i64 lx_sys_dup(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
@@ -194,7 +245,7 @@ i64 lx_sys_dup(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
 i64 lx_sys_dup2(u64 fd, u64 nfd, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
     i32 n2 = (i32)nfd;
-    if (!lx_fd_get(fd) || n2 < 0 || n2 >= LX_FD_MAX) return -LX_EBADF;
+    if (!lx_fd_get(fd) || n2 < 0 || n2 >= LX_FD_LIMIT) return -LX_EBADF;
     if ((i32)fd == n2) return n2;
     return dup_to(fd, n2);
 }
@@ -208,7 +259,7 @@ i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
     switch (cmd) {
-    case 0: case 1030: { if ((i32)arg < 0 || (i32)arg >= LX_FD_MAX) return -LX_EINVAL; int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n); }  /* F_DUPFD(_CLOEXEC) */
+    case 0: case 1030: { if ((i32)arg < 0 || (i32)arg >= LX_FD_LIMIT) return -LX_EINVAL; int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n); }  /* F_DUPFD(_CLOEXEC) */
     case 1: return (x->flags & O_CLOEXEC) ? 1 : 0;                                                 /* F_GETFD */
     case 2: x->flags = (arg & 1) ? (x->flags | O_CLOEXEC) : (x->flags & ~(u32)O_CLOEXEC); return 0; /* F_SETFD */
     case 3: return x->flags & ~(u32)O_CLOEXEC;                                                       /* F_GETFL */

@@ -20,13 +20,14 @@ static wq_t *g_wait_on[MAX_TASKS];      /* queue each task is currently parked o
 static wq_t  g_exitwq, g_sigwq;
 
 void wq_wake_all(wq_t *q) {
-    u32 m = q->mask;
-    q->mask = 0;
-    for (int i = 0; i < MAX_TASKS && m; i++) {
-        if (m & (1u << i)) {
-            m &= ~(1u << i);
+    for (u32 w = 0; w < MAX_TASKS / 64; w++) {
+        u64 m = q->waiting.m[w];
+        q->waiting.m[w] = 0;
+        while (m) {
+            u32 i = w * 64 + (u32)__builtin_ctzll(m);
+            m &= m - 1;
             g_wait_on[i] = NULL;
-            task_wake(i);
+            task_wake((int)i);
         }
     }
 }
@@ -38,14 +39,14 @@ static int wq_wait(wq_t *q, u32 timeout) {
     int me = task_self_index();
     if (me <= 0 || me >= MAX_TASKS) return -IPC_EINVAL;
     if (task_sig_pending(me) & ~(1u << SIGINT)) return -IPC_EINTR;
-    q->mask |= 1u << me;
+    ts_add(&q->waiting, (u32)me);
     g_wait_on[me] = q;
     u32 dl = 0;
     if (timeout != IPC_FOREVER) { dl = timer_ms() + timeout; if (!dl) dl = 1; }
     task_block_timed(dl);
     task_yield();
     g_wait_on[me] = NULL;
-    if (q->mask & (1u << me)) { q->mask &= ~(1u << me); return -IPC_ETIMEDOUT; }
+    if (ts_has(&q->waiting, (u32)me)) { ts_del(&q->waiting, (u32)me); return -IPC_ETIMEDOUT; }
     return 0;
 }
 
@@ -65,8 +66,8 @@ void ipc_signal_notify(int idx, u32 sig) {
     (void)sig;
     if (idx <= 0 || idx >= MAX_TASKS) return;
     wq_t *q = g_wait_on[idx];
-    if (q) { q->mask &= ~(1u << idx); g_wait_on[idx] = NULL; task_wake(idx); }
-    if (g_sigwq.mask & (1u << idx)) { g_sigwq.mask &= ~(1u << idx); task_wake(idx); }
+    if (q) { ts_del(&q->waiting, (u32)idx); g_wait_on[idx] = NULL; task_wake(idx); }
+    if (ts_has(&g_sigwq.waiting, (u32)idx)) { ts_del(&g_sigwq.waiting, (u32)idx); task_wake(idx); }
 }
 
 static int g_parent[MAX_TASKS];          /* spawner slot index + 1 (0 = none) */
@@ -162,7 +163,7 @@ void ipc_pipe_end_close(int pi, bool write_end) {
 typedef struct {
     bool used, unlinked;
     char name[IPC_NAME_MAX];
-    u32  open_mask;                  /* tasks holding it open (bit = slot) */
+    taskset_t open;                  /* tasks holding it open */
     u32  count;
     ipc_msg_t m[MQ_DEPTH];
     wq_t rq, wq;
@@ -170,7 +171,7 @@ typedef struct {
 static ipc_mq_t g_mq[MQS];
 
 static void mq_maybe_free(ipc_mq_t *q) {
-    if (q->used && q->unlinked && !q->open_mask) q->used = false;
+    if (q->used && q->unlinked && ts_empty(&q->open)) q->used = false;
 }
 
 int ipc_mq_open(const char *name, bool create) {
@@ -178,14 +179,14 @@ int ipc_mq_open(const char *name, bool create) {
     u64 f = irq_save(); int r = -IPC_ENOENT; int me = cur_idx();
     for (int i = 0; i < MQS; i++)
         if (g_mq[i].used && !g_mq[i].unlinked && !kstrcmp(g_mq[i].name, name)) {
-            g_mq[i].open_mask |= 1u << me; r = i; goto out;
+            ts_add(&g_mq[i].open, (u32)me); r = i; goto out;
         }
     if (create) {
         r = -IPC_ENOMEM;
         for (int i = 0; i < MQS; i++) if (!g_mq[i].used) {
             kmemset(&g_mq[i], 0, sizeof g_mq[i]);
             g_mq[i].used = true; kstrcpy(g_mq[i].name, name);
-            g_mq[i].open_mask = 1u << me; r = i; break;
+            kmemset(&g_mq[i].open, 0, sizeof g_mq[i].open); ts_add(&g_mq[i].open, (u32)me); r = i; break;
         }
     }
 out:
@@ -232,7 +233,7 @@ int ipc_mq_recv(int qi, ipc_msg_t *out, i64 wanted, u32 timeout) {
 int ipc_mq_close(int qi) {
     if (qi < 0 || qi >= MQS || !g_mq[qi].used) return -IPC_EBADF;
     u64 f = irq_save();
-    g_mq[qi].open_mask &= ~(1u << cur_idx());
+    ts_del(&g_mq[qi].open, (u32)cur_idx());
     mq_maybe_free(&g_mq[qi]);
     irq_restore(f); return 0;
 }
@@ -420,12 +421,12 @@ typedef struct {
     char name[IPC_NAME_MAX];
     u32  pages;
     u32  frames[SHM_MAX_PAGES];
-    u32  attach_mask;
+    taskset_t attached;
 } ipc_shm_t;
 static ipc_shm_t g_shm[SHMS];
 
 static void shm_free_if_dead(ipc_shm_t *s) {
-    if (s->used && s->unlinked && !s->attach_mask) {
+    if (s->used && s->unlinked && ts_empty(&s->attached)) {
         for (u32 i = 0; i < s->pages; i++) pmm_free_frame(s->frames[i]);
         s->used = false;
     }
@@ -468,30 +469,30 @@ u64 ipc_shm_attach(int id) {
     if (!cr3) return 0;                 /* kernel tasks use ipc_shm_kptr */
     u64 f = irq_save(); u64 base = SHM_BASE + (u64)id * SHM_STRIDE;
     ipc_shm_t *s = &g_shm[id];
-    if (!(s->attach_mask & (1u << me))) {
+    if (!ts_has(&s->attached, (u32)me)) {
         for (u32 i = 0; i < s->pages; i++)
             if (paging_map((pde_t *)cr3, base + (u64)i * PAGE_SIZE,
                            (u64)s->frames[i] * PAGE_SIZE, PTE_PRESENT | PTE_USER | PTE_RW) != 0) {
                 for (u32 k = 0; k < i; k++) paging_unmap_user((pde_t *)cr3, base + (u64)k * PAGE_SIZE);
                 irq_restore(f); return 0;
             }
-        s->attach_mask |= 1u << me;
+        ts_add(&s->attached, (u32)me);
     }
     irq_restore(f); return base;
 }
 
 static void shm_detach_task(ipc_shm_t *s, int id, int idx) {
-    if (!(s->attach_mask & (1u << idx))) return;
+    if (!ts_has(&s->attached, (u32)idx)) return;
     u64 cr3 = task_get_cr3(idx);
     if (cr3) for (u32 i = 0; i < s->pages; i++)
         paging_unmap_user((pde_t *)cr3, SHM_BASE + (u64)id * SHM_STRIDE + (u64)i * PAGE_SIZE);
-    s->attach_mask &= ~(1u << idx);
+    ts_del(&s->attached, (u32)idx);
     shm_free_if_dead(s);
 }
 int ipc_shm_detach(int id) {
     if (id < 0 || id >= SHMS || !g_shm[id].used) return -IPC_EBADF;
     u64 f = irq_save();
-    int r = (g_shm[id].attach_mask & (1u << cur_idx())) ? 0 : -IPC_EINVAL;
+    int r = ts_has(&g_shm[id].attached, (u32)cur_idx()) ? 0 : -IPC_EINVAL;
     if (!r) shm_detach_task(&g_shm[id], id, cur_idx());
     irq_restore(f); return r;
 }
@@ -624,10 +625,10 @@ int ipc_sigwait(u32 mask, u32 timeout) {
             if (el >= timeout) { r = -IPC_ETIMEDOUT; break; }
             rem = timeout - el;
         }
-        g_sigwq.mask |= 1u << me;                    /* woken by ipc_signal_notify */
+        ts_add(&g_sigwq.waiting, (u32)me);           /* woken by ipc_signal_notify */
         u32 dl = 0; if (rem != IPC_FOREVER) { dl = timer_ms() + rem; if (!dl) dl = 1; }
         task_block_timed(dl); task_yield();
-        g_sigwq.mask &= ~(1u << me);
+        ts_del(&g_sigwq.waiting, (u32)me);
     }
     irq_restore(f); return r;
 }
@@ -679,12 +680,12 @@ void ipc_task_exit(int idx) {
     u64 f = irq_save();
     syscall_task_exit_cleanup(idx);                      /* pipe/socket fds */
     for (int i = 0; i < MQS; i++) if (g_mq[i].used) {
-        g_mq[i].open_mask &= ~(1u << idx); mq_maybe_free(&g_mq[i]);
+        ts_del(&g_mq[i].open, (u32)idx); mq_maybe_free(&g_mq[i]);
     }
     for (int i = 0; i < SHMS; i++) if (g_shm[i].used) shm_detach_task(&g_shm[i], i, idx);
     for (int i = 0; i < BUS_SUBS; i++) if (g_bus[i].used && g_bus[i].owner == idx) g_bus[i].used = false;
-    if (g_wait_on[idx]) { g_wait_on[idx]->mask &= ~(1u << idx); g_wait_on[idx] = NULL; }
-    g_sigwq.mask &= ~(1u << idx);
+    if (g_wait_on[idx]) { ts_del(&g_wait_on[idx]->waiting, (u32)idx); g_wait_on[idx] = NULL; }
+    ts_del(&g_sigwq.waiting, (u32)idx);
     for (int i = 0; i < MAX_TASKS; i++) if (g_parent[i] == idx + 1) g_parent[i] = 0;
     wq_wake_all(&g_exitwq);
     irq_restore(f);
