@@ -51,6 +51,13 @@ for d in bin sbin lib lib64; do
 done
 [ -e "$T/usr/lib64/ld-linux-x86-64.so.2" ] || ln -s ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$T/usr/lib64/ld-linux-x86-64.so.2"
 
+# python3.13: Debian's executable is not position-independent; CareOS runs the
+# same interpreter from Debian's libpython3.13 through a PIE launcher (pylaunch.c).
+if [ -f "$T/usr/lib/x86_64-linux-gnu/libpython3.13.so.1.0" ]; then
+  [ -f "$T/usr/bin/python3.13" ] && rm -f "$T/usr/bin/python3.13"
+  gcc -O2 -fPIE -pie -s -o "$T/usr/bin/python3.13" "$HERE/pylaunch.c"
+fi
+
 # The CareOS overlay, mount points, and test fixtures.
 cp -a "$HERE/overlay/." "$T/"
 mkdir -p "$T/proc" "$T/dev" "$T/sys" "$T/tmp" "$T/run" "$T/home" "$T/root"

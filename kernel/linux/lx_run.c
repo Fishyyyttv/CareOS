@@ -153,6 +153,11 @@ void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap) {
 }
 
 #ifdef CAREOS_LINUX_SELFTEST
+static bool has_text(const char *s, const char *w) {
+    u32 n = (u32)kstrlen(w);
+    for (; *s; s++) if (!kstrncmp(s, w, n)) return true;
+    return false;
+}
 static void report(const char *name, int rc, const char *out) {
     char t[96]; ksprintf(t, "[linux-test] %s: exit %d\n", name, rc); serial_write(t);
     const char *p = out;
@@ -251,6 +256,27 @@ void linux_selftest(void) {
         rc = linux_run("x_noexec", 1, argv, "", out, sizeof out);
         report("noexec", rc <= -1000 ? rc + 1000 : rc, out);   /* -13: refused before loading */
         s_as_uid = -1;
+    }
+    if (lxdisk_volume()) {   /* Debian's own programs, from the Linux disk */
+        static const struct { const char *name; int argc; const char *argv[4]; const char *want, *has; } deb[] = {
+            { "python",   3, { "/usr/bin/python3", "-c", "print('hi')" }, "hi\n", 0 },
+            { "pyimport", 3, { "/usr/bin/python3", "-c",
+                "import json,os,re,hashlib; print(json.dumps(sorted(os.listdir('/opt/careos-test'))[:2]))" }, 0, "[\"" },
+            { "ls",       3, { "/usr/bin/ls", "-l", "/opt/careos-test" }, 0, "-> hello.txt" },
+            { "cat",      2, { "/usr/bin/cat", "/opt/careos-test/chain1" }, 0, 0 },
+            { "bash",     3, { "/bin/bash", "-c", "echo $((6*7)) | /usr/bin/wc -c" }, "3\n", 0 },
+            { "sha256",   2, { "/usr/bin/sha256sum", "/opt/careos-test/hello.txt" }, 0, "  /opt/careos-test/hello.txt" },
+        };
+        u32 before = lx_unimpl_count;
+        for (u32 i = 0; i < sizeof deb / sizeof deb[0]; i++) {
+            char *argv[4];
+            for (int k = 0; k < deb[i].argc; k++) argv[k] = (char *)deb[i].argv[k];
+            int rc = linux_run(deb[i].argv[0], deb[i].argc, argv, "", out, sizeof out);
+            report(deb[i].name, rc, out);
+            if ((deb[i].want && kstrcmp(out, deb[i].want)) || (deb[i].has && !has_text(out, deb[i].has)))
+                serial_write("[linux-test]   FAIL output differs\n");
+        }
+        report("unimplemented", (int)(lx_unimpl_count - before), "");
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
         static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test", "tmpfs_test" };

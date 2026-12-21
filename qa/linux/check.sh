@@ -6,7 +6,7 @@ set -u
 D=$(cd "$(dirname "$0")" && pwd); R=$(cd "$D/../.." && pwd)
 ( cd "$R" && for t in lx_elf lx_stack lx_mm pageref ext2v; do make -s build/host/test_$t >/dev/null 2>&1 && ./build/host/test_$t || echo "HOSTFAIL $t"; done ) > /tmp/lxcheck-host.log 2>&1 &
 HP=$!
-bash "$D/run.sh" "${1:-90}" "${@:2}" > /tmp/lxcheck-run.log 2>&1
+bash "$D/run.sh" "${1:-180}" "${@:2}" > /tmp/lxcheck-run.log 2>&1
 wait $HP
 L="$D/last-serial.log"; bad=0
 if grep -a "error:\|Error [0-9]" /tmp/lxcheck-run.log; then echo "check: BUILD FAILED"; exit 2; fi

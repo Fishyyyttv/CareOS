@@ -137,3 +137,35 @@ i64 lx_sys_madvise(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     return 0;
 }
+
+/* mremap(old, old_size, new_size, flags, new): shrinking unmaps the tail;
+ * growing extends the region in place when the pages after it are free.
+ * Moving is not done: with MREMAP_MAYMOVE the answer is ENOMEM, and glibc's
+ * realloc then allocates, copies and frees, as it does on any failure. */
+i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
+    (void)naddr; (void)f;
+    lx_vm_t *vm = lx_vm_current();
+    if (!vm) return -LX_ENOMEM;
+    if ((addr & (PG - 1)) || (flags & ~3ULL) || nlen == 0) return -LX_EINVAL;
+    if (flags & 2) return -LX_EINVAL;                       /* MREMAP_FIXED needs moving */
+    olen = (olen + PG - 1) & ~(PG - 1); nlen = (nlen + PG - 1) & ~(PG - 1);
+    if (olen == 0 || addr + olen < addr || addr + nlen < addr || addr + nlen > LX_USER_MAX) return -LX_EINVAL;
+    u64 irq = lx_irq_save();
+    i64 rc = -LX_EFAULT;
+    u32 i = 0;
+    while (i < vm->mm.n && vm->mm.r[i].end <= addr) i++;
+    lx_region_t *r = i < vm->mm.n ? &vm->mm.r[i] : 0;
+    if (r && r->start <= addr && addr + olen <= r->end) {
+        if (nlen <= olen) {
+            rc = nlen < olen ? lx_mm_remove(&vm->mm, addr + nlen, addr + olen, unmap_page, vm) : 0;
+            if (!rc) rc = (i64)addr;
+        } else if (addr + olen == r->end && (i + 1 >= vm->mm.n || vm->mm.r[i + 1].start >= addr + nlen)) {
+            lx_region_t g = *r;
+            rc = g.file ? lx_mm_insert_file(&vm->mm, addr + olen, addr + nlen, g.prot, g.flags, g.file, g.foff + (addr + olen - g.start))
+                        : lx_mm_insert(&vm->mm, addr + olen, addr + nlen, g.prot, g.flags);
+            if (!rc) rc = (i64)addr;
+        } else rc = -LX_ENOMEM;
+    }
+    lx_irq_restore(irq);
+    return rc;
+}

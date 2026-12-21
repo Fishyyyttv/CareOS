@@ -76,6 +76,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_ENODATA 61
 #define LX_EOPNOTSUPP 95
 #define LX_EAFNOSUPPORT 97
+#define LX_ENOTSOCK 88
 
 #define LX_MAX_SEG 16
 
@@ -218,6 +219,24 @@ lx_console_t *lx_console_new(const char *in, char *out, u32 cap);
 void lx_console_put(lx_console_t *c);
 i64  lx_console_write(lx_console_t *c, u64 ubuf, u64 n);
 i64  lx_console_read(lx_console_t *c, u64 ubuf, u64 n);
+extern u32 lx_unimpl_count;
+i64 lx_sys_statx(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_mremap(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_statfs(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_fstatfs(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getxattr(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_lgetxattr(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_fgetxattr(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_listxattr(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_llistxattr(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_flistxattr(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_fadvise64(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_close_range(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getsockname(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getgroups(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_setgroups(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getpriority(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_setpriority(u64, u64, u64, u64, u64, u64);
 i64  lx_sys_socket(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f);   /* no families until the network phase */
 i64  lx_console_kwrite(lx_console_t *c, const void *kbuf, u64 n);
 i64  lx_console_kread(lx_console_t *c, void *kbuf, u64 n);

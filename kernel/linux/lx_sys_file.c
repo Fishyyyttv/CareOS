@@ -403,10 +403,10 @@ static void fill_stat(lx_stat_t *s, const lx_node_t *n) {
 static i64 put_stat(u64 ubuf, lx_stat_t *s) {
     return copy_to_user((void *)(uintptr_t)ubuf, s, sizeof *s) ? -LX_EFAULT : 0;
 }
-static i64 stat_fd(u64 fd, u64 ubuf) {
+static i64 stat_fd_kernel(u64 fd, lx_stat_t *ps) {
     lx_stat_t s;
     lx_file_t *fl = fd_file(fd, 0);
-    if (fl) { fill_stat(&s, fl->node); lx_file_put(fl); return put_stat(ubuf, &s); }
+    if (fl) { fill_stat(ps, fl->node); lx_file_put(fl); return 0; }
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
     kmemset(&s, 0, sizeof s);
@@ -417,7 +417,13 @@ static i64 stat_fd(u64 fd, u64 ubuf) {
         s.ino = (u64)(uintptr_t)x->obj >> 4; s.nlink = 1; s.blksize = 4096; s.dev = 0x000c;
     }
     s.uid = user_current_uid();
-    return put_stat(ubuf, &s);
+    *ps = s;
+    return 0;
+}
+static i64 stat_fd(u64 fd, u64 ubuf) {
+    lx_stat_t s;
+    i64 rc = stat_fd_kernel(fd, &s);
+    return rc ? rc : put_stat(ubuf, &s);
 }
 i64 lx_sys_fstat(u64 fd, u64 buf, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
@@ -857,4 +863,138 @@ i64 lx_sys_umask(u64 mask, u64 b, u64 c, u64 d, u64 e, u64 f) {
     u32 old = p->umask;
     p->umask = (u32)mask & 0777;
     return old;
+}
+
+/* ── statx, statfs, xattrs, fadvise ───────────────────────────────────────── */
+/* What stat would report for (dirfd, path, flags): a node, a stdio fd or a pipe. */
+static i64 stat_at(u64 dirfd, u64 path, u64 flags, lx_stat_t *s, lx_node_t **keep) {
+    char *abs = (char *)kmalloc(LX_PATH_MAX);
+    if (!abs) return -LX_ENOMEM;
+    lx_node_t *n;
+    int rc = at_walk((i64)(i32)dirfd, path, (flags & AT_SYMLINK_NOFOLLOW) ? LX_WALK_NOFOLLOW : 0,
+                     (flags & AT_EMPTY_PATH) != 0, &n, abs, 0);
+    kfree(abs);
+    if (rc == 1 || rc == 2) {                            /* stdio or a pipe: what fstat says */
+        lx_stat_t tmp;
+        kmemset(&tmp, 0, sizeof tmp);
+        lx_fd_t *x = lx_fd_get((u64)(i64)(i32)dirfd);
+        if (!x) return -LX_EBADF;
+        if (x->kind == LX_FD_STDIO) { tmp.mode = 0020000u | 0620u; tmp.rdev = 0x8800; tmp.blksize = 1024; tmp.ino = 3 + x->std; }
+        else { tmp.mode = 0010000u | 0600u; tmp.ino = (u64)(uintptr_t)x->obj >> 4; tmp.blksize = 4096; tmp.dev = 0x000c; }
+        tmp.nlink = 1; tmp.uid = user_current_uid();
+        *s = tmp;
+        if (keep) *keep = 0;
+        return 0;
+    }
+    if (rc) return rc;
+    fill_stat(s, n);
+    if (keep) *keep = n; else lx_node_put(n);
+    return 0;
+}
+
+typedef struct { i64 sec; u32 nsec; i32 pad; } lx_sxts_t;
+typedef struct {
+    u32 mask, blksize; u64 attributes; u32 nlink, uid, gid; u16 mode, pad1;
+    u64 ino, size, blocks, attributes_mask;
+    lx_sxts_t atime, btime, ctime, mtime;
+    u32 rdev_major, rdev_minor, dev_major, dev_minor;
+    u64 spare[14];
+} lx_statx_t;
+#define STATX_BASIC_STATS 0x7ffu
+
+/* Linux's dev_t split: major is bits 8..19 (+ 32..43), minor bits 0..7 (+ 20..31). */
+static u32 dev_major(u64 d) { return (u32)(((d >> 8) & 0xfff) | ((d >> 32) & ~0xfffULL)); }
+static u32 dev_minor(u64 d) { return (u32)((d & 0xff) | ((d >> 12) & ~0xffULL)); }
+
+i64 lx_sys_statx(u64 dirfd, u64 path, u64 flags, u64 mask, u64 buf, u64 f) {
+    (void)mask; (void)f;
+    if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | 0x800 /* AT_NO_AUTOMOUNT */ | 0x6000 /* AT_STATX_SYNC_TYPE */)) return -LX_EINVAL;
+    lx_stat_t s;
+    i64 rc = stat_at(dirfd, path, flags, &s, 0);
+    if (rc) return rc;
+    lx_statx_t x;
+    kmemset(&x, 0, sizeof x);
+    x.mask = STATX_BASIC_STATS; x.blksize = (u32)s.blksize; x.nlink = (u32)s.nlink;
+    x.uid = s.uid; x.gid = s.gid; x.mode = (u16)s.mode; x.ino = s.ino; x.size = (u64)s.size; x.blocks = (u64)s.blocks;
+    x.atime.sec = s.atime; x.mtime.sec = s.mtime; x.ctime.sec = s.ctime;
+    x.rdev_major = dev_major(s.rdev); x.rdev_minor = dev_minor(s.rdev);
+    x.dev_major = dev_major(s.dev); x.dev_minor = dev_minor(s.dev);
+    return copy_to_user((void *)(uintptr_t)buf, &x, sizeof x) ? -LX_EFAULT : 0;
+}
+
+typedef struct { i64 type, bsize; u64 blocks, bfree, bavail, files, ffree; i32 fsid[2]; i64 namelen, frsize, flags, spare[4]; } lx_statfs_t;
+static i64 put_statfs(u64 dev, u64 ubuf) {
+    lx_statfs_t s;
+    kmemset(&s, 0, sizeof s);
+    s.bsize = s.frsize = 4096; s.namelen = 255;
+    u64 freep = pmm_free_count();
+    if (dev == 0x0810) { s.type = 0xEF53; s.flags = 1; s.blocks = 1536u * 256u; }        /* ext2, read-only (ST_RDONLY) */
+    else if (dev == 0x0801) { s.type = 0xEF53; s.flags = 1; s.blocks = 16384; }          /* CareOS's files, read-only */
+    else if (dev == 0x0016) s.type = 0x9fa0;                                             /* proc */
+    else if (dev == 0x0017) { s.type = 0x62656572; s.flags = 1; }                        /* sysfs */
+    else if (dev == 0x0018) { s.type = 0xEF53; s.flags = 1; }                            /* /etc */
+    else { s.type = 0x01021994; s.blocks = pmm_ram_mib() * 256ULL; s.bfree = s.bavail = freep; }   /* tmpfs, devtmpfs */
+    s.files = 1u << 20; s.ffree = 1u << 19;
+    s.fsid[0] = (i32)dev;
+    return copy_to_user((void *)(uintptr_t)ubuf, &s, sizeof s) ? -LX_EFAULT : 0;
+}
+i64 lx_sys_statfs(u64 path, u64 buf, u64 c, u64 d, u64 e, u64 f) {
+    (void)c; (void)d; (void)e; (void)f;
+    lx_stat_t s;
+    i64 rc = stat_at((u64)(i64)AT_FDCWD, path, 0, &s, 0);
+    return rc ? rc : put_statfs(s.dev, buf);
+}
+i64 lx_sys_fstatfs(u64 fd, u64 buf, u64 c, u64 d, u64 e, u64 f) {
+    (void)c; (void)d; (void)e; (void)f;
+    lx_stat_t s;
+    i64 rc = stat_fd_kernel(fd, &s);
+    return rc ? rc : put_statfs(s.dev, buf);
+}
+
+/* Extended attributes: none are stored anywhere, so every name is absent and
+ * every list empty -- after the path or fd itself checks out. */
+static i64 xattr_target(u64 kind, u64 a, bool nofollow) {
+    if (kind == 2) { lx_stat_t s; return stat_fd_kernel(a, &s); }
+    lx_stat_t s;
+    return stat_at((u64)(i64)AT_FDCWD, a, nofollow ? AT_SYMLINK_NOFOLLOW : 0, &s, 0);
+}
+i64 lx_sys_getxattr(u64 p, u64 n, u64 v, u64 s, u64 e, u64 f)  { (void)n; (void)v; (void)s; (void)e; (void)f; i64 rc = xattr_target(0, p, false); return rc ? rc : -LX_ENODATA; }
+i64 lx_sys_lgetxattr(u64 p, u64 n, u64 v, u64 s, u64 e, u64 f) { (void)n; (void)v; (void)s; (void)e; (void)f; i64 rc = xattr_target(1, p, true); return rc ? rc : -LX_ENODATA; }
+i64 lx_sys_fgetxattr(u64 fd, u64 n, u64 v, u64 s, u64 e, u64 f) { (void)n; (void)v; (void)s; (void)e; (void)f; i64 rc = xattr_target(2, fd, false); return rc ? rc : -LX_ENODATA; }
+i64 lx_sys_listxattr(u64 p, u64 l, u64 s, u64 d, u64 e, u64 f)  { (void)l; (void)s; (void)d; (void)e; (void)f; return xattr_target(0, p, false); }
+i64 lx_sys_llistxattr(u64 p, u64 l, u64 s, u64 d, u64 e, u64 f) { (void)l; (void)s; (void)d; (void)e; (void)f; return xattr_target(1, p, true); }
+i64 lx_sys_flistxattr(u64 fd, u64 l, u64 s, u64 d, u64 e, u64 f) { (void)l; (void)s; (void)d; (void)e; (void)f; return xattr_target(2, fd, false); }
+
+/* fadvise64: advice only; the page cache already reads ahead nothing and keeps what it can. */
+i64 lx_sys_fadvise64(u64 fd, u64 off, u64 len, u64 advice, u64 e, u64 f) {
+    (void)off; (void)len; (void)e; (void)f;
+    if (!lx_fd_get(fd)) return -LX_EBADF;
+    if (advice > 5) return -LX_EINVAL;
+    lx_fd_t *x = lx_fd_get(fd);
+    return (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W) ? -LX_ESPIPE : 0;
+}
+
+/* close_range(first, last, flags): CLOSE_RANGE_CLOEXEC (4) marks instead of
+ * closing; CLOSE_RANGE_UNSHARE (2) needs nothing (fd tables are not shared). */
+i64 lx_sys_close_range(u64 first, u64 last, u64 flags, u64 d, u64 e, u64 f) {
+    (void)d; (void)e; (void)f;
+    if ((flags & ~6ULL) || (u32)first > (u32)last) return -LX_EINVAL;
+    u32 hi = (u32)last >= LX_FD_LIMIT ? LX_FD_LIMIT - 1 : (u32)last;
+    for (u32 fd = (u32)first; fd <= hi && fd < LX_FD_LIMIT; fd++) {
+        u64 irq; IRQ_OFF(irq);
+        lx_fd_t *x = lx_fd_get(fd);
+        if (!x) { IRQ_ON(irq); continue; }
+        if (flags & 4) { x->flags |= O_CLOEXEC; IRQ_ON(irq); continue; }
+        lx_fd_t old = *x;
+        kmemset(x, 0, sizeof *x);
+        IRQ_ON(irq);
+        lx_obj_release(&old);
+    }
+    return 0;
+}
+
+/* Sockets do not exist yet: any open fd is "not a socket". */
+i64 lx_sys_getsockname(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    return lx_fd_get(fd) ? -LX_ENOTSOCK : -LX_EBADF;
 }

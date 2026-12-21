@@ -58,7 +58,9 @@ const char *lx_sys_name(u64 nr) {
     return "?";
 }
 
+u32 lx_unimpl_count;                    /* every unimplemented call, for the selftest */
 static i64 lx_enosys(u64 nr) {
+    lx_unimpl_count++;
     u64 slot = nr < LX_NSYS ? nr : LX_NSYS + (nr & 0x1FF);
     if (slot / 8 < sizeof s_logged && !(s_logged[slot / 8] & (1u << (slot % 8)))) {
         s_logged[slot / 8] |= (u8)(1u << (slot % 8));
@@ -171,6 +173,16 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [280] = lx_sys_utimensat,
     [316] = lx_sys_renameat2,
     [41]  = lx_sys_socket,
+    [51]  = lx_sys_getsockname,   [52]  = lx_sys_getsockname,   /* getpeername: the same answer */
+    [115] = lx_sys_getgroups,     [116] = lx_sys_setgroups,
+    [137] = lx_sys_statfs,        [138] = lx_sys_fstatfs,
+    [140] = lx_sys_getpriority,   [141] = lx_sys_setpriority,
+    [191] = lx_sys_getxattr,      [192] = lx_sys_lgetxattr,     [193] = lx_sys_fgetxattr,
+    [194] = lx_sys_listxattr,     [195] = lx_sys_llistxattr,    [196] = lx_sys_flistxattr,
+    [221] = lx_sys_fadvise64,
+    [25]  = lx_sys_mremap,
+    [332] = lx_sys_statx,
+    [436] = lx_sys_close_range,
     [8]   = lx_sys_lseek,
     [17]  = lx_sys_pread64,
     [21]  = lx_sys_access,

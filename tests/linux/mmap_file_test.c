@@ -1,4 +1,5 @@
 // dynamic
+#define _GNU_SOURCE
 /* File mappings through the page cache: private copies stay private, bytes
  * past EOF are zero, offsets past 4 GiB, many threads faulting one uncached
  * page, munmap racing a fault, and a forked child reading a mapping. */
@@ -11,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <sys/sysinfo.h>
+
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); fflush(stdout); fails++; } } while (0)
@@ -114,6 +116,20 @@ int main(void) {
     munmap(racing, 4096 * 4);
     close(bigfd);
 
+    {   /* mremap: shrink keeps the head; growing in place keeps the data; moving is refused */
+        char *m = mmap(0, 4 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(m != MAP_FAILED);
+        memset(m, 'q', 4 * 4096);
+        munmap(m + 2 * 4096, 2 * 4096);                    /* room after the first two pages */
+        CHECK(mremap(m, 2 * 4096, 4096, 0) == m && m[0] == 'q');
+        char *g = mremap(m, 4096, 3 * 4096, 0);
+        CHECK(g == m && m[0] == 'q' && m[4096] == 0 && m[2 * 4096] == 0);
+        char *blk = mmap(m + 3 * 4096, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        CHECK(blk == m + 3 * 4096);
+        CHECK(mremap(m, 3 * 4096, 8 * 4096, 0) == MAP_FAILED);              /* blocked, may not move */
+        CHECK(mremap((char *)m + 1, 4096, 4096, 0) == MAP_FAILED);
+        munmap(m, 4 * 4096);
+    }
     printf("mmap_file_test: %d failures\n", fails);
     return fails ? 1 : 0;
 }

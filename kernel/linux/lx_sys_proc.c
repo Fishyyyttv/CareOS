@@ -301,3 +301,28 @@ i64 lx_sys_socket(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     return -LX_EAFNOSUPPORT;
 }
+
+/* No supplementary groups: getgroups reports none; only root may "set" them (kept as none). */
+i64 lx_sys_getgroups(u64 n, u64 list, u64 c, u64 d, u64 e, u64 f) {
+    (void)list; (void)c; (void)d; (void)e; (void)f;
+    return (i32)n < 0 ? -LX_EINVAL : 0;
+}
+i64 lx_sys_setgroups(u64 n, u64 list, u64 c, u64 d, u64 e, u64 f) {
+    (void)list; (void)c; (void)d; (void)e; (void)f;
+    cred_t *cr = cred_of_current();
+    if (cr && cr->euid != 0) return -LX_EPERM;
+    return n > 65536 ? -LX_EINVAL : 0;
+}
+/* Every process runs at nice 0; getpriority's raw value is 20 - nice. Lowering
+ * priority is accepted and ignored; raising it needs root, as on Linux. */
+i64 lx_sys_getpriority(u64 which, u64 who, u64 c, u64 d, u64 e, u64 f) {
+    (void)who; (void)c; (void)d; (void)e; (void)f;
+    return which > 2 ? -LX_EINVAL : 20;
+}
+i64 lx_sys_setpriority(u64 which, u64 who, u64 prio, u64 d, u64 e, u64 f) {
+    (void)who; (void)d; (void)e; (void)f;
+    if (which > 2) return -LX_EINVAL;
+    cred_t *cr = cred_of_current();
+    if ((i32)prio < 0 && cr && cr->euid != 0) return -LX_EACCES;
+    return 0;
+}

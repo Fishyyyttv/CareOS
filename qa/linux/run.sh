@@ -6,7 +6,7 @@
 set -e
 SRC=/mnt/d/careos_work/linux
 B=/root/cs/linux
-T=${1:-90}; shift || true
+T=${1:-180}; shift || true
 mkdir -p "$B"; t0=$(date +%s)
 rsync -a --delete --exclude .git --exclude .superpowers --exclude 'tests/linux/bin' \
       --exclude '*.o' --exclude '*.d' --exclude 'kernel/kernel.elf' --exclude '*.iso' --exclude '*.img' \
