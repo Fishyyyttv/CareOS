@@ -910,7 +910,9 @@ $(HOST_TEST_DIR)/test_careflow: gui/careflow/careflow.h
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
-HOST_TESTS    += lx_elf lx_stack lx_mm pageref
+HOST_TESTS    += lx_elf lx_stack lx_mm pageref ext2v
+HT_SRC_ext2v := kernel/fs/ext2v.c
+$(HOST_TEST_DIR)/test_ext2v: include/ext2v.h
 HT_SRC_pageref := kernel/pageref.c
 $(HOST_TEST_DIR)/test_pageref: include/pageref.h
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
