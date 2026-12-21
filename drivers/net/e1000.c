@@ -80,7 +80,7 @@ extern void virtio_net_send(const u8 *frame, u32 len);
 
 /* ── Descriptor structures ──────────────────────────────────────────────────── */
 #define TX_DESC_COUNT 16
-#define RX_DESC_COUNT 64   /* deep enough to absorb a full TLS flight burst
+#define RX_DESC_COUNT 256   /* deep enough to absorb a full TLS flight burst
                             * between poll cycles (faster hypervisors such as
                             * VirtualBox deliver the server handshake as one
                             * tight burst that would overflow a small ring) */

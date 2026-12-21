@@ -1,6 +1,7 @@
 /* CareOS v9 - net/net.c - TCP/IP networking stack */
 #include "kernel.h"
 #include "dhcp.h"
+#include "inet_glue.h"
 void *memmove(void *dest, const void *src, size_t n);   /* kernel/libc_shim.c */
 
 /* Protocol numbers */
@@ -145,6 +146,7 @@ static dhcp_t     s_dhcp;
 static net_how_t  s_how = NET_NO_ADAPTER;
 static u32        s_dns_user;                   /* set by hand: goes before the one of the lease */
 static volatile u32 s_changes;
+static bool s_arp_wait;
 
 static void net_use(net_how_t how, u32 ip, u32 mask, u32 gw, u32 dns) {
     if (s_dns_user) dns = s_dns_user;
@@ -153,6 +155,7 @@ static void net_use(net_how_t how, u32 ip, u32 mask, u32 gw, u32 dns) {
     s_how = how;
     nic_ip = ip; nic_netmask = mask; nic_gateway = gw; dns_server = dns;
     nic_up = ip >> 24 != 127;
+    inet_address(nic_up ? ip : 0);
     s_changes++;
     static const char *const HOW[] = { "no adapter", "no link", "asking for an address", "DHCP", "no DHCP answer, default address", "set by hand" };
     char b[160];
@@ -166,7 +169,7 @@ static void net_use(net_how_t how, u32 ip, u32 mask, u32 gw, u32 dns) {
 /* One round, with the lock held: what came in, what is due, what it means. */
 static void net_service(void) {
     net_poll();
-    if (s_how == NET_MANUAL) return;
+    if (s_how == NET_MANUAL || !e1000_is_up()) return;
     static u8 msg[DHCP_MSG_MAX], frame[DHCP_FRAME_MAX];
     static u8 was;
     bool link = e1000_link_mbps() != 0;
@@ -188,15 +191,24 @@ static void net_service(void) {
     }
 }
 
+/* DHCP is looked after a few times a second; while a Linux program has
+ * connections this task is also what moves their packets and runs their timers,
+ * ahead of programs that only compute. */
 static void net_task(void) {
+    int me = task_current_idx();
+    u32 served = 0;
     for (u32 missed = 0;;) {
-        bool settled = s_dhcp.state == DHCP_BOUND || s_dhcp.state == DHCP_NO_LINK;
-        task_sleep_until(timer_ms() + (settled ? 250u : 50u));
+        bool settled = s_dhcp.state == DHCP_BOUND || s_dhcp.state == DHCP_NO_LINK, busy = inet_wire_busy();
+        u32 every = settled ? 250u : 50u;
+        task_set_high(me, busy);
+        task_sleep_until(timer_ms() + (busy ? 4u : every));
+        inet_pump_loop();
         /* Whoever has the network polls the adapter too, and lets go of it while
-         * it waits. Only when that takes long, stand in line. */
-        if (!net_trylock()) { if (++missed < 20) continue; net_lock(); }
+         * it waits. Only when that takes long, stand in line (never while ahead
+         * of whoever has it). */
+        if (!net_trylock()) { if (++missed < 20) continue; task_set_high(me, false); net_lock(); }
         missed = 0;
-        net_service();
+        if (timer_ms() - served >= every) { served = timer_ms(); net_service(); } else net_poll();
         net_unlock();
     }
 }
@@ -237,7 +249,8 @@ void net_init(void){
     nic_up = false;
     nic_ip = LOOPBACK;
     nic_netmask = 0xFF000000u;
-    if (!e1000_is_up()) { serial_write("[NET] No NIC, loopback only\n"); return; }
+    inet_glue_init();
+    if (!e1000_is_up()) { serial_write("[NET] No NIC, loopback only\n"); task_create("network", net_task); return; }
     kmemcpy(nic_mac, (void*)e1000_get_mac(), 6);
     s_how = NET_NO_LINK;
     u32 seed; net_random((u8 *)&seed, sizeof seed);
@@ -246,7 +259,7 @@ void net_init(void){
 }
 
 void net_get_mac(u8 mac[6]){ kmemcpy(mac, nic_mac, 6); }
-void net_poll(void){ if (e1000_is_up()) e1000_poll(); }      /* also without an address: DHCP is how one comes */
+void net_poll(void){ if (e1000_is_up()) { e1000_poll(); inet_pump_wire(); } }      /* also without an address: DHCP is how one comes */
 
 /* One network user at a time. The browser fetch worker holds this for a
  * whole request; GUI-thread callers use net_trylock() and back off rather
@@ -262,8 +275,7 @@ void net_lock(void)    { while (__sync_lock_test_and_set(&s_net_lock, 1)) task_y
 void net_unlock(void)  { s_net_owner = NULL; __sync_lock_release(&s_net_lock); }
 /* This task was torn out of what it did (gui/hang.c): nobody else would ever let
  * go of the network for it, and DHCP could not renew. */
-static bool s_arp_wait;
-void net_lock_drop(void) { if (s_net_lock && s_net_owner == task_current()) { s_arp_wait = false; net_unlock(); } }
+void net_lock_drop(void) { if (s_net_lock && s_net_owner == task_current()) { s_arp_wait = false; inet_pump_reset(); net_unlock(); } }
 
 /* Inside a socket wait: if this task holds the lock, let others use the network
  * until it is our turn again (their packets for our socket are still filed by
@@ -654,6 +666,7 @@ void net_handle_frame(const u8 *frame, u32 len){
         return;
     }
     if (dst_ip != nic_ip && dst_ip != 0xffffffffu) return;
+    if (inet_from_wire(ntohl32(iph->src_ip), dst_ip, iph->protocol, pl, plen)) return;      /* a Linux program's */
 
     if (iph->protocol == IP_PROTO_UDP && plen >= 8) {
         const udp_header_t *u = (const udp_header_t*)pl;

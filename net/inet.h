@@ -3,7 +3,8 @@
  * Nothing here waits, sends or reads a clock: segments go in through
  * inet_input(), come out of inet_output() when they are due, and the caller
  * says what time it is (ms). net/inet_glue.c connects it to the NIC. All calls
- * run under one lock (interrupts off in the kernel). Addresses and ports are
+ * run under one lock (interrupts off in the kernel). wake(ctx, what) says that
+ * there may be something to read (INET_IN) or room again (INET_OUT). Addresses and ports are
  * host order; errors are negative Linux errno values.
  *
  * CareOS's own programs use the older sockets in net.c. The two share the
@@ -49,16 +50,17 @@ typedef struct inet_ep inet_ep_t;
 
 void       inet_seed(u64 secret);                         /* once, for sequence numbers and ports */
 void       inet_config(u32 nic_ip);                       /* 0: no network, loopback only */
-inet_ep_t *inet_new(int proto, void (*wake)(void *), void *ctx);
+inet_ep_t *inet_new(int proto, void (*wake)(void *, u32), void *ctx);
 void       inet_close(inet_ep_t *e);                      /* the owner lets go; TCP finishes on its own */
 int        inet_bind(inet_ep_t *e, u32 ip, u16 port, bool reuse);
 int        inet_listen(inet_ep_t *e, u32 backlog);
-inet_ep_t *inet_accept(inet_ep_t *l, void (*wake)(void *), void *ctx);   /* NULL: nobody waits */
+inet_ep_t *inet_accept(inet_ep_t *l, void (*wake)(void *, u32), void *ctx);   /* NULL: nobody waits */
 int        inet_connect(inet_ep_t *e, u32 ip, u16 port, u32 now);        /* TCP: -EINPROGRESS */
 i64        inet_send(inet_ep_t *e, const void *buf, u32 n);              /* TCP: bytes queued */
 i64        inet_recv(inet_ep_t *e, void *buf, u32 n, bool peek);         /* TCP: 0 = the end */
 i64        inet_sendto(inet_ep_t *e, u32 ip, u16 port, const void *buf, u32 n);    /* UDP; ip 0 = the connected one */
 i64        inet_recvfrom(inet_ep_t *e, void *buf, u32 n, u32 *ip, u16 *port, bool peek);  /* UDP: the datagram's whole length */
+void       inet_disconnect(inet_ep_t *e);                 /* UDP: no peer any more */
 int        inet_shutdown(inet_ep_t *e, bool rd, bool wr);
 u32        inet_ready(const inet_ep_t *e);
 int        inet_take_error(inet_ep_t *e);                 /* positive errno, cleared */

@@ -20,6 +20,13 @@ if [ "$(cat .qa-vars 2>/dev/null)" != "$*" ]; then
   grep -rl --include='*.c' -E 'CAREOS_(QA_|LINUX_SELFTEST)' . | sed 's/\.c$/.o/' | xargs rm -f
   echo "$*" > .qa-vars
 fi
+mkdir -p tests/linux/bin
+OLD=$(cat /tmp/lxqa-net.pid 2>/dev/null || true)                    # our own server, left behind by an interrupted run
+if [ -n "$OLD" ] && tr '\0' ' ' < "/proc/$OLD/cmdline" 2>/dev/null | grep -q qa/linux/netserver.py; then kill "$OLD"; sleep 0.3; fi
+python3 "$SRC/qa/linux/netserver.py" tests/linux/bin > /tmp/lxqa-net.log 2>&1 &
+NPID=$!; echo $NPID > /tmp/lxqa-net.pid; trap 'kill $NPID 2>/dev/null' EXIT
+for i in $(seq 50); do grep -q ready /tmp/lxqa-net.log && break; sleep 0.1; done
+grep -q ready /tmp/lxqa-net.log || { echo '[qa] the test server did not start'; tail -3 /tmp/lxqa-net.log; exit 1; }
 make -j12 LINUX_TESTS=1 LINUX_SELFTEST=1 QA_AUTOLOGIN=1 "$@" > build.log 2>&1 || { tail -40 build.log; exit 1; }
 echo "[qa] build $(( $(date +%s) - t0 ))s"; t0=$(date +%s)
 [ -f careos.img ] || truncate -s 64M careos.img

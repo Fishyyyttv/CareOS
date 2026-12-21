@@ -231,6 +231,8 @@ static void t_udp(void) {
     CHECK(inet_recvfrom(b, g, sizeof g, NULL, NULL, false) == INET_UDP_MAX && !memcmp(big, g, INET_UDP_MAX));
     for (int i = 0; i < 100; i++) inet_sendto(a, LO, 5300, "z", 1);
     int n = 0; while (inet_recvfrom(b, g, 9, NULL, NULL, false) >= 0) n++; CHECK(n == 64);
+    CHECK(inet_connect(c, LO, 5300, now) == 0); inet_disconnect(c); u32 li, ri; inet_names(c, &li, NULL, &ri, NULL);
+    CHECK(!inet_connected(c) && li == 0 && ri == 0 && inet_sendto(c, 0, 0, "x", 1) == -INET_E_DESTADDRREQ);
     CHECK(inet_connect(c, LO, 7, now) == 0 && inet_sendto(c, 0, 0, "x", 1) == 1 && inet_take_error(c) == INET_E_CONNREFUSED);
     inet_config(0x0A00020F);
     CHECK(inet_sendto(a, 0x0A000203, 53, big, 1473) == -INET_E_MSGSIZE && inet_sendto(a, 0x0A000203, 53, "q", 1) == 1);
@@ -260,13 +262,15 @@ static void t_seq_wrap(void) {
         inet_test_iss = 0; p_loss = 2; bulk(a, b, 200000); clean(); inet_close(a); inet_close(b);
     }
 }
-static int woke; static void wake(void *c) { woke += *(int *)c; }
+static int woke; static void wake(void *c, u32 what) { if (what & INET_IN) woke += *(int *)c; if (what & INET_OUT) woke += 1000 * *(int *)c; }
 static void t_wake(void) {
     int one = 1; inet_ep_t *a, *b; pair(8030, &a, &b); inet_ep_t *u = inet_new(INET_UDP, wake, &one); inet_bind(u, LO, 8031, false);
     inet_ep_t *l = inet_new(INET_TCP, wake, &one); inet_bind(l, LO, 8032, false); inet_listen(l, 3);
-    woke = 0; inet_sendto(u, LO, 8031, "x", 1); step(); CHECK(woke > 0);
+    woke = 0; inet_sendto(u, LO, 8031, "x", 1); step(); CHECK(woke == 1);
     inet_ep_t *c = inet_new(INET_TCP, NULL, NULL); woke = 0; inet_connect(c, LO, 8032, now); run(30); CHECK(woke > 0);
-    inet_ep_t *s = inet_accept(l, wake, &one); woke = 0; inet_send(c, "x", 1); run(20); CHECK(woke > 0);
+    inet_ep_t *s = inet_accept(l, wake, &one); woke = 0; inet_send(c, "x", 1); run(20); CHECK(woke == 1); woke = 0; inet_send(s, "y", 1); run(20); CHECK(woke == 0);
+    static u8 z[INET_SNDBUF + INET_RCVBUF]; while (inet_send(s, z, 9000) > 0) step(); CHECK(!(inet_ready(s) & INET_OUT));
+    woke = 0; while (inet_recv(c, z, sizeof z, false) > 0) run(20); CHECK(woke == 1000 && (inet_ready(s) & INET_OUT));   /* room again, said once */
     woke = 0; inet_close(c); run(20); CHECK(woke > 0);
     inet_close(a); inet_close(b); inet_close(u); inet_close(l); inet_close(s);
 }

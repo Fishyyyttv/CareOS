@@ -372,7 +372,6 @@ void kernel_main(u64 magic, u64 mbi_addr){
     serial_write("[boot] Initializing scheduler...\n");
     scheduler_init();    slog_ok("Scheduler");
     native_selftest();
-    { extern void linux_selftest(void); linux_selftest(); }
     extern void web_selftest(u64 mbi);
     web_selftest(mbi_addr);
     care_lang_selftest();
@@ -448,6 +447,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
 
     e1000_init();
     net_init();          slog_ok("Networking");
+    { extern void linux_selftest(void); linux_selftest(); }      /* its tests use the network */
     smp_init();          /* no-op unless built with SMP=1 */
 #ifdef CAREOS_BLK_SELFTEST
     { extern void net_selftest(void); net_selftest(); }

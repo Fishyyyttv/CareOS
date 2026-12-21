@@ -102,9 +102,16 @@ static int sock_new(u64 family, u64 type, u64 proto, lx_sock_t **out) {
         if (t != LX_SOCK_STREAM && t != LX_SOCK_DGRAM && t != LX_SOCK_SEQPACKET) return -LX_ESOCKTNOSUPPORT;
         proto = 0;
         ops = &lx_unix_ops;
+    } else if (family == LX_AF_INET) {
+        if (t != LX_SOCK_STREAM && t != LX_SOCK_DGRAM) return -LX_ESOCKTNOSUPPORT;
+        u32 want = t == LX_SOCK_STREAM ? 6 : 17;
+        if (proto && proto != want) return -LX_EPROTONOSUPPORT;
+        proto = want;
+        ops = &lx_inet_ops;
     } else return -LX_EAFNOSUPPORT;
     lx_sock_t *s = lx_sock_new((u8)family, (u8)t, (int)proto, ops);
     if (!s) return -LX_ENOMEM;
+    if (family == LX_AF_INET && lx_inet_init(s)) { lx_sock_drop(s); return -LX_ENOBUFS; }
     s->nonblock = (type & O_NONBLOCK) != 0;
     *out = s;
     return 0;
@@ -613,7 +620,7 @@ i64 lx_sys_setsockopt(ARGS) {
     else if (name == 7 || name == 8 || name == 32 || name == 33) {    /* the buffers are fixed; the number is told back */
         i32 lo = name == 7 || name == 32 ? 2304 : 1152, hi = (i32)LX_SOCK_BUF;
         s->opt[name >= 32 ? name - 25 : name] = 2 * (i < lo ? lo : i > hi ? hi : i);
-    } else if (remembered(name)) { if (s->ops->option) { u32 l = 4; s->ops->option(s, SOL_SOCKET, name, &i, &l, true); } s->opt[name] = name == 12 || name == 18 || name == 36 ? i : i != 0; }
+    } else if (remembered(name)) s->opt[name] = name == 12 || name == 18 || name == 36 ? i : i != 0;
     else r = -LX_ENOPROTOOPT;
     lx_sock_put(s);
     return r;

@@ -2,6 +2,7 @@
  * and the boot selftest (LINUX_SELFTEST=1). Phase 1 runs a Linux program the
  * way `native run` runs a CareOS one: stdin is a string, stdout/stderr are
  * captured, and the caller waits (30 s at most). */
+#include "../../net/inet_glue.h"
 #include "lx.h"
 #include "pcache.h"
 #include "pageref.h"
@@ -205,6 +206,8 @@ void linux_selftest(void) {
     static char out[4096];
     fs_node_t *dir = vfs_resolve_path("/System/linux");
     serial_write("[linux-test] starting\n");
+    for (u32 t0 = timer_ms(); !net_is_up() && timer_ms() - t0 < 8000; ) task_sleep_until(timer_ms() + 20);    /* DHCP */
+    { char t[64]; u32 ip = net_get_ip(); ksprintf(t, "[linux-test] address %u.%u.%u.%u at %u ms\n", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255, timer_ms()); serial_write(t); }
     if (lxdisk_volume()) {
         report("disk", (int)ext2v_block_size(lxdisk_volume()), "");
         report("pcache", pcache_selftest(), "");
@@ -262,18 +265,28 @@ void linux_selftest(void) {
         lx_vfs_unlink_path("/tmp/x_wonly");
     }
     if (lxdisk_volume()) {   /* Debian's own programs, from the Linux disk */
-        static const struct { const char *name; int argc; const char *argv[4]; const char *want, *has; } deb[] = {
+        static const struct { const char *name; int argc; const char *argv[8]; const char *want, *has; } deb[] = {
             { "python",   3, { "/usr/bin/python3", "-c", "print('hi')" }, "hi\n", 0 },
             { "pyimport", 3, { "/usr/bin/python3", "-c",
                 "import json,os,re,hashlib; print(json.dumps(sorted(os.listdir('/opt/careos-test'))[:2]))" }, 0, "[\"" },
             { "ls",       3, { "/usr/bin/ls", "-l", "/opt/careos-test" }, 0, "-> hello.txt" },
             { "cat",      2, { "/usr/bin/cat", "/opt/careos-test/chain1" }, 0, 0 },
             { "bash",     3, { "/bin/bash", "-c", "echo $((6*7)) | /usr/bin/wc -c" }, "3\n", 0 },
+#define CA   "/careos/System/linux/x_ca"                  /* qa/linux/netserver.py, made anew for every run */
+#define HOST "https://10.0.2.2:18443"
+            { "curl-https", 5, { "/usr/bin/curl", "-sS", "--cacert", CA, HOST "/hello" }, "hello over tls\n", 0 },
+            { "curl-badca", 3, { "/usr/bin/curl", "-sS", HOST "/hello" }, 0, "certificate" },
+            { "py-net",   3, { "/usr/bin/python3", "-c",
+                "import ssl,urllib.request as u; r=u.urlopen('" HOST "/hello',context=ssl.create_default_context(cafile='" CA "')); print(r.status,r.read())" },
+                "200 b'hello over tls\\n'\n", 0 },
+            { "slow_reader", 3, { "/bin/bash", "-c", "curl -sS --limit-rate 4M --cacert " CA " " HOST "/big | sha256sum" },
+                "0e3b18ec7c1684bb00bcaa65b0bf0a87352a6212c7f36f2d784b456ec00f9e87  -\n", 0 },
+            { "curl-dns", 6, { "/usr/bin/curl", "-sS", "-o", "/dev/null", "-w%{http_code}", "https://example.com" }, 0, 0 },
             { "sha256",   2, { "/usr/bin/sha256sum", "/opt/careos-test/hello.txt" }, 0, "  /opt/careos-test/hello.txt" },
         };
         u32 before = lx_unimpl_count;
         for (u32 i = 0; i < sizeof deb / sizeof deb[0]; i++) {
-            char *argv[4];
+            char *argv[8];
             for (int k = 0; k < deb[i].argc; k++) argv[k] = (char *)deb[i].argv[k];
             int rc = linux_run(deb[i].argv[0], deb[i].argc, argv, "", out, sizeof out);
             report(deb[i].name, rc, out);
@@ -283,14 +296,16 @@ void linux_selftest(void) {
         report("unimplemented", (int)(lx_unimpl_count - before), "");
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test", "tmpfs_test", "unix_test", "epoll_test" };
-        static const int times[] = { 50, 10, 3, 5, 5, 5, 3, 3, 2, 2 };
+        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test", "tmpfs_test", "unix_test", "epoll_test", "inet_test" };
+        static const int times[] = { 50, 10, 3, 5, 5, 5, 3, 3, 2, 2, 2 };
         #define NLOOP (sizeof times / sizeof times[0])
         /* One warm-up round first: the page cache and the guest node caches keep
          * what it reads for good (phase-3 ruling P3), which is not a leak. */
         u32 before = 0, hbefore = 0;
         u64 pc0 = 0, pc1 = 0;
         for (int round = 0; round < 2; round++) {
+            u32 left = inet_settle();                  /* closed connections linger for ten seconds */
+            if (left) { char l[64]; ksprintf(l, "[linux-test]   FAIL %u network endpoints left\n", left); serial_write(l); }
             if (round == 1) { before = pmm_free_count(); hbefore = kmem_used(); pc_stats(&pc0, 0, 0); }
             for (u32 k = 0; k < NLOOP; k++)
                 for (int i = 0; i < (round ? times[k] : 1); i++) {
@@ -298,6 +313,7 @@ void linux_selftest(void) {
                     linux_run(loop[k], 1, argv, "abc\n", out, sizeof out);
                 }
         }
+        inet_settle();
         u32 after = pmm_free_count(), hafter = kmem_used();
         pc_stats(&pc1, 0, 0);
         char t[160]; ksprintf(t, "[linux-test] leak: %u %u heap %u %u pcache %u %u\n", before, after, hbefore, hafter, (u32)pc0, (u32)pc1); serial_write(t);

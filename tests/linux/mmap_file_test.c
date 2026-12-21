@@ -41,7 +41,7 @@ static volatile int stop;
 static volatile unsigned rounds;
 static void *reader(void *arg) {                  /* the range stays mapped: only what backs it changes */
     (void)arg;
-    for (unsigned k = 0; !stop; k++) { volatile char c = racing[4096 * (k & 3)]; (void)c; rounds++; }
+    for (unsigned k = 0; !stop; k++) { volatile char c = racing[4096 * (k & 3)]; (void)c; rounds++; if ((k & 63) == 63) sched_yield(); }   /* mapped already: nothing to race with */
     return 0;
 }
 

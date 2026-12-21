@@ -96,7 +96,9 @@ struct lx_sock {
     lx_skmsg_t *mh, *mt; u32 rused, rbytes;   /* what arrived: messages, their charge, their data */
     lx_sock_t *ah, *at, *anext; u32 nacc, backlog;   /* connections nobody accepted yet */
     /* AF_INET */
-    void *ep;
+    void *ep;                                 /* inet_ep_t */
+    bool connecting;                          /* connect() has not told the outcome yet */
+    i32 tcpopt[32], ipopt[40];                /* remembered */
 };
 
 lx_sock_t *lx_sock_new(u8 family, u8 type, int proto, const lx_sock_ops_t *ops);   /* the caller's reference */
@@ -116,7 +118,8 @@ i64  lx_sock_rwv(u64 fd, u64 iov, u64 cnt, bool write);     /* readv / writev */
 i64  lx_sock_rw(lx_sock_t *s, u64 ubuf, u64 n, bool write); /* read / write; the caller holds s */
 void lx_sock_purge(void);                     /* no Linux process is left: end what only messages hold */
 
-extern const lx_sock_ops_t lx_unix_ops;
+extern const lx_sock_ops_t lx_unix_ops, lx_inet_ops;
+int  lx_inet_init(lx_sock_t *s);              /* its endpoint */
 int  lx_unix_pair(lx_sock_t *a, lx_sock_t *b);
 int  lx_sock_node(const char *path, bool make, lx_node_t **out);   /* lx_sys_file.c: a socket's name; *out held */
 #endif
