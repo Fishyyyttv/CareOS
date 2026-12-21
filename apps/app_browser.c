@@ -1,4 +1,5 @@
 /* CareOS v9 -- apps/app_browser.c -- Web Browser */
+#include "../gui/textglue.h"
 #include "../gui/canvas.h"
 #include "apps_common.h"
 #include "http_parse.h"
@@ -980,11 +981,39 @@ static void bookmark_toggle(window_t *w) {
     notify_push("Browser", "Bookmarked -- it's on the New Tab page", g_theme->success);
 }
 
+/* The address bar as drawn while editing: where its text starts on screen
+ * and the first character shown (long addresses scroll). */
+static i32 s_url_tx;
+static u32 s_url_first;
+
+static tedit_t url_te(window_t *w) {
+    return field_tedit(w->browser_url, BROW_URL_MAX, w->cursor_pos, w->sel_anchor, &w->undo);
+}
+static void url_te_store(window_t *w, const tedit_t *t) { field_tedit_store(t, &w->cursor_pos, &w->sel_anchor); }
+
 static void begin_url_edit(window_t *w, bool clear) {
-    if (!w->browser_url_active) { kstrncpy(s_url_before_edit, w->browser_url, BROW_URL_MAX - 1); s_url_before_edit[255] = '\0'; }
+    bool was = w->browser_url_active;
+    if (!was) { kstrncpy(s_url_before_edit, w->browser_url, BROW_URL_MAX - 1); s_url_before_edit[255] = '\0'; }
     w->browser_url_active = true;
     w->browser_find_active = false;
     if (clear || !kstrncmp(w->browser_url, "about:", 6)) w->browser_url[0] = '\0';
+    if (!was) {                                    /* the whole address, selected */
+        if (w->undo) tedit_undo_clear(w->undo);
+        w->sel_anchor = 0; w->cursor_pos = (u32)kstrlen(w->browser_url);
+    }
+}
+
+/* The address offset under screen x (address bar being edited). */
+static u32 url_pos_at(window_t *w, i32 x) {
+    u32 len = (u32)kstrlen(w->browser_url), first = s_url_first > len ? len : s_url_first;
+    u32 best = first; i32 bd = 1 << 30;
+    for (u32 i = first; i <= len; i++) {
+        i32 cx = s_url_tx + gfx_str_role_width_n(w->browser_url + first, i - first, FONT_ROLE_UI, 1, FONT_W_REGULAR);
+        i32 d = x > cx ? x - cx : cx - x;
+        if (d < bd) { bd = d; best = i; }
+        if (cx > x + 40) break;
+    }
+    return best;
 }
 
 /* ── Title-bar tabs ──────────────────────────────────────────────── */
@@ -1562,10 +1591,24 @@ static void browser_draw_impl(window_t *w) {
     }
     if (w->browser_url_active) {
         /* full URL while editing, scrolled to keep the end in view */
-        const char *u = kstrncmp(w->browser_url, "about:", 6) ? w->browser_url : "";
-        while (*u && gfx_str_role_width(u, FONT_ROLE_UI, 1, FONT_W_REGULAR) > tmax - 6) u++;
+        const char *base = kstrncmp(w->browser_url, "about:", 6) ? w->browser_url : "";
+        u32 len = (u32)kstrlen(base);
+        u32 cp = w->cursor_pos > len ? len : w->cursor_pos, an = w->sel_anchor > len ? len : w->sel_anchor;
+        u32 first = s_url_first > cp ? cp : s_url_first;           /* keep the caret in view */
+        while (first < cp && gfx_str_role_width_n(base + first, cp - first, FONT_ROLE_UI, 1, FONT_W_REGULAR) > tmax - 6) first++;
+        while (first > 0 && gfx_str_role_width_n(base + first - 1, len - first + 1, FONT_ROLE_UI, 1, FONT_W_REGULAR) <= tmax - 6) first--;
+        s_url_first = first; s_url_tx = tx;
+        const char *u = base + first;
+        if (an != cp) {
+            u32 a = an < cp ? an : cp, b = an < cp ? cp : an;
+            if (a < first) a = first;
+            if (b > a) text_sel_band(tx + gfx_str_role_width_n(u, a - first, FONT_ROLE_UI, 1, FONT_W_REGULAR),
+                                     tx + gfx_str_role_width_n(u, b - first, FONT_ROLE_UI, 1, FONT_W_REGULAR), ty - 2, ulh(1) + 4);
+        }
+        gfx_set_clip(tx - 2, uy, tmax + 4, uh);
         gfx_str_role(tx, ty, u, p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-        if (((timer_ms() / 500) & 1) == 0) gfx_rect(tx + gfx_str_role_width(u, FONT_ROLE_UI, 1, FONT_W_REGULAR) + 1, ty, 2, ulh(1), g_theme->ac);
+        gfx_clear_clip();
+        if (((timer_ms() / 500) & 1) == 0) gfx_rect(tx + gfx_str_role_width_n(u, cp - first, FONT_ROLE_UI, 1, FONT_W_REGULAR), ty, 2, ulh(1), g_theme->ac);
         if (!u[0]) gfx_str_role(tx + 6, ty, "Search or type an address", p.muted, FONT_ROLE_UI, 1, FONT_W_REGULAR);
     } else if (about) {
         gfx_str_role(tx, ty, "Search or type an address", p.ink, FONT_ROLE_UI, 1, FONT_W_REGULAR);
@@ -1964,16 +2007,14 @@ void app_browser_key(window_t *w, char c) {
                 kstrncpy(w->browser_url, s_url_before_edit, BROW_URL_MAX - 1);
             return;
         }
-        if (c == '\b') {
-            u32 l = kstrlen(w->browser_url);
-            if (l > 0) w->browser_url[l-1] = '\0';
-            return;
+        if (c >= 32 && c < 127 && !kstrncmp(w->browser_url, "about:", 6)) {   /* typing replaces about:home */
+            w->browser_url[0] = '\0'; w->cursor_pos = w->sel_anchor = 0;
         }
-        if (c >= 32 && c < 127) {
-            if (!kstrncmp(w->browser_url, "about:", 6)) w->browser_url[0] = '\0';   /* typing replaces about:home */
-            u32 l = kstrlen(w->browser_url);
-            if (l < BROW_URL_MAX - 2) { w->browser_url[l]=c; w->browser_url[l+1]='\0'; }
-        }
+        tedit_t t = url_te(w);
+        if (c == 0x03 || c == 0x18) clip_set_source(APP_BROWSER);
+        tedit_key(&t, c, te_mods());
+        clip_set_source(APP_NONE);
+        url_te_store(w, &t);
         return;
     }
 
@@ -2074,6 +2115,30 @@ void app_browser_wheel(window_t *w, i32 x, i32 y, i32 delta) {
     app_browser_scroll(w, delta);
 }
 
+/* Dragging across the address bar selects. */
+void app_browser_drag(window_t *w, i32 x, i32 y) {
+    (void)y;
+    if (!w->browser_url_active || !w->text_drag) return;
+    tedit_t t = url_te(w);
+    tedit_drag(&t, url_pos_at(w, x), (const tdrag_t *)&w->tdrag);
+    url_te_store(w, &t);
+}
+
+/* Right-click on the address bar: the text menu. */
+bool app_browser_rclick(window_t *w, i32 x, i32 y) {
+    bstate_t *s = bst(w);
+    if (!s) return false;
+    bool on_bar = false;
+    for (u32 i = 0; i < s->nhits; i++)
+        if (s->hits[i].act == BA_URL && rect_contains(s->hits[i].r, x, y)) { on_bar = true; break; }
+    if (!on_bar) return false;
+    begin_url_edit(w, false);
+    tedit_t t = url_te(w);
+    textmenu_open(w, x, y, TM_EDITABLE | (tedit_has_sel(&t) ? TM_HAS_SEL : 0) |
+                           (tedit_can_undo(&t) ? TM_UNDO : 0) | (tedit_can_redo(&t) ? TM_REDO : 0));
+    return true;
+}
+
 void app_browser_click(window_t *w, i32 x, i32 y) {
     bstate_t *s = bst(w);
     if (!s) return;
@@ -2112,7 +2177,14 @@ void app_browser_click(window_t *w, i32 x, i32 y) {
             }
             break;
         case BA_RELOAD:   w->browser_scroll = 0; app_browser_navigate(w, w->browser_url); break;
-        case BA_URL:      begin_url_edit(w, false); break;
+        case BA_URL:
+            if (w->browser_url_active) {
+                tedit_t t = url_te(w);
+                tedit_click(&t, url_pos_at(w, x), gui_click_count(x, y), keyboard_shift_held(), (tdrag_t *)&w->tdrag);
+                url_te_store(w, &t);
+                w->text_drag = true;
+            } else begin_url_edit(w, false);
+            break;
         case BA_BOOKMARK: bookmark_toggle(w); break;
         case BA_MENU:     s->menu_open = !was_menu; break;
         case BA_M_FIND:
@@ -2414,7 +2486,12 @@ void app_browser_close(window_t *w) { browser_engine_drop(w); }
 
 /* -- Clipboard (central Ctrl+C / X / V dispatch, see gui/clipboard.h) ------------ */
 bool app_browser_clip_copy(window_t *w, bool cut) {
-    (void)cut;
+    if (w->browser_url_active) {                 /* the address bar's own selection */
+        tedit_t t = url_te(w);
+        bool ok = cut ? tedit_cut(&t) : tedit_copy(&t);
+        url_te_store(w, &t);
+        if (ok) return true;
+    }
     const char *u = w->browser_url_active ? w->browser_url : w->browser_url;
     if (!u[0]) return false;
     return clip_set_text(u, (u32)kstrlen(u), false);
@@ -2434,10 +2511,9 @@ bool app_browser_clip_paste(window_t *w) {
         return true;
     }
     if (w->browser_url_active) {
-        u32 cur = (u32)kstrlen(w->browser_url);
-        for (u32 i = 0; i < n && cur < BROW_URL_MAX - 1; i++)
-            if (line[i] >= 32 && line[i] < 127) w->browser_url[cur++] = line[i];
-        w->browser_url[cur] = '\0';
+        tedit_t t = url_te(w);
+        tedit_insert(&t, line, n);
+        url_te_store(w, &t);
         return true;
     }
     smart_navigate(w, line);         /* pasting outside the bar goes to the address */

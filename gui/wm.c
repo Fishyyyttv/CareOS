@@ -19,6 +19,9 @@
  * ============================================================================= */
 #include "theme.h"
 #include "clipboard.h"
+#include "ctxmenu.h"
+#include "deskdrag.h"
+#include "cscale.h"
 #include "kernel.h"
 #include "gui.h"
 #include "appdb.h"
@@ -534,6 +537,7 @@ app_gone:
             if (w->browser_tab_content[t]) { kfree(w->browser_tab_content[t]); w->browser_tab_content[t] = NULL; }
     }
     if (w->text_buf) { kfree(w->text_buf); w->text_buf = NULL; w->text_cap = 0; }
+    if (w->undo) { extern void tedit_undo_free(struct tundo *u); tedit_undo_free(w->undo); w->undo = NULL; }
     w->wcache.valid = false;
     if (w->root) { widget_destroy(w->root); w->root = NULL; }
     w->active    = false;
@@ -1257,6 +1261,35 @@ static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **su
     *sub = t;
 }
 
+/* -- Content scale (gui/cscale.h) ------------------------------------------
+ * A scaled window lays its content out at the logical size and the picture is
+ * stretched to the window. While an app draws or takes input, w->rect is the
+ * logical rectangle (same corner), and the pointer is mapped into it. */
+static u32 wm_content_scale(const window_t *w) {
+    return w->fullscreen ? CSCALE_ONE : cscale_get(w->cscale);
+}
+typedef struct { bool on; rect_t real, logical; i32 x, y; } cs_save_t;
+static void cs_enter(window_t *w, mouse_t *m, cs_save_t *sv) {
+    u32 s = wm_content_scale(w);
+    sv->on = s != CSCALE_ONE;
+    if (!sv->on) return;
+    sv->real = w->rect;
+    if (m) {
+        sv->x = m->x; sv->y = m->y;
+        m->x = cscale_to_content(w->rect.x, m->x, s);
+        m->y = cscale_to_content(w->rect.y + TITLEBAR_H, m->y, s);
+    }
+    w->rect.w = cscale_logical(w->rect.w, s);
+    w->rect.h = TITLEBAR_H + cscale_logical(w->rect.h - TITLEBAR_H, s);
+    sv->logical = w->rect;
+}
+static void cs_leave(window_t *w, mouse_t *m, cs_save_t *sv) {
+    if (!sv->on) return;
+    if (m) { m->x = sv->x; m->y = sv->y; }
+    if (w->rect.x == sv->logical.x && w->rect.y == sv->logical.y &&
+        w->rect.w == sv->logical.w && w->rect.h == sv->logical.h) w->rect = sv->real;   /* unless the app moved it */
+}
+
 /* -- Draw one window (direct-to-screen, no intermediate buffer) ------------- */
 static void window_paint(window_t *w, bool transition);
 static int wm_stack(int order[MAX_WINDOWS]);
@@ -1574,6 +1607,28 @@ static void window_paint(window_t *w, bool transition) {
     inspect_container(wx, wy, wd, ht);
     inspect_container(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
+    /* Scaled content: the app draws at its logical size into a buffer of its
+     * own, which is then stretched over the client area. */
+    cs_save_t cs; gfx_ctx_t cs_ctx; u32 *cs_px = NULL; i32 cs_w = 0, cs_h = 0;
+    u32 cs_s = wm_content_scale(w);
+    if (cs_s != CSCALE_ONE && !hang_is_hung(w)) {
+        static u32 *s_cs_buf; static size_t s_cs_cap;
+        cs_w = cscale_logical(wd, cs_s); cs_h = cscale_logical(ht - TITLEBAR_H, cs_s);
+        size_t need = (size_t)cs_w * (size_t)cs_h;
+        if (need > s_cs_cap && need <= (size_t)4096 * 2400) {
+            if (s_cs_buf) kfree(s_cs_buf);
+            s_cs_buf = kmalloc(need * 4u); s_cs_cap = s_cs_buf ? need : 0;
+        }
+        if (s_cs_buf && need <= s_cs_cap) {
+            cs_px = s_cs_buf;
+            static gfx_buffer_t t;
+            t = (gfx_buffer_t){ cs_px, (u32)cs_w, (u32)cs_h, (u32)cs_w * 4u, wx, wy + TITLEBAR_H };
+            gfx_target_begin(&t, &cs_ctx);
+            gfx_rect(wx, wy + TITLEBAR_H, cs_w, cs_h, chrome->body);
+            cs_enter(w, NULL, &cs);
+            gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, cs_w - 2, cs_h);
+        }
+    }
     if (hang_is_hung(w)) hang_draw(w, wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);   /* not responding */
     else APP_GUARD_BEGIN(w, false)
     switch (w->app) {
@@ -1606,6 +1661,16 @@ static void window_paint(window_t *w, bool transition) {
     }
     APP_GUARD_END()
     gfx_clear_clip_base();
+    if (cs_px) {
+        cs_leave(w, NULL, &cs);
+        gfx_target_end(&cs_ctx);
+        u32 du = (u32)(((u64)CSCALE_ONE << 16) / cs_s);       /* source pixels per window pixel, Q16 */
+        i64 u0 = (i64)du / 2 - 32768;                          /* pixel middles line up */
+        gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
+        gfx_blit_surface_scaled(wx, wy + TITLEBAR_H, wd, ht - TITLEBAR_H, cs_px, cs_w, cs_h, (u32)cs_w,
+                                u0, u0, du, 0, cs_s < CSCALE_ONE);
+        gfx_clear_clip_base();
+    }
     }
 
     /* The focused window's edge carries the Flow accent (drawn by draw_edge on the canvas). */
@@ -1754,8 +1819,61 @@ void wm_draw_all(void) {
 /* -- Mouse handling ------------------------------------------------------- */
 
 static void wm_mouse_world(mouse_t *m);
+static i32 s_group_x, s_group_y;           /* where the lead window of a group drag was */
+static i32 s_scr_x, s_scr_y;               /* the pointer on the screen (menus open there) */
+void wm_pointer_screen(i32 *x, i32 *y) { *x = s_scr_x; *y = s_scr_y; }
+
+/* -- The window menu (right-click on a title bar) ------------------------- */
+enum { WMI_MIN = 1, WMI_MAX, WMI_LEFT, WMI_RIGHT, WMI_CENTER, WMI_PIN, WMI_CLOSE, WMI_SIZE = 32 };
+static const u32 WM_SIZES[] = { 65536u, 81920u, 98304u, 131072u, 196608u };   /* 100 125 150 200 300 % */
+static cm_item_t s_size_items[5] = {
+    { "100 %", NULL,     UI_GLYPH_NONE, WMI_SIZE + 0, 0, 0, 0 }, { "125 %", NULL, UI_GLYPH_NONE, WMI_SIZE + 1, 0, 0, 0 },
+    { "150 %", NULL, UI_GLYPH_NONE, WMI_SIZE + 2, 0, 0, 0 },    { "200 %", NULL, UI_GLYPH_NONE, WMI_SIZE + 3, 0, 0, 0 },
+    { "300 %", NULL, UI_GLYPH_NONE, WMI_SIZE + 4, 0, 0, 0 },
+};
+static void winmenu_pick(void *ctx, u16 id) {
+    window_t *w = wm_find_instance((u32)(uintptr_t)ctx);
+    if (!w) return;
+    switch (id) {
+    case WMI_MIN:    wm_minimize(w); break;
+    case WMI_MAX:    wm_maximize(w); break;
+    case WMI_LEFT:   wm_snap_window(w, SNAP_LEFT, true); break;
+    case WMI_RIGHT:  wm_snap_window(w, SNAP_RIGHT, true); break;
+    case WMI_CENTER: wm_center(w); break;
+    case WMI_PIN:    wm_pin(w, !w->pinned); break;
+    case WMI_CLOSE:  wm_close(w); break;
+    default:
+        if (id >= WMI_SIZE && id < WMI_SIZE + 5) {
+            u32 s = WM_SIZES[id - WMI_SIZE];
+            w->cscale = s == CSCALE_ONE ? 0 : s;
+            wm_touch(w);
+        }
+        break;
+    }
+    gui_damage_full();
+}
+static void winmenu_open(window_t *w, i32 x, i32 y) {
+    for (u32 i = 0; i < 5; i++)
+        s_size_items[i].flags = cscale_get(w->cscale) == WM_SIZES[i] ? CM_CHECK : 0;
+    cm_item_t it[8] = {
+        { "Content size",                      NULL,     UI_GLYPH_ZOOM,    0, CM_SUB, 5, s_size_items },
+        { "Minimize",                          NULL,     UI_GLYPH_MINUS,   WMI_MIN,    CM_SEP, 0, 0 },
+        { w->maximized ? "Restore" : "Maximize", NULL,   UI_GLYPH_FULL,    WMI_MAX,    0, 0, 0 },
+        { "Snap left",                         "Win+Left",  UI_GLYPH_ARRANGE, WMI_LEFT, CM_SEP, 0, 0 },
+        { "Snap right",                        "Win+Right", UI_GLYPH_ARRANGE, WMI_RIGHT, 0, 0, 0 },
+        { "Center",                            NULL,     UI_GLYPH_NONE,    WMI_CENTER, 0, 0, 0 },
+        { canvas_on() ? "Keep in view" : "Show in every Flow", NULL, UI_GLYPH_NONE, WMI_PIN,
+          (u8)(CM_SEP | (w->pinned ? CM_CHECK : 0)), 0, 0 },
+        { "Close",                             "Alt+F4", UI_GLYPH_CLOSE,   WMI_CLOSE,  CM_SEP, 0, 0 },
+    };
+    (void)x; (void)y;
+    wm_pointer_screen(&x, &y);                 /* x, y are world positions on the canvas */
+    ctxmenu_open(x, y, it, 8, winmenu_pick, (void *)(uintptr_t)w->instance_id);
+}
+
 void wm_handle_mouse(mouse_t *m) {
     /* launcher input is now pre-routed in gui.c */
+    s_scr_x = m->x; s_scr_y = m->y;
     mouse_t world = *m;                        /* windows and apps live in world positions */
     canvas_to_world(&world.x, &world.y);
     s_wm_mouse_x = world.x; s_wm_mouse_y = world.y;
@@ -1832,6 +1950,11 @@ static void wm_mouse_world(mouse_t *m) {
             i32 mnw, mnh; app_min_size(w->app, &mnw, &mnh);
             if (r.w < mnw) { r.w = mnw; if (w->resize_edge == RESIZE_LEFT || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_BL) r.x = w->restore_rect.x + w->restore_rect.w - mnw; }
             if (r.h < mnh) { r.h = mnh; if (w->resize_edge == RESIZE_TOP || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_TR) r.y = w->restore_rect.y + w->restore_rect.h - mnh; }
+            /* On the canvas the content grows with the window; on the classic
+             * desktop it reflows. Shift does the other one. */
+            bool stretch = canvas_on() != keyboard_shift_held();
+            u32 ns = cscale_after_resize(w->resize_s0, w->restore_rect.w, r.w, stretch);
+            if (ns != cscale_get(w->cscale)) { w->cscale = ns == CSCALE_ONE ? 0 : ns; wm_touch(w); }
             if (canvas_on()) wm_lead(w, r);
             else w->rect = r;
         } else {
@@ -1848,6 +1971,7 @@ static void wm_mouse_world(mouse_t *m) {
             if (s_unsnap.on) {
                 if (kabs(m->x - s_unsnap.px) < 6 && kabs(m->y - s_unsnap.py) < 6) return;   /* not a drag yet */
                 wm_unsnap_for_drag(w);
+                s_group_x = w->rect.x; s_group_y = w->rect.y;
             }
             rect_t was = w->rect;
             bool ghost_was = s_ghost.on; int ghost_mode = s_ghost.mode;
@@ -1891,6 +2015,18 @@ static void wm_mouse_world(mouse_t *m) {
                 }
             }
             wm_damage_window(w);                     /* where it is now */
+            if (w->selected) {                       /* the other selected windows come along */
+                i32 lx = canvas_on() ? nx : w->rect.x, ly = canvas_on() ? ny : w->rect.y;
+                i32 dx = lx - s_group_x, dy = ly - s_group_y;
+                if (dx || dy) {
+                    for (int k = 0; k < MAX_WINDOWS; k++) {
+                        window_t *o = &windows[k];
+                        if (o == w || !o->active || !o->selected || o->minimized) continue;
+                        wm_damage_window(o); wm_shift(o, dx, dy); wm_damage_window(o);
+                    }
+                    s_group_x = lx; s_group_y = ly;
+                }
+            }
             /* The snap ghost covers half the screen or more: when it appears,
              * changes or goes, compose the whole frame. */
             if (s_ghost.on != ghost_was || (s_ghost.on && s_ghost.mode != ghost_mode)) gui_damage_full();
@@ -1940,11 +2076,16 @@ static void wm_mouse_world(mouse_t *m) {
     if (hit && hit->focused && !hit_hung && (m->x != s_hover_px || m->y != s_hover_py)) {
         s_hover_px = m->x; s_hover_py = m->y;
         wm_touch(hit);                             /* hover states live in app content */
-        if (hit->app == APP_BROWSER && !hit->minimized) app_browser_hover(hit, m->x, m->y);
+        if (hit->app == APP_BROWSER && !hit->minimized) {
+            cs_save_t sv; cs_enter(hit, m, &sv);
+            app_browser_hover(hit, m->x, m->y);
+            cs_leave(hit, m, &sv);
+        }
     }
     if (m->scroll_delta != 0 && hit && !hit->minimized && !hit_hung) {
         rect_t scr = wm_client_rect(hit);
         if (rect_contains(scr, m->x, m->y)) {
+            cs_save_t sv; cs_enter(hit, m, &sv);
             if (hit->app == APP_BROWSER) {
                 app_browser_wheel(hit, m->x, m->y, m->scroll_delta);
             } else if (hit->app == APP_EDITOR && app_editor_scroll(hit, m->x, m->y, m->scroll_delta)) {
@@ -1957,47 +2098,83 @@ static void wm_mouse_world(mouse_t *m) {
                 i32 ns = (i32)hit->scroll - m->scroll_delta * 3;   /* 3 lines / notch */
                 hit->scroll = (ns > 0) ? (u32)ns : 0;
             }
+            cs_leave(hit, m, &sv);
         }
     }
 
     /* -- 4. Continuous left-hold for paint-style apps --------------------- */
+    {   /* Selecting text: the focused window keeps the drag wherever the pointer goes. */
+        window_t *fw = wm_focused();
+        if (m->left && !m->left_clicked && fw && fw != hit && fw->text_drag && !fw->minimized) {
+            cs_save_t sv; cs_enter(fw, m, &sv);
+            if (fw->app == APP_EDITOR) app_editor_drag(fw, m->x, m->y);
+            else if (fw->app == APP_NOTES) app_notes_drag(fw, m->x, m->y);
+            else if (fw->app == APP_TERMINAL) app_terminal_drag(fw, m->x, m->y);
+            else if (fw->app == APP_BROWSER) app_browser_drag(fw, m->x, m->y);
+            cs_leave(fw, m, &sv);
+            return;
+        }
+    }
     if (m->left && !m->left_clicked && hit && hit->focused && !hit_hung) {
         rect_t cr = wm_client_rect(hit);
-        if (rect_contains(cr, m->x, m->y)) {
+        bool in_client = rect_contains(cr, m->x, m->y);
+        cs_save_t sv; cs_enter(hit, m, &sv);
+        if (in_client) {
             if (hit->app == APP_PAINT) app_paint_click(hit, m->x, m->y, m);
             if (hit->app == APP_PHOTOS) app_photos_click(hit, m->x, m->y, m);
         }
         if (hit->app == APP_SETTINGS) app_settings_drag(hit, m->x, m->y);
         if (hit->app == APP_EDITOR) app_editor_drag(hit, m->x, m->y);
+        if (hit->app == APP_NOTES) app_notes_drag(hit, m->x, m->y);
+        if (hit->app == APP_TERMINAL) app_terminal_drag(hit, m->x, m->y);
+        if (hit->app == APP_BROWSER) app_browser_drag(hit, m->x, m->y);
+        cs_leave(hit, m, &sv);
         return;
     }
 
-    /* -- Right-click on titlebar: close window. Must run before the left-click
-     *    gate below, which returned early and made this unreachable. ------- */
+    /* -- Right-click on a title bar: the window menu. Must run before the
+     *    left-click gate below, which returns early. ---------------------- */
     if (m->right_clicked && hit &&
         m->y >= hit->rect.y && m->y < hit->rect.y + TITLEBAR_H) {
-        wm_close(hit);
+        wm_focus(hit);
+        winmenu_open(hit, m->x, m->y);
         return;
     }
-    /* Right-click inside Files: its context menu. */
-    if (m->right_clicked && hit && hit->app == APP_FILES && rect_contains(wm_client_rect(hit), m->x, m->y)) {
+    /* Right-click inside a window: the app's own menu. */
+    if (m->right_clicked && hit && !hit_hung && rect_contains(wm_client_rect(hit), m->x, m->y)) {
         extern void app_files_rclick(window_t *w, i32 x, i32 y);
         wm_focus(hit);
-        app_files_rclick(hit, m->x, m->y);
-        return;
+        bool took = false;
+        cs_save_t sv; cs_enter(hit, m, &sv);
+        switch (hit->app) {
+        case APP_FILES:    app_files_rclick(hit, m->x, m->y); took = true; break;
+        case APP_EDITOR:   took = app_editor_rclick(hit, m->x, m->y); break;
+        case APP_NOTES:    took = app_notes_rclick(hit, m->x, m->y); break;
+        case APP_TERMINAL: took = app_terminal_rclick(hit, m->x, m->y); break;
+        case APP_BROWSER:  took = app_browser_rclick(hit, m->x, m->y); break;
+        default: break;
+        }
+        cs_leave(hit, m, &sv);
+        if (took) return;
     }
 
     /* A slider drag in Settings commits (saves) on release, wherever it ends. */
     if (m->left_released) {
         window_t *fw = wm_focused();
+        cs_save_t sv; if (fw) cs_enter(fw, m, &sv);
         if (fw && fw->app == APP_SETTINGS) app_settings_release(fw);
         if (fw && fw->app == APP_PHOTOS) app_photos_release(fw, m->x, m->y);
         if (fw && fw->app == APP_PAINT) app_paint_release(fw, m->x, m->y);
+        if (fw) fw->text_drag = false;
         if (fw && fw->app == APP_EDITOR) app_editor_release(fw);
+        if (fw && fw->app == APP_NOTES) app_notes_release(fw);
+        if (fw && fw->app == APP_TERMINAL) app_terminal_release(fw);
+        if (fw) cs_leave(fw, m, &sv);
     }
 
     /* Only discrete clicks from here */
     if (!m->left_clicked) return;
+    if (hit && !hit->selected) deskdrag_select_none();       /* another window: the group lets go */
     if (!hit) return;
 
     /* Focus the clicked window */
@@ -2048,6 +2225,7 @@ static void wm_mouse_world(mouse_t *m) {
             hit->drag_ox      = m->x;
             hit->drag_oy      = m->y;
             hit->restore_rect = hit->rect;
+            hit->resize_s0    = cscale_get(hit->cscale);
             return;
         }
     }
@@ -2076,6 +2254,7 @@ static void wm_mouse_world(mouse_t *m) {
         hit->dragging = true;
         hit->drag_ox  = m->x - hit->rect.x;
         hit->drag_oy  = m->y - hit->rect.y;
+        s_group_x = hit->rect.x; s_group_y = hit->rect.y;
         return;
     }
 
@@ -2083,6 +2262,7 @@ static void wm_mouse_world(mouse_t *m) {
     rect_t cr = wm_client_rect(hit);
     if (rect_contains(cr, m->x, m->y) && hang_click(hit, m->x, m->y)) return;   /* Wait / Close on a frozen app */
     if (rect_contains(cr, m->x, m->y)) {
+        cs_save_t sv; cs_enter(hit, m, &sv);
         APP_GUARD_BEGIN(hit, false)
         switch (hit->app) {
         case APP_TERMINAL: app_terminal_click(hit, m->x, m->y);    break;
@@ -2107,6 +2287,7 @@ static void wm_mouse_world(mouse_t *m) {
         default: break;
         }
         APP_GUARD_END()
+        cs_leave(hit, m, &sv);
     }
 }
 
@@ -2114,6 +2295,7 @@ static void wm_mouse_world(mouse_t *m) {
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
     if (clip_app_key(w, c)) return;   /* central Ctrl+C/X/V for registered apps */
+    cs_save_t cs; cs_enter(w, NULL, &cs);   /* apps lay out keys (page down, lines) at the size they draw */
     APP_GUARD_BEGIN(w, false)         /* hangs are interrupted (gui/hang.c), faults close the app (gui/appguard.c) */
     hang_qa_key(w, c);
     switch (w->app) {
@@ -2141,6 +2323,14 @@ void wm_handle_key(char c, window_t *w) {
     default: break;
     }
     APP_GUARD_END()
+    cs_leave(w, NULL, &cs);
+}
+
+/* A sidebar icon or the empty-Flow button is under (x, y). */
+bool desktop_point_taken(i32 x, i32 y) {
+    if (says_empty() && rect_contains(empty_button_rect(), x, y)) return true;
+    for (int i = 0; i < ICON_COUNT; i++) if (rect_contains(sidebar_icon_rect(i), x, y)) return true;
+    return false;
 }
 
 void desktop_handle_mouse(mouse_t *m) {

@@ -327,6 +327,13 @@ typedef struct window {
     u32       input_len;
     u32       scroll;
     u32       cursor_pos;
+    u32       sel_anchor;      /* text selection: from here to cursor_pos (gui/tedit.h) */
+    struct tundo *undo;        /* text undo history, made on first edit */
+    bool      text_drag;       /* a text selection drag is in progress (left button held) */
+    bool      selected;        /* picked by a box on the desktop: drags move them together (gui/deskdrag.h) */
+    u32       cscale;          /* content drawn this much larger, Q16, 0 = 1 (gui/cscale.h) */
+    u32       resize_s0;       /* cscale when the resize began */
+    struct { u8 unit; u32 a, b; } tdrag;   /* what the press picked (a tdrag_t, gui/tedit.h) */
 
     struct fs_node *fm_dir;
     u32             fm_sel;
@@ -534,6 +541,7 @@ typedef struct {
     char   placeholder[64];
     u32    fg;
     u32    bg;
+    u32    anchor;      /* selection: from here to cursor (gui/tedit.h) */
 } textinput_t;
 
 #define MAX_NOTIFICATIONS 4
@@ -755,6 +763,8 @@ bool      wm_fullscreen_active(void);      /* a maximized window is showing */
 
 void desktop_draw(void);
 void desktop_handle_mouse(mouse_t *m);
+bool desktop_point_taken(i32 x, i32 y);    /* a sidebar icon or the empty-Flow button */
+void wm_pointer_screen(i32 *x, i32 *y);    /* the pointer in screen pixels */
 void taskbar_draw(void);
 void taskbar_handle_mouse(mouse_t *m);
 bool taskbar_contains(i32 x, i32 y);
@@ -801,6 +811,15 @@ void app_notes_close(window_t *w);
 void app_editor_close(window_t *w);
 void app_editor_drag(window_t *w, i32 x, i32 y);             /* button held: resize the bottom panel */
 void app_editor_release(window_t *w);
+bool app_editor_rclick(window_t *w, i32 x, i32 y);          /* right-click: the text menu; false if not on the code */
+void app_notes_drag(window_t *w, i32 x, i32 y);
+void app_notes_release(window_t *w);
+bool app_notes_rclick(window_t *w, i32 x, i32 y);
+void app_terminal_drag(window_t *w, i32 x, i32 y);
+void app_terminal_release(window_t *w);
+bool app_terminal_rclick(window_t *w, i32 x, i32 y);
+bool app_browser_rclick(window_t *w, i32 x, i32 y);
+void app_browser_drag(window_t *w, i32 x, i32 y);
 bool app_editor_scroll(window_t *w, i32 x, i32 y, i32 delta); /* wheel over the terminal */
 bool app_editor_toolbar(window_t *w, rect_t bar);
 bool app_editor_toolbar_click(window_t *w, i32 x, i32 y);

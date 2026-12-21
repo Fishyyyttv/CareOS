@@ -358,7 +358,7 @@ static bool picker(const char *title, const char *start_dir, const char *default
                         if (save) {                                            /* file: fill the name field */
                             u32 k = 0;
                             while (nd->name[k] && k < TEXTINPUT_MAX - 1) { ti.buf[k] = nd->name[k]; k++; }
-                            ti.buf[k] = '\0'; ti.len = k; ti.cursor = k;
+                            ti.buf[k] = '\0'; ti.len = k; ti.cursor = k; ti.anchor = 0;
                         }
                         if (dbl) accept = true;
                     }

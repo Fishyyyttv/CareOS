@@ -14,6 +14,7 @@
  * The file keeps the launcher_* entry points the frame loop already calls.
  */
 #include "kernel.h"
+#include "textglue.h"
 #include "appdb.h"
 #include "canvas.h"
 #include "careshell.h"
@@ -115,6 +116,8 @@ app_id_t launcher_entry_app(const app_entry_t *e) { return launcher_app_id(e); }
 
 /* ---- State ------------------------------------------------------------------------- */
 static char        s_q[US_QUERY_MAX];
+static u32         s_qcaret, s_qanchor;       /* caret and selection in the find field */
+static struct tundo *s_qundo;
 static u32         s_qlen = 0;
 static us_result_t s_res[US_MAX_RESULTS];
 static u32         s_nres = 0;
@@ -517,9 +520,16 @@ static void draw_find(rect_t r) {
                          g_theme->tx3, FONT_ROLE_UI, 3, FONT_W_REGULAR);
         if ((timer_ms() / 500) % 2 == 0) gfx_rect(tx - 1, ty + 1, 2, lh(3) - 2, g_theme->ac);
     } else {
+        u32 ca = s_qcaret > s_qlen ? s_qlen : s_qcaret, an = s_qanchor > s_qlen ? s_qlen : s_qanchor;
+        if (an != ca) {
+            u32 a = an < ca ? an : ca, b = an < ca ? ca : an;
+            i32 x0 = gfx_str_role_width_n(s_q, a, FONT_ROLE_UI, 3, FONT_W_REGULAR), x1 = gfx_str_role_width_n(s_q, b, FONT_ROLE_UI, 3, FONT_W_REGULAR);
+            if (x1 > maxw) x1 = maxw;
+            if (x0 < maxw) text_sel_band(tx + x0, tx + x1, ty - 1, lh(3) + 2);
+        }
         gfx_str_role_fit(tx, ty, maxw, s_q, g_theme->ink, FONT_ROLE_UI, 3, FONT_W_REGULAR);
         if ((timer_ms() / 500) % 2 == 0) {
-            i32 cw = gfx_str_role_width(s_q, FONT_ROLE_UI, 3, FONT_W_REGULAR);
+            i32 cw = gfx_str_role_width_n(s_q, ca, FONT_ROLE_UI, 3, FONT_W_REGULAR);
             if (cw > maxw) cw = maxw;
             gfx_rect(tx + cw + 1, ty + 1, 2, lh(3) - 2, g_theme->ac);
         }
@@ -870,6 +880,8 @@ void launcher_draw(mouse_t *m) {
         home_register();
         shell_sound(0 /* UI_SND_HOME */);
         s_q[0] = '\0'; s_qlen = 0; s_nres = 0; s_sel = 0; s_app_scroll = 0;
+        s_qcaret = s_qanchor = 0;
+        if (s_qundo) tedit_undo_clear(s_qundo);
         if (!s_backdrop_ok) build_backdrop();              /* reopening mid-close keeps it */
         motion_go(&s_anim, SPRING_ONE, MOTION_SPATIAL);    /* 320 ms, Arrive */
         s_anim_ms = now;
@@ -953,14 +965,10 @@ void launcher_handle_key(char c) {
         if (c == '\t' || k == KEY_NAV_DOWN) { s_sel = (s_sel + 1) % n; return; }
         if (k == KEY_NAV_UP) { s_sel = (s_sel - 1 + n) % n; return; }
     }
-    if (c == '\b') {
-        if (s_qlen > 0) { s_q[--s_qlen] = '\0'; s_sel = 0; run_search(); }
-        return;
-    }
-    if (c >= 32 && c <= 126 && s_qlen < US_QUERY_MAX - 1) {
-        s_q[s_qlen++] = c;
-        s_q[s_qlen] = '\0';
-        s_sel = 0;
-        run_search();
-    }
+    /* The find field: caret, selection, Ctrl+A/C/X/V/Z/Y. */
+    tedit_t t = field_tedit(s_q, US_QUERY_MAX, s_qcaret, s_qanchor, &s_qundo);
+    int res = tedit_key(&t, c, te_mods());
+    field_tedit_store(&t, &s_qcaret, &s_qanchor);
+    s_qlen = t.len;
+    if (res == TE_EDITED) { s_sel = 0; run_search(); }
 }

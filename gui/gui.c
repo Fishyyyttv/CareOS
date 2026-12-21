@@ -19,6 +19,8 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "pip/pip.h"
 #include "careflow/careflow_runner.h"
 #include "clipboard.h"
+#include "ctxmenu.h"
+#include "deskdrag.h"
 #include "dnd.h"
 #include "fassoc.h"
 #include "shellext.h"
@@ -660,7 +662,9 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     widgethost_draw(true);
     alttab_draw();                      /* Alt+Tab switcher */
 
+    deskdrag_draw();
     clip_popup_draw(mouse);
+    ctxmenu_draw(mouse);
     fassoc_ui_draw(mouse);
     dnd_draw(mouse);                    /* the drag ghost rides above the overlays */
     shell_ext_draw(mouse);              /* screenshot overlay, Sound popover, recording badge */
@@ -905,6 +909,7 @@ void gui_run(void) {
                 }
 
                 if (appguard_qa_key(wm_focused(), c)) { activity = true; continue; }   /* QA builds only */
+                if (ctxmenu_handle_key(c)) { activity = true; continue; }             /* a right-click menu has the keys */
                 if (keyboard_alt_held() && keyboard_ctrl_held()) {
                     if (ck == 'h' || ck == 'a') { wm_snap_focused(SNAP_LEFT); continue; }
                     if (ck == 'l' || ck == 'd') { wm_snap_focused(SNAP_RIGHT); continue; }
@@ -1174,6 +1179,10 @@ void gui_run(void) {
             } else if (widgethost_dragging()) {
                 widgethost_mouse(&mouse, true);
                 if (hover_motion) { partial_req = true; hover_motion = false; }
+            } else if (ctxmenu_handle_mouse(&mouse)) {             /* a right-click menu is above everything */
+                needs_redraw = true;
+            } else if (deskdrag_active() && deskdrag_handle_mouse(&mouse)) {   /* a box drawn on the desktop */
+                needs_redraw = true;
             } else if (shell_ext_handle_mouse(&mouse)) {           /* modal overlays first: screenshot region, Sound popover */
                 if (mouse_changed) needs_redraw = true;
             } else if (dnd_handle_mouse(&mouse)) {
@@ -1223,6 +1232,8 @@ void gui_run(void) {
                     if (mouse_changed) needs_redraw = true;
                 } else {
                     if (canvas_on() && mouse.left_clicked) wm_unfocus();     /* the canvas takes the keyboard */
+                    if ((mouse.left_clicked || mouse.right_clicked) && !desktop_point_taken(mouse.x, mouse.y))
+                        deskdrag_press(&mouse);                              /* a box may follow */
                     desktop_handle_mouse(&mouse);
                     wm_handle_mouse(&mouse);
                 }
@@ -1237,7 +1248,7 @@ void gui_run(void) {
             if (mouse_changed) wm_touch_input(activity || mouse.left);
             s_hover_on_shelf = hover_on_shelf_now;
             if (hover_motion) activity = true;          /* motion nobody drew partially: whole frame */
-            if (dnd_active() || clip_popup_visible() || fassoc_ui_visible()) { activity = true; g_redraw_why |= 1u << 9; }
+            if (dnd_active() || clip_popup_visible() || fassoc_ui_visible() || ctxmenu_visible()) { activity = true; g_redraw_why |= 1u << 9; }
             if (activity) needs_redraw = true;
             careflow_tick();
             pip_tick(mouse.x, mouse.y, (u32)(timer_ms() - g_last_activity_tick));

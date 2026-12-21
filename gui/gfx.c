@@ -6,6 +6,7 @@
 #include "scale.h"
 #include "kernel.h"
 #include "gui.h"
+#include "textglue.h"
 #include "latecursor.h"
 #include "aa.h"
 #include "inspect.h"
@@ -1548,14 +1549,22 @@ void textinput_draw(const textinput_t *t){
     gfx_rect_rounded_outline(x, y, w, h, CDL_R_INPUT, border_col);
     i32 pad = 10;
     i32 ty  = y + (h - (i32)(FONT_H * GFX_FONT_SCALE)) / 2;
+    if (t->focused && t->anchor != t->cursor && t->anchor <= t->len && t->cursor <= t->len) {
+        u32 a = t->anchor < t->cursor ? t->anchor : t->cursor, b = t->anchor < t->cursor ? t->cursor : t->anchor;
+        gfx_rect_blend(x + pad + gfx_str_width_n(t->buf, a, FONT_BODY), ty - 1,
+                       gfx_str_width_n(t->buf + a, b - a, FONT_BODY), (i32)(FONT_H * GFX_FONT_SCALE) + 2, g_theme->accent, 70);
+    }
     if (t->len > 0) { gfx_str_clipped(x + pad, ty, w - pad * 2, t->buf, COL_TEXT, COL_TRANSPARENT); }
     else { gfx_str_clipped(x + pad, ty, w - pad * 2, t->placeholder, COL_MUTED, COL_TRANSPARENT); }
     if (t->focused) { i32 cx = x + pad + gfx_str_width_n(t->buf, t->cursor, FONT_BODY); gfx_vline(cx, y + 4, h - 8, COL_ACCENT); }
 }
 
+/* Single-line editing through the shared engine (no undo history here). */
 void textinput_key(textinput_t *t,char c){
-    if(c=='\b'){if(t->len>0){t->len--;t->buf[t->len]='\0';if(t->cursor>0)t->cursor--;}}
-    else if(c>=32&&c<127&&t->len<TEXTINPUT_MAX-1){ t->buf[t->len++]=c; t->buf[t->len]='\0'; t->cursor++; }
+    tedit_t e = field_tedit(t->buf, TEXTINPUT_MAX, t->cursor, t->anchor, NULL);
+    tedit_key(&e, c, te_mods());
+    field_tedit_store(&e, &t->cursor, &t->anchor);
+    t->len = e.len;
 }
 void textinput_handle_mouse(textinput_t *t, const mouse_t *m){ if (!t || !m || !m->left_clicked) return; t->focused = rect_contains(t->rect, m->x, m->y); t->hover = t->focused; }
 

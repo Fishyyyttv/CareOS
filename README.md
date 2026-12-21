@@ -49,6 +49,37 @@ separate **Flows** (Develop, Study, ...) that remember what was open in each.
 - Colours picked from your wallpaper, your own pictures as backgrounds, moving backgrounds
 - Widgets you can add, move and write yourself
 
+**Editing, menus and windows**
+- Select text with the mouse in every app: drag, double-click for a word, triple-click for a line, Shift+click or
+  Shift+arrows to extend. `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+Z`, `Ctrl+Y` and `Ctrl+A` work everywhere text can be typed
+- In the Terminal, `Ctrl+C` copies when something is selected and stops the running command otherwise
+- Right-click menus: Cut, Copy, Paste and Undo on text, a window menu on every title bar, and on the desktop
+  **New** (folder, text file, note), **Change background**, tidy up, select all windows and more
+- Drag a box on the desktop to select windows, then drag any of them to move the whole group
+- Right-drag a box and pick an app: it opens at exactly that size and place
+- Content grows with the window: stretch a window on the canvas and its text and controls get bigger with it, so a
+  window enlarged while zoomed out stays readable. Hold Shift to resize without scaling, or pick a size from the
+  title bar's **Content size** menu
+
+<table>
+  <tr>
+    <td width="50%"><img src="media/desk-menu.webp" alt="The desktop menu with New" width="100%"></td>
+    <td width="50%"><img src="media/desk-box.webp" alt="Right-drag a box to open an app in it" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Right-click the desktop</sub></td>
+    <td align="center"><sub>Right-drag a box, then pick the app to open there</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="media/select-text.webp" alt="A word selected in Notes at 200 %" width="100%"></td>
+    <td width="50%"><img src="media/content-size.webp" alt="The window menu with Content size" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Select, copy and paste anywhere, here in Notes at 200 %</sub></td>
+    <td align="center"><sub>The window menu, with Content size</sub></td>
+  </tr>
+</table>
+
 ---
 
 ## Meet Pip

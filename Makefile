@@ -392,6 +392,7 @@ C_SRC     := kernel/kernel.c       \
              gui/mouse.c           \
              gui/wm.c              \
              gui/clipboard.c \
+             gui/ctxmenu.c gui/tedit.c gui/textglue.c gui/deskdrag.c gui/cscale.c \
              gui/clip_wire.c \
              gui/dnd.c \
              gui/dnd_wire.c \
@@ -878,6 +879,12 @@ $(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
 HOST_TESTS    += vgpu_cmd
 HT_SRC_vgpu_cmd := drivers/vgpu_cmd.c
 $(HOST_TEST_DIR)/test_vgpu_cmd: drivers/vgpu_cmd.h
+HOST_TESTS    += tedit
+HT_SRC_tedit := gui/tedit.c
+$(HOST_TEST_DIR)/test_tedit: gui/tedit.h
+HOST_TESTS    += cscale
+HT_SRC_cscale := gui/cscale.c
+$(HOST_TEST_DIR)/test_cscale: gui/cscale.h
 $(HOST_TEST_DIR)/test_svga_fifo: drivers/svga_fifo.h
 HOST_TESTS    += store_catalog
 HT_SRC_store_catalog := kernel/carevm.c

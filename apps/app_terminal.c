@@ -24,6 +24,7 @@
 #include "perf.h"
 #include "ui.h"
 #include "pip/pip.h"
+#include "../gui/textglue.h"
 
 /* -- Terminal Themes & Customization --------------------------------------
  * Each theme carries its own foreground so text stays legible on its own
@@ -121,6 +122,11 @@ typedef struct {
     u32  scroll_ms;                /* last wheel / page scroll */
     struct fs_node *cwd;           /* this session's folder (term_cwd is swapped in per call) */
     bool cwd_set;
+    /* Selection over the scrollback: byte offsets into text_buf. It is
+     * dropped when the scrollback changes (new output, or trimming). */
+    bool sel_on, sel_drag;
+    u32  sel_anchor, sel_caret;
+    u32  sel_seen_len;             /* text_len when the selection was made */
 } term_state_t;
 
 typedef struct { i32 lh, mono_lh, pad_x, pad_y, status_h, text_y, text_h, text_x, text_w; u32 vis; } term_metrics_t;
@@ -1273,6 +1279,68 @@ static void term_draw_popover(term_state_t *st, const term_metrics_t *m, const t
     }
 }
 
+/* -- Selection ------------------------------------------------------------ */
+static bool term_sel(window_t *w, term_state_t *st, u32 *a, u32 *b) {
+    if (!st || !st->sel_on) return false;
+    if (st->sel_seen_len != w->text_len) { st->sel_on = false; return false; }
+    u32 x = st->sel_anchor, y = st->sel_caret;
+    if (x > w->text_len) x = w->text_len;
+    if (y > w->text_len) y = w->text_len;
+    *a = x < y ? x : y; *b = x < y ? y : x;
+    return *b > *a;
+}
+
+/* The scrollback offset under (x, y). Rich rows (cards, help) count as
+ * their start; the live prompt row and below as the end. */
+static u32 term_pos_at(window_t *w, term_state_t *st, i32 x, i32 y) {
+    term_metrics_t m = term_metrics(w);
+    i32 row = (y - m.text_y) / m.lh;
+    if (y < m.text_y) row = -1;
+    i32 li_i = (i32)w->scroll + row;
+    if (li_i < 0) li_i = 0;
+    u32 li = (u32)li_i;
+    if (li >= st->n) return w->text_len;
+    while (li > 0 && st->lines[li].len == TERM_VL_CONT) li--;
+    const term_vline_t *vl = &st->lines[li];
+    if (vl->len >= 2 && w->text_buf[vl->off] == TERM_MARK) return vl->off;
+    if (vl->len == TERM_VL_CONT) return vl->off;
+    i32 cw = term_char_w('M'); if (cw < 1) cw = 1;
+    i32 col = (x - m.text_x + cw / 2) / cw;
+    if (col < 0) col = 0;
+    return vl->off + ((u32)col < vl->len ? (u32)col : vl->len);
+}
+
+/* Copy the selection; markers of rich lines are left out. */
+static bool term_copy_sel(window_t *w, term_state_t *st) {
+    u32 a, b;
+    if (!term_sel(w, st, &a, &b)) return false;
+    u32 n = b - a; if (n > CLIP_TEXT_MAX) n = CLIP_TEXT_MAX;
+    char *tmp = (char *)kmalloc(n + 1);
+    if (!tmp) return false;
+    /* Plain text as it is; a prompt line as "user:~$ command"; other
+     * rich lines (cards) as their fields with spaces between. */
+    u32 o = 0, field = 0;
+    char kind = 0;
+    for (u32 i = a; i < a + n && o < n; i++) {
+        char c = w->text_buf[i];
+        bool sol = i == 0 || w->text_buf[i - 1] == '\n';
+        if (sol) { kind = 0; field = 0; }
+        if (sol && c == TERM_MARK) { kind = i + 1 < w->text_len ? w->text_buf[i + 1] : '?'; i++; continue; }
+        if (kind && c == TERM_SEP) {
+            const char *sep = kind == 'P' ? (field == 0 ? ":" : "$ ") : " ";
+            for (; *sep && o < n; sep++) tmp[o++] = *sep;
+            field++;
+            continue;
+        }
+        if (c == '\n' || c == '\t' || ((u8)c >= 32 && (u8)c < 127)) tmp[o++] = c;
+    }
+    clip_set_source(APP_TERMINAL);
+    clip_set_text(tmp, o, false);
+    clip_set_source(APP_NONE);
+    kfree(tmp);
+    return true;
+}
+
 static void term_draw_impl(window_t *w){
     rect_t cr = wm_client_rect(w);
     term_pal_t p = term_pal();
@@ -1293,6 +1361,8 @@ static void term_draw_impl(window_t *w){
     st->run_n = 0;
 
     gfx_set_clip(cr.x, m.text_y, cr.w, m.text_h);
+    u32 sa = 0, sb = 0;
+    bool have_sel = term_sel(w, st, &sa, &sb);
     for (u32 li = w->scroll; li < st->n && li < w->scroll + m.vis; li++) {
         i32 y = m.text_y + (i32)(li - w->scroll) * m.lh;
         const term_vline_t *vl = &st->lines[li];
@@ -1304,8 +1374,16 @@ static void term_draw_impl(window_t *w){
             continue;
         }
         if (vl->len >= 2 && w->text_buf[vl->off] == TERM_MARK) {
+            if (have_sel && sa <= vl->off && sb > vl->off)          /* a selected card or prompt line */
+                text_sel_band(m.text_x - 4, m.text_x + m.text_w, y + 1, m.lh - 2);
             term_draw_rich(w, st, &m, &p, vl, y);
             continue;
+        }
+        if (have_sel && sb > vl->off && sa <= vl->off + vl->len) {
+            i32 cw = term_char_w('M');
+            u32 c0 = sa > vl->off ? sa - vl->off : 0, c1 = (sb < vl->off + vl->len ? sb : vl->off + vl->len) - vl->off;
+            i32 x1 = m.text_x + (i32)c1 * cw + (sb > vl->off + vl->len ? cw / 2 : 0);
+            text_sel_band(m.text_x + (i32)c0 * cw, x1, y + (m.lh - m.mono_lh) / 2 - 1, m.mono_lh + 2);
         }
         char tmp[1024];
         u32 len = vl->len < sizeof(tmp) - 1 ? vl->len : (u32)sizeof(tmp) - 1;
@@ -1455,6 +1533,33 @@ static void term_click_impl(window_t *w, i32 x, i32 y) {
         return;
     }
     st->comp_open = false;
+    /* Press in the output: a fresh selection point (double click: a word,
+     * triple: the line), extended by dragging. */
+    term_metrics_t m = term_metrics(w);
+    if (y >= m.text_y && y < m.text_y + m.text_h) {
+        u32 pos = term_pos_at(w, st, x, y), n = gui_click_count(x, y);
+        bool keep = keyboard_shift_held() && st->sel_on && st->sel_seen_len == w->text_len;
+        tedit_t t; kmemset(&t, 0, sizeof t);
+        t.buf = w->text_buf; t.len = t.cap = w->text_len; t.multiline = true;
+        t.anchor = keep ? st->sel_anchor : pos; t.caret = keep ? st->sel_caret : pos;
+        tedit_click(&t, pos, n, keep, (tdrag_t *)&w->tdrag);
+        st->sel_anchor = t.anchor; st->sel_caret = t.caret;
+        st->sel_on = true; st->sel_drag = true; w->text_drag = true;
+        st->sel_seen_len = w->text_len;
+    }
+}
+
+static void term_drag_impl(window_t *w, i32 x, i32 y) {
+    term_state_t *st = term_st(w);
+    if (!st || !st->sel_drag || !st->sel_on) return;
+    term_metrics_t m = term_metrics(w);
+    if (y < m.text_y) app_terminal_scroll(w, 1);                 /* drag past the edge scrolls */
+    else if (y >= m.text_y + m.text_h) app_terminal_scroll(w, -1);
+    tedit_t t; kmemset(&t, 0, sizeof t);
+    t.buf = w->text_buf; t.len = t.cap = w->text_len; t.multiline = true;
+    t.anchor = st->sel_anchor; t.caret = st->sel_caret;
+    tedit_drag(&t, term_pos_at(w, st, x, y), (const tdrag_t *)&w->tdrag);
+    st->sel_anchor = t.anchor; st->sel_caret = t.caret;
 }
 
 static void term_key_impl(window_t *w,char c){
@@ -1523,22 +1628,23 @@ static void term_key_impl(window_t *w,char c){
         g_term_theme_idx = (g_term_theme_idx + 1) % TERM_THEME_COUNT;
         notify_push("Terminal Theme", g_term_themes[g_term_theme_idx].name,
                     g_term_themes[g_term_theme_idx].prompt);
-    } else if(c==0x03){ /* Ctrl+C: Copy */
-        clip_set_source(APP_TERMINAL);
-        if (w->input_len > 0) {
-            clip_set_text(w->input_buf, w->input_len, false);
+    } else if(c==0x03){ /* Ctrl+C: copy the highlighted text, else cancel the line */
+        if (term_copy_sel(w, st)) {
+            st->sel_on = false;
         } else {
-            /* The scrollback can be far larger than the clipboard: copy its
-             * newest part, and never report more than was copied. */
-            u32 n = w->text_len < CLIP_TEXT_MAX ? w->text_len : CLIP_TEXT_MAX;
-            clip_set_text(w->text_buf + (w->text_len - n), n, false);
+            char line[260]; kstrncpy(line, w->input_buf, 255); line[255] = '\0';
+            kstrcat(line, "^C");
+            term_emit_prompt(w, line);
+            w->input_len = 0; w->input_buf[0] = '\0'; w->cursor_pos = 0;
+            if (st) { st->sugg[0] = '\0'; st->comp_open = false; st->follow = true; }
         }
-        clip_set_source(APP_NONE);
-        notify_push("Clipboard", "Copied terminal text", COL_ACCENT);
+    } else if(c==0x01){ /* Ctrl+A: select the whole scrollback */
+        if (st && w->text_len) { st->sel_on = true; st->sel_anchor = 0; st->sel_caret = w->text_len; st->sel_seen_len = w->text_len; }
     } else if(c==0x16){ /* Ctrl+V: Paste */
         u32 pl = 0; const char *pt = clip_text(&pl);
         for (u32 i=0; pt && i<pl; i++) {
             char cc = pt[i];
+            if (cc == '\n' && i + 1 < pl) cc = ' ';               /* one line: the prompt runs on Enter */
             if (cc >= 32 && cc < 127) term_insert(w, cc);
         }
     } else if(c>=32&&c<127){
@@ -1564,6 +1670,23 @@ void app_terminal_init(window_t *w)                      { term_init_impl(w); te
 void app_terminal_draw(window_t *w)                      { term_enter(w); term_draw_impl(w); term_leave(w); }
 void app_terminal_key(window_t *w, char c)               { term_enter(w); term_key_impl(w, c); term_leave(w); }
 void app_terminal_click(window_t *w, i32 x, i32 y)       { term_enter(w); term_click_impl(w, x, y); term_leave(w); }
+void app_terminal_drag(window_t *w, i32 x, i32 y)        { term_drag_impl(w, x, y); }
+void app_terminal_release(window_t *w) {
+    term_state_t *st = term_st(w);
+    if (!st) return;
+    st->sel_drag = false;
+    u32 a, b;
+    if (!term_sel(w, st, &a, &b)) st->sel_on = false;   /* a plain click leaves no selection */
+}
+/* Right-click: Copy (when text is highlighted), Paste into the prompt, Select all. */
+bool app_terminal_rclick(window_t *w, i32 x, i32 y) {
+    term_state_t *st = term_st(w);
+    if (!st) return false;
+    u32 a, b;
+    bool sel = term_sel(w, st, &a, &b);
+    textmenu_open(w, x, y, TM_EDITABLE | TM_NO_CUT | (sel ? TM_HAS_SEL : 0));
+    return true;
+}
 void app_terminal_run(window_t *w, const char *cmd)      { term_enter(w); term_run_impl(w, cmd); term_leave(w); }
 bool app_terminal_toolbar(window_t *w, rect_t bar)       { term_enter(w); bool r = term_toolbar_impl(w, bar); term_leave(w); return r; }
 

@@ -10,6 +10,7 @@
  * Changes save on their own after a short pause, when switching notes and
  * when the window closes. */
 #include "apps_common.h"
+#include "../gui/textglue.h"
 #include "ui.h"
 #include "notes_md.h"
 #include "drafts.h"
@@ -51,6 +52,8 @@ typedef struct {
     i32    line_y[256]; u32 line_off[256]; u32 nlines;   /* logical lines as drawn */
     u32    restored_ms;    /* when a draft was put back ("Restored unsaved changes") */
     bool   from_draft;     /* the open text came from a draft not yet saved */
+    i32    ex, ew;         /* text column as last drawn */
+    bool   sel_drag;       /* left button held after a press in the text */
 } nstate_t;
 
 static nstate_t *nst(window_t *w) {
@@ -213,6 +216,7 @@ static void note_save(window_t *w, nstate_t *s) {
     notes_scan(s);
 }
 
+static void notes_undo_reset(window_t *w);
 static void note_open(window_t *w, nstate_t *s, const char *path) {
     note_save(w, s);
     fs_node_t *f = vfs_resolve_path(path);
@@ -221,6 +225,7 @@ static void note_open(window_t *w, nstate_t *s, const char *path) {
     win_clear(w);
     if (f->size) win_append(w, vfs_file_str(f));
     w->cursor_pos = w->text_len;
+    notes_undo_reset(w);
     s->scroll_px = 0; s->dirty = false; s->del_armed = false;
     s->focus = 0;
     s->follow_caret = true;
@@ -256,20 +261,22 @@ static void note_new(window_t *w, nstate_t *s) {
 static u32 line_start(window_t *w, u32 i) { while (i > 0 && w->text_buf[i - 1] != '\n') i--; return i; }
 static u32 line_end_at(window_t *w, u32 i) { while (i < w->text_len && w->text_buf[i] != '\n') i++; return i; }
 
+static void notes_touched(nstate_t *s) { s->dirty = true; s->dirty_ms = timer_ms(); s->follow_caret = true; }
+/* Text changed without the engine: its undo steps no longer fit. */
+static void notes_undo_reset(window_t *w) {
+    if (w->undo) tedit_undo_clear(w->undo);
+    w->sel_anchor = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
+}
 static void ed_insert(window_t *w, nstate_t *s, const char *t, u32 n) {
-    if (!win_reserve(w, w->text_len + n + 1)) return;
-    u32 c = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
-    for (u32 i = w->text_len + 1; i-- > c;) w->text_buf[i + n] = w->text_buf[i];
-    kmemcpy(w->text_buf + c, t, n);
-    w->text_len += n; w->cursor_pos = c + n;
-    s->dirty = true; s->dirty_ms = timer_ms(); s->follow_caret = true;
+    tedit_t te = win_tedit(w, true);
+    if (tedit_insert(&te, t, n)) notes_touched(s);
+    win_tedit_store(w, &te);
 }
 static void ed_erase(window_t *w, nstate_t *s, u32 at, u32 n) {
-    if (at >= w->text_len) return;
-    if (at + n > w->text_len) n = w->text_len - at;
-    for (u32 i = at; i + n <= w->text_len; i++) w->text_buf[i] = w->text_buf[i + n];
-    w->text_len -= n;
-    s->dirty = true; s->dirty_ms = timer_ms(); s->follow_caret = true;
+    tedit_t te = win_tedit(w, true);
+    tedit_set_caret(&te, at, false); tedit_set_caret(&te, at + n, true);
+    if (tedit_delete_sel(&te)) notes_touched(s);
+    win_tedit_store(w, &te);
 }
 static void ed_toggle_prefix(window_t *w, nstate_t *s, const char *prefix) {
     u32 ls = line_start(w, w->cursor_pos);
@@ -280,13 +287,29 @@ static void ed_toggle_prefix(window_t *w, nstate_t *s, const char *prefix) {
     if (w->text_len > before) w->cursor_pos += pl;
     else if (w->text_len < before) w->cursor_pos = w->cursor_pos >= ls + pl ? w->cursor_pos - pl : ls;
     s->dirty = true; s->dirty_ms = timer_ms();
+    notes_undo_reset(w);
 }
 
 /* -- Styled line layout ----------------------------------------------------------
  * Lays out text[0..n) word by word inside maxw. style_spans == false draws
  * it as plain source (the caret line). When caret >= 0 its position is
  * reported through cx/cy. Returns the height used. */
-typedef struct { u32 slot; font_role_t role; u32 col, bold_col, italic_col; bool strike, draw; i32 gap; } lstyle_t;
+typedef struct {
+    u32 slot; font_role_t role; u32 col, bold_col, italic_col; bool strike, draw; i32 gap;
+    i32 sel_a, sel_b;      /* selection inside this text (sel_a < sel_b), drawn behind it */
+    i32 qx, qy; i32 *qpos; /* when qpos: the offset nearest (qx, qy) */
+} lstyle_t;
+
+/* The boundary in t[i..j) nearest to px, for a word drawn at x. */
+static u32 near_in_word(const char *t, u32 i, u32 j, i32 x, i32 px, const lstyle_t *st, font_weight_t wt) {
+    u32 best = i; i32 bd = px > x ? px - x : x - px;
+    for (u32 c = i + 1; c <= j; c++) {
+        i32 cx = x + gfx_str_role_width_n(t + i, c - i, st->role, st->slot, wt);
+        i32 d = px > cx ? px - cx : cx - px;
+        if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+}
 
 static i32 layout_text(const char *t, u32 n, bool spans, const lstyle_t *st, i32 x0, i32 y0, i32 maxw,
                        i32 caret, i32 *cx, i32 *cy) {
@@ -296,6 +319,8 @@ static i32 layout_text(const char *t, u32 n, bool spans, const lstyle_t *st, i32
     i32 lhp = gfx_role_line_h(st->role, st->slot) + st->gap;
     i32 x = x0, y = y0;
     if (caret == 0 && cx) { *cx = x; *cy = y; }
+    bool q = st->qpos != NULL, qdone = false;
+    if (q && st->qy < y0) { *st->qpos = 0; qdone = true; }
     for (u32 k = 0; k < ns; k++) {
         font_weight_t wt = (sp[k].style & NS_BOLD) ? FONT_W_BOLD : FONT_W_REGULAR;
         u32 col = (sp[k].style & NS_BOLD) ? st->bold_col : (sp[k].style & NS_ITALIC) ? st->italic_col : st->col;
@@ -306,7 +331,19 @@ static i32 layout_text(const char *t, u32 n, bool spans, const lstyle_t *st, i32
             while (j < end && t[j] == ' ') j++;               /* word + its spaces */
             i32 ww = gfx_str_role_width_n(t + i, j - i, st->role, st->slot, wt);
             i32 wword = gfx_str_role_width_n(t + i, j - i - (t[j - 1] == ' ' ? 1 : 0), st->role, st->slot, wt);
-            if (x > x0 && x + wword > x0 + maxw) { x = x0; y += lhp; }
+            if (x > x0 && x + wword > x0 + maxw) {
+                if (q && !qdone && st->qy < y + lhp) { *st->qpos = (i32)i; qdone = true; }   /* right of a wrapped row */
+                x = x0; y += lhp;
+            }
+            if (st->draw && st->sel_b > st->sel_a && st->sel_a < (i32)j && st->sel_b > (i32)i) {
+                u32 a = st->sel_a > (i32)i ? (u32)st->sel_a : i, b = st->sel_b < (i32)j ? (u32)st->sel_b : j;
+                i32 bx0 = x + gfx_str_role_width_n(t + i, a - i, st->role, st->slot, wt);
+                i32 bx1 = x + gfx_str_role_width_n(t + i, b - i, st->role, st->slot, wt);
+                text_sel_band(bx0, bx1, y - 1, lhp - st->gap + 2);
+            }
+            if (q && !qdone && st->qy >= y && st->qy < y + lhp && (st->qx < x + ww || (j >= end && k + 1 == ns))) {
+                *st->qpos = (i32)near_in_word(t, i, j, x, st->qx, st, wt); qdone = true;
+            }
             if (st->draw) {
                 char buf[128]; u32 m = j - i < 127 ? j - i : 127;
                 kmemcpy(buf, t + i, m); buf[m] = '\0';
@@ -320,6 +357,8 @@ static i32 layout_text(const char *t, u32 n, bool spans, const lstyle_t *st, i32
             x += ww; i = j;
         }
     }
+    if (st->draw && st->sel_b > (i32)n && st->sel_a <= (i32)n) text_sel_band(x, x + 8, y - 1, lhp - st->gap + 2);   /* the newline */
+    if (q && !qdone) *st->qpos = (i32)n;
     return y - y0 + lhp;
 }
 
@@ -508,6 +547,9 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
     hit(s, rect_make(x, top, wd, bottom - top), NA_EDITOR, 0);
     u32 caret = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
     u32 cl = line_start(w, caret);
+    u32 anc = w->sel_anchor > w->text_len ? w->text_len : w->sel_anchor;
+    u32 sa = anc < caret ? anc : caret, sb = anc < caret ? caret : anc;
+    s->ex = ex; s->ew = ew;
     i32 cy = top - s->scroll_px;
     i32 caret_x = -1, caret_y = 0, caret_h = lh(2);
     s->nlines = 0;
@@ -518,7 +560,7 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         const char *t = w->text_buf + i;
         u32 n = e - i, off = 0;
         nl_kind_t k = notes_line_kind(t, n, &off);
-        bool raw = i == cl;                                   /* caret line: source */
+        bool raw = i == cl || (sb > sa && sa <= e && sb > i); /* caret line and selected lines: source */
         if (s->nlines < 256) { s->line_y[s->nlines] = cy; s->line_off[s->nlines] = i; s->nlines++; }
         i32 gap = 25 - lh(2); if (gap < 2) gap = 2;
         lstyle_t st = { 2, FONT_ROLE_UI, p->ink, p->ink, p->ink2, false, true, gap };
@@ -529,6 +571,7 @@ static void editor_pane(window_t *w, nstate_t *s, const npal_t *p, i32 x, i32 y,
         else if (k == NL_H2) { st.slot = 3; st.col = p->ink; st.gap = 6; }
         if (raw) {
             if (k != NL_H1 && k != NL_H2) st.col = p->ink;
+            if (sb > sa) { st.sel_a = (i32)sa - (i32)i; st.sel_b = (i32)sb - (i32)i; }
             hgt = layout_text(t, n, false, &st, lx, cy, lw, rel_caret, &ccx, &ccy);
             caret_h = gfx_role_line_h(st.role, st.slot);
         } else if (k == NL_BLANK) {
@@ -634,6 +677,47 @@ void app_notes_draw(window_t *w){
     if (sb) notes_sbar(w, s, &p, ex, cr.y + cr.h - sb, ew);
 }
 
+/* The text offset under (x, y): the line as drawn, laid out as source. */
+static u32 notes_pos_at(window_t *w, nstate_t *s, i32 x, i32 y) {
+    if (!s->nlines) return w->text_len;
+    u32 k = 0;
+    while (k + 1 < s->nlines && y >= s->line_y[k + 1]) k++;
+    u32 i = s->line_off[k], e = line_end_at(w, i);
+    u32 off = 0;
+    nl_kind_t kd = notes_line_kind(w->text_buf + i, e - i, &off);
+    npal_t p = npal();
+    i32 gap = 25 - lh(2); if (gap < 2) gap = 2;
+    lstyle_t st = { 2, FONT_ROLE_UI, p.ink, p.ink, p.ink2, false, false, gap, 0, 0, x, y, NULL };
+    if (kd == NL_H1) { st.role = FONT_ROLE_DISPLAY; st.slot = 1; st.gap = 6; }
+    else if (kd == NL_H2) { st.slot = 3; st.gap = 6; }
+    i32 pos = 0; st.qpos = &pos;
+    layout_text(w->text_buf + i, e - i, false, &st, s->ex, s->line_y[k], s->ew, -1, NULL, NULL);
+    return i + (u32)pos;
+}
+
+void app_notes_drag(window_t *w, i32 x, i32 y) {
+    nstate_t *s = nst(w);
+    if (!s || !s->sel_drag || !s->open[0]) return;
+    tedit_t te = win_tedit(w, true);
+    tedit_drag(&te, notes_pos_at(w, s, x, y), (const tdrag_t *)&w->tdrag);
+    win_tedit_store(w, &te);
+    s->follow_caret = true;
+}
+void app_notes_release(window_t *w) { nstate_t *s = nst(w); if (s) s->sel_drag = false; }
+
+bool app_notes_rclick(window_t *w, i32 x, i32 y) {
+    nstate_t *s = nst(w);
+    if (!s || !s->open[0] || x < s->ex - 40) return false;
+    tedit_t te = win_tedit(w, true);
+    u32 pos = notes_pos_at(w, s, x, y), a, b;
+    if (!tedit_sel(&te, &a, &b) || pos < a || pos > b) tedit_set_caret(&te, pos, false);
+    win_tedit_store(w, &te);
+    s->focus = 0;
+    textmenu_open(w, x, y, TM_EDITABLE | (tedit_has_sel(&te) ? TM_HAS_SEL : 0) |
+                           (tedit_can_undo(&te) ? TM_UNDO : 0) | (tedit_can_redo(&te) ? TM_REDO : 0));
+    return true;
+}
+
 void app_notes_click(window_t *w, i32 x, i32 y){
     nstate_t *s = nst(w);
     if (!s) return;
@@ -671,17 +755,15 @@ void app_notes_click(window_t *w, i32 x, i32 y){
             } else { s->del_armed = true; s->del_ms = timer_ms(); }
             break;
         case NA_CHECKBOX:
-            if (notes_toggle_check(w->text_buf, w->text_len, (u32)h->arg)) { s->dirty = true; s->dirty_ms = timer_ms(); }
+            if (notes_toggle_check(w->text_buf, w->text_len, (u32)h->arg)) { s->dirty = true; s->dirty_ms = timer_ms(); notes_undo_reset(w); }
             break;
-        case NA_LINE: {
-            /* caret to the end of the clicked line (or its start when the
-             * click is left of the text) */
-            u32 ls = (u32)h->arg, le = line_end_at(w, ls);
-            w->cursor_pos = (x < h->r.x + 80) ? ls : le;
-            s->focus = 0;
+        case NA_LINE: case NA_EDITOR: {
+            tedit_t te = win_tedit(w, true);
+            tedit_click(&te, notes_pos_at(w, s, x, y), gui_click_count(x, y), keyboard_shift_held(), (tdrag_t *)&w->tdrag);
+            win_tedit_store(w, &te);
+            s->focus = 0; s->sel_drag = true; w->text_drag = true;
             break;
         }
-        case NA_EDITOR: w->cursor_pos = w->text_len; s->focus = 0; break;
         default: break;
         }
         return;
@@ -720,49 +802,48 @@ void app_notes_key(window_t *w,char c){
         return;
     }
     if (!s->open[0]) { if (c == '\n') note_new(w, s); return; }
-    u32 cp = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
-    w->cursor_pos = cp;
+    u32 mods = te_mods();
+    bool shift = (mods & TE_SHIFT) != 0;
+    tedit_t te = win_tedit(w, true);
+    u32 cp = te.caret;
     s->follow_caret = true;
-    if (k == KEY_NAV_LEFT)  { if (cp) w->cursor_pos--; return; }
-    if (k == KEY_NAV_RIGHT) { if (cp < w->text_len) w->cursor_pos++; return; }
-    if (k == KEY_NAV_HOME)  { w->cursor_pos = line_start(w, cp); return; }
-    if (k == KEY_NAV_END)   { w->cursor_pos = line_end_at(w, cp); return; }
     if (k == KEY_NAV_UP || k == KEY_NAV_DOWN) {
-        u32 ls = line_start(w, cp), col = cp - ls;
-        u32 ns;
-        if (k == KEY_NAV_UP) { if (!ls) { w->cursor_pos = 0; return; } ns = line_start(w, ls - 1); }
-        else { u32 le = line_end_at(w, cp); if (le >= w->text_len) { w->cursor_pos = w->text_len; return; } ns = le + 1; }
-        u32 ne = line_end_at(w, ns);
-        w->cursor_pos = ns + (col < ne - ns ? col : ne - ns);
+        u32 ls = tedit_line_start(&te, cp), col = cp - ls, ns, to;
+        if (k == KEY_NAV_UP) {
+            if (!ls) to = 0;
+            else { ns = tedit_line_start(&te, ls - 1); u32 ne = tedit_line_end(&te, ns); to = ns + (col < ne - ns ? col : ne - ns); }
+        } else {
+            u32 le = tedit_line_end(&te, cp);
+            if (le >= te.len) to = te.len;
+            else { ns = le + 1; u32 ne = tedit_line_end(&te, ns); to = ns + (col < ne - ns ? col : ne - ns); }
+        }
+        tedit_set_caret(&te, to, shift);
+        win_tedit_store(w, &te);
         return;
     }
     if (k == KEY_NAV_PGUP)  { s->scroll_px -= s->view_h * 3 / 4; s->follow_caret = false; return; }
     if (k == KEY_NAV_PGDN)  { s->scroll_px += s->view_h * 3 / 4; s->follow_caret = false; return; }
-    if (k == KEY_NAV_DELETE) { ed_erase(w, s, cp, 1); return; }
-    if (c == '\b') { if (cp) { ed_erase(w, s, cp - 1, 1); w->cursor_pos = cp - 1; } return; }
-    if (c == 0x02) { ed_insert(w, s, "****", 4); w->cursor_pos -= 2; return; }   /* Ctrl+B */
-    if (c == 0x03) {                                                   /* Ctrl+C: whole note */
-        clip_set_source(APP_NOTES);
-        clip_set_text(w->text_buf, w->text_len, false);
-        clip_set_source(APP_NONE);
-        notify_push("Clipboard", "Copied the note", COL_ACCENT);
-        return;
-    }
-    if (c == 0x16) {                                                   /* Ctrl+V */
-        u32 pl = 0; const char *pt = clip_text(&pl);
-        if (pt && pl) ed_insert(w, s, pt, pl);
-        return;
-    }
-    if (c == '\n') {
+    if (c == 0x02) { ed_insert(w, s, "****", 4); w->cursor_pos -= 2; w->sel_anchor = w->cursor_pos; return; }   /* Ctrl+B */
+    if (c == '\n' && !tedit_has_sel(&te)) {
         /* Enter continues a list: "- [ ] ", "- " or "> " carry on; on an
          * empty item it ends the list instead. */
-        u32 ls = line_start(w, cp), off = 0;
-        nl_kind_t kd = notes_line_kind(w->text_buf + ls, line_end_at(w, cp) - ls, &off);
+        u32 ls = tedit_line_start(&te, cp), le = tedit_line_end(&te, cp), off = 0;
+        nl_kind_t kd = notes_line_kind(te.buf + ls, le - ls, &off);
         const char *cont = kd == NL_CHECK || kd == NL_CHECKED ? "- [ ] " : kd == NL_BULLET ? "- " : kd == NL_QUOTE ? "> " : NULL;
-        if (cont && line_end_at(w, cp) - ls <= off) { ed_erase(w, s, ls, line_end_at(w, cp) - ls); w->cursor_pos = ls; return; }
-        ed_insert(w, s, "\n", 1);
-        if (cont) ed_insert(w, s, cont, (u32)kstrlen(cont));
+        if (cont && le - ls <= off) { tedit_set_caret(&te, ls, false); tedit_set_caret(&te, le, true); tedit_delete_sel(&te); }
+        else {
+            char ins[16]; u32 n = 0; ins[n++] = '\n';
+            if (cont) for (const char *q = cont; *q; q++) ins[n++] = *q;
+            tedit_undo_break(&te); tedit_insert(&te, ins, n); tedit_undo_break(&te);
+        }
+        win_tedit_store(w, &te);
+        notes_touched(s);
         return;
     }
-    if (c >= 32 && c < 127) { char ch = c; ed_insert(w, s, &ch, 1); }
+    if (c == 0x03 || c == 0x18) clip_set_source(APP_NOTES);
+    int res = tedit_key(&te, c, mods);
+    clip_set_source(APP_NONE);
+    win_tedit_store(w, &te);
+    if (res == TE_EDITED) notes_touched(s);
 }
+

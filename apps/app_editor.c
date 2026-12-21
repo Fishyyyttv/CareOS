@@ -9,6 +9,7 @@
  * w->text_buf holds the active tab; the others keep their text in their
  * tab slot. w->tab: 0 normal, 1 find, 2 replace, 3 open/save path. */
 #include "apps_common.h"
+#include "../gui/textglue.h"
 #include "ui.h"
 #include "care_syntax.h"
 #include "pip/pip.h"
@@ -55,11 +56,13 @@ typedef struct {
     i32    pane_h;                /* panel height incl. header (drag the top edge) */
     bool   term_focus;            /* keys go to the active terminal */
     bool   split_drag;
+    bool   sel_drag;        /* the left button is held after a press in the code */
     rect_t pane_body;             /* terminal body as last drawn (wheel hit test) */
     u32    draft_due;             /* when to refresh ~/.drafts/editor.draft (0: nothing pending) */
     u32    restored_ms;           /* "Restored unsaved changes" shows for a while after this */
 } estate_t;
 
+static void ed_reset_undo(window_t *w);
 static estate_t *est(window_t *w) {
     if (!w->app_state) {
         estate_t *s = (estate_t *)kmalloc(sizeof(estate_t));
@@ -166,6 +169,7 @@ static void editor_save_to_path(window_t *w, const char *path) {
  * are refused and the current document is kept: opening a truncated copy
  * used to let Save write the cut-down text back over the file. */
 static bool editor_load(window_t *w, fs_node_t *f) {
+    ed_reset_undo(w);
     u32 len = f->size;
     const char *src = vfs_file_str(f);
     if (len + 1 > WIN_TEXT_MAX || !win_reserve(w, len + 1)) {
@@ -176,7 +180,7 @@ static bool editor_load(window_t *w, fs_node_t *f) {
     w->text_len = len;
     w->text_buf[len] = '\0';
     w->scroll = 0;
-    w->cursor_pos = 0;
+    w->cursor_pos = 0; w->sel_anchor = 0;
     w->editor_modified = false;
     return true;
 }
@@ -198,6 +202,7 @@ static void tab_unpark(window_t *w, estate_t *s, u32 i) {
     w->cursor_pos = t->cursor; w->scroll = t->scroll; w->editor_modified = t->modified;
     kstrcpy(w->editor_path, t->path);
     if (t->path[0]) set_explorer_dir(s, t->path);
+    ed_reset_undo(w);
 }
 static void tab_switch(window_t *w, estate_t *s, u32 i) {
     if (i == s->cur || i >= s->ntabs) return;
@@ -355,6 +360,7 @@ static void editor_find(window_t *w) {
 }
 
 static void editor_replace_first(window_t *w) {
+    ed_reset_undo(w);
     const char *find = w->input_buf;
     const char *repl = w->input_buf + 128;
     u32 flen = (u32)kstrlen(find);
@@ -394,20 +400,26 @@ static u32 line_offset(window_t *w, u32 line) {
     return i;
 }
 
-static void ed_insert(window_t *w, const char *t, u32 n) {
-    if (!n || !win_reserve(w, w->text_len + n + 1)) return;
-    u32 c = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
-    for (u32 i = w->text_len + 1; i-- > c;) w->text_buf[i + n] = w->text_buf[i];
-    kmemcpy(w->text_buf + c, t, n);
-    w->text_len += n; w->cursor_pos = c + n;
-    w->editor_modified = true;
+/* Text changed outside the engine (a load, a tab switch, Replace): the undo
+ * steps no longer fit it. */
+static void ed_reset_undo(window_t *w) {
+    if (w->undo) tedit_undo_clear(w->undo);
+    w->sel_anchor = w->cursor_pos;
 }
-static void ed_erase(window_t *w, u32 at, u32 n) {
-    if (at >= w->text_len) return;
-    if (at + n > w->text_len) n = w->text_len - at;
-    for (u32 i = at; i + n <= w->text_len; i++) w->text_buf[i] = w->text_buf[i + n];
-    w->text_len -= n;
-    w->editor_modified = true;
+
+/* Byte offset under (x, y) in the code view. */
+static u32 ed_pos_at(window_t *w, estate_t *s, i32 x, i32 y) {
+    if (s->lh <= 0) return w->cursor_pos;
+    i32 row = (y - s->code_y) / s->lh;
+    if (y < s->code_y) row = -1;
+    i32 ln_i = (i32)w->scroll + row; if (ln_i < 0) ln_i = 0;
+    u32 ln = (u32)ln_i;
+    u32 total = line_of(w, w->text_len);
+    if (ln > total) return w->text_len;
+    u32 ls = line_offset(w, ln), le = line_end(w, ls);
+    i32 col = s->chw > 0 ? (x - s->code_x + s->chw / 2) / s->chw : 0;
+    if (col < 0) col = 0;
+    return ls + ((u32)col < le - ls ? (u32)col : le - ls);
 }
 
 /* -- Drafts: unsaved tabs survive a crash or a closed window ------------------------------ */
@@ -748,6 +760,14 @@ static void draw_code(window_t *w, estate_t *s, const epal_t *p, i32 x, i32 y, i
         if (ln == cline) gfx_rect(x, ly - 2, wd, s->lh, p->curline);
         if (s->ran && !s->ok && s->err_line == ln + 1 && !kstrcmp(s->ran_path, s->tabs[s->cur].path))
             gfx_rect_blend(x, ly - 2, wd, s->lh, g_theme->error, 40);
+        {   u32 sa, sb;
+            if (w->sel_anchor != caret && (sa = w->sel_anchor < caret ? w->sel_anchor : caret,
+                                           sb = w->sel_anchor < caret ? caret : w->sel_anchor, sb > off && sa <= e)) {
+                u32 c0 = sa > off ? sa - off : 0, c1 = (sb < e ? sb : e) - off;
+                i32 x1 = s->code_x + (i32)c1 * s->chw + (sb > e ? s->chw / 2 : 0);
+                text_sel_band(s->code_x + (i32)c0 * s->chw, x1, ly - 2, s->lh);
+            }
+        }
         char num[12]; kutoa(ln + 1, num, 10);
         i32 nw = gfx_str_role_width(num, FONT_ROLE_MONO, 2, FONT_W_REGULAR);
         gfx_str_role(x + gut - 16 - nw, ly + (s->lh - mlh) / 2 - 2, num, ln == cline ? p->ink : p->gutter, FONT_ROLE_MONO, 2, FONT_W_REGULAR);
@@ -1011,14 +1031,11 @@ void app_editor_click(window_t *w, i32 x, i32 y, mouse_t *m) {
         case EA_CODE: {
             s->term_focus = false;
             if (s->lh <= 0) break;
-            i32 row = (y - s->code_y) / s->lh; if (row < 0) row = 0;
-            u32 ln = w->scroll + (u32)row;
-            u32 total = line_of(w, w->text_len);
-            if (ln > total) ln = total;
-            u32 ls = line_offset(w, ln), le = line_end(w, ls);
-            i32 col = s->chw > 0 ? (x - s->code_x + s->chw / 2) / s->chw : 0;
-            if (col < 0) col = 0;
-            w->cursor_pos = ls + ((u32)col < le - ls ? (u32)col : le - ls);
+            u32 pos = ed_pos_at(w, s, x, y);
+            tedit_t t = win_tedit(w, true);
+            tedit_click(&t, pos, gui_click_count(x, y), keyboard_shift_held(), (tdrag_t *)&w->tdrag);
+            win_tedit_store(w, &t);
+            s->sel_drag = true; w->text_drag = true;
             if (w->tab) w->tab = 0;
             break;
         }
@@ -1103,42 +1120,6 @@ static void editor_key(window_t *w, char c){
         return;
     }
 
-    u32 cp = w->cursor_pos > w->text_len ? w->text_len : w->cursor_pos;
-    w->cursor_pos = cp;
-    if (k == KEY_NAV_LEFT)  { if (cp) w->cursor_pos--; follow_caret(w, s); return; }
-    if (k == KEY_NAV_RIGHT) { if (cp < w->text_len) w->cursor_pos++; follow_caret(w, s); return; }
-    if (k == KEY_NAV_HOME)  {
-        u32 ls = line_start(w, cp), fi = ls;
-        while (fi < w->text_len && w->text_buf[fi] == ' ') fi++;
-        w->cursor_pos = (cp == fi) ? ls : fi;                        /* smart home */
-        return;
-    }
-    if (k == KEY_NAV_END)   { w->cursor_pos = line_end(w, cp); return; }
-    if (k == KEY_NAV_UP || k == KEY_NAV_DOWN || k == KEY_NAV_PGUP || k == KEY_NAV_PGDN) {
-        u32 step = 1;
-        if ((k == KEY_NAV_PGUP || k == KEY_NAV_PGDN) && s && s->lh > 0) step = (u32)((s->code_h - 12) / s->lh) - 1;
-        if (step < 1) step = 1;
-        bool up = k == KEY_NAV_UP || k == KEY_NAV_PGUP;
-        u32 ln = line_of(w, cp), col = cp - line_start(w, cp);
-        u32 total = line_of(w, w->text_len);
-        ln = up ? (ln > step ? ln - step : 0) : (ln + step > total ? total : ln + step);
-        u32 ls = line_offset(w, ln), le = line_end(w, ls);
-        w->cursor_pos = ls + (col < le - ls ? col : le - ls);
-        follow_caret(w, s);
-        return;
-    }
-    if (k == KEY_NAV_DELETE) { ed_erase(w, cp, 1); return; }
-    if (c == '\b') {
-        if (!cp) return;
-        /* Backspace in leading spaces removes a whole indent step. */
-        u32 ls = line_start(w, cp), n = 1;
-        bool lead = true;
-        for (u32 i = ls; i < cp; i++) if (w->text_buf[i] != ' ') lead = false;
-        if (lead && cp - ls >= 4 && (cp - ls) % 4 == 0) n = 4;
-        ed_erase(w, cp - n, n); w->cursor_pos = cp - n;
-        follow_caret(w, s);
-        return;
-    }
     if (c == 0x13) {                                                 /* Ctrl+S */
         if (w->editor_path[0]) editor_save_to_path(w, w->editor_path);
         else {
@@ -1148,48 +1129,79 @@ static void editor_key(window_t *w, char c){
         }
         return;
     }
-    if (c == 0x03) {                                                 /* Ctrl+C: copy all */
-        clip_set_source(APP_EDITOR);
-        clip_set_text(w->text_buf, w->text_len, false);
-        clip_set_source(APP_NONE);
-        notify_push("Clipboard", "Copied the whole file", COL_ACCENT);
-        return;
-    }
-    if (c == 0x16) {
-        u32 pl = 0; const char *pt = clip_text(&pl);
-        if (pt && pl) { ed_insert(w, pt, pl); follow_caret(w, s); }
-        return;
-    }
-    if (c == '\n') {
-        u32 ls = line_start(w, cp), indent = 0;
-        while (ls + indent < cp && w->text_buf[ls + indent] == ' ') indent++;
-        i32 q = (i32)cp - 1;
-        while (q >= (i32)ls && w->text_buf[q] == ' ') q--;
-        if (q >= (i32)ls && w->text_buf[q] == '{') indent += 4;
+
+    /* The code: the shared engine (gui/tedit.h) plus the editor's own habits. */
+    u32 mods = te_mods();
+    bool shift = (mods & TE_SHIFT) != 0;
+    tedit_t t = win_tedit(w, true);
+    u32 cp = t.caret;
+    int res = TE_NONE;
+    if (k == KEY_NAV_HOME && !(mods & TE_CTRL)) {                     /* smart home */
+        u32 ls = tedit_line_start(&t, cp), fi = ls;
+        while (fi < t.len && t.buf[fi] == ' ') fi++;
+        tedit_set_caret(&t, cp == fi ? ls : fi, shift);
+        res = TE_MOVED;
+    } else if (k == KEY_NAV_UP || k == KEY_NAV_DOWN || k == KEY_NAV_PGUP || k == KEY_NAV_PGDN) {
+        u32 step = 1;
+        if ((k == KEY_NAV_PGUP || k == KEY_NAV_PGDN) && s && s->lh > 0) step = (u32)((s->code_h - 12) / s->lh) - 1;
+        if (step < 1) step = 1;
+        bool up = k == KEY_NAV_UP || k == KEY_NAV_PGUP;
+        u32 ln = line_of(w, cp), col = cp - line_start(w, cp);
+        u32 total = line_of(w, w->text_len);
+        ln = up ? (ln > step ? ln - step : 0) : (ln + step > total ? total : ln + step);
+        u32 ls = line_offset(w, ln), le = line_end(w, ls);
+        tedit_set_caret(&t, ls + (col < le - ls ? col : le - ls), shift);
+        res = TE_MOVED;
+    } else if (c == '\b' && !tedit_has_sel(&t) && cp && !(mods & TE_CTRL)) {
+        /* Backspace in leading spaces removes a whole indent step. */
+        u32 ls = line_start(w, cp);
+        bool lead = cp - ls >= 4 && (cp - ls) % 4 == 0;
+        for (u32 i = ls; i < cp && lead; i++) if (t.buf[i] != ' ') lead = false;
+        if (lead) { tedit_set_caret(&t, cp - 4, false); tedit_set_caret(&t, cp, true); tedit_delete_sel(&t); res = TE_EDITED; }
+        else res = tedit_key(&t, c, mods);
+    } else if (c == '\n') {                                           /* keep the indent; one more after { */
+        u32 a, b; tedit_sel(&t, &a, &b);
+        u32 ls = line_start(w, a), indent = 0;
+        while (ls + indent < a && t.buf[ls + indent] == ' ') indent++;
+        i32 q = (i32)a - 1;
+        while (q >= (i32)ls && t.buf[q] == ' ') q--;
+        if (q >= (i32)ls && t.buf[q] == '{') indent += 4;
         char ins[128]; u32 n = 0;
         ins[n++] = '\n';
         for (u32 i = 0; i < indent && n < 127; i++) ins[n++] = ' ';
-        ed_insert(w, ins, n);
-        follow_caret(w, s);
-        return;
-    }
-    if (c == '\t') { ed_insert(w, "    ", 4); return; }
-    if (c == '}') {
+        tedit_undo_break(&t); tedit_insert(&t, ins, n); tedit_undo_break(&t);
+        res = TE_EDITED;
+    } else if (c == '\t') {
+        tedit_insert(&t, "    ", 4);
+        res = TE_EDITED;
+    } else if (c == '}' && !tedit_has_sel(&t)) {                      /* a closing brace steps back */
         u32 ls = line_start(w, cp);
         bool only = cp - ls >= 4;
-        for (u32 i = ls; i < cp; i++) if (w->text_buf[i] != ' ') only = false;
-        if (only) { ed_erase(w, cp - 4, 4); w->cursor_pos = cp - 4; }
-        ed_insert(w, "}", 1);
-        return;
+        for (u32 i = ls; i < cp; i++) if (t.buf[i] != ' ') only = false;
+        if (only) { tedit_set_caret(&t, cp - 4, false); tedit_set_caret(&t, cp, true); }
+        tedit_insert(&t, "}", 1);
+        res = TE_EDITED;
+    } else {
+        if (c == 0x03 || c == 0x18) clip_set_source(APP_EDITOR);
+        res = tedit_key(&t, c, mods);
+        clip_set_source(APP_NONE);
     }
-    if (c >= 32 && c < 127) { char ch = c; ed_insert(w, &ch, 1); follow_caret(w, s); }
+    win_tedit_store(w, &t);
+    if (res == TE_EDITED) w->editor_modified = true;
+    if (res != TE_NONE) follow_caret(w, s);
 }
 
 /* -- Panel resize and wheel ------------------------------------------------------------ */
 /* Button held: drag the panel's top edge to resize it. */
 void app_editor_drag(window_t *w, i32 x, i32 y) {
-    (void)x;
     estate_t *s = (estate_t *)w->app_state;
+    if (s && s->sel_drag && !s->split_drag) {                      /* select by dragging */
+        tedit_t t = win_tedit(w, true);
+        tedit_drag(&t, ed_pos_at(w, s, x, y), (const tdrag_t *)&w->tdrag);
+        win_tedit_store(w, &t);
+        follow_caret(w, s);
+        return;
+    }
     if (!s || !s->split_drag) return;
     rect_t cr = wm_client_rect(w);
     i32 bottom = cr.y + cr.h - 30;                       /* status bar */
@@ -1201,7 +1213,22 @@ void app_editor_drag(window_t *w, i32 x, i32 y) {
 
 void app_editor_release(window_t *w) {
     estate_t *s = (estate_t *)w->app_state;
-    if (s) s->split_drag = false;
+    if (s) { s->split_drag = false; s->sel_drag = false; }
+}
+
+/* Right-click in the code: the text menu (the caret moves there first unless
+ * the click is inside the selection). True if it was the code. */
+bool app_editor_rclick(window_t *w, i32 x, i32 y) {
+    estate_t *s = est(w);
+    if (!s || s->lh <= 0 || w->tab || pane_term_active(s) && s->term_focus) return false;
+    if (x < s->code_x - 56 || y < s->code_y - 12 || y > s->code_y + s->code_h) return false;
+    tedit_t t = win_tedit(w, true);
+    u32 pos = ed_pos_at(w, s, x, y), a, b;
+    if (!tedit_sel(&t, &a, &b) || pos < a || pos > b) tedit_set_caret(&t, pos, false);
+    win_tedit_store(w, &t);
+    textmenu_open(w, x, y, TM_EDITABLE | (tedit_has_sel(&t) ? TM_HAS_SEL : 0) |
+                           (tedit_can_undo(&t) ? TM_UNDO : 0) | (tedit_can_redo(&t) ? TM_REDO : 0));
+    return true;
 }
 
 /* Wheel over the terminal scrolls its scrollback; returns true if consumed. */
