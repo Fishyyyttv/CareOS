@@ -49,6 +49,7 @@ typedef struct {
     int  (*rmdir)(lx_node_t *dir, const char *name);                       /* an empty directory */
     int  (*rename)(lx_node_t *odir, const char *oname, lx_node_t *ndir, const char *nname, u32 flags);   /* same fs */
     int  (*symlink)(lx_node_t *dir, const char *name, const char *target, const cred_t *c);
+    int  (*mknod)(lx_node_t *dir, const char *name, u8 type, u32 mode, const cred_t *c, lx_node_t **out);   /* LX_NT_SOCK; out held */
     int  (*truncate)(lx_node_t *, u64 size);
     int  (*setattr)(lx_node_t *, const lx_attr_t *);
 } lx_node_ops_t;

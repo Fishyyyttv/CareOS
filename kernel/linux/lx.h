@@ -147,6 +147,7 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #define LX_FD_PIPE_W 5
 #define LX_FD_EVENT  6
 #define LX_FD_EPOLL  7
+#define LX_FD_SOCK   8
 /* obj: the pipe / eventfd / epoll set (lx_pipe.c, lx_poll.c); each fd entry holds a reference. */
 /* obj for LX_FD_FILE / LX_FD_DIR: an lx_file_t (lx_vfs.h), shared by dup and fork. */
 typedef struct { u8 kind, std; u32 flags; void *obj; } lx_fd_t;
@@ -238,7 +239,25 @@ i64 lx_sys_getgroups(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_setgroups(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_getpriority(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_setpriority(u64, u64, u64, u64, u64, u64);
-i64  lx_sys_socket(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f);   /* no families until the network phase */
+/* Sockets (lx_sock.c). */
+i64 lx_sys_socket(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_connect(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_accept(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_accept4(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_sendto(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_recvfrom(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_sendmsg(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_recvmsg(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_sendmmsg(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_recvmmsg(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_shutdown(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_bind(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_listen(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getpeername(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_socketpair(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_setsockopt(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getsockopt(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_readv(u64, u64, u64, u64, u64, u64);
 i64  lx_console_kwrite(lx_console_t *c, const void *kbuf, u64 n);
 i64  lx_console_kread(lx_console_t *c, void *kbuf, u64 n);
 

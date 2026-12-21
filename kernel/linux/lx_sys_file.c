@@ -3,6 +3,7 @@
  * "/", the CareOS VFS at "/careos". An open file or directory is an
  * lx_file_t (offset shared by dup and fork, as on Linux). */
 #include "lx.h"
+#include "lx_sock.h"
 #include "lx_vfs.h"
 #include "cred.h"
 
@@ -237,6 +238,7 @@ static i64 do_open(i64 dirfd, u64 upath, u64 flags, u64 mode) {
     if (rc) { kfree(abs); return rc; }
     bool writing = (flags & O_ACCMODE) != 0 || (flags & (O_TRUNC | O_APPEND));
     if (!created && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) rc = -LX_EEXIST;
+    if (!rc && n->type == LX_NT_SOCK && !(flags & O_PATH)) rc = -6;            /* ENXIO: sockets are connected to, not opened */
     if (!rc && n->type == LX_NT_LNK) rc = -LX_ELOOP;                  /* O_NOFOLLOW on a link */
     if (!rc && (flags & O_DIRECTORY) && n->type != LX_NT_DIR) rc = -LX_ENOTDIR;
     if (!rc && writing && n->type == LX_NT_DIR) rc = -LX_EISDIR;
@@ -323,8 +325,8 @@ i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
     case 0: case 1030: { if ((i32)arg < 0 || (i32)arg >= LX_FD_LIMIT) return -LX_EINVAL; int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n, cmd == 1030); }  /* F_DUPFD(_CLOEXEC) */
     case 1: return (x->flags & O_CLOEXEC) ? 1 : 0;                                                 /* F_GETFD */
     case 2: x->flags = (arg & 1) ? (x->flags | O_CLOEXEC) : (x->flags & ~(u32)O_CLOEXEC); return 0; /* F_SETFD */
-    case 3: return x->flags & ~(u32)O_CLOEXEC;                                                       /* F_GETFL */
-    case 4: x->flags = (x->flags & ~(u32)0xC00) | ((u32)arg & 0xC00); return 0;                     /* F_SETFL: O_APPEND, O_NONBLOCK */
+    case 3: if (x->kind == LX_FD_SOCK) return 2 | (((lx_sock_t *)x->obj)->nonblock ? 0x800 : 0); return x->flags & ~(u32)O_CLOEXEC;                                                       /* F_GETFL */
+    case 4: if (x->kind == LX_FD_SOCK) { ((lx_sock_t *)x->obj)->nonblock = (arg & 0x800) != 0; return 0; } x->flags = (x->flags & ~(u32)0xC00) | ((u32)arg & 0xC00); return 0;                     /* F_SETFL: O_APPEND, O_NONBLOCK */
     default: return -LX_EINVAL;
     }
 }
@@ -421,7 +423,7 @@ static i64 stat_fd_kernel(u64 fd, lx_stat_t *ps) {
     if (x->kind == LX_FD_STDIO) {
         s.mode = 0020000u | 0620u;  s.rdev = 0x8800; s.blksize = 1024; s.ino = 3 + x->std; s.nlink = 1;
     } else {                                          /* pipes are FIFOs; eventfd / epoll anonymous */
-        s.mode = (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W ? 0010000u : 0) | 0600u;
+        s.mode = (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W ? 0010000u : x->kind == LX_FD_SOCK ? 0140000u | 0177u : 0) | 0600u;
         s.ino = (u64)(uintptr_t)x->obj >> 4; s.nlink = 1; s.blksize = 4096; s.dev = 0x000c;
     }
     s.uid = user_current_uid();
@@ -1004,8 +1006,29 @@ i64 lx_sys_close_range(u64 first, u64 last, u64 flags, u64 d, u64 e, u64 f) {
     return 0;
 }
 
-/* Sockets do not exist yet: any open fd is "not a socket". */
-i64 lx_sys_getsockname(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    (void)b; (void)c; (void)d; (void)e; (void)f;
-    return lx_fd_get(fd) ? -LX_ENOTSOCK : -LX_EBADF;
+/* The name of an AF_UNIX socket: made in its directory, or found (connecting
+ * takes write permission). A relative path starts at the working directory. */
+int lx_sock_node(const char *path, bool make, lx_node_t **out) {
+    lx_proc_t *p = proc();
+    at_parent_t *ap = (at_parent_t *)kmalloc(sizeof *ap);
+    if (!ap) return -LX_ENOMEM;
+    i64 rc = lx_walk_at(0, p->cwd, p->cwd_dev, p->cwd_ino, path, make ? LX_WALK_PARENT : 0, make ? &ap->dir : out, ap->canon, ap->last);
+    if (!make) {
+        if (!rc && (*out)->type != LX_NT_SOCK) rc = -LX_ECONNREFUSED;
+        else if (!rc) rc = lx_node_access(*out, 0, ACC_W);
+        else *out = 0;
+        if (rc && *out) lx_node_put(*out);
+    } else if (rc) { if (rc == -LX_EEXIST) rc = -LX_EADDRINUSE; }
+    else {
+        lx_node_t *there = lookup_in(ap);
+        if (there || dotname(ap->last) || child_is_mount(ap)) rc = -LX_EADDRINUSE;
+        else if (!ap->dir->ops || !ap->dir->ops->mknod) rc = -LX_EROFS;
+        else if (!(rc = lx_node_access(ap->dir, 0, ACC_W | ACC_X)))
+            rc = ap->dir->ops->mknod(ap->dir, ap->last, LX_NT_SOCK, 0777 & ~p->umask, cred_of_current(), out);
+        if (rc == -LX_EEXIST) rc = -LX_EADDRINUSE;
+        if (there) lx_node_put(there);
+        lx_node_put(ap->dir);
+    }
+    kfree(ap);
+    return (int)rc;
 }

@@ -306,6 +306,7 @@ static bool fd_target(lx_proc_t *p, u32 fd, tb_t *t) {
         case LX_FD_FILE: case LX_FD_DIR: tb_s(t, path); break;
         case LX_FD_STDIO: tb_s(t, "/dev/tty"); break;
         case LX_FD_PIPE_R: case LX_FD_PIPE_W: tb_s(t, "pipe:["); tb_u(t, (u64)(uintptr_t)x.obj >> 4 & 0xffffff); tb_c(t, ']'); break;
+        case LX_FD_SOCK: tb_s(t, "socket:["); tb_u(t, (u64)(uintptr_t)x.obj >> 4 & 0xffffff); tb_c(t, ']'); break;
         case LX_FD_EVENT: tb_s(t, "anon_inode:[eventfd]"); break;
         case LX_FD_EPOLL: tb_s(t, "anon_inode:[eventpoll]"); break;
         default: tb_s(t, "anon_inode:[unknown]"); break;

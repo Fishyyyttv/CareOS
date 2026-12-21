@@ -1,5 +1,6 @@
 /* CareOS kernel/linux/lx_sys_proc.c -- process, identity and stdio syscalls. */
 #include "lx.h"
+#include "lx_sock.h"
 #include "native.h"
 #include "cred.h"
 
@@ -165,12 +166,32 @@ i64 lx_sys_read(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
 i64 lx_sys_writev(u64 fd, u64 iov, u64 cnt, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
     if (cnt > 1024) return -LX_EINVAL;
+    lx_fd_t *x = lx_fd_get(fd);
+    if (x && x->kind == LX_FD_SOCK) return lx_sock_rwv(fd, iov, cnt, true);      /* one message */
     i64 total = 0;
     for (u64 i = 0; i < cnt; i++) {
         u64 v[2];
         if (copy_from_user(v, (const void *)(uintptr_t)(iov + i * 16), sizeof v)) return total ? total : -LX_EFAULT;
         if (!v[1]) continue;
         i64 r = lx_sys_write(fd, v[0], v[1], 0, 0, 0);
+        if (r < 0) return total ? total : r;
+        total += r;
+        if ((u64)r < v[1]) break;
+    }
+    return total;
+}
+i64 lx_sys_readv(u64 fd, u64 iov, u64 cnt, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0; UNUSED6;
+    if (cnt > 1024) return -LX_EINVAL;
+    lx_fd_t *x = lx_fd_get(fd);
+    if (!x) return -LX_EBADF;
+    if (x->kind == LX_FD_SOCK) return lx_sock_rwv(fd, iov, cnt, false);
+    i64 total = 0;
+    for (u64 i = 0; i < cnt; i++) {
+        u64 v[2];
+        if (copy_from_user(v, (const void *)(uintptr_t)(iov + i * 16), sizeof v)) return total ? total : -LX_EFAULT;
+        if (!v[1]) continue;
+        i64 r = lx_sys_read(fd, v[0], v[1], 0, 0, 0);
         if (r < 0) return total ? total : r;
         total += r;
         if ((u64)r < v[1]) break;
@@ -184,6 +205,13 @@ i64 lx_sys_ioctl(u64 fd, u64 req, u64 arg, u64 d, u64 e, u64 f) {
     if (req == 0x541B && (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W)) {        /* FIONREAD */
         i32 n = (i32)lx_pipe_unread(x);
         return copy_to_user((void *)(uintptr_t)arg, &n, 4) ? -LX_EFAULT : 0;
+    }
+    if (x->kind == LX_FD_SOCK && (req == 0x541B || req == 0x5421)) {                    /* FIONREAD, FIONBIO */
+        lx_sock_t *s = (lx_sock_t *)x->obj;
+        i32 v = req == 0x541B ? (i32)s->ops->unread(s) : 0;
+        if (req == 0x541B) return copy_to_user((void *)(uintptr_t)arg, &v, 4) ? -LX_EFAULT : 0;
+        if (copy_from_user(&v, (const void *)(uintptr_t)arg, 4)) return -LX_EFAULT;
+        s->nonblock = v != 0; return 0;
     }
     if (req == 0x5421) {                                                                 /* FIONBIO */
         i32 on; if (copy_from_user(&on, (const void *)(uintptr_t)arg, 4)) return -LX_EFAULT;
@@ -293,13 +321,6 @@ i64 lx_sys_sysinfo(u64 uinfo, u64 b, u64 c, u64 d, u64 e, u64 f) {
     ((u16 *)&si[10])[0] = (u16)task_count_active();       /* procs */
     ((u32 *)&si[13])[0] = 1;                             /* mem_unit */
     return copy_to_user((void *)(uintptr_t)uinfo, si, sizeof si) ? -LX_EFAULT : 0;
-}
-
-/* socket: no address family yet (the network phase adds them). glibc's nscd
- * probe and similar fall back to files when this fails. */
-i64 lx_sys_socket(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
-    return -LX_EAFNOSUPPORT;
 }
 
 /* No supplementary groups: getgroups reports none; only root may "set" them (kept as none). */

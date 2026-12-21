@@ -8,6 +8,7 @@
  * collects it; orphans are dropped at once. Only one linux_run is active at a
  * time, so "every Linux process" is "every process of this run". */
 #include "lx.h"
+#include "lx_sock.h"
 #include "cred.h"
 #include "native.h"
 
@@ -271,6 +272,7 @@ void lx_run_end(void) {
     for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i]) { drop[n++] = s_tab[i]; s_tab[i] = 0; }
     IRQ_ON(f);
     for (u32 i = 0; i < n; i++) lx_proc_put(drop[i]);
+    lx_sock_purge();
 }
 
 /* ── fork / clone ─────────────────────────────────────────────────────────── */

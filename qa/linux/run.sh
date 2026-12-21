@@ -9,7 +9,7 @@ B=/root/cs/linux
 T=${1:-180}; shift || true
 mkdir -p "$B"; t0=$(date +%s)
 rsync -a --delete --exclude .git --exclude .superpowers --exclude 'tests/linux/bin' \
-      --exclude '*.o' --exclude '*.d' --exclude 'kernel/kernel.elf' --exclude '*.iso' --exclude '*.img' \
+      --exclude '*.o' --exclude '*.d' --exclude 'kernel/kernel.elf' --exclude '*.iso' --exclude '*.img' --exclude /build --exclude /shots \
       "$SRC/" "$B/" --filter='P *.o' --filter='P *.d' --filter='P kernel/kernel.elf' --filter='P tests/linux/bin/' --filter='P careos.img'
 echo "[qa] sync $(( $(date +%s) - t0 ))s"
 cd "$B"

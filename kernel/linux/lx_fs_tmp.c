@@ -272,6 +272,9 @@ static int t_create(lx_node_t *dir, const char *name, u32 mode, const cred_t *c,
 static int t_mkdir(lx_node_t *dir, const char *name, u32 mode, const cred_t *c) {
     return make(dir, name, LX_NT_DIR, mode, c, 0, 0);
 }
+static int t_mknod(lx_node_t *dir, const char *name, u8 type, u32 mode, const cred_t *c, lx_node_t **out) {
+    return make(dir, name, type, mode, c, 0, out);
+}
 static int t_symlink(lx_node_t *dir, const char *name, const char *target, const cred_t *c) {
     return make(dir, name, LX_NT_LNK, 0777, c, target, 0);
 }
@@ -350,7 +353,7 @@ static const lx_node_ops_t tmp_ops = {
     .read = t_read, .write = t_write, .lookup = t_lookup, .readdir = t_readdir, .readlink = t_readlink,
     .getpage = t_getpage, .release = t_release,
     .create = t_create, .mkdir = t_mkdir, .unlink = t_unlink, .rmdir = t_rmdir, .rename = t_rename,
-    .symlink = t_symlink, .truncate = t_truncate, .setattr = t_setattr,
+    .symlink = t_symlink, .mknod = t_mknod, .truncate = t_truncate, .setattr = t_setattr,
 };
 
 /* A fresh, empty tmpfs; its root directory, held. */

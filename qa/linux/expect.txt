@@ -36,6 +36,7 @@ vfs_test 0
 mmap_file_test 0
 tmpfs_test 0
 synth_test 0
+unix_test 0
 python 0
 pyimport 0
 ls 0

@@ -5,6 +5,7 @@
  * each end, which is what EOF and EPIPE look at. State changes happen with
  * interrupts off: user tasks run on one CPU, so that is the whole lock. */
 #include "lx.h"
+#include "lx_sock.h"
 
 int copy_to_user(void *user_dst, const void *src, u32 len);
 int copy_from_user(void *dst, const void *user_src, u32 len);
@@ -14,7 +15,6 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 
 #define PIPE_CAP  65536u
 #define PIPE_BUF  4096u                 /* writes up to this size are atomic */
-#define LX_EPIPE  32
 #define O_NONBLOCK 0x800
 
 typedef struct lx_pipe { u32 refs, readers, writers, head, len; lx_waitq_t wq; u8 *buf; } lx_pipe_t;
@@ -198,6 +198,7 @@ void lx_obj_hold(lx_fd_t *x) {
     case LX_FD_PIPE_W: lx_pipe_hold((lx_pipe_t *)x->obj, true); break;
     case LX_FD_EVENT:  { u64 f; IRQ_OFF(f); ((lx_event_t *)x->obj)->refs++; IRQ_ON(f); break; }
     case LX_FD_EPOLL:  lx_epoll_ref(x->obj, 1); break;
+    case LX_FD_SOCK:   lx_sock_hold((lx_sock_t *)x->obj); break;
     case LX_FD_FILE: case LX_FD_DIR: lx_file_hold((lx_file_t *)x->obj); break;
     }
 }
@@ -210,6 +211,7 @@ void lx_obj_release(lx_fd_t *x) {
     case LX_FD_PIPE_W: lx_pipe_release((lx_pipe_t *)o, true); break;
     case LX_FD_EVENT:  event_unref((lx_event_t *)o); break;
     case LX_FD_EPOLL:  lx_epoll_ref(o, -1); break;
+    case LX_FD_SOCK:   lx_sock_release((lx_sock_t *)o); break;
     case LX_FD_FILE: case LX_FD_DIR: lx_file_put((lx_file_t *)o); break;
     }
 }
@@ -220,11 +222,13 @@ static void obj_ref(u8 kind, void *o) {
     u64 f; IRQ_OFF(f);
     if (kind == LX_FD_PIPE_R || kind == LX_FD_PIPE_W) ((lx_pipe_t *)o)->refs++;
     else if (kind == LX_FD_EVENT) ((lx_event_t *)o)->refs++;
+    else if (kind == LX_FD_SOCK) ((lx_sock_t *)o)->refs++;
     IRQ_ON(f);
 }
 static void obj_unref(u8 kind, void *o) {
     if (kind == LX_FD_PIPE_R || kind == LX_FD_PIPE_W) pipe_unref((lx_pipe_t *)o);
     else if (kind == LX_FD_EVENT) event_unref((lx_event_t *)o);
+    else if (kind == LX_FD_SOCK) lx_sock_put((lx_sock_t *)o);
 }
 
 i64 lx_obj_read(lx_fd_t *x, u64 ubuf, u64 n) {
@@ -235,7 +239,7 @@ i64 lx_obj_read(lx_fd_t *x, u64 ubuf, u64 n) {
     IRQ_ON(f);
     if (!ok) return !o || kind != LX_FD_EPOLL ? -LX_EBADF : -LX_EINVAL;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    i64 r = kind == LX_FD_PIPE_R ? lxp_read((lx_pipe_t *)o, fl, ubuf, n) : event_read((lx_event_t *)o, fl, ubuf, n);
+    i64 r = kind == LX_FD_SOCK ? lx_sock_rw((lx_sock_t *)o, ubuf, n, false) : kind == LX_FD_PIPE_R ? lxp_read((lx_pipe_t *)o, fl, ubuf, n) : event_read((lx_event_t *)o, fl, ubuf, n);
     obj_unref(kind, o);
     return r;
 }
@@ -247,7 +251,7 @@ i64 lx_obj_write(lx_fd_t *x, u64 ubuf, u64 n) {
     IRQ_ON(f);
     if (!ok) return !o || kind != LX_FD_EPOLL ? -LX_EBADF : -LX_EINVAL;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    i64 r = kind == LX_FD_PIPE_W ? lxp_write((lx_pipe_t *)o, fl, ubuf, n) : event_write((lx_event_t *)o, fl, ubuf, n);
+    i64 r = kind == LX_FD_SOCK ? lx_sock_rw((lx_sock_t *)o, ubuf, n, true) : kind == LX_FD_PIPE_W ? lxp_write((lx_pipe_t *)o, fl, ubuf, n) : event_write((lx_event_t *)o, fl, ubuf, n);
     obj_unref(kind, o);
     return r;
 }
@@ -256,6 +260,7 @@ u32 lx_obj_poll(lx_fd_t *x, bool sub) {
     case LX_FD_PIPE_R: return lxp_poll((lx_pipe_t *)x->obj, false, sub);
     case LX_FD_PIPE_W: return lxp_poll((lx_pipe_t *)x->obj, true, sub);
     case LX_FD_EVENT:  return event_poll((lx_event_t *)x->obj, sub);
+    case LX_FD_SOCK:   return lx_sock_poll((lx_sock_t *)x->obj, sub);
     }
     return 0;
 }
@@ -263,5 +268,6 @@ void lx_obj_unsubscribe(lx_fd_t *x) {
     if (!x->obj) return;
     if (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W) lx_waitq_del(&((lx_pipe_t *)x->obj)->wq);
     else if (x->kind == LX_FD_EVENT) lx_waitq_del(&((lx_event_t *)x->obj)->wq);
+    else if (x->kind == LX_FD_SOCK) lx_waitq_del(&((lx_sock_t *)x->obj)->wq);
 }
 u32 lx_pipe_unread(lx_fd_t *x) { return x->kind == LX_FD_PIPE_R && x->obj ? ((lx_pipe_t *)x->obj)->len : 0; }
