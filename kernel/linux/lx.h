@@ -37,32 +37,6 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_E_LOWADDR -4
 #define LX_E_BAD     -5
 
-#define LX_MAX_SEG 16
-
-typedef struct { u64 vaddr, memsz, filesz, offset; u32 prot; } lx_seg_t;
-typedef struct {
-    u64 base, entry, phdr_vaddr, brk_start;
-    u16 phnum, phentsize;
-    u32 nseg;
-    lx_seg_t seg[LX_MAX_SEG];
-} lx_plan_t;
-
-int  lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out);
-bool lx_is_linux_elf(const u8 *data, u64 size);
-
-/* Initial process stack (argc, argv, envp, auxv, strings, AT_RANDOM bytes). */
-typedef struct { u64 type, val; } lx_auxv_t;
-#define LX_AT_NULL    0
-#define LX_AT_RANDOM 25
-#define LX_AT_EXECFN 31
-int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
-                   const char *const *argv, const char *const *envp,
-                   const lx_auxv_t *aux, u32 naux, const u8 random16[16],
-                   const char *execfn, u64 *out_rsp);
-
-#ifndef HOST_TEST
-/* ── Kernel side ──────────────────────────────────────────────────────────── */
-
 /* Linux errno values (returned negated). */
 #define LX_EPERM    1
 #define LX_ENOENT   2
@@ -88,10 +62,49 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 #define LX_ENODEV  19
 #define LX_E2BIG_   7   /* E2BIG */
 
+#define LX_MAX_SEG 16
+
+typedef struct { u64 vaddr, memsz, filesz, offset; u32 prot; } lx_seg_t;
+typedef struct {
+    u64 base, entry, phdr_vaddr, brk_start;
+    u16 phnum, phentsize;
+    u32 nseg;
+    lx_seg_t seg[LX_MAX_SEG];
+} lx_plan_t;
+
+int  lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out);
+bool lx_is_linux_elf(const u8 *data, u64 size);
+
+/* Initial process stack (argc, argv, envp, auxv, strings, AT_RANDOM bytes). */
+typedef struct { u64 type, val; } lx_auxv_t;
+#define LX_AT_NULL    0
+#define LX_AT_RANDOM 25
+#define LX_AT_EXECFN 31
+int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
+                   const char *const *argv, const char *const *envp,
+                   const lx_auxv_t *aux, u32 naux, const u8 random16[16],
+                   const char *execfn, u64 *out_rsp);
+
+
+/* Per-process memory regions (lx_mm.c, pure; host-tested). */
+#define LX_MM_MAX   256
+#define LX_MAP_FAIL (~0ULL)
+typedef struct { u64 start, end; u32 prot, flags; } lx_region_t;
+typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur; } lx_mm_t;
+void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack */
+u64  lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed);
+int  lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags);
+int  lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap_page)(void *ctx, u64 va), void *ctx);
+int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
+
+#ifndef HOST_TEST
+/* ── Kernel side ──────────────────────────────────────────────────────────── */
+
+
 /* Per-process Linux state, hung off the task (task_lx()). */
 typedef struct lx_proc {
     char exe[FS_PATH_MAX];
-    u64  brk_start, brk_cur;
+    lx_mm_t mm;                       /* regions, brk */
 } lx_proc_t;
 
 #define LX_NSYS 335
@@ -109,6 +122,11 @@ const char *lx_exec_error(int code);
 /* Syscall groups (lx_sys_*.c). */
 i64 lx_sys_exit(u64 code, u64, u64, u64, u64, u64);
 i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64, u64, u64);
+i64 lx_sys_brk(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_mmap(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_munmap(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_mprotect(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_madvise(u64, u64, u64, u64, u64, u64);
 
 /* From kernel/syscall.c */
 i32 syscall_user_write(u32 fd, const char *ubuf, u32 n);

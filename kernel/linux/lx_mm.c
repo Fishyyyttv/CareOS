@@ -1,0 +1,139 @@
+/* CareOS kernel/linux/lx_mm.c -- a Linux process's memory regions: a sorted
+ * table of [start,end) ranges with protection bits. Pure bookkeeping (no page
+ * tables): callers pass an unmap_page callback when pages must go. Host-tested
+ * in tests/host/test_lx_mm.c. */
+#include "lx.h"
+
+#define PG 0x1000ULL
+
+void lx_mm_reset(lx_mm_t *mm) {
+    mm->n = 0;
+    mm->mmap_top = LX_STACK_TOP - LX_STACK_SIZE - 0x10000000ULL;
+    mm->brk_start = mm->brk_cur = 0;
+}
+
+static bool overlaps(const lx_mm_t *mm, u64 s, u64 e, u64 *lowest) {
+    bool any = false;
+    for (u32 i = 0; i < mm->n; i++)
+        if (mm->r[i].start < e && s < mm->r[i].end) {
+            if (!any || mm->r[i].start < *lowest) *lowest = mm->r[i].start;
+            any = true;
+        }
+    return any;
+}
+
+u64 lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed) {
+    if (len == 0 || len > LX_USER_MAX - LX_USER_MIN) return LX_MAP_FAIL;
+    len = (len + PG - 1) & ~(PG - 1);
+    u64 low;
+    if (fixed) {
+        if (hint & (PG - 1)) return LX_MAP_FAIL;
+        if (hint < LX_USER_MIN || hint > LX_USER_MAX - len) return LX_MAP_FAIL;
+        return hint;
+    }
+    if (hint) {
+        u64 h = hint & ~(PG - 1);
+        if (h >= LX_USER_MIN && h <= LX_USER_MAX - len && !overlaps(mm, h, h + len, &low)) return h;
+    }
+    if (mm->mmap_top < LX_USER_MIN + len) return LX_MAP_FAIL;
+    u64 cand = mm->mmap_top - len;
+    while (overlaps(mm, cand, cand + len, &low)) {
+        if (low < LX_USER_MIN + len) return LX_MAP_FAIL;
+        cand = low - len;
+    }
+    return cand;
+}
+
+static void unmap_range(u64 s, u64 e, void (*unmap_page)(void *, u64), void *ctx) {
+    if (!unmap_page) return;
+    for (u64 va = s & ~(PG - 1); va < e; va += PG) unmap_page(ctx, va);
+}
+
+static void del_at(lx_mm_t *mm, u32 i) {
+    for (u32 j = i; j + 1 < mm->n; j++) mm->r[j] = mm->r[j + 1];
+    mm->n--;
+}
+static void ins_at(lx_mm_t *mm, u32 i, lx_region_t r) {
+    for (u32 j = mm->n; j > i; j--) mm->r[j] = mm->r[j - 1];
+    mm->r[i] = r; mm->n++;
+}
+
+/* Would cutting [s,e) split a region in two? */
+static bool cut_splits(const lx_mm_t *mm, u64 s, u64 e) {
+    for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < s && mm->r[i].end > e) return true;
+    return false;
+}
+
+/* Remove [s,e) from every region; the caller checked there is room for a split. */
+static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap_page)(void *, u64), void *ctx) {
+    for (u32 i = 0; i < mm->n; i++) {
+        lx_region_t *r = &mm->r[i];
+        if (!(r->start < e && s < r->end)) continue;
+        if (r->start < s && r->end > e) {
+            lx_region_t tail = *r; tail.start = e;
+            r->end = s;
+            unmap_range(s, e, unmap_page, ctx);
+            ins_at(mm, i + 1, tail);
+            return;
+        }
+        if (r->start >= s && r->end <= e) { unmap_range(r->start, r->end, unmap_page, ctx); del_at(mm, i); i--; continue; }
+        if (r->start < s) { unmap_range(s, r->end, unmap_page, ctx); r->end = s; }
+        else { unmap_range(r->start, e, unmap_page, ctx); r->start = e; }
+    }
+}
+
+int lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags) {
+    if (start >= end) return -LX_EINVAL;
+    u32 removed = 0;
+    for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start >= start && mm->r[i].end <= end) removed++;
+    u32 need = mm->n - removed + (cut_splits(mm, start, end) ? 1 : 0) + 1;
+    if (need > LX_MM_MAX) return -LX_ENOMEM;
+    cut(mm, start, end, 0, 0);
+    u32 i = 0;
+    while (i < mm->n && mm->r[i].start < start) i++;
+    lx_region_t nr = {start, end, prot, flags};
+    ins_at(mm, i, nr);
+    /* Merge with identical neighbours so brk growth and adjacent mmaps do not fill the table. */
+    if (i + 1 < mm->n && mm->r[i + 1].start == end && mm->r[i + 1].prot == prot && mm->r[i + 1].flags == flags) {
+        mm->r[i].end = mm->r[i + 1].end; del_at(mm, i + 1);
+    }
+    if (i > 0 && mm->r[i - 1].end == start && mm->r[i - 1].prot == prot && mm->r[i - 1].flags == flags) {
+        mm->r[i - 1].end = mm->r[i].end; del_at(mm, i);
+    }
+    return 0;
+}
+
+int lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap_page)(void *ctx, u64 va), void *ctx) {
+    if (start >= end) return -LX_EINVAL;
+    if (mm->n == LX_MM_MAX && cut_splits(mm, start, end)) return -LX_ENOMEM;
+    cut(mm, start, end, unmap_page, ctx);
+    return 0;
+}
+
+int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
+    if (start >= end) return -LX_EINVAL;
+    u64 at = start; u32 splits = 0;
+    for (u32 i = 0; i < mm->n && at < end; i++) {          /* [start,end) must be fully mapped */
+        if (mm->r[i].end <= at) continue;
+        if (mm->r[i].start > at) return -LX_ENOMEM;
+        if (mm->r[i].start < start) splits++;
+        if (mm->r[i].end > end) splits++;
+        at = mm->r[i].end;
+    }
+    if (at < end) return -LX_ENOMEM;
+    if (mm->n + splits > LX_MM_MAX) return -LX_ENOMEM;
+    for (u32 i = 0; i < mm->n; i++) {
+        lx_region_t *r = &mm->r[i];
+        if (!(r->start < end && start < r->end)) continue;
+        if (r->start < start) {                              /* split off the head */
+            lx_region_t head = *r; head.end = start; r->start = start;
+            ins_at(mm, i, head); continue;                   /* revisit the tail at i+1 */
+        }
+        if (r->end > end) {                                  /* split off the tail */
+            lx_region_t tail = *r; tail.start = end; r->end = end;
+            ins_at(mm, i + 1, tail);
+        }
+        r->prot = prot;
+    }
+    return 0;
+}

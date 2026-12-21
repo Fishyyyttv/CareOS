@@ -95,7 +95,12 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     if (!lx) { paging_free_dir(dir); return -LX_ENOMEM; }
     kmemset(lx, 0, sizeof *lx);
     kstrncpy(lx->exe, path, sizeof lx->exe - 1);
-    lx->brk_start = lx->brk_cur = plan.brk_start;
+    lx_mm_reset(&lx->mm);
+    for (u32 i = 0; i < plan.nseg; i++)
+        lx_mm_insert(&lx->mm, plan.seg[i].vaddr & ~0xFFFULL, (plan.seg[i].vaddr + plan.seg[i].memsz + 0xFFFULL) & ~0xFFFULL,
+                     plan.seg[i].prot, 0);
+    lx_mm_insert(&lx->mm, LX_STACK_TOP - LX_STACK_SIZE, LX_STACK_TOP, LX_PROT_R | LX_PROT_W, 0);
+    lx->mm.brk_start = lx->mm.brk_cur = plan.brk_start;
 
     const char *name = path;
     for (const char *s = path; *s; s++) if (*s == '/' && s[1]) name = s + 1;

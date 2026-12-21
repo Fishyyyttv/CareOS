@@ -91,6 +91,11 @@ void lx_init(void) {
 /* ── The table ────────────────────────────────────────────────────────────── */
 const lx_sys_fn lx_table[LX_NSYS] = {
     [1]   = lx_sys_write,
+    [9]   = lx_sys_mmap,
+    [10]  = lx_sys_mprotect,
+    [11]  = lx_sys_munmap,
+    [12]  = lx_sys_brk,
+    [28]  = lx_sys_madvise,
     [60]  = lx_sys_exit,
     [231] = lx_sys_exit,
 };
