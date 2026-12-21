@@ -123,7 +123,7 @@ He works with no network at all.
 | Packages | Install, update and remove `.care` packages |
 | Settings | Network, display, appearance, sound, notifications, date and time, accounts, storage, Pip |
 | System Monitor, Network Monitor, Calculator, Clock, Paint, Users | The everyday tools |
-| Maze, 3D demo, DOOM | Games and demos (DOOM needs your own `DOOM1.WAD`) |
+| Maze, 3D demo, DOOM | Games and demos (DOOM is optional, see below) |
 
 **Under the hood**
 - x86_64 long mode, paging, a scheduler, syscalls and ring 3 user programs
@@ -150,7 +150,10 @@ make host-test    # runs the unit tests on your host compiler
 
 Other targets: `make run-1080p`, `make run-kvm`, `make run-whpx`, `make run-nowindow`.
 
-DOOM is optional. Put a `DOOM1.WAD` in the repository root before building if you want it; it is not included.
+DOOM is optional, and CareOS builds without it: the DOOM entry then opens a window that says how to add it.
+To include it, put the doomgeneric sources in `doomgeneric/` (from [ozkl/doomgeneric](https://github.com/ozkl/doomgeneric))
+and your own `DOOM1.WAD` in the repository root, then build again. Neither is included. `make NODOOM=1` leaves DOOM out
+even when both are there.
 
 To try it in VirtualBox, create a 64-bit "Other" VM, attach `careos.iso`, and use an Intel PRO/1000 network adapter.
 

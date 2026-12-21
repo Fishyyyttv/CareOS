@@ -68,3 +68,4 @@ iso/boot/native/
 iso/boot/native.cfg
 apps/qa_web_cfg.h
 !/sdk/docs/
+.doom-state

@@ -147,7 +147,18 @@ DOOM_EXCLUDE := doomgeneric/doomgeneric/doomgeneric_allegro.c \
                 doomgeneric/doomgeneric/dummy.c
 
 DOOM_DIR  := doomgeneric/doomgeneric
+# DOOM is optional: it is built only when the doomgeneric submodule is checked
+# out and DOOM1.WAD is in the repository root. Otherwise a stand-in app says how
+# to add it, and an empty WAD blob is linked. NODOOM=1 leaves it out on purpose.
+ifeq ($(NODOOM)$(wildcard DOOM1.WAD)$(wildcard doomgeneric/doomgeneric/doomgeneric.h),DOOM1.WADdoomgeneric/doomgeneric/doomgeneric.h)
+HAVE_DOOM := 1
 DOOM_SRC  := $(filter-out $(DOOM_EXCLUDE), $(wildcard doomgeneric/doomgeneric/*.c))
+DOOM_APP  := apps/app_doom.c
+else
+HAVE_DOOM :=
+DOOM_SRC  :=
+DOOM_APP  := apps/app_doom_none.c
+endif
 
 LDFLAGS   := -m elf_x86_64 -T kernel.ld
 NASMFLAGS := -f elf64
@@ -437,7 +448,7 @@ C_SRC     := kernel/kernel.c       \
              apps/app_help.c       \
              apps/app_maze.c       \
              apps/app_3d.c         \
-             apps/app_doom.c       \
+             $(DOOM_APP)       \
              apps/app_pip.c        \
              apps/app_careflow.c   \
              apps/appmanifest.c    \
@@ -763,9 +774,21 @@ icons:
 assets/sounds/%.pcm.o: assets/sounds/%.pcm
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 	        --rename-section .data=.rodata,alloc,load,readonly,data,contents 	        --add-section .note.GNU-stack=/dev/null 	        --redefine-sym _binary_assets_sounds_$*_pcm_start=snd_$*_start 	        --redefine-sym _binary_assets_sounds_$*_pcm_end=snd_$*_end $< $@
 
-DOOM1.WAD.bin.o: DOOM1.WAD
+ifeq ($(HAVE_DOOM),1)
+DOOM1.WAD.bin.o: DOOM1.WAD .doom-state
 	@echo "  EMBED DOOM1.WAD ($$(du -h DOOM1.WAD | cut -f1))"
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 DOOM1.WAD DOOM1.WAD.bin.o
+else
+# Same symbols, 4 zero bytes (objcopy refuses an empty file): the kernel only
+# loads a WAD larger than 4 bytes, so it skips this one.
+DOOM1.WAD.bin.o: .doom-state
+	@echo "  EMBED (no DOOM1.WAD)"
+	@mkdir -p build/nowad && printf '\0\0\0\0' > build/nowad/DOOM1.WAD
+	cd build/nowad && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 DOOM1.WAD ../../DOOM1.WAD.bin.o
+endif
+# Changes only when DOOM is switched on or off, so the blob is rebuilt then.
+.doom-state: FORCE
+	@[ "$$(cat .doom-state 2>/dev/null)" = "doom=$(HAVE_DOOM)" ] || echo "doom=$(HAVE_DOOM)" > .doom-state
 
 test-elfs: tests/ring3_exit tests/ring3_fault tests/ring3_isolate_a tests/ring3_isolate_b
 
