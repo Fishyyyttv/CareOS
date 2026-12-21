@@ -872,6 +872,9 @@ HT_SRC_term_layout := apps/term_layout.c
 HT_SRC_http_parse := apps/http_parse.c
 HT_SRC_fetch_token := apps/fetch_token.c
 HT_SRC_netrate :=
+HT_SRC_lx_elf := kernel/linux/lx_elf.c
+HT_SRC_lx_stack := kernel/linux/lx_stack.c
+$(HOST_TEST_DIR)/test_lx_elf $(HOST_TEST_DIR)/test_lx_stack: kernel/linux/lx.h
 HOST_TESTS    := qoi perf_stats calc_engine keychord blit wcache shadow heap textbuf mb2mmap term_layout http_parse fetch_token netrate
 HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass spring account_rules
 HOST_TESTS    += damage aa nightlight cal_model
@@ -889,6 +892,7 @@ $(HOST_TEST_DIR)/test_careflow: gui/careflow/careflow.h
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
+HOST_TESTS    += lx_elf lx_stack
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
 $(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
 HOST_TESTS    += vgpu_cmd
