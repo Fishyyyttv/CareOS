@@ -1,0 +1,18 @@
+# name expected-exit  (checked by qa/linux/check.sh against [linux-test] lines)
+demand_test 0
+edge_test 0
+efault_write 0
+exit42 42
+fault_null 139
+files_test 0
+hello_glibc 0
+hello_raw 0
+mem_test 0
+bb-echo 0
+bb-ls 0
+bb-cat 0
+bb-sh 0
+bb-wc 0
+perm_test 0
+noexec -13
+native-hello 0

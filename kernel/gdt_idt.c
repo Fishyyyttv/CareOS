@@ -163,6 +163,12 @@ static const char *exception_msgs[] = {
 void isr_handler(registers_t *r) {
     if (r->int_no < 20) {
         klog_fault_regs(r);   /* register dump into the persistent log ring */
+        /* Linux programs: demand paging and copy-on-write (kernel/linux/lx_vm.c). */
+        if (r->int_no == 14 && (r->cs & 3) == 3 && task_personality() == TASK_PERS_LINUX) {
+            extern bool lx_fault(registers_t *r, u64 addr, u64 err);
+            u64 cr2; __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+            if (lx_fault(r, cr2, r->err_code)) return;
+        }
         /* Ring-3 fault: kill only the offending process (never returns). */
         if ((r->cs & 3) == 3) { klog_user_crash(r); crash_user_fault(r); }
         /* Ring-0 fault inside a user task's syscall: kill that task too. */

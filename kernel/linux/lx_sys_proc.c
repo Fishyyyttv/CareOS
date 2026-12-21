@@ -202,3 +202,15 @@ i64 lx_sys_setgid(u64 id, u64 b, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0; UNUSED6;
     return (u32)id == cur_gid() ? 0 : -LX_EPERM;
 }
+
+/* sysinfo(99): memory in bytes (mem_unit 1); free counts every free frame. */
+i64 lx_sys_sysinfo(u64 uinfo, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    u64 si[14] = {0};                                    /* struct sysinfo is 112 bytes */
+    si[0] = timer_ms() / 1000;                           /* uptime */
+    si[4] = (u64)pmm_ram_mib() << 20;                    /* totalram */
+    si[5] = (u64)pmm_free_count() * PAGE_SIZE;           /* freeram */
+    ((u16 *)&si[10])[0] = (u16)task_count_active();       /* procs */
+    ((u32 *)&si[13])[0] = 1;                             /* mem_unit */
+    return copy_to_user((void *)(uintptr_t)uinfo, si, sizeof si) ? -LX_EFAULT : 0;
+}

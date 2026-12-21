@@ -119,10 +119,27 @@ static inline bool lx_can_commit(u64 bytes) {
     return free > LX_RESERVE_FRAMES && want <= free - LX_RESERVE_FRAMES;
 }
 
+/* Address spaces (lx_vm.c): regions + page directory, shared by threads and
+ * refcounted. Pages are filled on first touch; every user frame is owned
+ * through pageref.h (count = number of address spaces mapping it). */
+#define PTE_LX_COW 0x200u             /* software bit: read-only until a write copies it */
+typedef struct lx_vm { lx_mm_t mm; pde_t *dir; u32 refs; } lx_vm_t;
+lx_vm_t *lx_vm_new(void);
+lx_vm_t *lx_vm_get(lx_vm_t *vm);
+void     lx_vm_put(lx_vm_t *vm);
+u8      *lx_vm_map_new(lx_vm_t *vm, u64 va, bool rw);   /* zeroed owned frame (or the one there); kernel address */
+void     lx_vm_unmap(lx_vm_t *vm, u64 va);              /* drop one page's frame */
+void     lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot); /* present page follows the region's protection */
+bool     lx_fault(registers_t *r, u64 addr, u64 err);   /* page fault in a Linux task: true = resolved */
+int      lx_fault_in(u64 addr, u64 len, bool write);    /* before the kernel touches user memory */
+lx_vm_t *lx_vm_current(void);
+u64     *paging_pte(pde_t *dir, u64 virt);
+void     paging_free_user(pde_t *dir, void (*leaf)(u64 pte));
+
 /* Per-process Linux state, hung off the task (task_lx()). */
 typedef struct lx_proc {
     char exe[FS_PATH_MAX];
-    lx_mm_t mm;                       /* regions, brk */
+    lx_vm_t *vm;                      /* regions, brk, page directory */
     lx_fd_t fd[LX_FD_MAX];
     char cwd[FS_PATH_MAX];
 } lx_proc_t;
@@ -160,7 +177,7 @@ LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
 LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
 LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
-LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid);
+LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 lx_fd_t *lx_fd_get(u64 fd);
 void lx_fd_init(lx_proc_t *p);
 i64  lx_file_read(u64 fd, u64 buf, u64 n);

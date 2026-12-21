@@ -243,7 +243,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/native.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
-             kernel/linux/lx_mm.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c \
+             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
              tests/ipc_smoke.c     \
@@ -904,7 +904,9 @@ $(HOST_TEST_DIR)/test_careflow: gui/careflow/careflow.h
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
-HOST_TESTS    += lx_elf lx_stack lx_mm
+HOST_TESTS    += lx_elf lx_stack lx_mm pageref
+HT_SRC_pageref := kernel/pageref.c
+$(HOST_TEST_DIR)/test_pageref: include/pageref.h
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c
 $(HOST_TEST_DIR)/test_svga_cmd: drivers/svga_cmd.h drivers/svga_fifo.h
 HOST_TESTS    += vgpu_cmd

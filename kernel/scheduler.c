@@ -473,7 +473,8 @@ __attribute__((noreturn)) void task_exit(void) {
      * that gap is left for future work. */
     if (tasks[current_task].is_user && tasks[current_task].cr3 != 0) {
         paging_switch_kernel();
-        paging_free_dir((pde_t *)tasks[current_task].cr3);
+        if (tasks[current_task].personality != TASK_PERS_LINUX)   /* lx_vm_t frees it at reap */
+            paging_free_dir((pde_t *)tasks[current_task].cr3);
         tasks[current_task].cr3 = 0;
     }
     tasks[current_task].exit_time_ms = timer_ms();
@@ -503,7 +504,10 @@ void task_reap(int tid) {
     tcb_t *t = &tasks[tid];
     if (t->state == TASK_DEAD) {
         ipc_task_exit(tid);
-        if (t->cr3) { paging_free_dir((pde_t *)t->cr3); t->cr3 = 0; }
+        if (t->cr3) {                               /* a Linux task's belongs to its lx_vm_t */
+            if (t->personality != TASK_PERS_LINUX) paging_free_dir((pde_t *)t->cr3);
+            t->cr3 = 0;
+        }
         if (t->kstack) { kfree(t->kstack); t->kstack = NULL; }
         if (t->lx) { lx_proc_free(t->lx); t->lx = NULL; }
         if (!t->cleaned) {

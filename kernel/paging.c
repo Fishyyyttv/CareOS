@@ -494,3 +494,38 @@ u64 paging_translate(pde_t *dir, u64 virt) {
     if (!(pt[pt_i] & PTE_PRESENT)) return ~0ULL;
     return (pt[pt_i] & ~0xFFFULL) | (virt & 0xFFFULL);
 }
+
+/* Leaf PTE for virt, or NULL when a table on the way is missing (never allocates). */
+u64 *paging_pte(pde_t *dir, u64 virt) {
+    pml4e_t *pml4 = (pml4e_t *)dir;
+    if (!dir || !(pml4[PML4_INDEX(virt)] & PDE_PRESENT)) return 0;
+    pdpte_t *pdpt = (pdpte_t *)(pml4[PML4_INDEX(virt)] & ~0xFFFULL);
+    if (!(pdpt[PDPT_INDEX(virt)] & PDE_PRESENT) || (pdpt[PDPT_INDEX(virt)] & PDE_4MB)) return 0;
+    pde_t *pd = (pde_t *)(pdpt[PDPT_INDEX(virt)] & ~0xFFFULL);
+    if (!(pd[PD_INDEX(virt)] & PDE_PRESENT) || (pd[PD_INDEX(virt)] & PDE_4MB)) return 0;
+    return (u64 *)&((pte_t *)(pd[PD_INDEX(virt)] & ~0xFFFULL))[PT_INDEX(virt)];
+}
+
+/* Free an address space whose leaf frames are owned elsewhere: leaf(pte) is
+ * called for each present user leaf (PML4 1..255), then every table page and
+ * the directory itself are freed. */
+void paging_free_user(pde_t *dir, void (*leaf)(u64 pte)) {
+    pml4e_t *pml4 = (pml4e_t *)dir;
+    for (u32 li = 1; li < 256; li++) {
+        if (!(pml4[li] & PDE_PRESENT)) continue;
+        pdpte_t *pdpt = (pdpte_t *)(pml4[li] & ~0xFFFULL);
+        for (u32 pi = 0; pi < 512; pi++) {
+            if (!(pdpt[pi] & PDE_PRESENT)) continue;
+            pde_t *pd = (pde_t *)(pdpt[pi] & ~0xFFFULL);
+            for (u32 di = 0; di < 512; di++) {
+                if (!(pd[di] & PDE_PRESENT) || (pd[di] & PDE_4MB)) continue;
+                pte_t *pt = (pte_t *)(pd[di] & ~0xFFFULL);
+                for (u32 ti = 0; ti < 512; ti++) if ((pt[ti] & PTE_PRESENT) && leaf) leaf(pt[ti]);
+                pmm_free_frame((u32)((u64)pt / PAGE_SIZE));
+            }
+            pmm_free_frame((u32)((u64)pd / PAGE_SIZE));
+        }
+        pmm_free_frame((u32)((u64)pdpt / PAGE_SIZE));
+    }
+    pmm_free_frame((u32)((u64)dir / PAGE_SIZE));
+}

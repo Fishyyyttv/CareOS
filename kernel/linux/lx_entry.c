@@ -9,6 +9,7 @@
  * enough; FMASK clears IF so nothing can interrupt the two instructions that
  * use it. */
 #include "lx.h"
+#include "pageref.h"
 
 #define MSR_EFER   0xC0000080u
 #define MSR_STAR   0xC0000081u
@@ -44,7 +45,7 @@ static const struct { u16 nr; const char *name; } s_names[] = {
     {14,"rt_sigprocmask"},{16,"ioctl"},{17,"pread64"},{20,"writev"},{21,"access"},{22,"pipe"},
     {28,"madvise"},{32,"dup"},{33,"dup2"},{39,"getpid"},{41,"socket"},{56,"clone"},{57,"fork"},
     {59,"execve"},{60,"exit"},{61,"wait4"},{62,"kill"},{63,"uname"},{72,"fcntl"},{79,"getcwd"},
-    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{97,"getrlimit"},{102,"getuid"},
+    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{97,"getrlimit"},{102,"getuid"},
     {104,"getgid"},{107,"geteuid"},{108,"getegid"},{110,"getppid"},{131,"sigaltstack"},
     {158,"arch_prctl"},{186,"gettid"},{202,"futex"},{217,"getdents64"},{218,"set_tid_address"},
     {228,"clock_gettime"},{231,"exit_group"},{257,"openat"},{262,"newfstatat"},
@@ -86,11 +87,13 @@ void lx_init(void) {
     wrmsr(MSR_LSTAR, (u64)(uintptr_t)lx_syscall_stub);
     wrmsr(MSR_FMASK, 0x47700);                     /* clear IF TF DF AC NT on entry */
     register_interrupt_handler(0x81, lx_syscall_handler);
+    if (!page_ref_init()) serial_write("[linux] no memory for frame reference counts\n");
 }
 
 /* ── The table ────────────────────────────────────────────────────────────── */
 const lx_sys_fn lx_table[LX_NSYS] = {
     [1]   = lx_sys_write,
+    [99]  = lx_sys_sysinfo,
     [9]   = lx_sys_mmap,
     [10]  = lx_sys_mprotect,
     [11]  = lx_sys_munmap,
