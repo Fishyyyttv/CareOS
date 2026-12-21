@@ -251,6 +251,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     paging_init();       slog_ok("Paging");
     pmm_apply_map(mbi_addr);
     syscall_init();      slog_ok("Syscalls");
+    { extern void lx_init(void); lx_init(); slog_ok("Linux personality"); }
 
     /* Stage 3: devices, persistence, userland services */
     slog_stage(3, "Device and persistence init");
@@ -369,6 +370,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     serial_write("[boot] Initializing scheduler...\n");
     scheduler_init();    slog_ok("Scheduler");
     native_selftest();
+    { extern void linux_selftest(void); linux_selftest(); }
     extern void web_selftest(u64 mbi);
     web_selftest(mbi_addr);
     care_lang_selftest();

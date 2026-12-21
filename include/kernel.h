@@ -867,6 +867,18 @@ u32  task_sig_pending(int idx);
 void task_sig_clear(int idx, u32 mask);
 u32  task_slots_used(void);
 bool task_is_user_idx(int idx);
+
+/* Linux personality support (kernel/linux/, scheduler.c). A task is either a
+ * CareOS program (int 0x80) or a Linux program (the syscall instruction). */
+#define TASK_PERS_CAREOS 0
+#define TASK_PERS_LINUX  1
+int   task_personality(void);                  /* of the current task */
+void  task_set_linux(int idx, u64 user_rsp, void *lx);
+void *task_lx(void);                           /* current task's lx_proc_t, NULL if CareOS */
+void  task_set_fs_base(u64 base);              /* current task; writes MSR_FS_BASE too */
+u64   task_fs_base(void);
+void  lx_proc_free(void *lx);                  /* kernel/linux/lx_exec.c */
+extern u64 lx_kstack_top;                      /* kernel stack top of the running task */
 void ipc_task_exit(int idx);               /* idempotent per-task IPC cleanup */
 void ipc_signal_notify(int idx, u32 sig);  /* wake a task blocked in an IPC wait */
 void paging_unmap_user(pde_t *dir, u64 virt);   /* clear a PTE without freeing its frame */

@@ -1,0 +1,96 @@
+/* CareOS kernel/linux/lx_entry.c -- how Linux programs enter the kernel.
+ *
+ * Linux programs use the `syscall` instruction. The stub below turns it into
+ * exactly the frame `int 0x80` would have pushed (vector 0x81) and joins the
+ * shared isr_common_stub path, which returns with iretq. That reuses the
+ * scheduler, crash isolation and registers_t, and needs no GDT reshuffle
+ * (sysret would need user data just below user code; ours is the other way).
+ * User tasks only run on the BSP, so one scratch slot for the user rsp is
+ * enough; FMASK clears IF so nothing can interrupt the two instructions that
+ * use it. */
+#include "lx.h"
+
+#define MSR_EFER   0xC0000080u
+#define MSR_STAR   0xC0000081u
+#define MSR_LSTAR  0xC0000082u
+#define MSR_FMASK  0xC0000084u
+
+u64 lx_user_rsp_scratch;
+void lx_syscall_stub(void);
+__asm__(
+    ".global lx_syscall_stub\n"
+    "lx_syscall_stub:\n"
+    "  mov %rsp, lx_user_rsp_scratch(%rip)\n"
+    "  mov lx_kstack_top(%rip), %rsp\n"
+    "  pushq $0x23\n"                        /* SS */
+    "  pushq lx_user_rsp_scratch(%rip)\n"    /* RSP */
+    "  pushq %r11\n"                         /* RFLAGS (saved by syscall) */
+    "  pushq $0x1B\n"                        /* CS */
+    "  pushq %rcx\n"                         /* RIP (saved by syscall) */
+    "  pushq $0\n"                           /* err_code */
+    "  pushq $0x81\n"                        /* int_no */
+    "  jmp isr_common_stub\n"
+);
+
+static inline u64 rdmsr(u32 m) { u32 lo, hi; __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(m)); return ((u64)hi << 32) | lo; }
+static inline void wrmsr(u32 m, u64 v) { __asm__ volatile ("wrmsr" : : "c"(m), "a"((u32)v), "d"((u32)(v >> 32))); }
+
+/* ── Unimplemented-call log: once per number per boot ─────────────────────── */
+static u8 s_logged[(LX_NSYS + 7) / 8 + 64];
+
+static const struct { u16 nr; const char *name; } s_names[] = {
+    {0,"read"},{1,"write"},{2,"open"},{3,"close"},{4,"stat"},{5,"fstat"},{6,"lstat"},{7,"poll"},
+    {8,"lseek"},{9,"mmap"},{10,"mprotect"},{11,"munmap"},{12,"brk"},{13,"rt_sigaction"},
+    {14,"rt_sigprocmask"},{16,"ioctl"},{17,"pread64"},{20,"writev"},{21,"access"},{22,"pipe"},
+    {28,"madvise"},{32,"dup"},{33,"dup2"},{39,"getpid"},{41,"socket"},{56,"clone"},{57,"fork"},
+    {59,"execve"},{60,"exit"},{61,"wait4"},{62,"kill"},{63,"uname"},{72,"fcntl"},{79,"getcwd"},
+    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{97,"getrlimit"},{102,"getuid"},
+    {104,"getgid"},{107,"geteuid"},{108,"getegid"},{110,"getppid"},{131,"sigaltstack"},
+    {158,"arch_prctl"},{186,"gettid"},{202,"futex"},{217,"getdents64"},{218,"set_tid_address"},
+    {228,"clock_gettime"},{231,"exit_group"},{257,"openat"},{262,"newfstatat"},
+    {267,"readlinkat"},{269,"faccessat"},{273,"set_robust_list"},{302,"prlimit64"},
+    {318,"getrandom"},{334,"rseq"},
+};
+const char *lx_sys_name(u64 nr) {
+    for (u32 i = 0; i < sizeof s_names / sizeof s_names[0]; i++) if (s_names[i].nr == nr) return s_names[i].name;
+    return "?";
+}
+
+static i64 lx_enosys(u64 nr) {
+    u64 slot = nr < LX_NSYS ? nr : LX_NSYS + (nr & 0x1FF);
+    if (slot / 8 < sizeof s_logged && !(s_logged[slot / 8] & (1u << (slot % 8)))) {
+        s_logged[slot / 8] |= (u8)(1u << (slot % 8));
+        char b[24];
+        serial_write("[linux] unimplemented syscall "); kutoa((u32)nr, b, 10); serial_write(b);
+        serial_write(" ("); serial_write(lx_sys_name(nr)); serial_write(") from ");
+        serial_write(task_current()->name); serial_write("\n");
+    }
+    return -LX_ENOSYS;
+}
+
+static void lx_syscall_handler(registers_t *r) {
+    if (task_personality() != TASK_PERS_LINUX) {
+        serial_write("[linux] wrong syscall entry from "); serial_write(task_current()->name);
+        serial_write(", killed\n");
+        task_exit_with_status(128 + 9);
+    }
+    __asm__ volatile ("sti" ::: "memory");        /* same as an int 0x80 trap gate */
+    u64 nr = r->rax;
+    lx_sys_fn fn = nr < LX_NSYS ? lx_table[nr] : 0;
+    r->rax = fn ? (u64)fn(r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9) : (u64)lx_enosys(nr);
+}
+
+void lx_init(void) {
+    wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1u);        /* SCE: enable syscall/sysret */
+    wrmsr(MSR_STAR, (u64)0x08 << 32);              /* kernel CS on entry; return is iretq */
+    wrmsr(MSR_LSTAR, (u64)(uintptr_t)lx_syscall_stub);
+    wrmsr(MSR_FMASK, 0x47700);                     /* clear IF TF DF AC NT on entry */
+    register_interrupt_handler(0x81, lx_syscall_handler);
+}
+
+/* ── The table ────────────────────────────────────────────────────────────── */
+const lx_sys_fn lx_table[LX_NSYS] = {
+    [1]   = lx_sys_write,
+    [60]  = lx_sys_exit,
+    [231] = lx_sys_exit,
+};

@@ -7,6 +7,7 @@
 #include "crash.h"
 #include "cpustat.h"
 #include "sched_pick.h"
+static inline void wrmsr_fs_base(u64 v);
 
 /* ── TSS (x86_64) ─────────────────────────────────────────────────────────── */
 typedef struct {
@@ -41,8 +42,10 @@ static void tss_install(u32 gdt_slot) {
     __asm__ volatile ("ltr %%ax" : : "a"((u16)(gdt_slot * 8)));
 }
 
+u64 lx_kstack_top;   /* read by the Linux syscall entry stub (kernel/linux/lx_entry.c) */
 static void tss_set_kernel_stack(u64 rsp0) {
     kernel_tss.rsp0 = rsp0;
+    lx_kstack_top = rsp0;
 }
 
 /* ── Task control blocks ────────────────────────────────────────────────────── */
@@ -81,6 +84,12 @@ typedef struct tcb {
     u32  exit_time_ms;
     bool fault_in_kernel;
     bool cleaned;          /* cleanup hooks already ran */
+
+    /* Linux personality (kernel/linux/): 0 = CareOS program */
+    u8    personality;
+    u64   fs_base;          /* MSR_FS_BASE, restored on every switch */
+    u64   user_rsp;         /* initial user stack pointer, 0 = USER_STACK_TOP */
+    void *lx;               /* lx_proc_t of a Linux task */
 
     u8   sse_state[512] __attribute__((aligned(16)));
 } tcb_t;
@@ -220,6 +229,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
 
     current_task = next;
     if (!nxt->cr3) paging_switch_kernel();
+    wrmsr_fs_base(nxt->fs_base);
     switch_context(&cur->rsp, nxt->rsp, nxt->cr3, cur->sse_state, nxt->sse_state);
 }
 
@@ -269,7 +279,7 @@ static void __attribute__((noreturn)) enter_userspace(u64 entry, u64 user_rsp) {
 
 static void __attribute__((noinline)) task_user_trampoline(void) {
     tcb_t *t = &tasks[current_task];
-    enter_userspace(t->entry, USER_STACK_TOP);
+    enter_userspace(t->entry, t->user_rsp ? t->user_rsp : USER_STACK_TOP);
 }
 
 int task_create(const char *name, task_func_t fn) {
@@ -488,6 +498,7 @@ void task_reap(int tid) {
         ipc_task_exit(tid);
         if (t->cr3) { paging_free_dir((pde_t *)t->cr3); t->cr3 = 0; }
         if (t->kstack) { kfree(t->kstack); t->kstack = NULL; }
+        if (t->lx) { lx_proc_free(t->lx); t->lx = NULL; }
         if (!t->cleaned) {
             t->cleaned = true;
             serial_write("[crash] reap: fds_open=");
@@ -656,3 +667,19 @@ u32 task_slots_used(void) { return task_count; }
 bool task_is_user_idx(int idx) {
     return idx >= 0 && (u32)idx < task_count && tasks[idx].is_user;
 }
+
+/* ── Linux personality (kernel/linux/) ─────────────────────────────────────── */
+static inline void wrmsr_fs_base(u64 v) {
+    __asm__ volatile ("wrmsr" : : "c"(0xC0000100u), "a"((u32)v), "d"((u32)(v >> 32)));
+}
+int task_personality(void) { return tasks[current_task].personality; }
+void task_set_linux(int idx, u64 user_rsp, void *lx) {
+    if (idx < 0 || (u32)idx >= task_count) return;
+    tasks[idx].personality = TASK_PERS_LINUX;
+    tasks[idx].user_rsp = user_rsp;
+    tasks[idx].lx = lx;
+    tasks[idx].fs_base = 0;
+}
+void *task_lx(void) { return tasks[current_task].lx; }
+void task_set_fs_base(u64 base) { tasks[current_task].fs_base = base; wrmsr_fs_base(base); }
+u64 task_fs_base(void) { return tasks[current_task].fs_base; }

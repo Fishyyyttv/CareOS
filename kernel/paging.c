@@ -401,8 +401,12 @@ void paging_switch_kernel(void) {
 void paging_free_dir(pde_t *dir) {
     pml4e_t *pml4 = (pml4e_t *)dir;
 
-    if (pml4[USER_PML4_INDEX] & PDE_PRESENT) {
-        pdpte_t *pdpt = (pdpte_t *)(pml4[USER_PML4_INDEX] & ~0xFFFULL);
+    /* Every user PML4 slot: CareOS programs use USER_PML4_INDEX only, Linux
+     * programs anywhere in 1..255 (PML4[0] is the shared kernel identity map). */
+    for (u32 li = 1; li < 256; li++) {
+    if (!(pml4[li] & PDE_PRESENT)) continue;
+    {
+        pdpte_t *pdpt = (pdpte_t *)(pml4[li] & ~0xFFFULL);
         for (u32 pi = 0; pi < 512; pi++) {
             if (!(pdpt[pi] & PDE_PRESENT)) continue;
             pde_t *pd = (pde_t *)(pdpt[pi] & ~0xFFFULL);
@@ -419,6 +423,7 @@ void paging_free_dir(pde_t *dir) {
             pmm_free_frame((u32)((u64)pd / PAGE_SIZE));
         }
         pmm_free_frame((u32)((u64)pdpt / PAGE_SIZE));
+    }
     }
 
     pmm_free_frame((u32)((u64)dir / PAGE_SIZE));

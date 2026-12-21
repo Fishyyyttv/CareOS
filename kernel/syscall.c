@@ -592,6 +592,11 @@ static const syscall_fn_t syscall_table[SYSCALL_MAX] = {
 
 i64 syscall_ext(u64 nr, u64 a, u64 b, u64 c);
 void syscall_handler(registers_t *r) {
+    if (task_personality() == TASK_PERS_LINUX) {
+        serial_write("[linux] wrong syscall entry from "); serial_write(task_current()->name);
+        serial_write(", killed\n");
+        task_exit_with_status(128 + 9);
+    }
     u64 nr = r->rax;
     if (nr >= 32 && nr <= 38) { r->rax = (u64)syscall_ext(nr, r->rbx, r->rcx, r->rdx); return; }
     if (nr == 0 || nr >= SYSCALL_MAX || !syscall_table[nr]) {
@@ -618,3 +623,8 @@ void syscall_init(void) {
     idt_set_gate(0x80, (u32)(uintptr_t)int80_stub, GDT_CODE_SEG, 0xEF);
     register_interrupt_handler(0x80, syscall_handler);
 }
+
+/* For the Linux layer (kernel/linux/): stdio of the current process through
+ * the same plumbing CareOS programs use (input string / captured output). */
+i32 syscall_user_write(u32 fd, const char *ubuf, u32 n) { return sys_write(fd, ubuf, n); }
+i32 syscall_user_read(u32 fd, char *ubuf, u32 n) { return sys_read(fd, ubuf, n); }

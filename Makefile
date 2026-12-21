@@ -46,6 +46,10 @@ endif
 ifneq ($(QA_STORE),0)
 BUILD_DEFS += -DCAREOS_QA_STORE=$(QA_STORE)
 endif
+LINUX_SELFTEST ?= 0
+ifeq ($(LINUX_SELFTEST),1)
+BUILD_DEFS += -DCAREOS_LINUX_SELFTEST
+endif
 ifeq ($(QA_SCRIPTAPP),1)
 BUILD_DEFS += -DCAREOS_QA_SCRIPTAPP
 endif
@@ -233,6 +237,8 @@ C_SRC     := kernel/kernel.c       \
              kernel/elf.c          \
              kernel/elf_image.c    \
              kernel/native.c       \
+             kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
+             kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
              tests/ipc_smoke.c     \

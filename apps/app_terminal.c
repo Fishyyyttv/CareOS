@@ -556,6 +556,11 @@ static void term_exec(window_t *w,char *line){
     if(!argc) return;
     const char *cmd=argv[0];
 
+    if(!kstrcmp(cmd,"linux")){
+        extern void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
+        static char out[8192]; linux_command(term_cwd, argc, argv, out, sizeof out);
+        term_out(w, out); return;
+    }
     if(!kstrcmp(cmd,"native")){
         char out[4096]; native_command(term_cwd, argc, argv, out, sizeof out);
         term_out(w, out);

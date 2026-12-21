@@ -727,6 +727,11 @@ static void exec_cmd(char *line){
          shout(out); return;
      }
 
+     if (!kstrcmp(cmd,"linux")) {
+         extern void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
+         static char out[8192]; linux_command(cwd, argc, argv, out, sizeof out);
+         terminal_write(out); return;
+     }
      if (!kstrcmp(cmd,"native")) {
          char out[4096]; native_command(cwd, argc, argv, out, sizeof out);
          terminal_write(out); return;

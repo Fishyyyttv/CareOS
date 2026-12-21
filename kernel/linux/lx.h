@@ -18,6 +18,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define lx_memset kmemset
 #endif
 
+
 /* Address-space layout for Linux processes. PML4[0] (0..512 GiB) is the
  * kernel identity map, so nothing Linux may live below LX_USER_MIN. */
 #define LX_PIE_BASE   0x0000555555554000ULL
@@ -58,5 +59,61 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
                    const char *const *argv, const char *const *envp,
                    const lx_auxv_t *aux, u32 naux, const u8 random16[16],
                    const char *execfn, u64 *out_rsp);
+
+#ifndef HOST_TEST
+/* ── Kernel side ──────────────────────────────────────────────────────────── */
+
+/* Linux errno values (returned negated). */
+#define LX_EPERM    1
+#define LX_ENOENT   2
+#define LX_ESRCH    3
+#define LX_EINTR    4
+#define LX_EIO      5
+#define LX_EBADF    9
+#define LX_ECHILD  10
+#define LX_EAGAIN  11
+#define LX_ENOMEM  12
+#define LX_EACCES  13
+#define LX_EFAULT  14
+#define LX_EEXIST  17
+#define LX_ENOTDIR 20
+#define LX_EISDIR  21
+#define LX_EINVAL  22
+#define LX_EMFILE  24
+#define LX_ENOTTY  25
+#define LX_ESPIPE  29
+#define LX_EROFS   30
+#define LX_ERANGE  34
+#define LX_ENOSYS  38
+#define LX_ENODEV  19
+#define LX_E2BIG_   7   /* E2BIG */
+
+/* Per-process Linux state, hung off the task (task_lx()). */
+typedef struct lx_proc {
+    char exe[FS_PATH_MAX];
+    u64  brk_start, brk_cur;
+} lx_proc_t;
+
+#define LX_NSYS 335
+typedef i64 (*lx_sys_fn)(u64, u64, u64, u64, u64, u64);
+extern const lx_sys_fn lx_table[LX_NSYS];
+const char *lx_sys_name(u64 nr);
+
+void lx_init(void);
+int  lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session);
+int  linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap);
+void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
+void linux_selftest(void);
+const char *lx_exec_error(int code);
+
+/* Syscall groups (lx_sys_*.c). */
+i64 lx_sys_exit(u64 code, u64, u64, u64, u64, u64);
+i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64, u64, u64);
+
+/* From kernel/syscall.c */
+i32 syscall_user_write(u32 fd, const char *ubuf, u32 n);
+i32 syscall_user_read(u32 fd, char *ubuf, u32 n);
+void syscall_prepare(int tid, const char *input, char *out, u32 cap, const char *home);
+#endif
 
 #endif
