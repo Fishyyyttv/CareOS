@@ -60,6 +60,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_ERANGE  34
 #define LX_ENOSYS  38
 #define LX_ENODEV  19
+#define LX_ENAMETOOLONG 36
 #define LX_E2BIG_   7   /* E2BIG */
 
 #define LX_MAX_SEG 16
@@ -101,13 +102,23 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 /* ── Kernel side ──────────────────────────────────────────────────────────── */
 
 
+/* File descriptors (lx_sys_file.c). */
+#define LX_FD_MAX   64
+#define LX_FD_FREE  0
+#define LX_FD_STDIO 1
+#define LX_FD_FILE  2
+#define LX_FD_DIR   3
+typedef struct { u8 kind, std; u32 flags; fs_node_t *node; u64 off; char path[FS_PATH_MAX]; } lx_fd_t;
+
 /* Per-process Linux state, hung off the task (task_lx()). */
 typedef struct lx_proc {
     char exe[FS_PATH_MAX];
     lx_mm_t mm;                       /* regions, brk */
+    lx_fd_t fd[LX_FD_MAX];
+    char cwd[FS_PATH_MAX];
 } lx_proc_t;
 
-#define LX_NSYS 335
+#define LX_NSYS 440
 typedef i64 (*lx_sys_fn)(u64, u64, u64, u64, u64, u64);
 extern const lx_sys_fn lx_table[LX_NSYS];
 const char *lx_sys_name(u64 nr);
@@ -134,6 +145,13 @@ LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX
 LX_SYS(lx_sys_clock_gettime); LX_SYS(lx_sys_gettimeofday); LX_SYS(lx_sys_time);
 LX_SYS(lx_sys_rt_sigaction); LX_SYS(lx_sys_rt_sigprocmask); LX_SYS(lx_sys_sigaltstack);
 LX_SYS(lx_sys_read); LX_SYS(lx_sys_writev); LX_SYS(lx_sys_ioctl); LX_SYS(lx_sys_poll);
+LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_dup); LX_SYS(lx_sys_dup2);
+LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
+LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
+LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
+lx_fd_t *lx_fd_get(u64 fd);
+void lx_fd_init(lx_proc_t *p);
+i64  lx_file_read(u64 fd, u64 buf, u64 n);
 
 /* From kernel/syscall.c */
 i32 syscall_user_write(u32 fd, const char *ubuf, u32 n);

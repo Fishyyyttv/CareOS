@@ -95,6 +95,7 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     if (!lx) { paging_free_dir(dir); return -LX_ENOMEM; }
     kmemset(lx, 0, sizeof *lx);
     kstrncpy(lx->exe, path, sizeof lx->exe - 1);
+    lx_fd_init(lx);
     lx_mm_reset(&lx->mm);
     for (u32 i = 0; i < plan.nseg; i++)
         lx_mm_insert(&lx->mm, plan.seg[i].vaddr & ~0xFFFULL, (plan.seg[i].vaddr + plan.seg[i].memsz + 0xFFFULL) & ~0xFFFULL,

@@ -9,9 +9,12 @@ i64 lx_sys_exit(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
 
 i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
-    if (fd > 2) return -LX_EBADF;
+    lx_fd_t *x = lx_fd_get(fd);
+    if (!x) return -LX_EBADF;
+    if (x->kind != LX_FD_STDIO) return x->kind == LX_FD_DIR ? -LX_EISDIR : -LX_EBADF;   /* read-only files */
+    if (x->std == 0) return -LX_EBADF;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    i32 r = syscall_user_write((u32)fd, (const char *)(uintptr_t)buf, (u32)n);
+    i32 r = syscall_user_write(x->std, (const char *)(uintptr_t)buf, (u32)n);
     if (r == -14) return -LX_EFAULT;
     return r;
 }
@@ -146,10 +149,7 @@ i64 lx_sys_sigaltstack(u64 ss, u64 oss, u64 c, u64 d, u64 e, u64 f) {
 /* ── stdio ─────────────────────────────────────────────────────────────────── */
 i64 lx_sys_read(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
-    if (fd != 0) return -LX_EBADF;                      /* files: Task 6 */
-    if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    i32 r = syscall_user_read(0, (char *)(uintptr_t)buf, (u32)n);
-    return r == -14 ? -LX_EFAULT : r;
+    return lx_file_read(fd, buf, n);
 }
 i64 lx_sys_writev(u64 fd, u64 iov, u64 cnt, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
@@ -168,7 +168,9 @@ i64 lx_sys_writev(u64 fd, u64 iov, u64 cnt, u64 d, u64 e, u64 f) {
 }
 i64 lx_sys_ioctl(u64 fd, u64 req, u64 arg, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
-    if (fd > 2) return -LX_EBADF;
+    lx_fd_t *x = lx_fd_get(fd);
+    if (!x) return -LX_EBADF;
+    if (x->kind != LX_FD_STDIO) return -LX_ENOTTY;
     if (req == 0x5413) { u16 ws[4] = {24, 80, 0, 0}; return copy_to_user((void *)(uintptr_t)arg, ws, sizeof ws) ? -LX_EFAULT : 0; }
     return -LX_ENOTTY;                                    /* TCGETS etc.: not a terminal */
 }
