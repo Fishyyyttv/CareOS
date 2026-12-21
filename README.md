@@ -16,8 +16,38 @@
 </p>
 
 <p align="center">
-  <img src="media/desktop.webp" alt="The CareOS desktop with the dock, widgets and Pip" width="100%">
+  <img src="media/desktop.webp" alt="The spatial desktop: windows laid out on an endless canvas" width="100%">
 </p>
+
+---
+
+## The spatial desktop
+
+Windows live on an endless canvas instead of a fixed screen. Zoom out to see everything, fly to a window, and keep
+separate **Flows** (Develop, Study, ...) that remember what was open in each.
+
+- Scroll on empty space to zoom at the pointer, middle-drag to pan, `Ctrl+Right` for the next Flow
+- Frosted glass, soft shadows, rounded corners and spring-based motion, all drawn in software at 60 fps in VirtualBox
+- CareShell: the top bar, a tool rail, the command bar (`Ctrl+Space`), a Home folder on the desktop and widgets
+- A rest screen with a slowly drifting clock when you step away
+- The classic, opaque desktop is still one switch away in Settings, pixel for pixel the same as before
+
+<table>
+  <tr>
+    <td width="50%"><img src="media/looks.webp" alt="Settings > Appearance with Looks" width="100%"></td>
+    <td width="50%"><img src="media/rest.webp" alt="The rest screen" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Settings > Appearance: Looks, accents and wallpapers</sub></td>
+    <td align="center"><sub>The rest screen</sub></td>
+  </tr>
+</table>
+
+**Make it yours**
+- **Looks**: Dusk, Daylight, Aurora, Ember, Paper and more. Rest the pointer on one to preview it, click to keep it
+- Every colour, radius, blur and font token can be changed one by one, and saved or shared as a look pack
+- Colours picked from your wallpaper, your own pictures as backgrounds, moving backgrounds
+- Widgets you can add, move and write yourself
 
 ---
 
@@ -35,8 +65,10 @@
 </table>
 
 Pip lives by the dock: he idles, wanders, naps and reacts to what you do. Click him to open his Home and chat.
+He works with no network at all.
 
 - Does real things: opens apps, jumps to a Settings page, finds files, switches dark/light mode, locks the screen, and reports the time, memory, network and open windows
+- Restyles the desktop when you ask: "use the aurora look", "make it darker and calmer"
 - Explains how CareOS works: packages, Terminal commands, the Care language, shortcuts, workspaces
 - Asks before anything risky, never deletes files, and says so when something is not supported yet
 - Turn him on or off, hide him, reduce animations or silence his tips in **Settings > Pip**; choices are saved per user
@@ -44,11 +76,11 @@ Pip lives by the dock: he idles, wanders, naps and reacts to what you do. Click 
 <table>
   <tr>
     <td width="50%"><img src="media/pip-settings.webp" alt="Settings > Pip" width="100%"></td>
-    <td width="50%"><img src="media/light-chat.webp" alt="Light theme" width="100%"></td>
+    <td width="50%"><img src="media/pip-theme.webp" alt="Pip switching the desktop to the Aurora look" width="100%"></td>
   </tr>
   <tr>
     <td align="center"><sub>Settings > Pip</sub></td>
-    <td align="center"><sub>The light theme</sub></td>
+    <td align="center"><sub>"Use the aurora look"</sub></td>
   </tr>
 </table>
 
@@ -74,7 +106,7 @@ Pip lives by the dock: he idles, wanders, naps and reacts to what you do. Click 
 </table>
 
 **Desktop**
-- Glass-style shell with a menu bar, dock, launcher (tap `Super`), Control Center, notifications and widgets
+- The spatial canvas above, or the classic glass-style shell with a menu bar, dock, Control Center, notifications and widgets
 - Dark, light and auto themes, accent colours, wallpapers, real blurred glass
 - Window manager with snapping, four workspaces (`Ctrl+1`..`Ctrl+4`), animations and a lock screen
 - Accounts with sign-in, guest sessions and per-user settings
@@ -87,7 +119,7 @@ Pip lives by the dock: he idles, wanders, naps and reacts to what you do. Click 
 | Files | Browse folders on the ext2 disk |
 | Notes | Markdown notes saved in your home folder |
 | Editor | Write and run scripts in the **Care** language |
-| Browser | Native engine with HTML, CSS, layout, forms and JavaScript (QuickJS) |
+| Browser | Native Weave engine with HTML, CSS, layout, forms, JavaScript (QuickJS) and video, including Media Source streaming |
 | Packages | Install, update and remove `.care` packages |
 | Settings | Network, display, appearance, sound, notifications, date and time, accounts, storage, Pip |
 | System Monitor, Network Monitor, Calculator, Clock, Paint, Users | The everyday tools |
@@ -96,7 +128,9 @@ Pip lives by the dock: he idles, wanders, naps and reacts to what you do. Click 
 **Under the hood**
 - x86_64 long mode, paging, a scheduler, syscalls and ring 3 user programs
 - ATA disk driver, ext2 filesystem, VFS
-- e1000 network driver with an IP stack and TLS
+- e1000 and VirtIO network drivers with an IP stack, a DHCP client and TLS
+- Graphics: VMSVGA in VirtualBox, a VirtIO-GPU 2D driver in QEMU (`-vga virtio`) that sends only the changed parts of each frame, and a plain framebuffer everywhere else, all behind one present backend
+- AC'97 sound
 - Software-rendered UI: custom vector icons, runtime fonts, an integer rasterizer for Pip
 - Host-side unit tests for the pure logic (`make host-test`)
 
