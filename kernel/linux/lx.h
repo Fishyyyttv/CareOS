@@ -67,6 +67,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_ENODEV  19
 #define LX_ENAMETOOLONG 36
 #define LX_E2BIG_   7   /* E2BIG */
+#define LX_EFBIG   27
 #define LX_EBUSY   16
 #define LX_EXDEV   18
 #define LX_ENOSPC  28
@@ -239,6 +240,7 @@ typedef struct lx_proc {
     lx_kinfo_t info[LX_NSIG + 1];
     lx_fd_t *fdc[LX_FD_LIMIT / LX_FD_CHUNK];   /* fd n is fdc[n/64][n%64]; chunks never move */
     char cwd[LX_PATH_MAX];            /* canonical guest path */
+    u32 umask;
 } lx_proc_t;
 
 /* A CareOS task running Linux code (task_lx() points here). */
@@ -328,7 +330,12 @@ LX_SYS(lx_sys_epoll_pwait); LX_SYS(lx_sys_eventfd); LX_SYS(lx_sys_eventfd2); LX_
 LX_SYS(lx_sys_clock_nanosleep); LX_SYS(lx_sys_pause); LX_SYS(lx_sys_prctl);
 LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_dup); LX_SYS(lx_sys_dup2);
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
-LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_lstat); LX_SYS(lx_sys_fchdir); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
+LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_lstat); LX_SYS(lx_sys_fchdir);
+LX_SYS(lx_sys_pwrite64); LX_SYS(lx_sys_fsync); LX_SYS(lx_sys_truncate); LX_SYS(lx_sys_ftruncate);
+LX_SYS(lx_sys_rename); LX_SYS(lx_sys_renameat); LX_SYS(lx_sys_renameat2); LX_SYS(lx_sys_mkdir); LX_SYS(lx_sys_mkdirat);
+LX_SYS(lx_sys_rmdir); LX_SYS(lx_sys_unlink); LX_SYS(lx_sys_unlinkat); LX_SYS(lx_sys_symlink); LX_SYS(lx_sys_symlinkat);
+LX_SYS(lx_sys_chmod); LX_SYS(lx_sys_fchmod); LX_SYS(lx_sys_fchmodat); LX_SYS(lx_sys_utimensat); LX_SYS(lx_sys_umask);
+i64  lx_file_write(u64 fd, u64 buf, u64 n);   /* write(2) to a regular file */ LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
 LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
 LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);

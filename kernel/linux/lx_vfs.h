@@ -23,6 +23,17 @@ enum { LX_NT_REG = 1, LX_NT_DIR, LX_NT_LNK, LX_NT_CHR, LX_NT_FIFO, LX_NT_SOCK };
 #define LX_DT_SOCK 12
 
 typedef struct lx_node lx_node_t;
+
+/* setattr: what to change (valid is a mask of LX_ATTR_*). */
+#define LX_ATTR_MODE  1
+#define LX_ATTR_UID   2
+#define LX_ATTR_GID   4
+#define LX_ATTR_ATIME 8
+#define LX_ATTR_MTIME 16
+typedef struct { u32 valid, mode, uid, gid; i64 atime, mtime; } lx_attr_t;
+
+/* Write-side ops are NULL on a read-only filesystem: callers return EROFS.
+ * Names are single components, NUL-terminated; callers checked permissions. */
 typedef struct {
     i64  (*read)(lx_node_t *, u64 off, void *kbuf, u64 n);
     i64  (*write)(lx_node_t *, u64 off, const void *kbuf, u64 n);          /* NULL: EROFS */
@@ -32,6 +43,14 @@ typedef struct {
     u32  (*getpage)(lx_node_t *, u64 index);       /* frame with one ref for the caller, ~0u on error */
     int  (*access)(lx_node_t *, const cred_t *c, u32 want);   /* NULL: mode bits */
     void (*release)(lx_node_t *);                  /* refs reached 0 */
+    int  (*create)(lx_node_t *dir, const char *name, u32 mode, const cred_t *c, lx_node_t **out);   /* out held */
+    int  (*mkdir)(lx_node_t *dir, const char *name, u32 mode, const cred_t *c);
+    int  (*unlink)(lx_node_t *dir, const char *name);                      /* not a directory */
+    int  (*rmdir)(lx_node_t *dir, const char *name);                       /* an empty directory */
+    int  (*rename)(lx_node_t *odir, const char *oname, lx_node_t *ndir, const char *nname, u32 flags);   /* same fs */
+    int  (*symlink)(lx_node_t *dir, const char *name, const char *target, const cred_t *c);
+    int  (*truncate)(lx_node_t *, u64 size);
+    int  (*setattr)(lx_node_t *, const lx_attr_t *);
 } lx_node_ops_t;
 
 struct lx_node {
@@ -78,5 +97,9 @@ void lx_file_put(lx_file_t *f);
 lx_node_t *lx_fs_disk_root(void);          /* NULL without the CareOS-Linux disk */
 lx_node_t *lx_fs_careos_root(void);        /* the CareOS VFS root */
 lx_node_t *lx_fs_empty_dir(void);          /* an empty directory (root without a disk) */
+bool lx_is_mountpoint(const char *canon);
+lx_node_t *lx_fs_tmp_new(u32 mode, u32 uid, u32 gid);   /* a fresh tmpfs: its root, held */
+/* Make directory path (its parent must exist) owned by uid:gid unless it exists. */
+int  lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid);
 void lx_vfs_init(void);                    /* builds the guest namespace (once) */
 #endif

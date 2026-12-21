@@ -34,7 +34,7 @@ i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
-    if (x->kind == LX_FD_FILE || x->kind == LX_FD_DIR) return x->kind == LX_FD_DIR ? -LX_EISDIR : -LX_EBADF;   /* read-only files */
+    if (x->kind == LX_FD_FILE || x->kind == LX_FD_DIR) return lx_file_write(fd, buf, n);
     if (x->obj) return lx_obj_write(x, buf, n);
     if (x->std == 0) return -LX_EBADF;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;

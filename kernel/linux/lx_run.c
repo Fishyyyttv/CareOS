@@ -37,6 +37,12 @@ static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **ou
 
 typedef struct { const char *input; char *out; u32 cap, uid, gid; } run_ctx_t;
 
+static bool dotname_or_slash(const char *s) {
+    if (!kstrcmp(s, ".") || !kstrcmp(s, "..")) return true;
+    for (; *s; s++) if (*s == '/') return true;
+    return false;
+}
+
 /* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
 static void run_ready(int tid, void *p) {
     run_ctx_t *c = (run_ctx_t *)p;
@@ -62,8 +68,17 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
         if (!e) e = lx_node_access(f, &c, ACC_X);
         if (e) { lx_node_put(f); return e - 1000; }
     }
-    static const char *const envp[] = { "HOME=/", "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
-                                        "TERM=dumb", "LANG=C.UTF-8", 0 };
+    /* HOME is writable (tmpfs, ruling P1): /root for root, else /home/<name>, made on first use. */
+    static char home[16 + 32], home_env[sizeof home + 5];
+    if (uid == 0) kstrncpy(home, "/root", sizeof home - 1);
+    else {
+        bool ok = usr && usr->name[0] && !dotname_or_slash(usr->name);
+        if (ok) ksprintf(home, "/home/%s", usr->name); else ksprintf(home, "/home/u%u", uid);
+        lx_vfs_mkdir_owned(home, 0755, uid, gid);
+    }
+    ksprintf(home_env, "HOME=%s", home);
+    const char *envp[] = { home_env, "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
+                           "TERM=dumb", "LANG=C.UTF-8", 0 };
     const char *av[33];
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
@@ -247,8 +262,8 @@ void linux_selftest(void) {
         s_as_uid = -1;
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test" };
-        static const int times[] = { 50, 10, 3, 5, 5, 5, 3 };
+        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test", "tmpfs_test" };
+        static const int times[] = { 50, 10, 3, 5, 5, 5, 3, 3 };
         #define NLOOP (sizeof times / sizeof times[0])
         /* One warm-up round first: the page cache and the guest node caches keep
          * what it reads for good (phase-3 ruling P3), which is not a leak. */

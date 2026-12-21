@@ -100,6 +100,12 @@ static lx_node_t *mounted_at(const char *p) {
     return r;
 }
 
+bool lx_is_mountpoint(const char *canon) {
+    lx_node_t *r = mounted_at(canon);
+    if (r) lx_node_put(r);
+    return r != 0;
+}
+
 /* ── the walk ─────────────────────────────────────────────────────────────── */
 #define WALK_DEPTH 256
 #define WALK_LINKS 40
@@ -216,9 +222,31 @@ done:
 }
 
 /* ── the namespace ────────────────────────────────────────────────────────── */
+/* Writable places are tmpfs (ruling P1): each mount its own, empty at boot. */
 void lx_vfs_init(void) {
     if (s_nmnt) return;
     lx_node_t *root = lx_fs_disk_root();
     lx_mount("/", root ? root : lx_fs_empty_dir());
     lx_mount("/careos", lx_fs_careos_root());
+    lx_mount("/tmp", lx_fs_tmp_new(01777, 0, 0));
+    lx_mount("/run", lx_fs_tmp_new(0755, 0, 0));
+    lx_mount("/dev/shm", lx_fs_tmp_new(01777, 0, 0));
+    lx_mount("/home", lx_fs_tmp_new(0755, 0, 0));
+    lx_mount("/root", lx_fs_tmp_new(0700, 0, 0));
+}
+
+int lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid) {
+    cred_t c; kmemset(&c, 0, sizeof c);
+    c.valid = true; c.uid = c.euid = uid; c.gid = c.egid = gid;
+    char *canon = (char *)kmalloc(LX_PATH_MAX), *last = (char *)kmalloc(LX_NAME_MAX + 1);
+    lx_node_t *dir = 0, *n = 0;
+    int rc = canon && last ? lx_walk(0, "/", path, LX_WALK_PARENT, &dir, canon, last) : -LX_ENOMEM;
+    if (!rc) {
+        if (dir->ops && dir->ops->lookup && !dir->ops->lookup(dir, last, (u32)kstrlen(last), &n)) { lx_node_put(n); rc = 0; }
+        else rc = dir->ops && dir->ops->mkdir ? dir->ops->mkdir(dir, last, mode, &c) : -LX_EROFS;
+        lx_node_put(dir);
+    }
+    if (canon) kfree(canon);
+    if (last) kfree(last);
+    return rc;
 }
