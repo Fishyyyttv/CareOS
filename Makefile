@@ -597,6 +597,21 @@ kernel/kernel.elf: build/.colors-ok $(ALL_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $(ALL_OBJ) $(LIBGCC)
 	@echo "  Size: $$(du -h $@ | cut -f1)"
 
+
+# Linux guest test programs (docs/superpowers/plans/2026-12-20-linux-phase1-hello.md).
+# LINUX_TESTS=1 puts tests/linux/bin/* on the ISO as careos-linux:<name> modules.
+LINUX_TESTS ?= 0
+.PHONY: linux-tests linux-stage
+linux-tests:
+	@bash tests/linux/build.sh
+ifeq ($(LINUX_TESTS),1)
+linux-stage: linux-tests
+	@bash tools/stage-linux.sh tests/linux/bin/*
+else
+linux-stage:
+	@bash tools/stage-linux.sh
+endif
+
 .PHONY: native-apps
 native-apps:
 	$(MAKE) -C sdk APP=hello
@@ -605,7 +620,7 @@ native-apps:
 
 ISO_LABEL := $(shell sed -n 's/^\#define CAREOS_ISO_LABEL *"\(.*\)"/\1/p' include/version.h)
 
-careos.iso: kernel/kernel.elf iso/boot/grub/grub.cfg native-apps version-check
+careos.iso: kernel/kernel.elf iso/boot/grub/grub.cfg native-apps linux-stage version-check
 	@echo "  ISO   building ($(ISO_LABEL))..."
 	@mkdir -p iso/boot/grub
 	@objcopy --strip-debug kernel/kernel.elf iso/boot/kernel.elf

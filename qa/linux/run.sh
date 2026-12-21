@@ -1,0 +1,30 @@
+#!/bin/bash
+# Linux-layer selftest: build a test ISO in ~/cs/linux (fast WSL filesystem),
+# boot it headless under KVM, print the [linux] / [linux-test] serial lines.
+# Usage (from Windows; root for /dev/kvm): wsl -d Ubuntu -u root -- bash /mnt/d/careos_work/linux/qa/linux/run.sh [timeout_s] [extra make vars]
+# Stops early once serial matches $DONE (default "[linux-test] done").
+set -e
+SRC=/mnt/d/careos_work/linux
+B=/root/cs/linux
+T=${1:-90}; shift || true
+mkdir -p "$B"
+rsync -a --delete --exclude .git --exclude .superpowers --exclude 'tests/linux/bin' \
+      --exclude '*.o' --exclude '*.d' --exclude 'kernel/kernel.elf' --exclude '*.iso' --exclude '*.img' \
+      "$SRC/" "$B/" --filter='P *.o' --filter='P *.d' --filter='P kernel/kernel.elf' --filter='P tests/linux/bin/' --filter='P careos.img'
+cd "$B"
+make -j12 LINUX_TESTS=1 LINUX_SELFTEST=1 QA_AUTOLOGIN=1 "$@" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+[ -f careos.img ] || truncate -s 64M careos.img
+rm -f serial.log
+qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-reboot \
+  -serial file:serial.log -vga std -display none -machine pc,usb=off \
+  -drive file=careos.img,format=raw,if=ide,index=0 \
+  -netdev user,id=net0 -device e1000,netdev=net0 >/dev/null 2>&1 &
+QPID=$!
+for i in $(seq 1 "$T"); do
+  sleep 1
+  grep -aq -E "${DONE:-\[linux-test\] done}" serial.log 2>/dev/null && break
+  kill -0 $QPID 2>/dev/null || break
+done
+kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
+grep -a -E '\[linux|\[native\]|PANIC|panic|fault' serial.log | head -200
+cp serial.log "$SRC/qa/linux/last-serial.log" 2>/dev/null || true

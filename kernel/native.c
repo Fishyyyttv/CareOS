@@ -115,6 +115,21 @@ int native_run(const char *path_or_name, const char *input, char *out, u32 cap) 
 
 /* Modules are copied before paging_init can allocate over the bootloader's
  * module pages. The files remain separate from the kernel ELF on the ISO. */
+/* Linux guest programs (Linux layer, phase 1): any x86-64 ELF64, no CARE
+ * stamp required, written to /System/linux/<name>. */
+static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_node_t *sys) {
+    if (bytes < 64 || bytes > FS_FILE_MAX_BYTES) return;
+    if (data[0] != 127 || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
+        data[4] != 2 || data[5] != 1 || data[18] != 62 || data[19] != 0) return;
+    fs_node_t *dir = vfs_find(sys, "linux");
+    if (!dir) dir = vfs_mkdir(sys, "linux");
+    if (!dir) return;
+    fs_node_t *file = vfs_mkfile(dir, name);
+    if (file && vfs_write(file, (const char *)data, bytes) == (int)bytes) {
+        serial_write("[linux] imported "); serial_write(name); serial_write("\n");
+    }
+}
+
 void native_boot_import(u64 mbi) {
     if (!mbi) return;
     u32 total = *(const u32 *)(uintptr_t)mbi;
@@ -136,7 +151,9 @@ void native_boot_import(u64 mbi) {
             const char *label = (const char *)(tag + 4);
             u32 len = 0;
             while (len < size - 16 && label[len]) len++;
-            if (len < size - 16 && len > 11 && !kstrncmp(label, "careos-app:", 11) && valid_name(label + 11)) {
+            if (len < size - 16 && len > 13 && !kstrncmp(label, "careos-linux:", 13) && valid_name(label + 13))
+                native_import_linux(label + 13, (const u8 *)(uintptr_t)tag[2], tag[3] - tag[2], sys);
+            else if (len < size - 16 && len > 11 && !kstrncmp(label, "careos-app:", 11) && valid_name(label + 11)) {
                 const void *data = (const void *)(uintptr_t)tag[2];
                 u32 bytes = tag[3] - tag[2];
                 if (elf_image_validate(data, bytes, true) == 0) {

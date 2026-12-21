@@ -69,3 +69,10 @@ iso/boot/native.cfg
 apps/qa_web_cfg.h
 !/sdk/docs/
 .doom-state
+
+# ---- Linux guest tests (tests/linux/build.sh) and staged modules ----------
+tests/linux/bin/
+iso/boot/linux/
+iso/boot/linux.cfg
+.superpowers/
+qa/linux/last-serial.log
