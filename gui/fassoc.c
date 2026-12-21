@@ -5,6 +5,9 @@
 #include "fassoc.h"
 #include "clipboard.h"
 #include "../apps/apps_common.h"
+#ifdef CAREOS_QA_LINUX_TERM
+#include "canvas.h"
+#endif
 
 window_t *app_photos_open(const char *path);
 
@@ -263,3 +266,35 @@ bool fassoc_open(const char *path) {
     shell_recent_note(path);                       /* Home: "Jump back in" */
     return true;
 }
+
+#ifdef CAREOS_QA_LINUX_TERM
+/* QA: a Terminal that has run Linux busybox, for the phase-1 screenshot. */
+void qa_linux_term(void) {
+    static const char *const cmds[] = {
+        "linux busybox uname -a",
+        "linux busybox ls /System",
+        "linux busybox wc -c /System/install-native.cl",
+    };
+    window_t *tw = open_app(APP_TERMINAL, "Terminal", 60, 70);
+    if (!tw) return;
+    for (u32 i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
+        /* The same command once more with its output on serial, so a failure is readable. */
+        extern void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
+        static char out[4096];
+        char line[96]; kstrncpy(line, cmds[i], sizeof line - 1); line[sizeof line - 1] = 0;
+        char *argv[8]; int argc = 0;
+        for (char *p = line; *p && argc < 8;) {
+            while (*p == ' ') *p++ = 0;
+            if (!*p) break;
+            argv[argc++] = p;
+            while (*p && *p != ' ') p++;
+        }
+        linux_command(NULL, argc, argv, out, sizeof out);
+        serial_write("[linux-term] $ "); serial_write(cmds[i]); serial_write("\n");
+        serial_write(out);
+        app_terminal_run(tw, cmds[i]);
+    }
+    canvas_reveal(tw);
+    serial_write("[linux-test] terminal shown\n");
+}
+#endif

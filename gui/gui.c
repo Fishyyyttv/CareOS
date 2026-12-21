@@ -620,6 +620,10 @@ static void enter_desktop(mouse_t *mouse) {
     /* Home opens once after login: a greeting, your Flows as you left them,
      * what is open, every app. */
     launcher_open = true;
+#ifdef CAREOS_QA_LINUX_TERM
+    launcher_open = false;            /* QA: the Terminal stays in view for the screenshot */
+    { extern void qa_linux_term(void); qa_linux_term(); }
+#endif
 }
 
 /* Compose one frame, or one partial-frame pass (the frame clip is set), into

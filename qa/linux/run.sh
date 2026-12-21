@@ -21,14 +21,19 @@ rm -f serial.log
 qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-reboot \
   -serial file:serial.log -vga std -display none -machine pc,usb=off \
   -drive file=careos.img,format=raw,if=ide,index=0 \
-  -netdev user,id=net0 -device e1000,netdev=net0 >/dev/null 2>&1 &
+  -netdev user,id=net0 -device e1000,netdev=net0 \
+  ${SHOT:+-monitor unix:/tmp/lxqa-mon.sock,server,nowait} >/dev/null 2>&1 &
 QPID=$!
 for i in $(seq 1 "$T"); do
   sleep 1
   grep -aq -E "${DONE:-\[linux-test\] done}" serial.log 2>/dev/null && break
   kill -0 $QPID 2>/dev/null || break
 done
+if [ -n "$SHOT" ]; then   # SHOT=<png path>: screenshot once serial says DONE
+  sleep "${SHOT_WAIT:-4}"
+  python3 "$SRC/qa/linux/shot.py" /tmp/lxqa-mon.sock "$SHOT" && echo "[qa] shot $SHOT"
+fi
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 echo "[qa] boot+tests $(( $(date +%s) - t0 ))s"
-grep -a -E '\[qa\]|\[linux|\[native\]|PANIC|panic|fault' serial.log | head -200
+grep -a -E '\[linux-term|\[qa\]|\[linux|\[native\]|PANIC|panic|fault' serial.log | head -200
 cp serial.log "$SRC/qa/linux/last-serial.log" 2>/dev/null || true

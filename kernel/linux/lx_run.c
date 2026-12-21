@@ -10,17 +10,21 @@ void syscall_ui_cleanup(int tid);
 
 static bool s_running;
 
-static fs_node_t *resolve(const char *path) {
-    if (path[0] == '/') return vfs_resolve_path(path);
-    char full[FS_PATH_MAX];
-    ksprintf(full, "/System/linux/%s", path);
+/* Bare names live in /System/linux. The absolute path becomes the program's
+ * /proc/self/exe, which glibc requires to start with '/'. */
+static fs_node_t *resolve(const char *path, char *full) {
+    if (path[0] == '/') kstrncpy(full, path, FS_PATH_MAX - 1);
+    else if (kstrlen(path) + 15 < FS_PATH_MAX) ksprintf(full, "/System/linux/%s", path);
+    else return 0;
+    full[FS_PATH_MAX - 1] = 0;
     return vfs_resolve_path(full);
 }
 
-int linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap) {
+int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
     if (out && cap) out[0] = '\0';
     if (s_running) return -1000;
-    fs_node_t *f = resolve(path);
+    static char path[FS_PATH_MAX];
+    fs_node_t *f = resolve(name, path);
     if (!f) return LX_E_NOTELF - 1000;
     static const char *const envp[] = { "HOME=/", "PATH=/System/linux", "TERM=dumb", "LANG=C.UTF-8", 0 };
     const char *av[33];
@@ -95,6 +99,21 @@ void linux_selftest(void) {
         char *argv[1] = { path };
         int rc = linux_run(path, 1, argv, "abc\n", out, sizeof out);
         report(c->name, rc, out);
+    }
+    if (vfs_resolve_path("/System/linux/busybox")) {   /* a real-world program: busybox applets */
+        static const struct { const char *name, *input; int argc; const char *argv[4]; } bb[] = {
+            { "bb-echo", "",          3, { "busybox", "echo", "hi" } },
+            { "bb-ls",   "",          3, { "busybox", "ls", "/System" } },
+            { "bb-cat",  "",          3, { "busybox", "cat", "/System/install-native.cl" } },
+            { "bb-sh",   "",          4, { "busybox", "sh", "-c", "echo a; pwd; echo $((2+3))" } },
+            { "bb-wc",   "1\n2\n3\n", 3, { "busybox", "wc", "-l" } },
+        };
+        for (u32 i = 0; i < sizeof bb / sizeof bb[0]; i++) {
+            char *argv[4];
+            for (int k = 0; k < bb[i].argc; k++) argv[k] = (char *)bb[i].argv[k];
+            int rc = linux_run("busybox", bb[i].argc, argv, bb[i].input, out, sizeof out);
+            report(bb[i].name, rc, out);
+        }
     }
     {   /* frames must come back after many runs (paging_free_dir of PML4 1..255) */
         char *argv[1] = { (char *)"/System/linux/x_leak" };

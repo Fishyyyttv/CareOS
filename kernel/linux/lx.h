@@ -149,6 +149,7 @@ LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
 LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
 LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
+LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid);
 lx_fd_t *lx_fd_get(u64 fd);
 void lx_fd_init(lx_proc_t *p);
 i64  lx_file_read(u64 fd, u64 buf, u64 n);

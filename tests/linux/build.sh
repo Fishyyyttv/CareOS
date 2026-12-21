@@ -16,3 +16,7 @@ for src in *.c; do
     echo "  LXT   $name"
   fi
 done
+# busybox (Task 7): built once by get_busybox.sh, then copied from its cache.
+if [ ! -e bin/busybox ]; then
+  bash ./get_busybox.sh >/dev/null 2>&1 && echo "  LXT   busybox" || echo "  LXT   busybox unavailable (run tests/linux/get_busybox.sh)"
+fi

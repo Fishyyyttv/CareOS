@@ -185,3 +185,14 @@ i64 lx_sys_poll(u64 fds, u64 nfds, u64 timeout, u64 d, u64 e, u64 f) {
     }
     return (i64)nfds;
 }
+
+/* setuid/setgid: dropping to the ids the process already has is allowed;
+ * changing identity is not (no privilege model for guests in phase 1). */
+i64 lx_sys_setuid(u64 id, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0; UNUSED6;
+    return (u32)id == cur_uid() ? 0 : -LX_EPERM;
+}
+i64 lx_sys_setgid(u64 id, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0; UNUSED6;
+    return (u32)id == cur_gid() ? 0 : -LX_EPERM;
+}
