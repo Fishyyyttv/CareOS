@@ -623,6 +623,12 @@ linux-stage:
 	@bash tools/stage-linux.sh
 endif
 
+# The Linux guest root disk (Debian packages; opt-in, needs network and root):
+# writes /mnt/d/careos_work/linux-root/careos-linux.img. See tools/linux-root/build.sh.
+.PHONY: linux-root
+linux-root:
+	@bash tools/linux-root/build.sh $(if $(UPDATE),--update)
+
 .PHONY: native-apps
 native-apps:
 	$(MAKE) -C sdk APP=hello

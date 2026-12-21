@@ -1,0 +1,80 @@
+#!/bin/bash
+# Build careos-linux.img: the Linux guest root (Debian trixie amd64 packages)
+# on a 4 KiB-block ext2 disk labelled CareOS-Linux.
+#
+# Usage (as root in WSL, so extracted files are owned by root):
+#   bash tools/linux-root/build.sh [--update]
+# --update re-resolves the package closure and rewrites packages.lock;
+# without it the lock is used as is (reproducible).
+# Downloads and the image live on D: (/mnt/d/careos_work/linux-root);
+# the tree is unpacked on the WSL disk, which is much faster than D:.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+CACHE=${LXROOT_CACHE:-/mnt/d/careos_work/linux-root}
+WORK=${LXROOT_WORK:-/root/cs/linux-root}
+LOCK=$HERE/packages.lock
+IMG_SIZE=${LXROOT_SIZE:-1536M}
+MIRROR=https://deb.debian.org/debian
+
+[ "$(id -u)" = 0 ] || { echo "linux-root: run as root (wsl -u root), files must be owned by root" >&2; exit 1; }
+mkdir -p "$CACHE/debs" "$WORK"
+
+if [ "${1:-}" = --update ] || [ ! -f "$LOCK" ]; then
+  rm -f "$CACHE"/Packages-*.xz
+  python3 "$HERE/resolve.py" --roots "$HERE/packages.txt" --cache "$CACHE" --lock "$LOCK"
+fi
+
+echo "  LXROOT download"
+debs=()
+while read -r name ver sha file; do
+  case $name in ''|\#*) continue ;; esac
+  out=$CACHE/debs/$(basename "$file")
+  if [ ! -f "$out" ] || [ "$(sha256sum "$out" | cut -d' ' -f1)" != "$sha" ]; then
+    curl -fsSL -o "$out.part" "$MIRROR/$file" || { echo "linux-root: $file is gone from the mirror; run with --update" >&2; exit 1; }
+    [ "$(sha256sum "$out.part" | cut -d' ' -f1)" = "$sha" ] || { echo "linux-root: sha256 mismatch for $name" >&2; exit 1; }
+    mv "$out.part" "$out"
+  fi
+  debs+=("$out")
+done < "$LOCK"
+
+echo "  LXROOT extract ${#debs[@]} packages"
+T=$WORK/tree
+rm -rf "$T"; mkdir -p "$T"
+for d in "${debs[@]}"; do dpkg-deb -x "$d" "$T"; done
+
+# usr-merge: /bin /sbin /lib /lib64 are links into /usr (trixie layout);
+# anything a package still put in the old place moves under /usr.
+mkdir -p "$T/usr/bin" "$T/usr/sbin" "$T/usr/lib" "$T/usr/lib64"
+for d in bin sbin lib lib64; do
+  if [ -d "$T/$d" ] && [ ! -L "$T/$d" ]; then cp -a "$T/$d/." "$T/usr/$d/"; rm -rf "${T:?}/$d"; fi
+  [ -e "$T/$d" ] || ln -s "usr/$d" "$T/$d"
+done
+[ -e "$T/usr/lib64/ld-linux-x86-64.so.2" ] || ln -s ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$T/usr/lib64/ld-linux-x86-64.so.2"
+
+# The CareOS overlay, mount points, and test fixtures.
+cp -a "$HERE/overlay/." "$T/"
+mkdir -p "$T/proc" "$T/dev" "$T/sys" "$T/tmp" "$T/run" "$T/home" "$T/root"
+chmod 1777 "$T/tmp"
+F=$T/opt/careos-test
+mkdir -p "$F/many"
+printf 'hello from the linux disk\n' > "$F/hello.txt"
+ln -s chain2 "$F/chain1"; ln -s hello.txt "$F/chain2"
+ln -s /opt/careos-test/hello.txt "$F/abs"
+ln -s loop2 "$F/loop1"; ln -s loop1 "$F/loop2"
+ln -s ../careos-test/./../careos-test/hello.txt.but-this-target-is-longer-than-sixty-bytes "$F/longlink"
+ln -s /usr/share "$F/dirlink"
+truncate -s 5G "$F/big"
+printf FAR | dd of="$F/big" bs=1 seek=$((4 * 1024 * 1024 * 1024 + 4096)) conv=notrunc status=none
+(cd "$F/many" && for i in $(seq -f %04g 0 2999); do : > "f$i"; done)
+
+ldconfig -r "$T"
+
+echo "  LXROOT image $IMG_SIZE"
+rm -f "$WORK/careos-linux.img"
+mke2fs -q -t ext2 -b 4096 -i 8192 -L CareOS-Linux -d "$T" -E root_owner=0:0 "$WORK/careos-linux.img" "$IMG_SIZE"
+# mke2fs -d writes linear directories; -D indexes the big ones (htree), as a
+# long-lived ext2 would have them. Exit 1 = "changed something", expected.
+e2fsck -fyD "$WORK/careos-linux.img" >/dev/null || [ $? -eq 1 ]
+cp --sparse=always "$WORK/careos-linux.img" "$CACHE/careos-linux.img.part"
+mv "$CACHE/careos-linux.img.part" "$CACHE/careos-linux.img"
+echo "  LXROOT $CACHE/careos-linux.img ($(du -h --apparent-size "$WORK/careos-linux.img" | cut -f1), $(du -sh "$T" | cut -f1) used)"

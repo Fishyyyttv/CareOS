@@ -1,0 +1,8 @@
+# Roots of the Linux guest image (Debian trixie, amd64). The closure is in packages.lock.
+python3-minimal
+python3
+coreutils
+bash
+busybox
+libc-bin
+ca-certificates

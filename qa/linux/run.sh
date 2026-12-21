@@ -23,10 +23,24 @@ fi
 make -j12 LINUX_TESTS=1 LINUX_SELFTEST=1 QA_AUTOLOGIN=1 "$@" > build.log 2>&1 || { tail -40 build.log; exit 1; }
 echo "[qa] build $(( $(date +%s) - t0 ))s"; t0=$(date +%s)
 [ -f careos.img ] || truncate -s 64M careos.img
+# The Linux guest disk (make linux-root), copied to the fast WSL disk when newer.
+LXIMG=/mnt/d/careos_work/linux-root/careos-linux.img
+LXDRV=()
+MAINDRV=(-drive file=careos.img,format=raw,if=ide,index=0)
+if [ -f "$LXIMG" ] && [ -z "$NO_LXDISK" ]; then
+  [ "$LXIMG" -nt careos-linux.img ] && cp --sparse=always "$LXIMG" careos-linux.img
+  if [ -n "$LXDISK_FIRST" ]; then   # both on AHCI, the Linux disk on port 0 (enumerates first)
+    MAINDRV=()
+    LXDRV=(-device ahci,id=ahci0 -drive file=careos-linux.img,format=raw,if=none,id=lxd -device ide-hd,drive=lxd,bus=ahci0.0
+           -drive file=careos.img,format=raw,if=none,id=cad -device ide-hd,drive=cad,bus=ahci0.1)
+  else
+    LXDRV=(-drive file=careos-linux.img,format=raw,if=virtio)
+  fi
+fi
 rm -f serial.log
 qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-reboot \
   -serial file:serial.log -vga std -display none -machine pc,usb=off \
-  -drive file=careos.img,format=raw,if=ide,index=0 \
+  "${MAINDRV[@]}" "${LXDRV[@]}" \
   -netdev user,id=net0 -device e1000,netdev=net0 \
   ${SHOT:+-monitor unix:/tmp/lxqa-mon.sock,server,nowait} >/dev/null 2>&1 &
 QPID=$!
