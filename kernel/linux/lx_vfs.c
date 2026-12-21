@@ -39,9 +39,22 @@ int lx_node_access(lx_node_t *n, const cred_t *c, u32 want) {
     return (bits & want) == want ? 0 : -LX_EACCES;
 }
 
+void lx_node_set_name(lx_node_t *n, const char *path) {
+    if (!n || n->name || !path || !path[0]) return;
+    u32 len = (u32)kstrlen(path);
+    char *s = (char *)kmalloc(len + 1);
+    if (!s) return;
+    kmemcpy(s, path, len + 1);
+    u64 f = irq_save();
+    if (!n->name) { n->name = s; s = 0; }
+    irq_restore(f);
+    if (s) kfree(s);
+}
+
 lx_file_t *lx_file_new(lx_node_t *node, const char *canon) {
     lx_file_t *f = (lx_file_t *)kmalloc(sizeof *f);
     if (!f) { lx_node_put(node); return 0; }
+    lx_node_set_name(node, canon);
     kmemset(f, 0, sizeof *f);
     f->refs = 1; f->node = node;
     kstrncpy(f->path, canon, sizeof f->path - 1);
@@ -98,6 +111,14 @@ static lx_node_t *mounted_at(const char *p) {
     for (u32 i = 0; i < s_nmnt; i++) if (!kstrcmp(s_mnt[i].path, p)) { r = s_mnt[i].root; r->refs++; break; }
     irq_restore(f);
     return r;
+}
+
+bool lx_mount_at(u32 i, char *path, u32 cap, u32 *dev) {
+    u64 f = irq_save();
+    bool ok = i < s_nmnt;
+    if (ok) { kstrncpy(path, s_mnt[i].path, cap - 1); path[cap - 1] = 0; *dev = (u32)s_mnt[i].root->dev; }
+    irq_restore(f);
+    return ok;
 }
 
 bool lx_is_mountpoint(const char *canon) {
@@ -233,6 +254,12 @@ void lx_vfs_init(void) {
     lx_mount("/dev/shm", lx_fs_tmp_new(01777, 0, 0));
     lx_mount("/home", lx_fs_tmp_new(0755, 0, 0));
     lx_mount("/root", lx_fs_tmp_new(0700, 0, 0));
+    lx_mount("/dev", lx_fs_dev_new());
+    lx_mount("/proc", lx_fs_proc_new());
+    lx_mount("/sys", lx_fs_sys_new());
+    lx_node_t *etc = 0;                               /* /etc: the disk's, with CareOS's users and network over it */
+    if (root && root->ops && root->ops->lookup && root->ops->lookup(root, "etc", 3, &etc)) etc = 0;
+    lx_mount("/etc", lx_fs_etc_new(etc));
 }
 
 int lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid) {

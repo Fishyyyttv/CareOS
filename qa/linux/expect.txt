@@ -35,3 +35,4 @@ pcache 0
 vfs_test 0
 mmap_file_test 0
 tmpfs_test 0
+synth_test 0

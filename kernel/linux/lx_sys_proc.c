@@ -113,7 +113,7 @@ i64 lx_sys_uname(u64 buf, u64 b, u64 c, u64 d, u64 e, u64 f) {
     kmemset(u, 0, sizeof u);
     kstrncpy(u[0], "Linux", 64);
     kstrncpy(u[1], "careos", 64);
-    kstrncpy(u[2], "6.1.0-careos", 64);
+    kstrncpy(u[2], LX_OSRELEASE, 64);
     kstrncpy(u[3], "#1 CareOS Linux personality", 64);
     kstrncpy(u[4], "x86_64", 64);
     kstrncpy(u[5], "(none)", 64);
@@ -293,4 +293,11 @@ i64 lx_sys_sysinfo(u64 uinfo, u64 b, u64 c, u64 d, u64 e, u64 f) {
     ((u16 *)&si[10])[0] = (u16)task_count_active();       /* procs */
     ((u32 *)&si[13])[0] = 1;                             /* mem_unit */
     return copy_to_user((void *)(uintptr_t)uinfo, si, sizeof si) ? -LX_EFAULT : 0;
+}
+
+/* socket: no address family yet (the network phase adds them). glibc's nscd
+ * probe and similar fall back to files when this fails. */
+i64 lx_sys_socket(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return -LX_EAFNOSUPPORT;
 }

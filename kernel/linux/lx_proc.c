@@ -73,6 +73,24 @@ i64 lx_console_read(lx_console_t *c, u64 ubuf, u64 n) {
     if (k && copy_to_user((void *)(uintptr_t)ubuf, c->in + at, k)) return -LX_EFAULT;
     return k;
 }
+/* /dev/tty: the same console, from kernel buffers. */
+i64 lx_console_kwrite(lx_console_t *c, const void *kbuf, u64 n) {
+    if (!c) return (i64)n;
+    const char *s = (const char *)kbuf;
+    u64 f; IRQ_OFF(f);
+    for (u64 i = 0; i < n && c->out && c->len + 1 < c->cap; i++) c->out[c->len++] = s[i];
+    if (c->out && c->cap) c->out[c->len] = 0;
+    IRQ_ON(f);
+    return (i64)n;
+}
+i64 lx_console_kread(lx_console_t *c, void *kbuf, u64 n) {
+    if (!c) return 0;
+    u64 f; IRQ_OFF(f);
+    u32 left = c->in_len - c->in_off, k = n < left ? (u32)n : left;
+    kmemcpy(kbuf, c->in + c->in_off, k); c->in_off += k;
+    IRQ_ON(f);
+    return k;
+}
 
 /* ── process table ────────────────────────────────────────────────────────── */
 #define LX_PROC_MAX 512
@@ -96,6 +114,34 @@ static void unlist(lx_proc_t *p) {
 static u32 word_of(lx_thread_t *t) {
     if (t->proc->group_set) return t->proc->group_word;
     return t->exit_set ? t->exit_word : 9u /* SIGKILL */;
+}
+
+lx_proc_t *lx_proc_get(u32 pid) {
+    u64 f; IRQ_OFF(f);
+    lx_proc_t *p = find_pid(pid);
+    if (p && p->state == LX_PS_ZOMBIE) p = 0;
+    if (p) p->refs++;
+    IRQ_ON(f);
+    return p;
+}
+u32 lx_proc_pids(u32 *out, u32 max) {
+    u32 n = 0;
+    u64 f; IRQ_OFF(f);
+    for (u32 i = 0; i < LX_PROC_MAX && n < max; i++)
+        if (s_tab[i] && s_tab[i]->state != LX_PS_ZOMBIE) out[n++] = s_tab[i]->pid;
+    IRQ_ON(f);
+    for (u32 i = 1; i < n; i++) for (u32 j = i; j > 0 && out[j - 1] > out[j]; j--) { u32 t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+    return n;
+}
+void lx_proc_set_cmdline(lx_proc_t *p, const char *const *argv) {
+    u32 n = 0;
+    for (u32 i = 0; argv && argv[i]; i++) {
+        u32 l = (u32)kstrlen(argv[i]) + 1;
+        if (n + l > sizeof p->cmdline) break;
+        kmemcpy(p->cmdline + n, argv[i], l);
+        n += l;
+    }
+    p->cmdlen = (u16)n;
 }
 
 lx_proc_t *lx_proc_find(u32 pid) {
@@ -234,6 +280,7 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
     kmemcpy(c->exe, p->exe, sizeof c->exe);
     kmemcpy(c->cwd, p->cwd, sizeof c->cwd);
     c->umask = p->umask;
+    kmemcpy(c->cmdline, p->cmdline, sizeof c->cmdline); c->cmdlen = p->cmdlen;
     if (lx_fd_copy(c, p)) { lx_proc_put(c); return 0; }
     kmemcpy(c->sighand->act, p->sighand->act, sizeof c->sighand->act);
     c->con = p->con; if (c->con) c->con->refs++;
@@ -416,6 +463,12 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     lx_vm_t *vm = 0; u64 entry = 0, rsp = 0;
     cred_t *c = cred_of_current();
     if (!rc) rc = lx_image_build(node, abs, av, ev, c ? c->uid : user_current_uid(), &vm, &entry, &rsp);
+    char cmd[sizeof p->cmdline]; u16 cmdn = 0;           /* argv for /proc/<pid>/cmdline, kept past the pool */
+    for (u32 i = 0; !rc && av[i]; i++) {
+        u32 l = (u32)kstrlen(av[i]) + 1;
+        if (cmdn + l > sizeof cmd) break;
+        kmemcpy(cmd + cmdn, av[i], l); cmdn = (u16)(cmdn + l);
+    }
     if (pool) kfree(pool);
     if (av) kfree(av);
     if (ev) kfree(ev);
@@ -429,6 +482,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     lx_vm_put(old);
     kstrncpy(p->exe, abs, sizeof p->exe - 1);
     kfree(abs);
+    kmemcpy(p->cmdline, cmd, cmdn); p->cmdlen = cmdn;
     for (int s = 1; s <= LX_NSIG; s++)            /* handled signals go back to default */
         if (p->sighand->act[s].handler > 1) { kmemset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]); }
     lx_fd_close_on_exec(p);

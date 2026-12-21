@@ -37,11 +37,6 @@ static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **ou
 
 typedef struct { const char *input; char *out; u32 cap, uid, gid; } run_ctx_t;
 
-static bool dotname_or_slash(const char *s) {
-    if (!kstrcmp(s, ".") || !kstrcmp(s, "..")) return true;
-    for (; *s; s++) if (*s == '/') return true;
-    return false;
-}
 
 /* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
 static void run_ready(int tid, void *p) {
@@ -69,13 +64,9 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
         if (e) { lx_node_put(f); return e - 1000; }
     }
     /* HOME is writable (tmpfs, ruling P1): /root for root, else /home/<name>, made on first use. */
-    static char home[16 + 32], home_env[sizeof home + 5];
-    if (uid == 0) kstrncpy(home, "/root", sizeof home - 1);
-    else {
-        bool ok = usr && usr->name[0] && !dotname_or_slash(usr->name);
-        if (ok) ksprintf(home, "/home/%s", usr->name); else ksprintf(home, "/home/u%u", uid);
-        lx_vfs_mkdir_owned(home, 0755, uid, gid);
-    }
+    static char home[64], home_env[sizeof home + 5];
+    lx_home_of(uid, home, sizeof home);
+    if (uid) lx_vfs_mkdir_owned(home, 0755, uid, gid);
     ksprintf(home_env, "HOME=%s", home);
     const char *envp[] = { home_env, "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
                            "TERM=dumb", "LANG=C.UTF-8", 0 };

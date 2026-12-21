@@ -52,6 +52,7 @@ static void t_release(lx_node_t *n) {
     for (u32 i = 0; i < t->nents; i++) { kfree(t->ents[i].name); lx_node_put(t->ents[i].node); }
     if (t->ents) kfree(t->ents);
     if (t->target) kfree(t->target);
+    if (n->name) kfree(n->name);
     kfree(t);
 }
 

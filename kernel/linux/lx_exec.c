@@ -106,6 +106,7 @@ static u32 cpuid1_edx(void) { u32 a = 1, b, c = 0, d; __asm__ volatile ("cpuid" 
 int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp,
                    u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp_out) {
     u64 flen = 0, ilen = 0;
+    lx_node_set_name(f, path);
     u8 *fdata = read_head(f, &flen), *idata = 0;
     if (!fdata) return LX_E_NOTELF;
     lx_plan_t plan, iplan;
@@ -114,6 +115,7 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
     lx_node_t *in = 0;
     if (!rc && pl->interp[0]) {                         /* a dynamic program: its loader runs first */
         in = interp_node(pl->interp);
+        lx_node_set_name(in, pl->interp);
         idata = read_head(in, &ilen);
         rc = idata ? lx_elf_plan(idata, ilen, in->size, ip) : LX_E_INTERP;
         if (!rc && (ip->base == 0 || ip->interp[0])) rc = LX_E_BAD;   /* the loader: ET_DYN, itself static */
@@ -186,6 +188,7 @@ int lx_exec_vfs(lx_node_t *f, const char *path, const char *const *argv, const c
     kmemset(th, 0, sizeof *th);
     th->proc = lx;
     kstrncpy(lx->exe, path, sizeof lx->exe - 1);
+    lx_proc_set_cmdline(lx, argv);
     lx_fd_init(lx);
     lx->vm = vm;
     lx->con = con; if (con) con->refs++;

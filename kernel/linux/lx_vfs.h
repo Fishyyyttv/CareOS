@@ -64,9 +64,11 @@ struct lx_node {
     i64 atime, mtime, ctime;
     const lx_node_ops_t *ops;
     void *priv;
+    char *name;                        /* the path it was first opened or run by (/proc/<pid>/maps), or NULL */
 };
 
 lx_node_t *lx_node_hold(lx_node_t *n);
+void lx_node_set_name(lx_node_t *n, const char *path);   /* first one wins; released nodes free it */
 void lx_node_put(lx_node_t *n);
 u32  lx_node_stmode(const lx_node_t *n);           /* S_IF* | mode */
 /* ACC_R / ACC_W / ACC_X (cred.h) against cred c (NULL = the current task's). */
@@ -98,6 +100,13 @@ lx_node_t *lx_fs_disk_root(void);          /* NULL without the CareOS-Linux disk
 lx_node_t *lx_fs_careos_root(void);        /* the CareOS VFS root */
 lx_node_t *lx_fs_empty_dir(void);          /* an empty directory (root without a disk) */
 bool lx_is_mountpoint(const char *canon);
+bool lx_mount_at(u32 i, char *path, u32 cap, u32 *dev);   /* mount i: its path and root's dev */
+lx_node_t *lx_fs_dev_new(void);
+lx_node_t *lx_fs_proc_new(void);
+lx_node_t *lx_fs_sys_new(void);
+lx_node_t *lx_fs_etc_new(lx_node_t *under);             /* the disk's /etc (held, may be NULL) with CareOS's files over it */
+void lx_home_of(u32 uid, char *out, u32 cap);           /* /root, /home/<name> or /home/u<uid> */
+#define LX_OSRELEASE "6.1.0-careos"
 lx_node_t *lx_fs_tmp_new(u32 mode, u32 uid, u32 gid);   /* a fresh tmpfs: its root, held */
 /* Make directory path (its parent must exist) owned by uid:gid unless it exists. */
 int  lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid);

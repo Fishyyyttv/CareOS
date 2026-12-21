@@ -1,0 +1,87 @@
+// dynamic
+/* Synthesized files: /dev devices, /proc, /sys and the /etc files CareOS
+ * writes for its users. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/utsname.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s (errno %d)\n", __LINE__, #c, errno); fflush(stdout); fails++; } } while (0)
+
+static char text[65536];
+static long slurp(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    long n = 0, r;
+    while (n < (long)sizeof text - 1 && (r = read(fd, text + n, sizeof text - 1 - n)) > 0) n += r;
+    close(fd);
+    text[n] = 0;
+    return n;
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    char b[64];
+    int fd = open("/dev/zero", O_RDONLY);
+    memset(b, 1, sizeof b);
+    CHECK(fd >= 0 && read(fd, b, sizeof b) == sizeof b);
+    int allz = 1; for (int i = 0; i < 64; i++) if (b[i]) allz = 0;
+    CHECK(allz); close(fd);
+    fd = open("/dev/null", O_WRONLY);
+    CHECK(fd >= 0 && write(fd, "x", 1) == 1); close(fd);
+    fd = open("/dev/null", O_RDONLY);
+    CHECK(fd >= 0 && read(fd, b, 4) == 0); close(fd);
+    fd = open("/dev/full", O_WRONLY);
+    CHECK(fd >= 0 && write(fd, "x", 1) == -1 && errno == ENOSPC); close(fd);
+    fd = open("/dev/urandom", O_RDONLY);
+    CHECK(fd >= 0 && read(fd, b, 64) == 64); close(fd);
+    int same = 1; for (int i = 1; i < 64; i++) if (b[i] != b[0]) same = 0;
+    CHECK(!same);
+    struct stat st;
+    CHECK(stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 1 && minor(st.st_rdev) == 3);
+    CHECK(stat("/dev/tty", &st) == 0 && major(st.st_rdev) == 5 && minor(st.st_rdev) == 0);
+    fd = open("/dev/tty", O_WRONLY);
+    CHECK(fd >= 0 && write(fd, "tty ok\n", 7) == 7); close(fd);
+
+    char exe[256] = {0};
+    CHECK(readlink("/proc/self/exe", exe, sizeof exe - 1) > 0 && !strcmp(exe, argv[0]));
+    fd = open("/opt/careos-test/hello.txt", O_RDONLY);
+    char link[64], tgt[256] = {0};
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    CHECK(fd >= 0 && readlink(link, tgt, sizeof tgt - 1) > 0 && !strcmp(tgt, "/opt/careos-test/hello.txt"));
+    close(fd);
+    CHECK(slurp("/proc/self/maps") > 0 && strstr(text, exe) && strstr(text, "r-xp"));
+    CHECK(strstr(text, "[stack]") != 0);
+    CHECK(slurp("/proc/self/status") > 0);
+    char want[64]; snprintf(want, sizeof want, "Pid:\t%d\n", getpid());
+    CHECK(strstr(text, want) != 0 && strstr(text, "Name:\t") && strstr(text, "VmRSS:"));
+    CHECK(slurp("/proc/self/cmdline") > 0 && !strcmp(text, argv[0]));
+    CHECK(slurp("/proc/self/comm") > 0 && !strcmp(text, "synth_test\n"));
+    CHECK(slurp("/proc/self/stat") > 0 && strstr(text, "(synth_test)"));
+    CHECK(slurp("/proc/cpuinfo") > 0 && strstr(text, "processor"));
+    CHECK(slurp("/proc/meminfo") > 0 && strstr(text, "MemTotal:"));
+    CHECK(slurp("/proc/uptime") > 0 && slurp("/proc/version") > 0 && strstr(text, "Linux version"));
+    CHECK(slurp("/proc/mounts") > 0 && strstr(text, " /tmp tmpfs "));
+    CHECK(slurp("/proc/sys/kernel/osrelease") > 0);
+    struct utsname u; uname(&u);
+    char rel[80]; snprintf(rel, sizeof rel, "%s\n", u.release);
+    CHECK(!strcmp(text, rel));
+    CHECK(slurp("/sys/devices/system/cpu/online") == 2 && !strcmp(text, "0\n"));
+    CHECK(access("/proc/self/fd", F_OK) == 0 && access("/proc/1234567", F_OK) == -1);
+
+    struct passwd *pw = getpwuid(getuid());
+    CHECK(pw && pw->pw_name[0] && pw->pw_dir[0] == '/');
+    CHECK(slurp("/etc/resolv.conf") > 0 && strstr(text, "nameserver "));
+    CHECK(slurp("/etc/hostname") > 0 && slurp("/etc/machine-id") == 33);
+    CHECK(slurp("/etc/os-release") > 0);                 /* the disk's /etc shows through */
+
+    printf("synth_test: %d failures\n", fails);
+    return fails ? 1 : 0;
+}

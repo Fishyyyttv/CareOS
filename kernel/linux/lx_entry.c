@@ -170,6 +170,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [268] = lx_sys_fchmodat,
     [280] = lx_sys_utimensat,
     [316] = lx_sys_renameat2,
+    [41]  = lx_sys_socket,
     [8]   = lx_sys_lseek,
     [17]  = lx_sys_pread64,
     [21]  = lx_sys_access,

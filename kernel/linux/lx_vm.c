@@ -267,3 +267,24 @@ int lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len) {
     }
     return 0;
 }
+
+/* Present user pages (VmRSS). Interrupts off: a sibling may be faulting. */
+u64 lx_vm_rss_pages(lx_vm_t *vm) {
+    u64 n = 0, irq = lx_irq_save();
+    u64 *pml4 = (u64 *)vm->dir;
+    for (u64 li = 1; li < 256; li++) {
+        if (!(pml4[li] & PTE_PRESENT)) continue;
+        u64 *pdpt = (u64 *)(pml4[li] & 0x000FFFFFFFFFF000ULL);
+        for (u64 pi = 0; pi < 512; pi++) {
+            if (!(pdpt[pi] & PTE_PRESENT) || (pdpt[pi] & 0x80)) continue;
+            u64 *pd = (u64 *)(pdpt[pi] & 0x000FFFFFFFFFF000ULL);
+            for (u64 di = 0; di < 512; di++) {
+                if (!(pd[di] & PTE_PRESENT) || (pd[di] & 0x80)) continue;
+                u64 *pt = (u64 *)(pd[di] & 0x000FFFFFFFFFF000ULL);
+                for (u64 ti = 0; ti < 512; ti++) if (pt[ti] & PTE_PRESENT) n++;
+            }
+        }
+    }
+    lx_irq_restore(irq);
+    return n;
+}
