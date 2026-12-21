@@ -24,13 +24,16 @@ cd "$W/src/bb"
 make defconfig >/dev/null
 # busybox's PIE option excludes STATIC, so build PIE objects and link static-pie through CFLAGS_busybox (final link only).
 sed -i -e 's/^CONFIG_EXTRA_CFLAGS=.*/CONFIG_EXTRA_CFLAGS="-fPIE"/' \
-       -e 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+       -e 's/^CONFIG_TC=y/# CONFIG_TC is not set/' \
+       -e 's/^# CONFIG_FEATURE_PREFER_APPLETS is not set/CONFIG_FEATURE_PREFER_APPLETS=y/' \
+       -e 's/^# CONFIG_FEATURE_SH_STANDALONE is not set/CONFIG_FEATURE_SH_STANDALONE=y/' .config
 yes "" | make oldconfig >/dev/null
 make -j8 busybox CFLAGS_busybox=-static-pie >"$W/build.log" 2>&1 || { tail -30 "$W/build.log"; exit 1; }
 mkdir -p "$HERE/bin"
 cp busybox "$HERE/bin/busybox"
 info=$(file "$HERE/bin/busybox"); echo "$info"
 case "$info" in *static-pie*) ;; *) echo "busybox is not static-pie"; exit 1;; esac
+grep -q '^CONFIG_FEATURE_SH_STANDALONE=y' .config || { echo "SH_STANDALONE not enabled"; exit 1; }
 cp busybox "$C/busybox.built"
-{ echo "source: $(basename "$dsc")"; sha256sum "$C"/busybox_*.orig.tar.* | sed 's|/.*/||'; echo "config: defconfig - TC, -fPIE, linked -static-pie"; } > "$HERE/busybox.lock"
+{ echo "source: $(basename "$dsc")"; sha256sum "$C"/busybox_*.orig.tar.* | sed 's|/.*/||'; echo "config: defconfig - TC + PREFER_APPLETS + SH_STANDALONE, -fPIE, linked -static-pie"; } > "$HERE/busybox.lock"
 cat "$HERE/busybox.lock"

@@ -268,12 +268,11 @@ bool fassoc_open(const char *path) {
 }
 
 #ifdef CAREOS_QA_LINUX_TERM
-/* QA: a Terminal that has run Linux busybox, for the phase-1 screenshot. */
+/* QA: a Terminal that has run Linux busybox pipelines, for the phase-2 screenshot. */
 void qa_linux_term(void) {
     static const char *const cmds[] = {
-        "linux busybox uname -a",
-        "linux busybox ls /System",
-        "linux busybox wc -c /System/install-native.cl",
+        "linux busybox sh -c \"ls /System | sort -r | head -n 3\"",
+        "linux busybox sh -c \"echo hello from a pipe | wc -c\"",
     };
     window_t *tw = open_app(APP_TERMINAL, "Terminal", 60, 70);
     if (!tw) return;
@@ -281,14 +280,9 @@ void qa_linux_term(void) {
         /* The same command once more with its output on serial, so a failure is readable. */
         extern void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
         static char out[4096];
-        char line[96]; kstrncpy(line, cmds[i], sizeof line - 1); line[sizeof line - 1] = 0;
-        char *argv[8]; int argc = 0;
-        for (char *p = line; *p && argc < 8;) {
-            while (*p == ' ') *p++ = 0;
-            if (!*p) break;
-            argv[argc++] = p;
-            while (*p && *p != ' ') p++;
-        }
+        char line[128]; kstrncpy(line, cmds[i], sizeof line - 1); line[sizeof line - 1] = 0;
+        extern int linux_split_args(char *line, char **argv, int max);
+        char *argv[16]; int argc = linux_split_args(line, argv, 16);
         linux_command(NULL, argc, argv, out, sizeof out);
         serial_write("[linux-term] $ "); serial_write(cmds[i]); serial_write("\n");
         serial_write(out);

@@ -20,3 +20,8 @@ signal_test 134
 fork_test 0
 pthread_test 0
 limits_test 0
+pipe_test 0
+bb-pipe1 0
+bb-pipe2 0
+bb-pipe3 0
+bb-pipe4 0

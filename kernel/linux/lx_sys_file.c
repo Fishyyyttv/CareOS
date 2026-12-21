@@ -62,11 +62,19 @@ int lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src) {
         if (!src->fdc[k]) continue;
         if (!slot_make(dst, k * LX_FD_CHUNK)) return -LX_ENOMEM;
         kmemcpy(dst->fdc[k], src->fdc[k], sizeof(lx_fd_t) * LX_FD_CHUNK);
+        for (u32 i = 0; i < LX_FD_CHUNK; i++) if (dst->fdc[k][i].kind != LX_FD_FREE) lx_obj_hold(&dst->fdc[k][i]);
     }
     return 0;
 }
+/* Every fd closes (the process ended, or its copy failed). */
 void lx_fd_free(lx_proc_t *p) {
-    for (u32 k = 0; k < LX_FD_LIMIT / LX_FD_CHUNK; k++) if (p->fdc[k]) { kfree(p->fdc[k]); p->fdc[k] = 0; }
+    for (u32 k = 0; k < LX_FD_LIMIT / LX_FD_CHUNK; k++) {
+        lx_fd_t *c = p->fdc[k];
+        if (!c) continue;
+        p->fdc[k] = 0;
+        for (u32 i = 0; i < LX_FD_CHUNK; i++) lx_obj_release(&c[i]);
+        kfree(c);
+    }
 }
 
 /* The lowest free fd >= from, claimed (kind set) so another thread cannot take it too. */
@@ -81,6 +89,17 @@ static int fd_alloc(lx_proc_t *p, u32 from) {
         if (mine) return (int)i;
     }
     return -LX_EMFILE;
+}
+
+i64 lx_fd_install(u8 kind, void *obj, u32 flags) {
+    lx_proc_t *p = proc();
+    int fd = fd_alloc(p, 0);
+    if (fd < 0) return fd;
+    lx_fd_t *s = slot(p, (u32)fd);
+    kmemset(s, 0, sizeof *s);
+    s->kind = kind; s->obj = obj; s->flags = flags;
+    lx_obj_hold(s);
+    return fd;
 }
 
 /* Copy a user path (NUL-terminated, < FS_PATH_MAX). */
@@ -174,6 +193,7 @@ static int ensure_data(fs_node_t *n);
 int lx_exec_lookup(u64 upath, char *abs, fs_node_t **out) {
     int rc = at_path(AT_FDCWD, upath, abs, false);
     if (rc) return rc < 0 ? rc : -LX_ENOENT;
+    if (!kstrcmp(abs, "/proc/self/exe")) kstrncpy(abs, proc()->exe, FS_PATH_MAX - 1);   /* busybox sh re-runs itself */
     rc = lookup(abs, ACC_X, out);
     if (rc) return rc;
     if ((*out)->type != FS_FILE) return -LX_EACCES;
@@ -183,7 +203,7 @@ int lx_exec_lookup(u64 upath, char *abs, fs_node_t **out) {
 void lx_fd_close_on_exec(lx_proc_t *p) {
     for (u32 i = 0; i < LX_FD_LIMIT; i++) {
         lx_fd_t *s = slot(p, i);
-        if (s && s->kind != LX_FD_FREE && (s->flags & O_CLOEXEC)) kmemset(s, 0, sizeof *s);
+        if (s && s->kind != LX_FD_FREE && (s->flags & O_CLOEXEC)) { lx_fd_t old = *s; kmemset(s, 0, sizeof *s); lx_obj_release(&old); }
     }
 }
 
@@ -225,45 +245,54 @@ i64 lx_sys_close(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0; UNUSED6;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
+    lx_fd_t old = *x;
     kmemset(x, 0, sizeof *x);
+    lx_obj_release(&old);
     return 0;
 }
-static i64 dup_to(u64 oldfd, int newfd) {
+/* The new fd shares oldfd's object; close-on-exec is the new fd's own. */
+static i64 dup_to(u64 oldfd, int newfd, bool cloexec) {
     lx_fd_t *x = lx_fd_get(oldfd);
     if (!x) return -LX_EBADF;
     lx_fd_t *d = slot_make(proc(), (u32)newfd);
     if (!d) return -LX_ENOMEM;
+    lx_fd_t old = *d;
     *d = *x;
+    d->flags = cloexec ? (d->flags | O_CLOEXEC) : (d->flags & ~(u32)O_CLOEXEC);
+    lx_obj_hold(d);
+    if (old.kind != LX_FD_FREE) lx_obj_release(&old);
     return newfd;
 }
 i64 lx_sys_dup(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0; UNUSED6;
     if (!lx_fd_get(fd)) return -LX_EBADF;
     int n = fd_alloc(proc(), 0);
-    return n < 0 ? n : dup_to(fd, n);
+    return n < 0 ? n : dup_to(fd, n, false);
 }
 i64 lx_sys_dup2(u64 fd, u64 nfd, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
     i32 n2 = (i32)nfd;
     if (!lx_fd_get(fd) || n2 < 0 || n2 >= LX_FD_LIMIT) return -LX_EBADF;
     if ((i32)fd == n2) return n2;
-    return dup_to(fd, n2);
+    return dup_to(fd, n2, false);
 }
 i64 lx_sys_dup3(u64 fd, u64 nfd, u64 flags, u64 d, u64 e, u64 f) {
-    u64 a = 0, b = 0, c = 0; UNUSED6; (void)flags;
-    if ((i32)fd == (i32)nfd) return -LX_EINVAL;
-    return lx_sys_dup2(fd, nfd, 0, 0, 0, 0);
+    u64 a = 0, b = 0, c = 0; UNUSED6;
+    if ((i32)fd == (i32)nfd || (flags & ~(u64)O_CLOEXEC)) return -LX_EINVAL;
+    i32 n2 = (i32)nfd;
+    if (!lx_fd_get(fd) || n2 < 0 || n2 >= LX_FD_LIMIT) return -LX_EBADF;
+    return dup_to(fd, n2, (flags & O_CLOEXEC) != 0);
 }
 i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
     switch (cmd) {
-    case 0: case 1030: { if ((i32)arg < 0 || (i32)arg >= LX_FD_LIMIT) return -LX_EINVAL; int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n); }  /* F_DUPFD(_CLOEXEC) */
+    case 0: case 1030: { if ((i32)arg < 0 || (i32)arg >= LX_FD_LIMIT) return -LX_EINVAL; int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n, cmd == 1030); }  /* F_DUPFD(_CLOEXEC) */
     case 1: return (x->flags & O_CLOEXEC) ? 1 : 0;                                                 /* F_GETFD */
     case 2: x->flags = (arg & 1) ? (x->flags | O_CLOEXEC) : (x->flags & ~(u32)O_CLOEXEC); return 0; /* F_SETFD */
     case 3: return x->flags & ~(u32)O_CLOEXEC;                                                       /* F_GETFL */
-    case 4: return 0;                                                                                /* F_SETFL */
+    case 4: x->flags = (x->flags & ~(u32)0xC00) | ((u32)arg & 0xC00); return 0;                     /* F_SETFL: O_APPEND, O_NONBLOCK */
     default: return -LX_EINVAL;
     }
 }
@@ -286,6 +315,7 @@ i64 lx_file_read(u64 fd, u64 buf, u64 n) {
         if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
         return lx_console_read(proc()->con, buf, n);
     }
+    if (x->obj) return lx_obj_read(x, buf, n);
     i64 r = file_read_at(x, buf, n, x->off);
     if (r > 0) x->off += (u64)r;
     return r;
@@ -294,7 +324,7 @@ i64 lx_sys_pread64(u64 fd, u64 buf, u64 n, u64 off, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
-    if (x->kind == LX_FD_STDIO) return -LX_ESPIPE;
+    if (x->kind != LX_FD_FILE && x->kind != LX_FD_DIR) return -LX_ESPIPE;
     if ((i64)off < 0) return -LX_EINVAL;
     return file_read_at(x, buf, n, off);
 }
@@ -302,7 +332,7 @@ i64 lx_sys_lseek(u64 fd, u64 off, u64 whence, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
-    if (x->kind == LX_FD_STDIO) return -LX_ESPIPE;
+    if (x->kind != LX_FD_FILE && x->kind != LX_FD_DIR) return -LX_ESPIPE;
     i64 base = whence == 0 ? 0 : whence == 1 ? (i64)x->off : whence == 2 ? (i64)(x->kind == LX_FD_FILE ? x->node->size : 0) : -1;
     if (base < 0) return -LX_EINVAL;
     i64 pos = base + (i64)off;
@@ -336,6 +366,13 @@ static i64 stat_fd(lx_fd_t *x, u64 ubuf) {
     if (x->kind == LX_FD_STDIO) {
         kmemset(&s, 0, sizeof s);
         s.mode = 0020000u | 0620u;  s.rdev = 0x8800; s.blksize = 1024; s.ino = 3 + x->std; s.nlink = 1;
+        s.uid = user_current_uid();
+        return put_stat(ubuf, &s);
+    }
+    if (x->obj) {                                     /* pipes are FIFOs; eventfd / epoll anonymous */
+        kmemset(&s, 0, sizeof s);
+        s.mode = (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W ? 0010000u : 0) | 0600u;
+        s.ino = (u64)(uintptr_t)x->obj >> 4; s.nlink = 1; s.blksize = 4096; s.dev = 0x000c;
         s.uid = user_current_uid();
         return put_stat(ubuf, &s);
     }

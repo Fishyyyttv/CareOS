@@ -113,8 +113,13 @@ bool lx_signal_pending_interrupts(void) {
     lx_thread_t *t = lx_thread_current();
     if (!t) return false;
     u64 d = deliverable(t);
-    for (int s = 1; d && s <= LX_NSIG; s++, d >>= 1)
-        if ((d & 1) && t->proc->sighand->act[s].handler != SIG_IGN) return true;
+    for (int s = 1; d && s <= LX_NSIG; s++, d >>= 1) {
+        if (!(d & 1)) continue;
+        u64 h = t->proc->sighand->act[s].handler;
+        if (h == SIG_IGN) continue;
+        if (h == SIG_DFL && (s == 17 || s == 23 || s == 28 || (s >= 18 && s <= 22))) continue;  /* ignored by default */
+        return true;
+    }
     return false;
 }
 

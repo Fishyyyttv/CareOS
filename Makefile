@@ -243,7 +243,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/native.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
-             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c \
+             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
              tests/ipc_smoke.c     \

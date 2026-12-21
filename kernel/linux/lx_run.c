@@ -85,6 +85,33 @@ static void append(char *out, u32 cap, const char *s) {
     out[n] = '\0';
 }
 
+/* Split a `linux ...` command line into words. Double or single quotes keep
+ * spaces inside one word (`linux busybox sh -c "echo a | wc -c"`); inside
+ * double quotes a backslash escapes " and \\. Edits line in place. */
+int linux_split_args(char *line, char **argv, int max) {
+    int argc = 0;
+    char *p = line;
+    while (*p && argc < max) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        char *w = p, *o = p;
+        argv[argc++] = w;
+        while (*p && *p != ' ') {
+            if (*p == '"' || *p == '\'') {
+                char q = *p++;
+                while (*p && *p != q) {
+                    if (q == '"' && *p == '\\' && (p[1] == '"' || p[1] == '\\')) p++;
+                    *o++ = *p++;
+                }
+                if (*p) p++;
+            } else *o++ = *p++;
+        }
+        if (*p) p++;
+        *o = 0;
+    }
+    return argc;
+}
+
 void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap) {
     (void)cwd;
     if (argc < 2) { kstrncpy(out, "usage: linux <program> [args...]\n", cap - 1); return; }
@@ -129,18 +156,23 @@ void linux_selftest(void) {
         report(c->name, rc, out);
     }
     if (vfs_resolve_path("/System/linux/busybox")) {   /* a real-world program: busybox applets */
-        static const struct { const char *name, *input; int argc; const char *argv[4]; } bb[] = {
-            { "bb-echo", "",          3, { "busybox", "echo", "hi" } },
-            { "bb-ls",   "",          3, { "busybox", "ls", "/System" } },
-            { "bb-cat",  "",          3, { "busybox", "cat", "/System/install-native.cl" } },
-            { "bb-sh",   "",          4, { "busybox", "sh", "-c", "echo a; pwd; echo $((2+3))" } },
-            { "bb-wc",   "1\n2\n3\n", 3, { "busybox", "wc", "-l" } },
+        static const struct { const char *name, *input; int argc; const char *argv[4]; const char *want; } bb[] = {
+            { "bb-echo", "",          3, { "busybox", "echo", "hi" }, "hi\n" },
+            { "bb-ls",   "",          3, { "busybox", "ls", "/System" }, 0 },
+            { "bb-cat",  "",          3, { "busybox", "cat", "/System/install-native.cl" }, 0 },
+            { "bb-sh",   "",          4, { "busybox", "sh", "-c", "echo a; pwd; echo $((2+3))" }, 0 },
+            { "bb-wc",   "1\n2\n3\n", 3, { "busybox", "wc", "-l" }, "3\n" },
+            { "bb-pipe1", "", 4, { "busybox", "sh", "-c", "echo hello world | wc -w" }, "2\n" },
+            { "bb-pipe2", "", 4, { "busybox", "sh", "-c", "ls /System | sort -r | head -n 2" }, "version\nsamples\n" },
+            { "bb-pipe3", "", 4, { "busybox", "sh", "-c", "for i in 1 2 3; do echo $i; done | wc -l" }, "3\n" },
+            { "bb-pipe4", "", 4, { "busybox", "sh", "-c", "grep -c app_ /System/install-native.cl" }, "4\n" },
         };
         for (u32 i = 0; i < sizeof bb / sizeof bb[0]; i++) {
             char *argv[4];
             for (int k = 0; k < bb[i].argc; k++) argv[k] = (char *)bb[i].argv[k];
             int rc = linux_run("busybox", bb[i].argc, argv, bb[i].input, out, sizeof out);
             report(bb[i].name, rc, out);
+            if (bb[i].want && kstrcmp(out, bb[i].want)) serial_write("[linux-test]   FAIL output differs\n");
         }
     }
     if (dir && vfs_find(dir, "perm_test")) {   /* CareOS mode bits bind Linux programs too */

@@ -14,6 +14,9 @@ typedef int32_t i32; typedef int64_t i64;
 #define lx_memset memset
 #else
 #include "kernel.h"
+#ifndef HOST_TEST
+#include "ipc.h"
+#endif
 #define lx_memcpy kmemcpy
 #define lx_memset kmemset
 #endif
@@ -111,7 +114,43 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #define LX_FD_STDIO 1
 #define LX_FD_FILE  2
 #define LX_FD_DIR   3
-typedef struct { u8 kind, std; u32 flags; fs_node_t *node; u64 off; char path[FS_PATH_MAX]; } lx_fd_t;
+#define LX_FD_PIPE_R 4
+#define LX_FD_PIPE_W 5
+#define LX_FD_EVENT  6
+#define LX_FD_EPOLL  7
+/* obj: the pipe / eventfd / epoll set (lx_pipe.c, lx_poll.c); each fd entry holds a reference. */
+typedef struct { u8 kind, std; u32 flags; fs_node_t *node; void *obj; u64 off; char path[FS_PATH_MAX]; } lx_fd_t;
+
+/* Readiness (lx_poll.c). A task waits on an object by joining its queue. */
+#define LX_POLLIN   0x001
+#define LX_POLLPRI  0x002
+#define LX_POLLOUT  0x004
+#define LX_POLLERR  0x008
+#define LX_POLLHUP  0x010
+#define LX_POLLNVAL 0x020
+typedef struct { taskset_t tasks; } lx_waitq_t;
+void lx_waitq_add(lx_waitq_t *q);       /* interrupts off for these three */
+void lx_waitq_del(lx_waitq_t *q);
+void lx_waitq_wake(lx_waitq_t *q);
+void lx_block_slice(u32 deadline);      /* sleep <= 20 ms or to deadline; interrupts off */
+u32  lx_fd_poll(lx_fd_t *x, bool subscribe);
+i64  lx_fd_install(u8 kind, void *obj, u32 flags);      /* new fd holding obj, or -errno */
+
+/* Pipes and eventfds (lx_pipe.c); epoll sets (lx_poll.c). */
+typedef struct lx_pipe lx_pipe_t;
+typedef struct lx_event lx_event_t;
+lx_pipe_t  *lx_pipe_new(void);
+void        lx_pipe_hold(lx_pipe_t *p, bool write_end);
+void        lx_pipe_release(lx_pipe_t *p, bool write_end);
+lx_event_t *lx_event_new(u64 init, bool semaphore);
+void lx_epoll_ref(void *ep, int delta);
+void lx_obj_hold(lx_fd_t *x);           /* the entry was copied (dup, fork) */
+void lx_obj_release(lx_fd_t *x);        /* the entry goes away (close, exec, exit) */
+i64  lx_obj_read(lx_fd_t *x, u64 ubuf, u64 n);
+i64  lx_obj_write(lx_fd_t *x, u64 ubuf, u64 n);
+u32  lx_obj_poll(lx_fd_t *x, bool subscribe);
+void lx_obj_unsubscribe(lx_fd_t *x);
+u32  lx_pipe_unread(lx_fd_t *x);
 
 /* Memory a guest may take: never so much that fewer than LX_RESERVE_FRAMES
  * stay free for the rest of CareOS (GUI surfaces, network, heap growth). */
@@ -188,6 +227,7 @@ typedef struct lx_thread {
     u32 exit_word; bool exit_set;     /* wait status this thread ends the process with */
     u64 clear_child_tid;              /* CLONE_CHILD_CLEARTID / set_tid_address */
     u64 robust_head;                  /* set_robust_list */
+    char comm[16];                    /* prctl(PR_SET_NAME) */
 } lx_thread_t;
 
 /* Processes (lx_proc.c). */
@@ -253,6 +293,10 @@ LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX
 LX_SYS(lx_sys_clock_gettime); LX_SYS(lx_sys_gettimeofday); LX_SYS(lx_sys_time);
 LX_SYS(lx_sys_rt_sigaction); LX_SYS(lx_sys_rt_sigprocmask); LX_SYS(lx_sys_sigaltstack);
 LX_SYS(lx_sys_read); LX_SYS(lx_sys_writev); LX_SYS(lx_sys_ioctl); LX_SYS(lx_sys_poll);
+LX_SYS(lx_sys_ppoll); LX_SYS(lx_sys_select); LX_SYS(lx_sys_pselect6); LX_SYS(lx_sys_pipe); LX_SYS(lx_sys_pipe2);
+LX_SYS(lx_sys_epoll_create); LX_SYS(lx_sys_epoll_create1); LX_SYS(lx_sys_epoll_ctl); LX_SYS(lx_sys_epoll_wait);
+LX_SYS(lx_sys_epoll_pwait); LX_SYS(lx_sys_eventfd); LX_SYS(lx_sys_eventfd2); LX_SYS(lx_sys_nanosleep);
+LX_SYS(lx_sys_clock_nanosleep); LX_SYS(lx_sys_pause); LX_SYS(lx_sys_prctl);
 LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_dup); LX_SYS(lx_sys_dup2);
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
 LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);

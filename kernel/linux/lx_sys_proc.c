@@ -34,6 +34,7 @@ i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
+    if (x->obj) return lx_obj_write(x, buf, n);
     if (x->kind != LX_FD_STDIO) return x->kind == LX_FD_DIR ? -LX_EISDIR : -LX_EBADF;   /* read-only files */
     if (x->std == 0) return -LX_EBADF;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
@@ -180,20 +181,95 @@ i64 lx_sys_ioctl(u64 fd, u64 req, u64 arg, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
+    if (req == 0x541B && (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W)) {        /* FIONREAD */
+        i32 n = (i32)lx_pipe_unread(x);
+        return copy_to_user((void *)(uintptr_t)arg, &n, 4) ? -LX_EFAULT : 0;
+    }
+    if (req == 0x5421) {                                                                 /* FIONBIO */
+        i32 on; if (copy_from_user(&on, (const void *)(uintptr_t)arg, 4)) return -LX_EFAULT;
+        x->flags = on ? (x->flags | 0x800) : (x->flags & ~0x800u); return 0;
+    }
     if (x->kind != LX_FD_STDIO) return -LX_ENOTTY;
     if (req == 0x5413) { u16 ws[4] = {24, 80, 0, 0}; return copy_to_user((void *)(uintptr_t)arg, ws, sizeof ws) ? -LX_EFAULT : 0; }
     return -LX_ENOTTY;                                    /* TCGETS etc.: not a terminal */
 }
-i64 lx_sys_poll(u64 fds, u64 nfds, u64 timeout, u64 d, u64 e, u64 f) {
-    u64 a = 0, b = 0, c = 0; UNUSED6; (void)timeout;
-    if (nfds > 64) return -LX_EINVAL;
-    for (u64 i = 0; i < nfds; i++) {
-        struct { i32 fd; i16 events, revents; } p;
-        if (copy_from_user(&p, (const void *)(uintptr_t)(fds + i * 8), sizeof p)) return -LX_EFAULT;
-        p.revents = p.fd >= 0 ? p.events : 0;              /* stdio and files are always ready */
-        if (copy_to_user((void *)(uintptr_t)(fds + i * 8), &p, sizeof p)) return -LX_EFAULT;
+/* ── sleeps ───────────────────────────────────────────────────────────────── */
+#define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
+#define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
+/* Sleep ms; a signal that would run a handler ends it early with -EINTR and
+ * the time left in *urem (when given). */
+static i64 sleep_ms(u64 ms, u64 urem) {
+    if (ms > 0x7FFFFFFFu) ms = 0x7FFFFFFFu;
+    u32 dl = timer_ms() + (u32)ms;
+    if (!dl) dl = 1;
+    for (;;) {
+        u64 fl; IRQ_OFF(fl);
+        u32 now = timer_ms();
+        if ((i32)(now - dl) >= 0) { IRQ_ON(fl); return 0; }
+        if (lx_signal_pending_interrupts()) {
+            IRQ_ON(fl);
+            if (urem) { u32 left = dl - now; i64 r[2] = { left / 1000, (i64)(left % 1000) * 1000000 }; if (copy_to_user((void *)(uintptr_t)urem, r, sizeof r)) return -LX_EFAULT; }
+            return -LX_EINTR;
+        }
+        lx_block_slice(dl);
+        IRQ_ON(fl);
     }
-    return (i64)nfds;
+}
+static i64 ts_ms(u64 uts, u64 *ms) {
+    i64 ts[2];
+    if (copy_from_user(ts, (const void *)(uintptr_t)uts, sizeof ts)) return -LX_EFAULT;
+    if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000) return -LX_EINVAL;
+    *ms = (u64)ts[0] * 1000 + ((u64)ts[1] + 999999) / 1000000;
+    return 0;
+}
+i64 lx_sys_nanosleep(u64 ureq, u64 urem, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    u64 ms; i64 rc = ts_ms(ureq, &ms);
+    return rc ? rc : sleep_ms(ms, urem);
+}
+i64 lx_sys_clock_nanosleep(u64 clk, u64 flags, u64 ureq, u64 urem, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
+    if (clk != 0 && clk != 1 && clk != 7) return -LX_EINVAL;        /* REALTIME, MONOTONIC, BOOTTIME */
+    u64 ms; i64 rc = ts_ms(ureq, &ms);
+    if (rc) return rc;
+    if (flags & 1) {                                                 /* TIMER_ABSTIME */
+        u64 now = clk == 0 ? lx_realtime_ms() : timer_ms();
+        return sleep_ms(ms > now ? ms - now : 0, 0);
+    }
+    return sleep_ms(ms, urem);
+}
+/* prctl: the thread name, the parent-death signal and dumpable are
+ * remembered or accepted; other options are not supported. */
+i64 lx_sys_prctl(u64 opt, u64 arg, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    lx_thread_t *t = lx_thread_current();
+    switch (opt) {
+    case 15: {                                                   /* PR_SET_NAME */
+        char n[16];
+        if (copy_from_user(n, (const void *)(uintptr_t)arg, sizeof n)) return -LX_EFAULT;
+        n[15] = 0; kstrncpy(t->comm, n, sizeof t->comm - 1);
+        return 0;
+    }
+    case 16: {                                                   /* PR_GET_NAME */
+        char n[16] = {0};
+        kstrncpy(n, t->comm[0] ? t->comm : task_current()->name, 15);
+        return copy_to_user((void *)(uintptr_t)arg, n, sizeof n) ? -LX_EFAULT : 0;
+    }
+    case 1:  return arg <= LX_NSIG ? 0 : -LX_EINVAL;            /* PR_SET_PDEATHSIG */
+    case 3:  return 1;                                           /* PR_GET_DUMPABLE */
+    case 4:  return arg <= 1 ? 0 : -LX_EINVAL;                   /* PR_SET_DUMPABLE */
+    }
+    return -LX_EINVAL;
+}
+
+i64 lx_sys_pause(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    UNUSED6;
+    for (;;) {
+        u64 fl; IRQ_OFF(fl);
+        if (lx_signal_pending_interrupts()) { IRQ_ON(fl); return -LX_EINTR; }
+        lx_block_slice(0);
+        IRQ_ON(fl);
+    }
 }
 
 /* setuid/setgid: dropping to the ids the process already has is allowed;

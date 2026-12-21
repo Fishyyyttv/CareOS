@@ -551,6 +551,14 @@ static void cmd_widget(window_t *w, int argc, char **argv) {
 
 static void term_exec(window_t *w,char *line){
     if(!term_cwd) term_cwd=term_default_home();
+    { const char *q=line; while(*q==' ')q++;
+      if(q[0]=='l'&&q[1]=='i'&&q[2]=='n'&&q[3]=='u'&&q[4]=='x'&&(q[5]==' '||!q[5])){   /* quotes group words here */
+        extern int linux_split_args(char *line, char **argv, int max);
+        extern void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
+        char *av[16]; int ac=linux_split_args(line, av, 16);
+        static char out[8192]; linux_command(term_cwd, ac, av, out, sizeof out);
+        term_out(w, out); return;
+      } }
     char *argv[8]; int argc=0; char *p=line;
     while(*p){while(*p==' ')p++;if(!*p)break;argv[argc++]=p;if(argc>=8)break;while(*p&&*p!=' ')p++;if(*p)*p++='\0';}
     if(!argc) return;

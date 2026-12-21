@@ -139,6 +139,7 @@ __attribute__((noreturn)) void lx_thread_exit(u32 code) {
 /* p's last thread is gone: it becomes a zombie, children become orphans. */
 static void proc_exit(lx_proc_t *p, u32 word, lx_proc_t **drop, u32 *ndrop) {
     p->state = LX_PS_ZOMBIE; p->status = word; p->vfork_done = true;
+    lx_fd_free(p);                                    /* pipe ends close now: readers see EOF */
     for (u32 i = 0; i < LX_PROC_MAX; i++) {
         lx_proc_t *q = s_tab[i];
         if (!q || q->ppid != p->pid || q == p) continue;
@@ -155,7 +156,7 @@ static void proc_exit(lx_proc_t *p, u32 word, lx_proc_t **drop, u32 *ndrop) {
 }
 
 void lx_reap_dead(void) {
-    static lx_proc_t *drop[LX_PROC_MAX];
+    lx_proc_t *drop[LX_PROC_MAX];                       /* on the stack: two tasks may reap at once */
     u32 ndrop = 0;
     u64 f; IRQ_OFF(f);
     int self = task_current_idx();
@@ -364,7 +365,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     lx_thread_t *th = lx_thread_current();
     lx_proc_t *p = th->proc;
-    static char abs[FS_PATH_MAX];
+    char abs[FS_PATH_MAX];
     fs_node_t *node;
     int rc = lx_exec_lookup(upath, abs, &node);
     if (rc) return rc;

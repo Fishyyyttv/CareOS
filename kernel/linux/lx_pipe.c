@@ -1,0 +1,263 @@
+/* CareOS kernel/linux/lx_pipe.c -- pipes and eventfds.
+ *
+ * Both are objects an fd entry points at (lx_fd_t.obj). refs counts memory
+ * (fd entries plus calls in progress); a pipe also counts the fd entries on
+ * each end, which is what EOF and EPIPE look at. State changes happen with
+ * interrupts off: user tasks run on one CPU, so that is the whole lock. */
+#include "lx.h"
+
+int copy_to_user(void *user_dst, const void *src, u32 len);
+int copy_from_user(void *dst, const void *user_src, u32 len);
+
+#define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
+#define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
+
+#define PIPE_CAP  65536u
+#define PIPE_BUF  4096u                 /* writes up to this size are atomic */
+#define LX_EPIPE  32
+#define O_NONBLOCK 0x800
+
+typedef struct lx_pipe { u32 refs, readers, writers, head, len; lx_waitq_t wq; u8 *buf; } lx_pipe_t;
+typedef struct lx_event { u32 refs; bool semaphore; u64 count; lx_waitq_t wq; } lx_event_t;
+
+/* ── pipes ────────────────────────────────────────────────────────────────── */
+lx_pipe_t *lx_pipe_new(void) {
+    lx_pipe_t *p = (lx_pipe_t *)kmalloc(sizeof *p);
+    u8 *b = (u8 *)kmalloc(PIPE_CAP);
+    if (!p || !b) { if (p) kfree(p); if (b) kfree(b); return 0; }
+    kmemset(p, 0, sizeof *p);
+    p->buf = b;
+    return p;
+}
+static void pipe_unref(lx_pipe_t *p) {
+    u64 f; IRQ_OFF(f);
+    u32 left = --p->refs;
+    IRQ_ON(f);
+    if (!left) { kfree(p->buf); kfree(p); }
+}
+void lx_pipe_hold(lx_pipe_t *p, bool write_end) {
+    u64 f; IRQ_OFF(f);
+    p->refs++;
+    if (write_end) p->writers++; else p->readers++;
+    IRQ_ON(f);
+}
+void lx_pipe_release(lx_pipe_t *p, bool write_end) {
+    u64 f; IRQ_OFF(f);
+    if (write_end) p->writers--; else p->readers--;
+    lx_waitq_wake(&p->wq);                          /* EOF / EPIPE for whoever waits */
+    IRQ_ON(f);
+    pipe_unref(p);
+}
+
+static i64 lxp_read(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
+    if (!n) return 0;
+    i64 rc;
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        if (p->len) {
+            u32 k = n < p->len ? (u32)n : p->len;
+            u32 first = PIPE_CAP - p->head < k ? PIPE_CAP - p->head : k;
+            if (copy_to_user((void *)(uintptr_t)ubuf, p->buf + p->head, first) ||
+                (k > first && copy_to_user((void *)(uintptr_t)(ubuf + first), p->buf, k - first))) { rc = -LX_EFAULT; IRQ_ON(f); break; }
+            p->head = (p->head + k) % PIPE_CAP; p->len -= k;
+            lx_waitq_wake(&p->wq);
+            IRQ_ON(f);
+            rc = k; break;
+        }
+        if (!p->writers) { IRQ_ON(f); rc = 0; break; }
+        if (flags & O_NONBLOCK) { IRQ_ON(f); rc = -LX_EAGAIN; break; }
+        if (lx_signal_pending_interrupts()) { IRQ_ON(f); rc = -LX_ERESTARTSYS; break; }
+        lx_waitq_add(&p->wq);
+        lx_block_slice(0);
+        lx_waitq_del(&p->wq);
+        IRQ_ON(f);
+    }
+    return rc;
+}
+
+static i64 lxp_write(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
+    if (!n) return 0;
+    u64 done = 0;
+    bool atomic = n <= PIPE_BUF;
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        if (!p->readers) {
+            IRQ_ON(f);
+            lx_kinfo_t k = { 0, task_current()->id, 0, 0 };
+            lx_signal_send_thread(lx_thread_current(), 13 /* SIGPIPE */, &k);
+            return done ? (i64)done : -LX_EPIPE;
+        }
+        u32 space = PIPE_CAP - p->len;
+        u64 want = n - done;
+        if (space && (!atomic || space >= want)) {
+            u32 k = want < space ? (u32)want : space;
+            u32 tail = (p->head + p->len) % PIPE_CAP;
+            u32 first = PIPE_CAP - tail < k ? PIPE_CAP - tail : k;
+            if (copy_from_user(p->buf + tail, (const void *)(uintptr_t)(ubuf + done), first) ||
+                (k > first && copy_from_user(p->buf, (const void *)(uintptr_t)(ubuf + done + first), k - first))) {
+                IRQ_ON(f); return done ? (i64)done : -LX_EFAULT;
+            }
+            p->len += k; done += k;
+            lx_waitq_wake(&p->wq);
+            IRQ_ON(f);
+            if (done == n) return (i64)n;
+            continue;
+        }
+        if (flags & O_NONBLOCK) { IRQ_ON(f); return done ? (i64)done : -LX_EAGAIN; }
+        if (lx_signal_pending_interrupts()) { IRQ_ON(f); return done ? (i64)done : -LX_ERESTARTSYS; }
+        lx_waitq_add(&p->wq);
+        lx_block_slice(0);
+        lx_waitq_del(&p->wq);
+        IRQ_ON(f);
+    }
+}
+
+static u32 lxp_poll(lx_pipe_t *p, bool write_end, bool sub) {
+    u32 ev = 0;
+    if (write_end) {
+        if (!p->readers) ev |= LX_POLLERR;
+        else if (PIPE_CAP - p->len >= PIPE_BUF) ev |= LX_POLLOUT;
+    } else {
+        if (p->len) ev |= LX_POLLIN;
+        if (!p->writers) ev |= LX_POLLHUP;
+    }
+    if (sub) lx_waitq_add(&p->wq);
+    return ev;
+}
+
+/* ── eventfd ──────────────────────────────────────────────────────────────── */
+#define EV_MAX 0xFFFFFFFFFFFFFFFEULL
+lx_event_t *lx_event_new(u64 init, bool semaphore) {
+    lx_event_t *e = (lx_event_t *)kmalloc(sizeof *e);
+    if (!e) return 0;
+    kmemset(e, 0, sizeof *e);
+    e->count = init; e->semaphore = semaphore;
+    return e;
+}
+static void event_unref(lx_event_t *e) {
+    u64 f; IRQ_OFF(f);
+    u32 left = --e->refs;
+    IRQ_ON(f);
+    if (!left) kfree(e);
+}
+
+static i64 event_read(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
+    if (n < 8) return -LX_EINVAL;
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        if (e->count) {
+            u64 v = e->semaphore ? 1 : e->count;
+            if (copy_to_user((void *)(uintptr_t)ubuf, &v, 8)) { IRQ_ON(f); return -LX_EFAULT; }
+            e->count -= v;
+            lx_waitq_wake(&e->wq);
+            IRQ_ON(f);
+            return 8;
+        }
+        if (flags & O_NONBLOCK) { IRQ_ON(f); return -LX_EAGAIN; }
+        if (lx_signal_pending_interrupts()) { IRQ_ON(f); return -LX_ERESTARTSYS; }
+        lx_waitq_add(&e->wq);
+        lx_block_slice(0);
+        lx_waitq_del(&e->wq);
+        IRQ_ON(f);
+    }
+}
+static i64 event_write(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
+    if (n < 8) return -LX_EINVAL;
+    u64 v;
+    if (copy_from_user(&v, (const void *)(uintptr_t)ubuf, 8)) return -LX_EFAULT;
+    if (v == ~0ULL) return -LX_EINVAL;
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        if (EV_MAX - e->count >= v) {
+            e->count += v;
+            lx_waitq_wake(&e->wq);
+            IRQ_ON(f);
+            return 8;
+        }
+        if (flags & O_NONBLOCK) { IRQ_ON(f); return -LX_EAGAIN; }
+        if (lx_signal_pending_interrupts()) { IRQ_ON(f); return -LX_ERESTARTSYS; }
+        lx_waitq_add(&e->wq);
+        lx_block_slice(0);
+        lx_waitq_del(&e->wq);
+        IRQ_ON(f);
+    }
+}
+static u32 event_poll(lx_event_t *e, bool sub) {
+    u32 ev = 0;
+    if (e->count) ev |= LX_POLLIN;
+    if (e->count < EV_MAX) ev |= LX_POLLOUT;
+    if (sub) lx_waitq_add(&e->wq);
+    return ev;
+}
+
+/* ── what an fd entry's object does ───────────────────────────────────────── */
+void lx_obj_hold(lx_fd_t *x) {
+    if (!x->obj) return;
+    switch (x->kind) {
+    case LX_FD_PIPE_R: lx_pipe_hold((lx_pipe_t *)x->obj, false); break;
+    case LX_FD_PIPE_W: lx_pipe_hold((lx_pipe_t *)x->obj, true); break;
+    case LX_FD_EVENT:  { u64 f; IRQ_OFF(f); ((lx_event_t *)x->obj)->refs++; IRQ_ON(f); break; }
+    case LX_FD_EPOLL:  lx_epoll_ref(x->obj, 1); break;
+    }
+}
+void lx_obj_release(lx_fd_t *x) {
+    void *o = x->obj;
+    if (!o) return;
+    x->obj = 0;
+    switch (x->kind) {
+    case LX_FD_PIPE_R: lx_pipe_release((lx_pipe_t *)o, false); break;
+    case LX_FD_PIPE_W: lx_pipe_release((lx_pipe_t *)o, true); break;
+    case LX_FD_EVENT:  event_unref((lx_event_t *)o); break;
+    case LX_FD_EPOLL:  lx_epoll_ref(o, -1); break;
+    }
+}
+
+/* Calls that may block keep the object alive themselves: another thread may
+ * close the fd meanwhile. */
+static void obj_ref(u8 kind, void *o) {
+    u64 f; IRQ_OFF(f);
+    if (kind == LX_FD_PIPE_R || kind == LX_FD_PIPE_W) ((lx_pipe_t *)o)->refs++;
+    else if (kind == LX_FD_EVENT) ((lx_event_t *)o)->refs++;
+    IRQ_ON(f);
+}
+static void obj_unref(u8 kind, void *o) {
+    if (kind == LX_FD_PIPE_R || kind == LX_FD_PIPE_W) pipe_unref((lx_pipe_t *)o);
+    else if (kind == LX_FD_EVENT) event_unref((lx_event_t *)o);
+}
+
+i64 lx_obj_read(lx_fd_t *x, u64 ubuf, u64 n) {
+    u8 kind = x->kind; void *o = x->obj; u32 fl = x->flags;
+    if (!o) return -LX_EBADF;
+    if (kind == LX_FD_PIPE_W) return -LX_EBADF;
+    if (kind == LX_FD_EPOLL) return -LX_EINVAL;
+    if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
+    obj_ref(kind, o);
+    i64 r = kind == LX_FD_PIPE_R ? lxp_read((lx_pipe_t *)o, fl, ubuf, n) : event_read((lx_event_t *)o, fl, ubuf, n);
+    obj_unref(kind, o);
+    return r;
+}
+i64 lx_obj_write(lx_fd_t *x, u64 ubuf, u64 n) {
+    u8 kind = x->kind; void *o = x->obj; u32 fl = x->flags;
+    if (!o) return -LX_EBADF;
+    if (kind == LX_FD_PIPE_R) return -LX_EBADF;
+    if (kind == LX_FD_EPOLL) return -LX_EINVAL;
+    if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
+    obj_ref(kind, o);
+    i64 r = kind == LX_FD_PIPE_W ? lxp_write((lx_pipe_t *)o, fl, ubuf, n) : event_write((lx_event_t *)o, fl, ubuf, n);
+    obj_unref(kind, o);
+    return r;
+}
+u32 lx_obj_poll(lx_fd_t *x, bool sub) {
+    switch (x->kind) {
+    case LX_FD_PIPE_R: return lxp_poll((lx_pipe_t *)x->obj, false, sub);
+    case LX_FD_PIPE_W: return lxp_poll((lx_pipe_t *)x->obj, true, sub);
+    case LX_FD_EVENT:  return event_poll((lx_event_t *)x->obj, sub);
+    }
+    return 0;
+}
+void lx_obj_unsubscribe(lx_fd_t *x) {
+    if (!x->obj) return;
+    if (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W) lx_waitq_del(&((lx_pipe_t *)x->obj)->wq);
+    else if (x->kind == LX_FD_EVENT) lx_waitq_del(&((lx_event_t *)x->obj)->wq);
+}
+u32 lx_pipe_unread(lx_fd_t *x) { return x->kind == LX_FD_PIPE_R && x->obj ? ((lx_pipe_t *)x->obj)->len : 0; }

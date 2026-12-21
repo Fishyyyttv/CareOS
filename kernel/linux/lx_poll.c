@@ -1,0 +1,341 @@
+/* CareOS kernel/linux/lx_poll.c -- readiness: poll, ppoll, select, pselect6
+ * and epoll over one interface (lx_fd_poll).
+ *
+ * A waiting task adds itself to the wait queue of every object it watches,
+ * checks, and sleeps; any change to an object wakes its queue, and the waiter
+ * checks everything again. Check-and-sleep runs with interrupts off (one CPU
+ * runs user tasks), so no wake-up is lost. Sleeps are cut into 20 ms slices
+ * because a signal does not wake a sleeping task. */
+#include "lx.h"
+
+int copy_to_user(void *user_dst, const void *src, u32 len);
+int copy_from_user(void *dst, const void *user_src, u32 len);
+
+#define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
+#define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
+
+/* ── wait queues ──────────────────────────────────────────────────────────── */
+void lx_waitq_add(lx_waitq_t *q) { int me = task_current_idx(); if (me > 0 && me < MAX_TASKS) ts_add(&q->tasks, (u32)me); }
+void lx_waitq_del(lx_waitq_t *q) { int me = task_current_idx(); if (me > 0 && me < MAX_TASKS) ts_del(&q->tasks, (u32)me); }
+void lx_waitq_wake(lx_waitq_t *q) {
+    for (u32 w = 0; w < MAX_TASKS / 64; w++) {
+        u64 m = q->tasks.m[w];
+        q->tasks.m[w] = 0;
+        while (m) {
+            u32 i = w * 64 + (u32)__builtin_ctzll(m);
+            m &= m - 1;
+            if (!task_slot_dead((int)i)) task_wake((int)i);
+        }
+    }
+}
+
+/* Sleep until woken, the deadline (timer_ms value, 0 = none) or 20 ms pass.
+ * Interrupts must be off; they are off again when this returns. */
+void lx_block_slice(u32 deadline) {
+    u32 until = timer_ms() + 20;
+    if (deadline && (i32)(deadline - until) < 0) until = deadline;
+    if (!until) until = 1;
+    task_block_timed(until);
+    task_yield();
+}
+static bool past(u32 deadline) { return deadline && (i32)(timer_ms() - deadline) >= 0; }
+
+/* ── readiness of one fd ──────────────────────────────────────────────────── */
+u32 lx_fd_poll(lx_fd_t *x, bool subscribe) {
+    switch (x->kind) {
+    case LX_FD_STDIO: return x->std == 0 ? LX_POLLIN : LX_POLLOUT;  /* the console never blocks */
+    case LX_FD_FILE: case LX_FD_DIR: return LX_POLLIN | LX_POLLOUT;
+    case LX_FD_EPOLL: return 0;
+    default: return lx_obj_poll(x, subscribe);
+    }
+}
+
+/* ── poll core: n entries, timeout_ms < 0 = forever ───────────────────────── */
+typedef struct { i32 fd; i16 events, revents; } kpollfd_t;
+
+static i64 poll_core(kpollfd_t *pf, u32 n, i64 timeout_ms) {
+    u32 deadline = timeout_ms > 0 ? timer_ms() + (u32)timeout_ms : 0;
+    if (timeout_ms > 0 && !deadline) deadline = 1;
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        i64 ready = 0;
+        bool sub = timeout_ms != 0;
+        for (u32 i = 0; i < n; i++) {
+            pf[i].revents = 0;
+            if (pf[i].fd < 0) continue;
+            lx_fd_t *x = lx_fd_get((u64)(i64)pf[i].fd);
+            u32 ev = x ? lx_fd_poll(x, sub) : LX_POLLNVAL;
+            ev &= (u32)(u16)pf[i].events | LX_POLLERR | LX_POLLHUP | LX_POLLNVAL;
+            pf[i].revents = (i16)ev;
+            if (ev) ready++;
+        }
+        bool stop = ready || timeout_ms == 0 || past(deadline);
+        i64 rc = ready;
+        if (!stop && lx_signal_pending_interrupts()) { stop = true; rc = -LX_EINTR; }
+        if (!stop) lx_block_slice(deadline);
+        if (sub)                                         /* leave every queue joined above */
+            for (u32 i = 0; i < n; i++) {
+                lx_fd_t *x = pf[i].fd >= 0 ? lx_fd_get((u64)(i64)pf[i].fd) : 0;
+                if (x) lx_obj_unsubscribe(x);
+            }
+        IRQ_ON(f);
+        if (stop) return rc;
+    }
+}
+
+static i64 ts_to_ms(u64 uts, i64 *ms) {                 /* NULL = forever (-1) */
+    if (!uts) { *ms = -1; return 0; }
+    i64 ts[2];
+    if (copy_from_user(ts, (const void *)(uintptr_t)uts, sizeof ts)) return -LX_EFAULT;
+    if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000) return -LX_EINVAL;
+    *ms = ts[0] * 1000 + (ts[1] + 999999) / 1000000;
+    return 0;
+}
+
+static i64 do_poll(u64 ufds, u64 nfds, i64 timeout_ms) {
+    if (nfds > LX_FD_LIMIT) return -LX_EINVAL;
+    kpollfd_t *pf = nfds ? (kpollfd_t *)kmalloc(nfds * sizeof *pf) : 0;
+    if (nfds && !pf) return -LX_ENOMEM;
+    i64 rc = 0;
+    if (nfds && copy_from_user(pf, (const void *)(uintptr_t)ufds, (u32)(nfds * sizeof *pf))) rc = -LX_EFAULT;
+    if (!rc) rc = poll_core(pf, (u32)nfds, timeout_ms);
+    if (rc >= 0 && nfds && copy_to_user((void *)(uintptr_t)ufds, pf, (u32)(nfds * sizeof *pf))) rc = -LX_EFAULT;
+    if (pf) kfree(pf);
+    return rc;
+}
+i64 lx_sys_poll(u64 fds, u64 nfds, u64 timeout, u64 d, u64 e, u64 f) {
+    (void)d; (void)e; (void)f;
+    return do_poll(fds, nfds, (i64)(i32)timeout < 0 ? -1 : (i64)(i32)timeout);
+}
+/* The signal mask argument of ppoll / pselect6 is not applied. */
+i64 lx_sys_ppoll(u64 fds, u64 nfds, u64 uts, u64 sigmask, u64 sigsz, u64 f) {
+    (void)sigmask; (void)sigsz; (void)f;
+    i64 ms; i64 rc = ts_to_ms(uts, &ms);
+    return rc ? rc : do_poll(fds, nfds, ms);
+}
+
+/* select: the three fd_sets become poll entries and back. */
+#define POLL_R (LX_POLLIN | LX_POLLHUP | LX_POLLERR)
+#define POLL_W (LX_POLLOUT | LX_POLLERR)
+static i64 do_select(u64 nfds, u64 ur, u64 uw, u64 ux, i64 timeout_ms) {
+    if ((i64)(i32)nfds < 0) return -LX_EINVAL;
+    if (nfds > LX_FD_LIMIT) nfds = LX_FD_LIMIT;
+    u32 words = (u32)((nfds + 63) / 64);
+    u64 r[LX_FD_LIMIT / 64] = {0}, w[LX_FD_LIMIT / 64] = {0}, x[LX_FD_LIMIT / 64] = {0};
+    if ((ur && copy_from_user(r, (const void *)(uintptr_t)ur, words * 8)) ||
+        (uw && copy_from_user(w, (const void *)(uintptr_t)uw, words * 8)) ||
+        (ux && copy_from_user(x, (const void *)(uintptr_t)ux, words * 8))) return -LX_EFAULT;
+    u32 n = 0;
+    for (u32 i = 0; i < nfds; i++) if ((r[i / 64] | w[i / 64] | x[i / 64]) >> (i % 64) & 1) n++;
+    kpollfd_t *pf = n ? (kpollfd_t *)kmalloc(n * sizeof *pf) : 0;
+    if (n && !pf) return -LX_ENOMEM;
+    u32 k = 0;
+    for (u32 i = 0; i < nfds; i++) {
+        u64 bit = 1ULL << (i % 64);
+        u32 ev = ((r[i / 64] & bit) ? LX_POLLIN : 0) | ((w[i / 64] & bit) ? LX_POLLOUT : 0) | ((x[i / 64] & bit) ? LX_POLLPRI : 0);
+        if (!ev) continue;
+        if (!lx_fd_get(i)) { kfree(pf); return -LX_EBADF; }
+        pf[k].fd = (i32)i; pf[k].events = (i16)ev; pf[k].revents = 0; k++;
+    }
+    i64 rc = poll_core(pf, n, timeout_ms);
+    if (rc >= 0) {
+        u64 ro[LX_FD_LIMIT / 64] = {0}, wo[LX_FD_LIMIT / 64] = {0}, xo[LX_FD_LIMIT / 64] = {0};
+        rc = 0;
+        for (u32 j = 0; j < n; j++) {
+            u32 i = (u32)pf[j].fd, re = (u32)(u16)pf[j].revents;
+            u64 bit = 1ULL << (i % 64);
+            if ((pf[j].events & LX_POLLIN) && (re & POLL_R)) { ro[i / 64] |= bit; rc++; }
+            if ((pf[j].events & LX_POLLOUT) && (re & POLL_W)) { wo[i / 64] |= bit; rc++; }
+            if ((pf[j].events & LX_POLLPRI) && (re & LX_POLLPRI)) { xo[i / 64] |= bit; rc++; }
+        }
+        if ((ur && copy_to_user((void *)(uintptr_t)ur, ro, words * 8)) ||
+            (uw && copy_to_user((void *)(uintptr_t)uw, wo, words * 8)) ||
+            (ux && copy_to_user((void *)(uintptr_t)ux, xo, words * 8))) rc = -LX_EFAULT;
+    }
+    if (pf) kfree(pf);
+    return rc;
+}
+i64 lx_sys_select(u64 nfds, u64 r, u64 w, u64 x, u64 utv, u64 f) {
+    (void)f;
+    i64 ms = -1;
+    if (utv) {
+        i64 tv[2];
+        if (copy_from_user(tv, (const void *)(uintptr_t)utv, sizeof tv)) return -LX_EFAULT;
+        if (tv[0] < 0 || tv[1] < 0 || tv[1] >= 1000000) return -LX_EINVAL;
+        ms = tv[0] * 1000 + (tv[1] + 999) / 1000;
+    }
+    return do_select(nfds, r, w, x, ms);
+}
+i64 lx_sys_pselect6(u64 nfds, u64 r, u64 w, u64 x, u64 uts, u64 sig) {
+    (void)sig;
+    i64 ms; i64 rc = ts_to_ms(uts, &ms);
+    return rc ? rc : do_select(nfds, r, w, x, ms);
+}
+
+/* ── epoll ────────────────────────────────────────────────────────────────── */
+/* An interest list of fd numbers, looked up at each wait: an fd closed since
+ * leaves the list then. Edge-triggered entries are reported like level-
+ * triggered ones; EPOLLONESHOT entries go quiet after one report. */
+#define EPOLL_CTL_ADD 1
+#define EPOLL_CTL_DEL 2
+#define EPOLL_CTL_MOD 3
+#define EPOLLONESHOT (1u << 30)
+#define EPOLLET      (1u << 31)
+typedef struct __attribute__((packed)) { u32 events; u64 data; } lx_epoll_event_t;
+typedef struct { i32 fd; u32 events; u64 data; } epitem_t;
+typedef struct lx_epoll { u32 refs, n, cap; epitem_t *it; } lx_epoll_t;
+
+void lx_epoll_ref(void *o, int d) {
+    lx_epoll_t *ep = (lx_epoll_t *)o;
+    u64 f; IRQ_OFF(f);
+    u32 left = ep->refs += (u32)d;
+    IRQ_ON(f);
+    if (!left) { if (ep->it) kfree(ep->it); kfree(ep); }
+}
+
+i64 lx_sys_epoll_create1(u64 flags, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    if (flags & ~(u64)0x80000) return -LX_EINVAL;
+    lx_epoll_t *ep = (lx_epoll_t *)kmalloc(sizeof *ep);
+    if (!ep) return -LX_ENOMEM;
+    kmemset(ep, 0, sizeof *ep);
+    i64 r = lx_fd_install(LX_FD_EPOLL, ep, (u32)flags);
+    if (r < 0) kfree(ep);
+    return r;
+}
+i64 lx_sys_epoll_create(u64 size, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    if ((i64)(i32)size <= 0) return -LX_EINVAL;
+    return lx_sys_epoll_create1(0, 0, 0, 0, 0, 0);
+}
+static lx_epoll_t *epoll_of(u64 epfd) {
+    lx_fd_t *x = lx_fd_get(epfd);
+    return x && x->kind == LX_FD_EPOLL ? (lx_epoll_t *)x->obj : 0;
+}
+i64 lx_sys_epoll_ctl(u64 epfd, u64 op, u64 fd, u64 uev, u64 e, u64 f) {
+    (void)e; (void)f;
+    if (!lx_fd_get(epfd)) return -LX_EBADF;
+    lx_epoll_t *ep = epoll_of(epfd);
+    if (!ep) return -LX_EINVAL;
+    lx_fd_t *t = lx_fd_get(fd);
+    if (!t) return -LX_EBADF;
+    if ((i32)fd == (i32)epfd) return -LX_EINVAL;
+    if (t->kind == LX_FD_FILE || t->kind == LX_FD_DIR) return -LX_EPERM;   /* regular files: as Linux */
+    lx_epoll_event_t ev = {0, 0};
+    if (op != EPOLL_CTL_DEL && copy_from_user(&ev, (const void *)(uintptr_t)uev, sizeof ev)) return -LX_EFAULT;
+    i32 at = -1;
+    for (u32 i = 0; i < ep->n; i++) if (ep->it[i].fd == (i32)fd) { at = (i32)i; break; }
+    switch (op) {
+    case EPOLL_CTL_ADD:
+        if (at >= 0) return -LX_EEXIST;
+        if (ep->n == ep->cap) {
+            u32 cap = ep->cap ? ep->cap * 2 : 16;
+            epitem_t *it = (epitem_t *)kmalloc(cap * sizeof *it);
+            if (!it) return -LX_ENOMEM;
+            if (ep->n) kmemcpy(it, ep->it, ep->n * sizeof *it);
+            u64 fl; IRQ_OFF(fl);
+            epitem_t *old = ep->it; ep->it = it; ep->cap = cap;
+            IRQ_ON(fl);
+            if (old) kfree(old);
+        }
+        ep->it[ep->n].fd = (i32)fd; ep->it[ep->n].events = ev.events; ep->it[ep->n].data = ev.data; ep->n++;
+        return 0;
+    case EPOLL_CTL_MOD:
+        if (at < 0) return -LX_ENOENT;
+        ep->it[at].events = ev.events; ep->it[at].data = ev.data;
+        return 0;
+    case EPOLL_CTL_DEL:
+        if (at < 0) return -LX_ENOENT;
+        ep->it[at] = ep->it[--ep->n];
+        return 0;
+    }
+    return -LX_EINVAL;
+}
+
+static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
+    if (!lx_fd_get(epfd)) return -LX_EBADF;
+    lx_epoll_t *ep = epoll_of(epfd);
+    if (!ep) return -LX_EINVAL;
+    if ((i64)(i32)maxev <= 0 || maxev > 4096) return -LX_EINVAL;
+    lx_epoll_event_t *out = (lx_epoll_event_t *)kmalloc(maxev * sizeof *out);
+    if (!out) return -LX_ENOMEM;
+    lx_epoll_ref(ep, 1);
+    u32 deadline = timeout_ms > 0 ? timer_ms() + (u32)timeout_ms : 0;
+    if (timeout_ms > 0 && !deadline) deadline = 1;
+    i64 rc;
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        u32 got = 0;
+        bool sub = timeout_ms != 0;
+        for (u32 i = 0; i < ep->n; ) {
+            lx_fd_t *x = lx_fd_get((u64)(i64)ep->it[i].fd);
+            if (!x) { ep->it[i] = ep->it[--ep->n]; continue; }      /* closed: drop it */
+            u32 ev = lx_fd_poll(x, sub) & ((ep->it[i].events & 0xFFFF) | LX_POLLERR | LX_POLLHUP);
+            if (ev && got < maxev && (ep->it[i].events & 0xFFFF)) {
+                out[got].events = ev; out[got].data = ep->it[i].data; got++;
+                if (ep->it[i].events & EPOLLONESHOT) ep->it[i].events = 0;
+            }
+            i++;
+        }
+        bool stop = got || timeout_ms == 0 || past(deadline);
+        rc = got;
+        if (!stop && lx_signal_pending_interrupts()) { stop = true; rc = -LX_EINTR; }
+        if (!stop) lx_block_slice(deadline);
+        if (sub)
+            for (u32 i = 0; i < ep->n; i++) {
+                lx_fd_t *x = lx_fd_get((u64)(i64)ep->it[i].fd);
+                if (x) lx_obj_unsubscribe(x);
+            }
+        IRQ_ON(f);
+        if (stop) break;
+    }
+    if (rc > 0 && copy_to_user((void *)(uintptr_t)uev, out, (u32)rc * sizeof *out)) rc = -LX_EFAULT;
+    kfree(out);
+    lx_epoll_ref(ep, -1);
+    return rc;
+}
+i64 lx_sys_epoll_wait(u64 epfd, u64 uev, u64 maxev, u64 timeout, u64 e, u64 f) {
+    (void)e; (void)f;
+    return epoll_wait_core(epfd, uev, maxev, (i64)(i32)timeout < 0 ? -1 : (i64)(i32)timeout);
+}
+i64 lx_sys_epoll_pwait(u64 epfd, u64 uev, u64 maxev, u64 timeout, u64 sigmask, u64 f) {
+    (void)sigmask; (void)f;
+    return epoll_wait_core(epfd, uev, maxev, (i64)(i32)timeout < 0 ? -1 : (i64)(i32)timeout);
+}
+
+/* ── pipes and eventfds as fds ────────────────────────────────────────────── */
+#define O_CLOEXEC  0x80000
+#define O_NONBLOCK 0x800
+i64 lx_sys_pipe2(u64 ufds, u64 flags, u64 c, u64 d, u64 e, u64 f) {
+    (void)c; (void)d; (void)e; (void)f;
+    if (flags & ~(u64)(O_CLOEXEC | O_NONBLOCK)) return -LX_EINVAL;
+    lx_pipe_t *p = lx_pipe_new();
+    if (!p) return -LX_ENOMEM;
+    i64 r = lx_fd_install(LX_FD_PIPE_R, p, (u32)flags);             /* O_RDONLY */
+    if (r < 0) { lx_pipe_hold(p, false); lx_pipe_release(p, false); return r; }
+    i64 w = lx_fd_install(LX_FD_PIPE_W, p, (u32)flags | 1);         /* O_WRONLY */
+    if (w < 0) { lx_sys_close((u64)r, 0, 0, 0, 0, 0); return w; }
+    i32 fds[2] = { (i32)r, (i32)w };
+    if (copy_to_user((void *)(uintptr_t)ufds, fds, sizeof fds)) {
+        lx_sys_close((u64)r, 0, 0, 0, 0, 0); lx_sys_close((u64)w, 0, 0, 0, 0, 0);
+        return -LX_EFAULT;
+    }
+    return 0;
+}
+i64 lx_sys_pipe(u64 ufds, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    return lx_sys_pipe2(ufds, 0, 0, 0, 0, 0);
+}
+i64 lx_sys_eventfd2(u64 init, u64 flags, u64 c, u64 d, u64 e, u64 f) {
+    (void)c; (void)d; (void)e; (void)f;
+    if (flags & ~(u64)(O_CLOEXEC | O_NONBLOCK | 1)) return -LX_EINVAL;
+    lx_event_t *ev = lx_event_new((u32)init, (flags & 1) != 0);
+    if (!ev) return -LX_ENOMEM;
+    i64 r = lx_fd_install(LX_FD_EVENT, ev, (u32)flags & (O_CLOEXEC | O_NONBLOCK));
+    if (r < 0) kfree(ev);
+    return r;
+}
+i64 lx_sys_eventfd(u64 init, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    return lx_sys_eventfd2(init, 0, 0, 0, 0, 0);
+}

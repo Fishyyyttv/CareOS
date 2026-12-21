@@ -1,4 +1,4 @@
 source: busybox_1.36.1-6ubuntu3.1.dsc
 b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314  busybox_1.36.1.orig.tar.bz2
 d4a7082ba3cbc35b2fdb4f132a32e3789de66ce468b7b4858563f5f157c28afe  busybox_1.36.1.orig.tar.bz2.asc
-config: defconfig - TC, -fPIE, linked -static-pie
+config: defconfig - TC + PREFER_APPLETS + SH_STANDALONE, -fPIE, linked -static-pie
