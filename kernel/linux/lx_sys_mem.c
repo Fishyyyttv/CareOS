@@ -36,14 +36,24 @@ i64 lx_sys_brk(u64 addr, u64 b, u64 c, u64 d, u64 e, u64 f) {
     return (i64)addr;
 }
 
+/* File mappings are private copies filled on first touch (lx_vm.c); a
+ * read-only MAP_SHARED one behaves the same, a writable one is refused. */
 i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
-    (void)fd; (void)off;
     lx_vm_t *vm = lx_vm_current();
     if (!vm) return -LX_ENOMEM;
     lx_mm_t *mm = &vm->mm;
     if (len == 0) return -LX_EINVAL;
-    if (!(flags & MAP_ANONYMOUS)) return -LX_ENODEV;           /* file mappings: Task 7 */
     if ((flags & (MAP_SHARED | MAP_PRIVATE)) == 0) return -LX_EINVAL;
+    fs_node_t *file = 0;
+    if (!(flags & MAP_ANONYMOUS)) {
+        if (off & (PG - 1)) return -LX_EINVAL;
+        lx_fd_t *x = lx_fd_get(fd);
+        if (!x) return -LX_EBADF;
+        if (x->kind != LX_FD_FILE) return -LX_EACCES;
+        if ((flags & MAP_SHARED) && (prot & LX_PROT_W)) return -LX_EACCES;   /* no write-back to files */
+        file = x->node;
+        flags &= ~(u64)MAP_SHARED;
+    }
     if (too_big(len)) return -LX_ENOMEM;
     bool fixed = (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) != 0;
     u64 a = lx_mm_pick(mm, addr, len, fixed);
@@ -53,7 +63,7 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
         for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < end && a < mm->r[i].end) return -LX_EEXIST;
     }
     if (fixed && lx_mm_remove(mm, a, end, unmap_page, vm) != 0) return -LX_ENOMEM;
-    if (lx_mm_insert(mm, a, end, (u32)prot & 7u, (u32)flags & MAP_SHARED) != 0) return -LX_ENOMEM;
+    if (lx_mm_insert_file(mm, a, end, (u32)prot & 7u, (u32)flags & MAP_SHARED, file, off) != 0) return -LX_ENOMEM;
     return (i64)a;
 }
 

@@ -46,7 +46,8 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
         c.caps = user_is_admin(uid) ? CAP_DEFAULT_ADMIN : CAP_DEFAULT_USER;
         if (vfs_access_path(&c, f, ACC_X)) return -LX_EACCES - 1000;
     }
-    static const char *const envp[] = { "HOME=/", "PATH=/System/linux", "TERM=dumb", "LANG=C.UTF-8", 0 };
+    static const char *const envp[] = { "HOME=/", "PATH=/System/linux", "TERM=dumb", "LANG=C.UTF-8",
+                                        "LD_LIBRARY_PATH=/System/linux/lib", 0 };
     const char *av[33];
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
@@ -195,10 +196,11 @@ void linux_selftest(void) {
         s_as_uid = -1;
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test", "/System/linux/pthread_test" };
-        static const int times[] = { 50, 10, 3 };
+        static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test", "/System/linux/pthread_test",
+                                            "/System/linux/hello_dyn" };
+        static const int times[] = { 50, 10, 3, 5 };
         u32 before = pmm_free_count();
-        for (u32 k = 0; k < 3; k++)
+        for (u32 k = 0; k < 4; k++)
             for (int i = 0; vfs_resolve_path(loop[k]) && i < times[k]; i++) {
                 char *argv[1] = { (char *)loop[k] };
                 linux_run(argv[0], 1, argv, "abc\n", out, sizeof out);

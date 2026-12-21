@@ -71,6 +71,7 @@ static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap_page)(void *, u64), void
         if (!(r->start < e && s < r->end)) continue;
         if (r->start < s && r->end > e) {
             lx_region_t tail = *r; tail.start = e;
+            if (tail.file) tail.foff += e - r->start;
             r->end = s;
             unmap_range(s, e, unmap_page, ctx);
             ins_at(mm, i + 1, tail);
@@ -78,11 +79,20 @@ static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap_page)(void *, u64), void
         }
         if (r->start >= s && r->end <= e) { unmap_range(r->start, r->end, unmap_page, ctx); del_at(mm, i); i--; continue; }
         if (r->start < s) { unmap_range(s, r->end, unmap_page, ctx); r->end = s; }
-        else { unmap_range(r->start, e, unmap_page, ctx); r->start = e; }
+        else { unmap_range(r->start, e, unmap_page, ctx); if (r->file) r->foff += e - r->start; r->start = e; }
     }
 }
 
+/* b continues a: same protection, flags and file, and (for a file) the next bytes of it. */
+static bool joins(const lx_region_t *a, const lx_region_t *b) {
+    if (a->end != b->start || a->prot != b->prot || a->flags != b->flags || a->file != b->file) return false;
+    return !a->file || b->foff == a->foff + (a->end - a->start);
+}
+
 int lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags) {
+    return lx_mm_insert_file(mm, start, end, prot, flags, 0, 0);
+}
+int lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void *file, u64 foff) {
     if (start >= end) return -LX_EINVAL;
     u32 removed = 0;
     for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start >= start && mm->r[i].end <= end) removed++;
@@ -91,13 +101,13 @@ int lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags) {
     cut(mm, start, end, 0, 0);
     u32 i = 0;
     while (i < mm->n && mm->r[i].start < start) i++;
-    lx_region_t nr = {start, end, prot, flags};
+    lx_region_t nr = {start, end, prot, flags, file, file ? foff : 0};
     ins_at(mm, i, nr);
-    /* Merge with identical neighbours so brk growth and adjacent mmaps do not fill the table. */
-    if (i + 1 < mm->n && mm->r[i + 1].start == end && mm->r[i + 1].prot == prot && mm->r[i + 1].flags == flags) {
+    /* Merge with matching neighbours so brk growth and adjacent mmaps do not fill the table. */
+    if (i + 1 < mm->n && joins(&mm->r[i], &mm->r[i + 1])) {
         mm->r[i].end = mm->r[i + 1].end; del_at(mm, i + 1);
     }
-    if (i > 0 && mm->r[i - 1].end == start && mm->r[i - 1].prot == prot && mm->r[i - 1].flags == flags) {
+    if (i > 0 && joins(&mm->r[i - 1], &mm->r[i])) {
         mm->r[i - 1].end = mm->r[i].end; del_at(mm, i);
     }
     return 0;
@@ -126,11 +136,14 @@ int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
         lx_region_t *r = &mm->r[i];
         if (!(r->start < end && start < r->end)) continue;
         if (r->start < start) {                              /* split off the head */
-            lx_region_t head = *r; head.end = start; r->start = start;
+            lx_region_t head = *r; head.end = start;
+            if (r->file) r->foff += start - r->start;
+            r->start = start;
             ins_at(mm, i, head); continue;                   /* revisit the tail at i+1 */
         }
         if (r->end > end) {                                  /* split off the tail */
             lx_region_t tail = *r; tail.start = end; r->end = end;
+            if (tail.file) tail.foff += end - r->start;
             ins_at(mm, i + 1, tail);
         }
         r->prot = prot;

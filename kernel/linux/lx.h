@@ -76,9 +76,11 @@ typedef struct {
     u16 phnum, phentsize;
     u32 nseg;
     lx_seg_t seg[LX_MAX_SEG];
+    char interp[128];                 /* PT_INTERP: the dynamic loader's path, "" if static */
 } lx_plan_t;
 
-int  lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out);
+int  lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out);              /* ET_DYN at LX_PIE_BASE */
+int  lx_elf_plan_base(const u8 *data, u64 size, u64 base, lx_plan_t *out); /* ET_DYN at base */
 bool lx_is_linux_elf(const u8 *data, u64 size);
 
 /* Initial process stack (argc, argv, envp, auxv, strings, AT_RANDOM bytes). */
@@ -95,11 +97,14 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 /* Per-process memory regions (lx_mm.c, pure; host-tested). */
 #define LX_MM_MAX   8192          /* regions per address space (Linux allows 65530) */
 #define LX_MAP_FAIL (~0ULL)
-typedef struct { u64 start, end; u32 prot, flags; } lx_region_t;
+/* file/foff: a file-backed private mapping (an fs_node_t in the kernel) and the
+ * file offset of `start`; NULL for anonymous memory. */
+typedef struct { u64 start, end; u32 prot, flags; void *file; u64 foff; } lx_region_t;
 typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur; } lx_mm_t;
 void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack */
 u64  lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed);
 int  lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags);
+int  lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void *file, u64 foff);
 int  lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap_page)(void *ctx, u64 va), void *ctx);
 int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 

@@ -273,6 +273,7 @@ void qa_linux_term(void) {
     static const char *const cmds[] = {
         "linux busybox sh -c \"ls /System | sort -r | head -n 3\"",
         "linux busybox sh -c \"echo hello from a pipe | wc -c\"",
+        "linux hello_dyn",
     };
     window_t *tw = open_app(APP_TERMINAL, "Terminal", 60, 70);
     if (!tw) return;

@@ -25,3 +25,5 @@ bb-pipe1 0
 bb-pipe2 0
 bb-pipe3 0
 bb-pipe4 0
+hello_dyn 0
+dyn_pthread 0

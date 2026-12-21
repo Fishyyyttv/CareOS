@@ -110,8 +110,16 @@ static int resolve(lx_vm_t *vm, u64 va, bool write) {
     if (!rg) return -LX_EFAULT;
     if (write ? !(rg->prot & LX_PROT_W) : !(rg->prot & (LX_PROT_R | LX_PROT_W | LX_PROT_X))) return -LX_EFAULT;
     u64 *pte = paging_pte(vm->dir, va);
-    if (!pte || !(*pte & PTE_PRESENT))
-        return lx_vm_map_new(vm, va, (rg->prot & LX_PROT_W) != 0) ? 0 : -LX_ENOMEM;
+    if (!pte || !(*pte & PTE_PRESENT)) {
+        u8 *k = lx_vm_map_new(vm, va, (rg->prot & LX_PROT_W) != 0);
+        if (!k) return -LX_ENOMEM;
+        if (rg->file) {                                  /* file-backed: its bytes, zeroes past EOF */
+            const fs_node_t *n = (const fs_node_t *)rg->file;
+            u64 off = rg->foff + (va - rg->start);
+            if (n->data && off < n->size) kmemcpy(k, n->data + off, (size_t)(n->size - off < PG ? n->size - off : PG));
+        }
+        return 0;
+    }
     if (!write || (*pte & PTE_RW)) return 0;           /* already fine (stale TLB entry) */
     if (!(*pte & PTE_LX_COW)) return -LX_EFAULT;
     u32 old = FRAME_OF(*pte);

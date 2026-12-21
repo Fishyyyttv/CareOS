@@ -33,7 +33,9 @@ bool lx_is_linux_elf(const u8 *data, u64 size) {
     return elf64_x86(data, size) && !careos_stamped(data);
 }
 
-int lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out) {
+int lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out) { return lx_elf_plan_base(data, size, LX_PIE_BASE, out); }
+
+int lx_elf_plan_base(const u8 *data, u64 size, u64 base, lx_plan_t *out) {
     if (!elf64_x86(data, size)) return LX_E_NOTELF;
     if (careos_stamped(data)) return LX_E_CAREOS;
     lx_ehdr_t eh; lx_memcpy(&eh, data, sizeof eh);
@@ -42,14 +44,22 @@ int lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out) {
     if (eh.phoff > size || (u64)eh.phnum * sizeof(lx_phdr_t) > size - eh.phoff) return LX_E_BAD;
 
     lx_memset(out, 0, sizeof *out);
-    out->base = eh.type == 3 ? LX_PIE_BASE : 0;
+    out->base = eh.type == 3 ? base : 0;
     out->phnum = eh.phnum; out->phentsize = eh.phentsize;
     bool have_phdr = false;
     u64 top = 0, total = 0;
 
     for (u32 i = 0; i < eh.phnum; i++) {
         lx_phdr_t ph; lx_memcpy(&ph, data + eh.phoff + (u64)i * sizeof ph, sizeof ph);
-        if (ph.type == PT_INTERP) return LX_E_INTERP;
+        if (ph.type == PT_INTERP) {                                       /* the loader's path, NUL inside */
+            if (ph.offset > size || ph.filesz > size - ph.offset || ph.filesz < 2 || ph.filesz > sizeof out->interp) return LX_E_BAD;
+            const char *s = (const char *)data + ph.offset;
+            u32 n = 0;
+            while (n < ph.filesz && s[n]) n++;
+            if (n == ph.filesz || n == 0) return LX_E_BAD;
+            lx_memcpy(out->interp, s, n); out->interp[n] = 0;
+            continue;
+        }
         if (ph.type == PT_PHDR) { out->phdr_vaddr = out->base + ph.vaddr; have_phdr = true; continue; }
         if (ph.type != PT_LOAD || ph.memsz == 0) continue;
         if (ph.filesz > ph.memsz) return LX_E_BAD;

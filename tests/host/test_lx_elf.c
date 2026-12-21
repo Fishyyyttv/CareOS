@@ -43,9 +43,20 @@ static void plan_static_pie(void) {
     CHECK(lx_is_linux_elf(img, sizeof img));
 }
 
-static void reject_interp(void) {
-    lx_plan_t p; build_pie(); ph(2)->type = 3;
-    CHECK(plan(&p) == LX_E_INTERP);
+/* PT_INTERP names the dynamic loader; the plan carries it. */
+static void plan_interp(void) {
+    static const char ld[] = "/lib64/ld-linux-x86-64.so.2";
+    lx_plan_t p; build_pie();
+    memcpy(img + 0x3000, ld, sizeof ld);
+    *ph(2) = (ph_t){3, 4, 0x3000, 0x3000, 0x3000, sizeof ld, sizeof ld, 1};
+    CHECK(plan(&p) == 0 && !strcmp(p.interp, ld));
+    build_pie(); memcpy(img + 0x3000, ld, sizeof ld);             /* no NUL inside the segment */
+    *ph(2) = (ph_t){3, 4, 0x3000, 0x3000, 0x3000, sizeof ld - 1, sizeof ld - 1, 1};
+    CHECK(plan(&p) == LX_E_BAD);
+    build_pie(); memset(img + 0x3000, 'a', 200); img[0x3000 + 200] = 0;   /* longer than interp[] */
+    *ph(2) = (ph_t){3, 4, 0x3000, 0x3000, 0x3000, 201, 201, 1};
+    CHECK(plan(&p) == LX_E_BAD);
+    build_pie(); CHECK(plan(&p) == 0 && p.interp[0] == 0);         /* static: none */
 }
 static void reject_careos_stamp(void) {
     lx_plan_t p; build_pie(); memcpy(img + 8, "CARE\x01", 5);
@@ -86,7 +97,7 @@ static void reject_bad(void) {
 }
 
 int main(void) {
-    plan_static_pie(); reject_interp(); reject_careos_stamp(); reject_low_exec();
+    plan_static_pie(); plan_interp(); reject_careos_stamp(); reject_low_exec();
     accept_high_exec(); not_elf(); reject_bad();
     if (fails) { printf("test_lx_elf: %d failures\n", fails); return 1; }
     printf("test_lx_elf: ok\n");

@@ -117,6 +117,18 @@ int native_run(const char *path_or_name, const char *input, char *out, u32 cap) 
  * module pages. The files remain separate from the kernel ELF on the ISO. */
 /* Linux guest programs (Linux layer, phase 1): any x86-64 ELF64, no CARE
  * stamp required, written to /System/linux/<name>. */
+/* careos-linux:lib/<name>: a shared library for /System/linux/lib (dots allowed, no "..") */
+static bool valid_lib_name(const char *s) {
+    u32 n = 0;
+    if (!s || !s[0] || s[0] == '.') return false;
+    for (; s[n]; n++) {
+        char c = s[n];
+        if (n >= 63 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                         c == '-' || c == '_' || c == '.' || c == '+')) return false;
+    }
+    return true;
+}
+
 static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_node_t *sys) {
     if (bytes < 64 || bytes > FS_FILE_MAX_BYTES) return;
     if (data[0] != 127 || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
@@ -124,6 +136,13 @@ static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_
     fs_node_t *dir = vfs_find(sys, "linux");
     if (!dir) dir = vfs_mkdir(sys, "linux");
     if (!dir) return;
+    if (!kstrncmp(name, "lib/", 4)) {
+        name += 4;
+        fs_node_t *lib = vfs_find(dir, "lib");
+        if (!lib) lib = vfs_mkdir(dir, "lib");
+        if (!lib) return;
+        dir = lib;
+    }
     fs_node_t *file = vfs_mkfile(dir, name);
     if (file) file->permissions = 0755;              /* programs: executable by everyone */
     if (file && vfs_write(file, (const char *)data, bytes) == (int)bytes) {
@@ -152,7 +171,8 @@ void native_boot_import(u64 mbi) {
             const char *label = (const char *)(tag + 4);
             u32 len = 0;
             while (len < size - 16 && label[len]) len++;
-            if (len < size - 16 && len > 13 && !kstrncmp(label, "careos-linux:", 13) && valid_name(label + 13))
+            if (len < size - 16 && len > 13 && !kstrncmp(label, "careos-linux:", 13) &&
+                (valid_name(label + 13) || (!kstrncmp(label + 13, "lib/", 4) && valid_lib_name(label + 17))))
                 native_import_linux(label + 13, (const u8 *)(uintptr_t)tag[2], tag[3] - tag[2], sys);
             else if (len < size - 16 && len > 11 && !kstrncmp(label, "careos-app:", 11) && valid_name(label + 11)) {
                 const void *data = (const void *)(uintptr_t)tag[2];

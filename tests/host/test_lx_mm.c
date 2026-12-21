@@ -73,8 +73,32 @@ static void table_full(void) {
     CHECK(lx_mm_remove(&m, A + 0x200, A + 0x400, count_unmap, 0) != 0 || m.n <= LX_MM_MAX);
 }
 
+/* A file-backed region keeps each byte's file offset through splits and merges. */
+static void file_offsets(void) {
+    static int F, G;
+    lx_mm_t m; fresh(&m);
+    const u64 A = LX_USER_MIN + 0x100000;
+    CHECK(lx_mm_insert_file(&m, A, A + 0x4000, LX_PROT_R, 0, &F, 0x10000) == 0);
+    CHECK(lx_mm_protect(&m, A + 0x1000, A + 0x2000, LX_PROT_R | LX_PROT_W) == 0);
+    CHECK(m.n == 3);
+    CHECK(m.r[0].file == &F && m.r[0].foff == 0x10000);
+    CHECK(m.r[1].file == &F && m.r[1].foff == 0x11000);
+    CHECK(m.r[2].file == &F && m.r[2].foff == 0x12000 && m.r[2].start == A + 0x2000);
+    CHECK(lx_mm_remove(&m, A + 0x2000, A + 0x3000, 0, 0) == 0);           /* cut the head of r[2] */
+    CHECK(m.n == 3 && m.r[2].start == A + 0x3000 && m.r[2].foff == 0x13000);
+    fresh(&m);
+    CHECK(lx_mm_insert_file(&m, A, A + 0x2000, LX_PROT_R, 0, &F, 0) == 0);
+    CHECK(lx_mm_insert_file(&m, A + 0x2000, A + 0x3000, LX_PROT_R, 0, &F, 0x2000) == 0);   /* continues: merges */
+    CHECK(m.n == 1 && m.r[0].end == A + 0x3000 && m.r[0].foff == 0);
+    CHECK(lx_mm_insert_file(&m, A + 0x3000, A + 0x4000, LX_PROT_R, 0, &F, 0x9000) == 0);   /* jumps: stays apart */
+    CHECK(lx_mm_insert_file(&m, A + 0x4000, A + 0x5000, LX_PROT_R, 0, &G, 0xA000) == 0);   /* other file */
+    CHECK(lx_mm_insert(&m, A + 0x5000, A + 0x6000, LX_PROT_R, 0) == 0);                    /* anonymous */
+    CHECK(m.n == 4 && m.r[3].file == 0);
+}
+
 int main(void) {
     pick_topdown(); fixed_replaces(); remove_splits(); protect_ranges(); len_zero_and_huge(); table_full();
+    file_offsets();
     if (fails) { printf("test_lx_mm: %d failures\n", fails); return 1; }
     printf("test_lx_mm: ok\n");
     return 0;
