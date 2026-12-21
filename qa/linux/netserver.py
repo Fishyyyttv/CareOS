@@ -2,7 +2,7 @@
 """The other end of the guest's network tests. QEMU's user network shows this
 machine's loopback as 10.0.2.2. Ports: 18007 TCP and UDP echo, 18019 a stream
 ("<seed> <bytes>\\n" gets that many pattern bytes), 18443 HTTPS with a
-certificate made for this run.  Usage: netserver.py <directory for the CA file>"""
+certificate made for this run, 18080 the same pages without TLS.  Usage: netserver.py <directory for the CA file>"""
 import http.server, os, socket, socketserver, ssl, subprocess, sys, tempfile, threading
 
 BASE = bytes((i * 31 + (i >> 8) * 7) & 255 for i in range(65536))
@@ -42,7 +42,9 @@ with tempfile.TemporaryDirectory() as t:
     pem = open(crt).read()
     with open(out + "/x_ca", "w") as f: f.write(pem)
 Https.ctx = ctx
-servers = [Tcp(("127.0.0.1", 18007), Echo), Tcp(("127.0.0.1", 18019), Stream), Https(("127.0.0.1", 18443), Web)]
+class Http(http.server.ThreadingHTTPServer):
+    def handle_error(self, *_): pass
+servers = [Tcp(("127.0.0.1", 18007), Echo), Tcp(("127.0.0.1", 18019), Stream), Https(("127.0.0.1", 18443), Web), Http(("127.0.0.1", 18080), Web)]
 for s in servers: threading.Thread(target=s.serve_forever, daemon=True).start()
 print("netserver ready", flush=True)
 udp()

@@ -10,15 +10,15 @@ T=${1:-180}; shift || true
 mkdir -p "$B"; t0=$(date +%s)
 rsync -a --delete --exclude .git --exclude .superpowers --exclude 'tests/linux/bin' \
       --exclude '*.o' --exclude '*.d' --exclude 'kernel/kernel.elf' --exclude '*.iso' --exclude '*.img' --exclude /build --exclude /shots \
-      "$SRC/" "$B/" --filter='P *.o' --filter='P *.d' --filter='P kernel/kernel.elf' --filter='P tests/linux/bin/' --filter='P careos.img'
+      "$SRC/" "$B/" --filter='P *.o' --filter='P *.d' --filter='P kernel/kernel.elf' --filter='P tests/linux/bin/' --filter='P careos.img' --filter='P .qa-vars'
 echo "[qa] sync $(( $(date +%s) - t0 ))s"
 cd "$B"
 t0=$(date +%s)
 # make does not rebuild when only -D flags change: drop the objects of files
 # that test QA/selftest defines whenever the extra make variables differ.
-if [ "$(cat .qa-vars 2>/dev/null)" != "$*" ]; then
-  grep -rl --include='*.c' -E 'CAREOS_(QA_|LINUX_SELFTEST)' . | sed 's/\.c$/.o/' | xargs rm -f
-  echo "$*" > .qa-vars
+if [ "$(cat .qa-vars 2>/dev/null)" != "flags: $*" ]; then
+  grep -rl --include='*.c' -E 'CAREOS_(QA_|LINUX_SELFTEST|HEAPCHECK)' . | sed 's/\.c$/.o/' | xargs rm -f
+  echo "flags: $*" > .qa-vars
 fi
 mkdir -p tests/linux/bin
 OLD=$(cat /tmp/lxqa-net.pid 2>/dev/null || true)                    # our own server, left behind by an interrupted run

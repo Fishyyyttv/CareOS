@@ -275,6 +275,7 @@ void qa_linux_term(void) {
         "linux busybox sh -c \"echo hello from a pipe | wc -c\"",
         "linux hello_dyn",
         "linux python3 -c \"print('hi')\"",
+        "linux curl -sSI https://example.com",
     };
     window_t *tw = open_app(APP_TERMINAL, "Terminal", 60, 70);
     if (!tw) return;
@@ -290,6 +291,10 @@ void qa_linux_term(void) {
         serial_write(out);
         app_terminal_run(tw, cmds[i]);
     }
+#ifdef CAREOS_QA_WEB
+    /* eight seconds of download while CareOS's own browser opens a page (qa/linux/netserver.py) */
+    app_terminal_run(tw, "linux curl -sSk --limit-rate 1M -o /dev/null -w %{size_download}/%{http_code} https://10.0.2.2:18443/big");
+#endif
     canvas_reveal(tw);
     serial_write("[linux-test] terminal shown\n");
 }

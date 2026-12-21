@@ -74,6 +74,19 @@ truncate -s 5G "$F/big"
 printf FAR | dd of="$F/big" bs=1 seek=$((4 * 1024 * 1024 * 1024 + 4096)) conv=notrunc status=none
 (cd "$F/many" && for i in $(seq -f %04g 0 2999); do : > "f$i"; done)
 
+# The certificates programs trust: what ca-certificates' postinst makes.
+(cd "$T/usr/share/ca-certificates" && find . -name '*.crt' | sed 's|^\./||' | LC_ALL=C sort) > "$T/etc/ca-certificates.conf"
+mkdir -p "$T/etc/ssl/certs"
+while read -r c; do
+  p=$(basename "$c" .crt | tr ' ()' '_==').pem
+  ln -sf "/usr/share/ca-certificates/$c" "$T/etc/ssl/certs/$p"
+  h=$(openssl x509 -noout -subject_hash -in "$T/usr/share/ca-certificates/$c")
+  n=0; while [ -L "$T/etc/ssl/certs/$h.$n" ]; do n=$((n + 1)); done
+  ln -s "$p" "$T/etc/ssl/certs/$h.$n"
+  sed -e '$a\' "$T/usr/share/ca-certificates/$c"
+done < "$T/etc/ca-certificates.conf" > "$T/etc/ssl/certs/ca-certificates.crt"
+[ "$(grep -c BEGIN "$T/etc/ssl/certs/ca-certificates.crt")" -gt 100 ] || { echo "linux-root: the CA bundle is too small" >&2; exit 1; }
+
 ldconfig -r "$T"
 
 echo "  LXROOT image $IMG_SIZE"

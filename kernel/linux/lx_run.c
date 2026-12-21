@@ -201,6 +201,34 @@ static int pcache_selftest(void) {
 }
 #endif
 
+#ifdef CAREOS_LINUX_SELFTEST
+/* CareOS's own network stack at work while a Linux program downloads. */
+static volatile bool s_native_stop, s_native_done;
+static volatile u32 s_native_ok, s_native_bad;
+static void native_fetcher(void) {
+    static char resp[2048];
+    while (!s_native_stop) {
+        int r = http_get("10.0.2.2", 18080, "/hello", resp, sizeof resp);     /* takes the network lock itself */
+        if (r > 0 && has_text(resp, "hello over tls")) s_native_ok++; else s_native_bad++;
+        task_sleep_until(timer_ms() + 10);
+    }
+    s_native_done = true;
+    task_exit();
+}
+static void both_stacks(char *out, u32 cap) {
+    s_native_stop = s_native_done = false; s_native_ok = s_native_bad = 0;
+    if (task_create("x_native", native_fetcher) < 0) { report("both-stacks", 1, "no task"); return; }
+    char *argv[3] = { (char *)"/bin/bash", (char *)"-c", (char *)"curl -sSk --limit-rate 4M https://10.0.2.2:18443/big | sha256sum" };
+    int rc = linux_run(argv[0], 3, argv, "", out, cap);
+    s_native_stop = true;
+    for (u32 t0 = timer_ms(); !s_native_done && timer_ms() - t0 < 15000; ) task_sleep_until(timer_ms() + 10);
+    bool good = !rc && has_text(out, "0e3b18ec7c1684bb00bcaa65b0bf0a87352a6212c7f36f2d784b456ec00f9e87") && s_native_done && !s_native_bad && s_native_ok >= 10;
+    char t[96]; ksprintf(t, "native fetches: %u good, %u bad\n", s_native_ok, s_native_bad);
+    report("both-stacks", good ? 0 : 1, t);
+    if (!good) report("both-stacks-linux", rc, out);
+}
+#endif
+
 void linux_selftest(void) {
 #ifdef CAREOS_LINUX_SELFTEST
     static char out[4096];
@@ -245,20 +273,21 @@ void linux_selftest(void) {
         fs_node_t *secret = vfs_mkfile(dir, "x_secret");
         fs_node_t *priv = vfs_mkdir(dir, "x_private");
         fs_node_t *inner = priv ? vfs_mkfile(priv, "inner") : 0;
-        fs_node_t *noexec = vfs_mkfile(dir, "x_noexec");
+        fs_node_t *noexec = vfs_mkfile(vfs_resolve_path("/System"), "x_noexec");      /* a folder holds 32, this one is nearly full */
         fs_node_t *prog = vfs_find(dir, "exit42");
         if (secret) { vfs_write(secret, "secret\n", 7); secret->permissions = 0600; secret->uid = secret->gid = 0; }
         if (priv) { priv->permissions = 0700; priv->uid = priv->gid = 0; }
         if (inner) { vfs_write(inner, "x", 1); inner->permissions = 0644; inner->uid = inner->gid = 0; }
         if (noexec && prog && prog->data) { vfs_write(noexec, (const char *)prog->data, prog->size); noexec->permissions = 0644; }
+        if (!secret || !priv || !inner || !noexec || !prog) serial_write("[linux-test]   FAIL fixtures of perm_test\n");
         lx_vfs_mkfile_owned("/tmp/x_rootfile", 0644, 0, 0, "root\n", 5);   /* tmpfs files of root's */
         lx_vfs_mkfile_owned("/tmp/x_wonly", 0622, 0, 0, "wonly\n", 6);
         s_as_uid = 4242;                         /* an ordinary user, not an admin */
         char *argv[1] = { (char *)"perm_test" };
         int rc = linux_run("perm_test", 1, argv, "", out, sizeof out);
         report("perm_test", rc, out);
-        argv[0] = (char *)"x_noexec";
-        rc = linux_run("x_noexec", 1, argv, "", out, sizeof out);
+        argv[0] = (char *)"/careos/System/x_noexec";
+        rc = linux_run(argv[0], 1, argv, "", out, sizeof out);
         report("noexec", rc <= -1000 ? rc + 1000 : rc, out);   /* -13: refused before loading */
         s_as_uid = -1;
         lx_vfs_unlink_path("/tmp/x_rootfile");
@@ -293,6 +322,7 @@ void linux_selftest(void) {
             if ((deb[i].want && kstrcmp(out, deb[i].want)) || (deb[i].has && !has_text(out, deb[i].has)))
                 serial_write("[linux-test]   FAIL output differs\n");
         }
+        both_stacks(out, sizeof out);
         report("unimplemented", (int)(lx_unimpl_count - before), "");
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
