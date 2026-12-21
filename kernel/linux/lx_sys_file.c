@@ -2,6 +2,7 @@
  * Phase 1: paths resolve straight into the CareOS VFS (guest root = CareOS
  * root; the /linux root arrives in phase 3). Nothing can be written. */
 #include "lx.h"
+#include "cred.h"
 
 int copy_to_user(void *user_dst, const void *src, u32 len);
 int copy_from_user(void *dst, const void *user_src, u32 len);
@@ -18,9 +19,10 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 
 static lx_proc_t *proc(void) { return (lx_proc_t *)task_lx(); }
 
-lx_fd_t *lx_fd_get(u64 fd) {
+lx_fd_t *lx_fd_get(u64 fd64) {
+    i32 fd = (i32)fd64;                              /* Linux fds are ints: upper bits ignored */
     lx_proc_t *p = proc();
-    if (!p || fd >= LX_FD_MAX || p->fd[fd].kind == LX_FD_FREE) return 0;
+    if (!p || fd < 0 || fd >= LX_FD_MAX || p->fd[fd].kind == LX_FD_FREE) return 0;
     return &p->fd[fd];
 }
 
@@ -96,6 +98,30 @@ static int at_path(i64 dirfd, u64 upath, char *abs, bool allow_empty) {
     return join_norm(base, rel, abs);
 }
 
+/* CareOS mode bits apply to guests exactly as to native programs: search (x)
+ * on every directory on the way, then `want` on the node itself. */
+static int lx_access(const fs_node_t *n, u32 want) {
+    return vfs_access_path(cred_of_current(), n, want) ? -LX_EACCES : 0;
+}
+
+/* Resolve abs and check access. A missing node reports EACCES when a
+ * directory on the way may not be searched, ENOENT otherwise (as Linux). */
+static int lookup(const char *abs, u32 want, fs_node_t **out) {
+    fs_node_t *n = vfs_resolve_path(abs);
+    if (n) { *out = n; return lx_access(n, want); }
+    char dir[FS_PATH_MAX];
+    kstrncpy(dir, abs, FS_PATH_MAX - 1); dir[FS_PATH_MAX - 1] = 0;
+    for (;;) {
+        char *slash = 0;
+        for (char *p = dir; *p; p++) if (*p == '/') slash = p;
+        if (!slash) return -LX_ENOENT;
+        if (slash == dir) slash[1] = 0; else *slash = 0;
+        fs_node_t *d = vfs_resolve_path(dir);
+        if (d) return d->type != FS_DIR ? -LX_ENOTDIR : lx_access(d, ACC_X) ? -LX_EACCES : -LX_ENOENT;
+        if (slash == dir) return -LX_ENOENT;
+    }
+}
+
 static int ensure_data(fs_node_t *n) {
     if (n->type != FS_FILE) return 0;
     if (n->inode_num && !n->data && n->size) { char dummy; int r = vfs_read(n, &dummy, 1); if (r == -13) return -LX_EACCES; }
@@ -109,8 +135,8 @@ static i64 do_open(i64 dirfd, u64 upath, u64 flags) {
     int rc = at_path(dirfd, upath, abs, false);
     if (rc) return rc;
     if ((flags & O_ACCMODE) != 0 || (flags & (O_CREAT | O_TRUNC | O_APPEND))) return -LX_EROFS;
-    fs_node_t *n = vfs_resolve_path(abs);
-    if (!n) return -LX_ENOENT;
+    fs_node_t *n;
+    if ((rc = lookup(abs, ACC_R, &n))) return rc;
     if ((flags & O_DIRECTORY) && n->type != FS_DIR) return -LX_ENOTDIR;
     if ((rc = ensure_data(n))) return rc;
     int fd = fd_alloc(p, 0);
@@ -151,13 +177,14 @@ i64 lx_sys_dup(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
 }
 i64 lx_sys_dup2(u64 fd, u64 nfd, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
-    if (!lx_fd_get(fd) || nfd >= LX_FD_MAX) return -LX_EBADF;
-    if (fd == nfd) return (i64)nfd;
-    return dup_to(fd, (int)nfd);
+    i32 n2 = (i32)nfd;
+    if (!lx_fd_get(fd) || n2 < 0 || n2 >= LX_FD_MAX) return -LX_EBADF;
+    if ((i32)fd == n2) return n2;
+    return dup_to(fd, n2);
 }
 i64 lx_sys_dup3(u64 fd, u64 nfd, u64 flags, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6; (void)flags;
-    if (fd == nfd) return -LX_EINVAL;
+    if ((i32)fd == (i32)nfd) return -LX_EINVAL;
     return lx_sys_dup2(fd, nfd, 0, 0, 0, 0);
 }
 i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
@@ -165,7 +192,7 @@ i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
     lx_fd_t *x = lx_fd_get(fd);
     if (!x) return -LX_EBADF;
     switch (cmd) {
-    case 0: case 1030: { int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n); }  /* F_DUPFD(_CLOEXEC) */
+    case 0: case 1030: { if ((i32)arg < 0 || (i32)arg >= LX_FD_MAX) return -LX_EINVAL; int n = fd_alloc(proc(), (u32)arg); return n < 0 ? n : dup_to(fd, n); }  /* F_DUPFD(_CLOEXEC) */
     case 1: return (x->flags & O_CLOEXEC) ? 1 : 0;                                                 /* F_GETFD */
     case 2: x->flags = (arg & 1) ? (x->flags | O_CLOEXEC) : (x->flags & ~(u32)O_CLOEXEC); return 0; /* F_SETFD */
     case 3: return x->flags & ~(u32)O_CLOEXEC;                                                       /* F_GETFL */
@@ -258,10 +285,10 @@ i64 lx_sys_newfstatat(u64 dirfd, u64 path, u64 buf, u64 flags, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
     char abs[FS_PATH_MAX];
     int rc = at_path((i64)(i32)dirfd, path, abs, (flags & AT_EMPTY_PATH) != 0);
-    if (rc == 1) return stat_fd(lx_fd_get(dirfd), buf);
+    if (rc == 1) return stat_fd(lx_fd_get((u64)(i64)(i32)dirfd), buf);
     if (rc) return rc;
-    fs_node_t *n = vfs_resolve_path(abs);
-    if (!n) return -LX_ENOENT;
+    fs_node_t *n;
+    if ((rc = lookup(abs, 0, &n))) return rc;
     lx_stat_t s; fill_stat(&s, n);
     return put_stat(buf, &s);
 }
@@ -317,9 +344,10 @@ i64 lx_sys_chdir(u64 path, u64 b, u64 c, u64 d, u64 e, u64 f) {
     char abs[FS_PATH_MAX];
     int rc = at_path(AT_FDCWD, path, abs, false);
     if (rc) return rc;
-    fs_node_t *n = vfs_resolve_path(abs);
-    if (!n) return -LX_ENOENT;
+    fs_node_t *n;
+    if ((rc = lookup(abs, 0, &n))) return rc;
     if (n->type != FS_DIR) return -LX_ENOTDIR;
+    if (lx_access(n, ACC_X)) return -LX_EACCES;
     kstrncpy(proc()->cwd, abs, FS_PATH_MAX - 1);
     return 0;
 }
@@ -328,7 +356,10 @@ i64 lx_sys_faccessat(u64 dirfd, u64 path, u64 mode, u64 d, u64 e, u64 f) {
     char abs[FS_PATH_MAX];
     int rc = at_path((i64)(i32)dirfd, path, abs, false);
     if (rc) return rc;
-    if (!vfs_resolve_path(abs)) return -LX_ENOENT;
+    fs_node_t *n;
+    if ((rc = lookup(abs, 0, &n))) return rc;
+    if (mode & ~7ULL) return -LX_EINVAL;
+    if (lx_access(n, (u32)mode & 5)) return -LX_EACCES;   /* R_OK 4, X_OK 1 */
     return (mode & 2) ? -LX_EROFS : 0;
 }
 i64 lx_sys_access(u64 path, u64 mode, u64 c, u64 d, u64 e, u64 f) {
@@ -346,7 +377,8 @@ i64 lx_sys_readlinkat(u64 dirfd, u64 path, u64 buf, u64 size, u64 e, u64 f) {
         if (n > size) n = size;
         return copy_to_user((void *)(uintptr_t)buf, exe, (u32)n) ? -LX_EFAULT : (i64)n;
     }
-    return vfs_resolve_path(abs) ? -LX_EINVAL : -LX_ENOENT;    /* no symlinks in the CareOS VFS */
+    fs_node_t *n;
+    return (rc = lookup(abs, 0, &n)) ? rc : -LX_EINVAL;        /* no symlinks in the CareOS VFS */
 }
 i64 lx_sys_readlink(u64 path, u64 buf, u64 size, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;

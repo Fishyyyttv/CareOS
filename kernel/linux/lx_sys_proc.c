@@ -1,6 +1,7 @@
 /* CareOS kernel/linux/lx_sys_proc.c -- process, identity and stdio syscalls. */
 #include "lx.h"
 #include "native.h"
+#include "cred.h"
 
 i64 lx_sys_exit(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
@@ -25,8 +26,13 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 #define UNUSED6 (void)a; (void)b; (void)c; (void)d; (void)e; (void)f
 #define PUT_USER(uptr, kval) (copy_to_user((void *)(uintptr_t)(uptr), &(kval), sizeof(kval)) ? -LX_EFAULT : 0)
 
-static u32 cur_uid(void) { return user_current_uid(); }
-static u32 cur_gid(void) { const user_t *u = user_get_by_uid(cur_uid()); return u ? u->gid : cur_uid(); }
+/* The ids the program runs with: its task credentials (set by linux_run). */
+static u32 cur_uid(void) { cred_t *c = cred_of_current(); return c ? c->uid : user_current_uid(); }
+static u32 cur_gid(void) {
+    cred_t *c = cred_of_current();
+    if (c) return c->gid;
+    const user_t *u = user_get_by_uid(cur_uid()); return u ? u->gid : cur_uid();
+}
 
 i64 lx_sys_getpid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return task_current()->id; }
 i64 lx_sys_getppid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { UNUSED6; return 1; }

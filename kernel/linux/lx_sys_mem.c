@@ -24,16 +24,21 @@ static void free_page(void *ctx, u64 va) {
 /* Give [s,e) frames (zeroed) where it has none, with the protection's RW bit. */
 static int populate(pde_t *dir, u64 s, u64 e, u32 prot) {
     if (!(prot & (LX_PROT_R | LX_PROT_W | LX_PROT_X))) return 0;
+    if (!lx_can_commit(e - s)) return -LX_ENOMEM;          /* upper bound: some pages may exist */
     u32 flags = PTE_PRESENT | PTE_USER | ((prot & LX_PROT_W) ? PTE_RW : 0u);
     for (u64 va = s; va < e; va += PG) {
         u64 phys = paging_translate(dir, va);
-        if (phys == ~0ULL) {
+        bool fresh = phys == ~0ULL;
+        if (fresh) {
             u32 f = pmm_alloc_frame();
             if (f == (u32)~0u) return -LX_ENOMEM;
             kmemset((void *)((u64)f * PAGE_SIZE), 0, PAGE_SIZE);
             phys = (u64)f * PAGE_SIZE;
         }
-        if (paging_map(dir, va, phys & ~0xFFFULL, flags) != 0) return -LX_ENOMEM;
+        if (paging_map(dir, va, phys & ~0xFFFULL, flags) != 0) {
+            if (fresh) pmm_free_frame((u32)(phys / PAGE_SIZE));
+            return -LX_ENOMEM;
+        }
     }
     return 0;
 }
@@ -43,6 +48,7 @@ i64 lx_sys_brk(u64 addr, u64 b, u64 c, u64 d, u64 e, u64 f) {
     lx_mm_t *mm = cur_mm();
     if (!mm) return -LX_ENOMEM;
     if (addr < mm->brk_start) return (i64)mm->brk_cur;
+    if (addr > LX_USER_MAX) return (i64)mm->brk_cur;           /* would wrap when rounded up */
     u64 old_top = (mm->brk_cur + PG - 1) & ~(PG - 1), new_top = (addr + PG - 1) & ~(PG - 1);
     if (new_top > old_top) {
         for (u32 i = 0; i < mm->n; i++)            /* must not run into another mapping */

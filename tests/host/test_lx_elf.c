@@ -78,6 +78,7 @@ static void reject_bad(void) {
     build_pie(); eh()->entry = 0x9000;                       CHECK(plan(&p) == LX_E_BAD);
     build_pie(); ph(1)->vaddr = ~0ULL - 0x100;               CHECK(plan(&p) == LX_E_BAD);
     build_pie(); eh()->phentsize = 40;                       CHECK(plan(&p) == LX_E_BAD);
+    build_pie(); ph(1)->memsz = 1ULL << 40;                  CHECK(plan(&p) == LX_E_BAD);  /* image over LX_IMAGE_MAX */
     build_pie(); eh()->phnum = 20;
     for (int i = 0; i < 20; i++) *ph(i) = (ph_t){1, 4, 0, (u64)i * 0x1000, 0, 0x10, 0x10, 0x1000};
     eh()->entry = 0x10;                                      CHECK(plan(&p) == LX_E_BAD);  /* >16 PT_LOADs */

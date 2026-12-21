@@ -125,6 +125,7 @@ static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_
     if (!dir) dir = vfs_mkdir(sys, "linux");
     if (!dir) return;
     fs_node_t *file = vfs_mkfile(dir, name);
+    if (file) file->permissions = 0755;              /* programs: executable by everyone */
     if (file && vfs_write(file, (const char *)data, bytes) == (int)bytes) {
         serial_write("[linux] imported "); serial_write(name); serial_write("\n");
     }

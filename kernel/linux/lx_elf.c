@@ -45,7 +45,7 @@ int lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out) {
     out->base = eh.type == 3 ? LX_PIE_BASE : 0;
     out->phnum = eh.phnum; out->phentsize = eh.phentsize;
     bool have_phdr = false;
-    u64 top = 0;
+    u64 top = 0, total = 0;
 
     for (u32 i = 0; i < eh.phnum; i++) {
         lx_phdr_t ph; lx_memcpy(&ph, data + eh.phoff + (u64)i * sizeof ph, sizeof ph);
@@ -53,6 +53,7 @@ int lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out) {
         if (ph.type == PT_PHDR) { out->phdr_vaddr = out->base + ph.vaddr; have_phdr = true; continue; }
         if (ph.type != PT_LOAD || ph.memsz == 0) continue;
         if (ph.filesz > ph.memsz) return LX_E_BAD;
+        if (ph.memsz > LX_IMAGE_MAX || (total += ph.memsz) > LX_IMAGE_MAX) return LX_E_BAD;
         if (ph.offset > size || ph.filesz > size - ph.offset) return LX_E_BAD;
         u64 start = out->base + ph.vaddr;
         if (start < ph.vaddr || start + ph.memsz < start) return LX_E_BAD;    /* wraps */

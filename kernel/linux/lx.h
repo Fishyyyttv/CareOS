@@ -26,6 +26,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_STACK_SIZE (8ULL << 20)
 #define LX_USER_MIN   0x0000008000000000ULL
 #define LX_USER_MAX   0x0000800000000000ULL
+#define LX_IMAGE_MAX  (1ULL << 30)          /* total PT_LOAD memsz a program may ask for */
 
 #define LX_PROT_R 1u
 #define LX_PROT_W 2u
@@ -110,6 +111,14 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #define LX_FD_DIR   3
 typedef struct { u8 kind, std; u32 flags; fs_node_t *node; u64 off; char path[FS_PATH_MAX]; } lx_fd_t;
 
+/* Memory a guest may take: never so much that fewer than LX_RESERVE_FRAMES
+ * stay free for the rest of CareOS (GUI surfaces, network, heap growth). */
+#define LX_RESERVE_FRAMES 65536u            /* 256 MiB */
+static inline bool lx_can_commit(u64 bytes) {
+    u64 free = pmm_free_count(), want = (bytes + 0xFFFULL) >> 12;
+    return free > LX_RESERVE_FRAMES && want <= free - LX_RESERVE_FRAMES;
+}
+
 /* Per-process Linux state, hung off the task (task_lx()). */
 typedef struct lx_proc {
     char exe[FS_PATH_MAX];
@@ -124,7 +133,9 @@ extern const lx_sys_fn lx_table[LX_NSYS];
 const char *lx_sys_name(u64 nr);
 
 void lx_init(void);
-int  lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session);
+/* Loads with interrupts on; ready(tid, ctx) runs with them off, before the task can run. */
+int  lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
+                 void (*ready)(int tid, void *ctx), void *ctx);
 int  linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap);
 void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
 void linux_selftest(void);

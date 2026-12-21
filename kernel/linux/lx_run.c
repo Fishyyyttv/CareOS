@@ -4,11 +4,13 @@
  * captured, and the caller waits (30 s at most). */
 #include "lx.h"
 #include "native.h"
+#include "cred.h"
 
 void syscall_ui_cleanup(int tid);
 #define LX_RUN_BUDGET_MS 30000u
 
 static bool s_running;
+static int  s_as_uid = -1;          /* selftest: run as this uid instead of the logged-in user */
 
 /* Bare names live in /System/linux. The absolute path becomes the program's
  * /proc/self/exe, which glibc requires to start with '/'. */
@@ -20,22 +22,38 @@ static fs_node_t *resolve(const char *path, char *full) {
     return vfs_resolve_path(full);
 }
 
+typedef struct { const char *input; char *out; u32 cap, uid, gid; } run_ctx_t;
+
+/* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
+static void run_ready(int tid, void *p) {
+    run_ctx_t *c = (run_ctx_t *)p;
+    syscall_prepare(tid, c->input, c->out, c->cap, "");
+    cred_init_task(tid, c->uid, c->gid);          /* the user it runs as (the selftest may differ) */
+}
+
 int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
     if (out && cap) out[0] = '\0';
     if (s_running) return -1000;
     static char path[FS_PATH_MAX];
     fs_node_t *f = resolve(name, path);
     if (!f) return LX_E_NOTELF - 1000;
+    u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : user_current_uid();
+    const user_t *usr = user_get_by_uid(uid);
+    u32 gid = usr ? usr->gid : uid;
+    {   /* exec needs x on the file and search on its directories, as that user */
+        cred_t c; kmemset(&c, 0, sizeof c);
+        c.valid = true; c.uid = c.euid = uid; c.gid = c.egid = gid;
+        c.caps = user_is_admin(uid) ? CAP_DEFAULT_ADMIN : CAP_DEFAULT_USER;
+        if (vfs_access_path(&c, f, ACC_X)) return -LX_EACCES - 1000;
+    }
     static const char *const envp[] = { "HOME=/", "PATH=/System/linux", "TERM=dumb", "LANG=C.UTF-8", 0 };
     const char *av[33];
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
     av[n] = 0;
     s_running = true;
-    u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
-    int tid = lx_exec_vfs(f, path, av, envp, (int)user_current_uid());
-    if (tid >= 0) syscall_prepare(tid, input ? input : "", out, cap, "");
-    if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
+    run_ctx_t rc_ = { input ? input : "", out, cap, uid, gid };
+    int tid = lx_exec_vfs(f, path, av, envp, (int)uid, run_ready, &rc_);
     if (tid < 0) { s_running = false; return tid - 1000; }
 
     u32 start = timer_ms();
@@ -94,7 +112,7 @@ void linux_selftest(void) {
     for (u32 i = 0; dir && i < dir->child_count; i++) {
         fs_node_t *c = dir->children[i];
         if (!c || c->type != FS_FILE) continue;
-        if (!kstrncmp(c->name, "x_", 2) || !kstrcmp(c->name, "busybox")) continue;
+        if (!kstrncmp(c->name, "x_", 2) || !kstrcmp(c->name, "busybox") || !kstrcmp(c->name, "perm_test")) continue;
         char path[FS_PATH_MAX]; ksprintf(path, "/System/linux/%s", c->name);
         char *argv[1] = { path };
         int rc = linux_run(path, 1, argv, "abc\n", out, sizeof out);
@@ -114,6 +132,25 @@ void linux_selftest(void) {
             int rc = linux_run("busybox", bb[i].argc, argv, bb[i].input, out, sizeof out);
             report(bb[i].name, rc, out);
         }
+    }
+    if (dir && vfs_find(dir, "perm_test")) {   /* CareOS mode bits bind Linux programs too */
+        fs_node_t *secret = vfs_mkfile(dir, "x_secret");
+        fs_node_t *priv = vfs_mkdir(dir, "x_private");
+        fs_node_t *inner = priv ? vfs_mkfile(priv, "inner") : 0;
+        fs_node_t *noexec = vfs_mkfile(dir, "x_noexec");
+        fs_node_t *prog = vfs_find(dir, "exit42");
+        if (secret) { vfs_write(secret, "secret\n", 7); secret->permissions = 0600; secret->uid = secret->gid = 0; }
+        if (priv) { priv->permissions = 0700; priv->uid = priv->gid = 0; }
+        if (inner) { vfs_write(inner, "x", 1); inner->permissions = 0644; inner->uid = inner->gid = 0; }
+        if (noexec && prog && prog->data) { vfs_write(noexec, (const char *)prog->data, prog->size); noexec->permissions = 0644; }
+        s_as_uid = 4242;                         /* an ordinary user, not an admin */
+        char *argv[1] = { (char *)"perm_test" };
+        int rc = linux_run("perm_test", 1, argv, "", out, sizeof out);
+        report("perm_test", rc, out);
+        argv[0] = (char *)"x_noexec";
+        rc = linux_run("x_noexec", 1, argv, "", out, sizeof out);
+        report("noexec", rc <= -1000 ? rc + 1000 : rc, out);   /* -13: refused before loading */
+        s_as_uid = -1;
     }
     {   /* frames must come back after many runs (paging_free_dir of PML4 1..255) */
         char *argv[1] = { (char *)"/System/linux/x_leak" };

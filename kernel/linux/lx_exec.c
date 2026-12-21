@@ -15,6 +15,7 @@ const char *lx_exec_error(int code) {
     case LX_E_BAD:     return "damaged or unsupported ELF file";
     case -LX_ENOMEM:   return "out of memory";
     case -LX_E2BIG_:   return "too many arguments";
+    case -LX_EACCES:   return "permission denied";
     default:           return "could not start the program";
     }
 }
@@ -55,11 +56,17 @@ static int load_segments(pde_t *dir, const lx_plan_t *p, const u8 *data) {
 
 static u32 cpuid1_edx(void) { u32 a = 1, b, c = 0, d; __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return d; }
 
-int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session) {
+int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
+                void (*ready)(int tid, void *ctx), void *ctx) {
     if (!f || f->type != FS_FILE || !f->data) return LX_E_NOTELF;
     lx_plan_t plan;
     int rc = lx_elf_plan((const u8 *)f->data, f->size, &plan);
     if (rc) return rc;
+    {   /* refuse up front what would eat the memory CareOS keeps for itself */
+        u64 need = LX_STACK_EAGER;
+        for (u32 i = 0; i < plan.nseg; i++) need += plan.seg[i].memsz + PAGE_SIZE;
+        if (!lx_can_commit(need)) return -LX_ENOMEM;
+    }
 
     pde_t *dir = paging_create_dir();
     if (!dir) return -LX_ENOMEM;
@@ -68,7 +75,7 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
         if (!map_page(dir, va, true)) rc = -LX_ENOMEM;
     if (rc) { paging_free_dir(dir); return rc; }
 
-    u32 uid = user_current_uid();
+    u32 uid = (u32)session;                          /* the user the program runs as */
     const user_t *u = user_get_by_uid(uid);
     u32 gid = u ? u->gid : uid;
     lx_auxv_t aux[] = {
@@ -108,6 +115,7 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
     int tid = task_create_user(name, plan.entry, dir, session);
     if (tid >= 0) task_set_linux(tid, rsp, lx);
+    if (tid >= 0 && ready) ready(tid, ctx);         /* before it can be scheduled */
     if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
     if (tid < 0) { kfree(lx); paging_free_dir(dir); return -LX_ENOMEM; }
     serial_write("[linux] started "); serial_write(path); serial_write("\n");
