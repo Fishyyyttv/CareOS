@@ -269,6 +269,13 @@ static void __attribute__((noreturn)) enter_userspace(u64 entry, u64 user_rsp) {
         "pushq $0x202\n"      /* RFLAGS */
         "pushq $0x1B\n"      /* CS */
         "pushq %0\n"         /* RIP */
+        /* Programs start with clean registers: the Linux ABI reads rdx at
+         * _start as an exit callback (rtld_fini), so kernel leftovers there
+         * would be called at exit. */
+        "xor %%eax, %%eax\n xor %%ebx, %%ebx\n xor %%ecx, %%ecx\n xor %%edx, %%edx\n"
+        "xor %%esi, %%esi\n xor %%edi, %%edi\n xor %%ebp, %%ebp\n"
+        "xor %%r8d, %%r8d\n xor %%r9d, %%r9d\n xor %%r10d, %%r10d\n xor %%r11d, %%r11d\n"
+        "xor %%r12d, %%r12d\n xor %%r13d, %%r13d\n xor %%r14d, %%r14d\n xor %%r15d, %%r15d\n"
         "iretq\n"
         :
         : "r"(entry), "r"(user_rsp)

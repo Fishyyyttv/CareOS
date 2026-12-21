@@ -127,6 +127,13 @@ i64 lx_sys_mmap(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_munmap(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_mprotect(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_madvise(u64, u64, u64, u64, u64, u64);
+#define LX_SYS(name) i64 name(u64, u64, u64, u64, u64, u64)
+LX_SYS(lx_sys_getpid); LX_SYS(lx_sys_getppid); LX_SYS(lx_sys_getuid); LX_SYS(lx_sys_getgid);
+LX_SYS(lx_sys_zero); LX_SYS(lx_sys_nosys_quiet); LX_SYS(lx_sys_arch_prctl); LX_SYS(lx_sys_set_tid_address);
+LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX_SYS(lx_sys_uname);
+LX_SYS(lx_sys_clock_gettime); LX_SYS(lx_sys_gettimeofday); LX_SYS(lx_sys_time);
+LX_SYS(lx_sys_rt_sigaction); LX_SYS(lx_sys_rt_sigprocmask); LX_SYS(lx_sys_sigaltstack);
+LX_SYS(lx_sys_read); LX_SYS(lx_sys_writev); LX_SYS(lx_sys_ioctl); LX_SYS(lx_sys_poll);
 
 /* From kernel/syscall.c */
 i32 syscall_user_write(u32 fd, const char *ubuf, u32 n);

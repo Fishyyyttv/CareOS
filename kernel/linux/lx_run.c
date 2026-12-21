@@ -96,6 +96,13 @@ void linux_selftest(void) {
         int rc = linux_run(path, 1, argv, "abc\n", out, sizeof out);
         report(c->name, rc, out);
     }
+    {   /* frames must come back after many runs (paging_free_dir of PML4 1..255) */
+        char *argv[1] = { (char *)"/System/linux/x_leak" };
+        u32 before = pmm_free_count();
+        for (int i = 0; i < 50; i++) linux_run(argv[0], 1, argv, "", out, sizeof out);
+        u32 after = pmm_free_count();
+        char t[80]; ksprintf(t, "[linux-test] leak: %u %u\n", before, after); serial_write(t);
+    }
     int rc = native_run("/System/apps/hello", "", out, sizeof out);
     report("native-hello", rc, out);
     serial_write("[linux-test] done\n");
