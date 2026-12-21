@@ -33,3 +33,4 @@ race_test 0
 disk 4096
 pcache 0
 vfs_test 0
+mmap_file_test 0

@@ -44,16 +44,33 @@ u64 lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed) {
     return cand;
 }
 
+static void ref(const lx_mm_t *mm, void *file, int delta) { if (file && mm->file_ref) mm->file_ref(file, delta); }
+
+int lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src) {
+    lx_memcpy(dst->r, src->r, sizeof(lx_region_t) * src->n);
+    dst->n = src->n; dst->mmap_top = src->mmap_top; dst->brk_start = src->brk_start; dst->brk_cur = src->brk_cur;
+    dst->file_ref = src->file_ref;
+    for (u32 i = 0; i < dst->n; i++) ref(dst, dst->r[i].file, 1);
+    return 0;
+}
+void lx_mm_release(lx_mm_t *mm) {
+    u32 n = mm->n;
+    mm->n = 0;
+    for (u32 i = 0; i < n; i++) ref(mm, mm->r[i].file, -1);
+}
+
 static void unmap_range(u64 s, u64 e, void (*unmap_page)(void *, u64), void *ctx) {
     if (!unmap_page) return;
     for (u64 va = s & ~(PG - 1); va < e; va += PG) unmap_page(ctx, va);
 }
 
-static void del_at(lx_mm_t *mm, u32 i) {
+static void del_at(lx_mm_t *mm, u32 i) {          /* the region's file reference goes with it */
+    ref(mm, mm->r[i].file, -1);
     for (u32 j = i; j + 1 < mm->n; j++) mm->r[j] = mm->r[j + 1];
     mm->n--;
 }
-static void ins_at(lx_mm_t *mm, u32 i, lx_region_t r) {
+static void ins_at(lx_mm_t *mm, u32 i, lx_region_t r) {   /* a new region pointing at a file holds it */
+    ref(mm, r.file, 1);
     for (u32 j = mm->n; j > i; j--) mm->r[j] = mm->r[j - 1];
     mm->r[i] = r; mm->n++;
 }

@@ -17,6 +17,11 @@ lx_vm_t *lx_vm_current(void) {
     return p ? p->vm : 0;
 }
 
+/* A region pointing at a file holds the node (lx_mm.c calls this). */
+static void file_ref(void *file, int delta) {
+    if (delta > 0) lx_node_hold((lx_node_t *)file); else lx_node_put((lx_node_t *)file);
+}
+
 lx_vm_t *lx_vm_new(void) {
     lx_vm_t *vm = (lx_vm_t *)kmalloc(sizeof *vm);
     if (!vm) return 0;
@@ -24,6 +29,7 @@ lx_vm_t *lx_vm_new(void) {
     vm->dir = paging_create_dir();
     if (!vm->dir) { kfree(vm); return 0; }
     lx_mm_reset(&vm->mm);
+    vm->mm.file_ref = file_ref;
     vm->refs = 1;
     return vm;
 }
@@ -44,6 +50,7 @@ void lx_vm_put(lx_vm_t *vm) {
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     if (left) return;
     paging_free_user(vm->dir, put_leaf);
+    lx_mm_release(&vm->mm);
     kfree(vm);
 }
 
@@ -109,7 +116,10 @@ void lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot) {
 /* Make page va (inside a region allowing the access) usable; 0 or -LX_EFAULT/-LX_ENOMEM.
  * A file page not yet in hand returns NEED_PAGE with *node / *index set: the
  * caller fetches it with interrupts on (it may read the disk) and calls again
- * with *have holding that frame. */
+ * with *have holding that frame. A read fault maps that frame itself (the page
+ * cache's: read-only and copy-on-write, or as the region allows for MAP_SHARED
+ * on a shared_ok node), taking over the caller's reference (*have = ~0u);
+ * a write fault on a private mapping gets its own copy. */
 static int resolve_locked(lx_vm_t *vm, u64 va, bool write, lx_node_t **node, u64 *index, u32 *have) {
     const lx_region_t *rg = region_at(&vm->mm, va);
     if (!rg) return -LX_EFAULT;
@@ -123,9 +133,16 @@ static int resolve_locked(lx_vm_t *vm, u64 va, bool write, lx_node_t **node, u64
             *node = n; *index = off / PG;
             return NEED_PAGE;
         }
+        bool shared = want && (rg->flags & 1u) && n->shared_ok;
+        if (want && (shared || !write)) {
+            u32 fl = PTE_PRESENT | PTE_USER | (shared ? ((rg->prot & LX_PROT_W) ? PTE_RW : 0u) : PTE_LX_COW);
+            if (paging_map(vm->dir, va, (u64)*have * PAGE_SIZE, fl) != 0) return -LX_ENOMEM;
+            *have = ~0u;                                 /* the page table holds it now */
+            return 0;
+        }
         u8 *k = lx_vm_map_new(vm, va, (rg->prot & LX_PROT_W) != 0);
         if (!k) return -LX_ENOMEM;
-        if (want) {                                      /* file-backed: its bytes, zeroes past EOF */
+        if (want) {                                      /* a private copy: its bytes, zeroes past EOF */
             u64 len = n->size - off < PG ? n->size - off : PG;
             kmemcpy(k, (const u8 *)((u64)*have * PAGE_SIZE), (size_t)len);
         }
@@ -193,7 +210,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
     lx_vm_t *c = lx_vm_new();
     if (!c) return 0;
     u64 irq = lx_irq_save();
-    c->mm = pv->mm;
+    lx_mm_copy(&c->mm, &pv->mm);
     u64 *pml4 = (u64 *)pv->dir;
     for (u64 li = 1; li < 256; li++) {
         if (!(pml4[li] & PTE_PRESENT)) continue;

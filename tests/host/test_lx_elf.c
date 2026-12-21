@@ -25,7 +25,7 @@ static void build_pie(void) {
     *ph(2) = (ph_t){6, 4, 64, 64, 64, 3 * 56, 3 * 56, 8};   /* PT_PHDR */
 }
 
-static int plan(lx_plan_t *p) { return lx_elf_plan(img, sizeof img, p); }
+static int plan(lx_plan_t *p) { return lx_elf_plan(img, sizeof img, sizeof img, p); }
 
 static void plan_static_pie(void) {
     lx_plan_t p; build_pie();
@@ -93,12 +93,30 @@ static void reject_bad(void) {
     build_pie(); eh()->phnum = 20;
     for (int i = 0; i < 20; i++) *ph(i) = (ph_t){1, 4, 0, (u64)i * 0x1000, 0, 0x10, 0x10, 0x1000};
     eh()->entry = 0x10;                                      CHECK(plan(&p) == LX_E_BAD);  /* >16 PT_LOADs */
-    CHECK(lx_elf_plan(img, 10, &p) == LX_E_NOTELF);
+    CHECK(lx_elf_plan(img, 10, 10, &p) == LX_E_NOTELF);
+}
+
+/* Only the headers are in memory (exec reads the first 64 KiB); segments are
+ * checked against the file's size, not the header buffer. */
+static void plan_header_only(void) {
+    lx_plan_t p; build_pie();
+    u64 hdr = 64 + 3 * 56;
+    CHECK(lx_elf_plan(img, hdr, 0x100000, &p) == 0 && p.nseg == 2);
+    build_pie(); ph(1)->offset = 0x80000; ph(1)->filesz = 0x800;
+    CHECK(lx_elf_plan(img, hdr, 0x100000, &p) == 0);                     /* past the buffer, inside the file */
+    CHECK(lx_elf_plan(img, hdr, 0x80400, &p) == LX_E_BAD);                /* runs past the file */
+    build_pie();
+    CHECK(lx_elf_plan(img, hdr - 8, 0x100000, &p) == LX_E_BAD);           /* program headers cut off */
+    build_pie(); eh()->phnum = 4;
+    *ph(3) = (ph_t){3, 4, 0x3000, 0, 0, 12, 12, 1};                         /* PT_INTERP outside the buffer */
+    memcpy(img + 0x3000, "/lib/ld.so", 11);
+    CHECK(lx_elf_plan(img, 64 + 4 * 56, 0x100000, &p) == LX_E_BAD);
+    CHECK(lx_elf_plan(img, sizeof img, 0x100000, &p) == 0 && !strcmp(p.interp, "/lib/ld.so"));
 }
 
 int main(void) {
     plan_static_pie(); plan_interp(); reject_careos_stamp(); reject_low_exec();
-    accept_high_exec(); not_elf(); reject_bad();
+    accept_high_exec(); not_elf(); reject_bad(); plan_header_only();
     if (fails) { printf("test_lx_elf: %d failures\n", fails); return 1; }
     printf("test_lx_elf: ok\n");
     return 0;

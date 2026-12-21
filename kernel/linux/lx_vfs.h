@@ -38,6 +38,7 @@ struct lx_node {
     u32 refs;
     u8  type;                          /* LX_NT_* */
     bool cached;                       /* owned by a filesystem cache: never released */
+    bool shared_ok;                    /* MAP_SHARED writes reach the file (getpage frames are the file) */
     u32 mode;                          /* permission bits (07777) */
     u32 uid, gid, nlink;
     u64 size, ino, dev, rdev;

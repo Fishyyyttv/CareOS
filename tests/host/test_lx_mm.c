@@ -96,9 +96,38 @@ static void file_offsets(void) {
     CHECK(m.n == 4 && m.r[3].file == 0);
 }
 
+/* Every region pointing at a file holds one reference to it. */
+static int refs_F, refs_G;
+static int F2, G2;
+static void count_ref(void *file, int delta) { if (file == &F2) refs_F += delta; else if (file == &G2) refs_G += delta; }
+static int total_refs(const lx_mm_t *m, void *f) { int n = 0; for (u32 i = 0; i < m->n; i++) n += m->r[i].file == f; return n; }
+static void file_refs(void) {
+    static lx_mm_t m, c;
+    fresh(&m); m.file_ref = count_ref;
+    u64 A = 0x600000000000ULL;
+    refs_F = refs_G = 0;
+    CHECK(lx_mm_insert_file(&m, A, A + 0x4000, LX_PROT_R, 0, &F2, 0) == 0 && refs_F == 1);
+    CHECK(lx_mm_remove(&m, A + 0x1000, A + 0x2000, 0, 0) == 0 && refs_F == 2 && total_refs(&m, &F2) == 2);   /* split */
+    CHECK(lx_mm_protect(&m, A + 0x2000, A + 0x3000, LX_PROT_R | LX_PROT_W) == 0 && refs_F == 3 && total_refs(&m, &F2) == 3);
+    CHECK(lx_mm_protect(&m, A + 0x2000, A + 0x3000, LX_PROT_R) == 0 && refs_F == total_refs(&m, &F2));
+    CHECK(lx_mm_insert_file(&m, A + 0x1000, A + 0x2000, LX_PROT_R, 0, &F2, 0x1000) == 0);           /* fills the hole: merges */
+    CHECK(refs_F == total_refs(&m, &F2));
+    CHECK(lx_mm_insert_file(&m, A + 0x8000, A + 0x9000, LX_PROT_R, 0, &G2, 0) == 0 && refs_G == 1);
+    CHECK(lx_mm_insert(&m, A + 0x8000, A + 0x9000, LX_PROT_R, 0) == 0 && refs_G == 0);              /* replaced */
+    fresh(&c);
+    CHECK(lx_mm_copy(&c, &m) == 0 && c.file_ref == count_ref && refs_F == 2 * total_refs(&m, &F2));  /* fork */
+    lx_mm_release(&c);
+    CHECK(c.n == 0 && refs_F == total_refs(&m, &F2));
+    CHECK(lx_mm_remove(&m, A, A + 0x10000, 0, 0) == 0);
+    CHECK(refs_F == 0 && refs_G == 0);
+    CHECK(lx_mm_insert_file(&m, A, A + 0x1000, LX_PROT_R, 0, &F2, 0) == 0);
+    lx_mm_release(&m);
+    CHECK(refs_F == 0 && m.n == 0);
+}
+
 int main(void) {
     pick_topdown(); fixed_replaces(); remove_splits(); protect_ranges(); len_zero_and_huge(); table_full();
-    file_offsets();
+    file_offsets(); file_refs();
     if (fails) { printf("test_lx_mm: %d failures\n", fails); return 1; }
     printf("test_lx_mm: ok\n");
     return 0;

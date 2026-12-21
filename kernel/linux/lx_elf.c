@@ -33,9 +33,11 @@ bool lx_is_linux_elf(const u8 *data, u64 size) {
     return elf64_x86(data, size) && !careos_stamped(data);
 }
 
-int lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out) { return lx_elf_plan_base(data, size, LX_PIE_BASE, out); }
+int lx_elf_plan(const u8 *data, u64 size, u64 file_size, lx_plan_t *out) { return lx_elf_plan_base(data, size, file_size, LX_PIE_BASE, out); }
 
-int lx_elf_plan_base(const u8 *data, u64 size, u64 base, lx_plan_t *out) {
+/* data/size: the start of the file (its headers); file_size: the whole file. */
+int lx_elf_plan_base(const u8 *data, u64 size, u64 file_size, u64 base, lx_plan_t *out) {
+    if (size > file_size) size = file_size;
     if (!elf64_x86(data, size)) return LX_E_NOTELF;
     if (careos_stamped(data)) return LX_E_CAREOS;
     lx_ehdr_t eh; lx_memcpy(&eh, data, sizeof eh);
@@ -64,7 +66,7 @@ int lx_elf_plan_base(const u8 *data, u64 size, u64 base, lx_plan_t *out) {
         if (ph.type != PT_LOAD || ph.memsz == 0) continue;
         if (ph.filesz > ph.memsz) return LX_E_BAD;
         if (ph.memsz > LX_IMAGE_MAX || (total += ph.memsz) > LX_IMAGE_MAX) return LX_E_BAD;
-        if (ph.offset > size || ph.filesz > size - ph.offset) return LX_E_BAD;
+        if (ph.offset > file_size || ph.filesz > file_size - ph.offset) return LX_E_BAD;
         u64 start = out->base + ph.vaddr;
         if (start < ph.vaddr || start + ph.memsz < start) return LX_E_BAD;    /* wraps */
         u64 end = start + ph.memsz;

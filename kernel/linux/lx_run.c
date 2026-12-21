@@ -247,8 +247,8 @@ void linux_selftest(void) {
         s_as_uid = -1;
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test" };
-        static const int times[] = { 50, 10, 3, 5, 5, 5 };
+        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test" };
+        static const int times[] = { 50, 10, 3, 5, 5, 5, 3 };
         #define NLOOP (sizeof times / sizeof times[0])
         /* One warm-up round first: the page cache and the guest node caches keep
          * what it reads for good (phase-3 ruling P3), which is not a leak. */

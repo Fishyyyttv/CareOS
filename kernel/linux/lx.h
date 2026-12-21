@@ -86,8 +86,10 @@ typedef struct {
     char interp[128];                 /* PT_INTERP: the dynamic loader's path, "" if static */
 } lx_plan_t;
 
-int  lx_elf_plan(const u8 *data, u64 size, lx_plan_t *out);              /* ET_DYN at LX_PIE_BASE */
-int  lx_elf_plan_base(const u8 *data, u64 size, u64 base, lx_plan_t *out); /* ET_DYN at base */
+/* data/size: the file's first bytes (program headers and PT_INTERP must lie in
+ * them); segments are checked against file_size. */
+int  lx_elf_plan(const u8 *data, u64 size, u64 file_size, lx_plan_t *out);              /* ET_DYN at LX_PIE_BASE */
+int  lx_elf_plan_base(const u8 *data, u64 size, u64 file_size, u64 base, lx_plan_t *out); /* ET_DYN at base */
 bool lx_is_linux_elf(const u8 *data, u64 size);
 
 /* Initial process stack (argc, argv, envp, auxv, strings, AT_RANDOM bytes). */
@@ -104,11 +106,15 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 /* Per-process memory regions (lx_mm.c, pure; host-tested). */
 #define LX_MM_MAX   8192          /* regions per address space (Linux allows 65530) */
 #define LX_MAP_FAIL (~0ULL)
-/* file/foff: a file-backed private mapping (an lx_node_t in the kernel) and the
- * file offset of `start`; NULL for anonymous memory. */
+/* file/foff: a file-backed mapping (an lx_node_t in the kernel) and the file
+ * offset of `start`; NULL for anonymous memory. Each region pointing at a file
+ * holds a reference to it through file_ref (+1 / -1; may be NULL). */
 typedef struct { u64 start, end; u32 prot, flags; void *file; u64 foff; } lx_region_t;
-typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur; } lx_mm_t;
-void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack */
+typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur;
+                 void (*file_ref)(void *file, int delta); } lx_mm_t;
+void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack (keeps file_ref) */
+int  lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src);   /* fork: dst becomes src, file references taken */
+void lx_mm_release(lx_mm_t *mm);                     /* every region goes (no pages are touched) */
 u64  lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed);
 /* One CPU runs user tasks, so interrupts off is the lock for an address space:
  * region-table changes, page faults (lx_vm.c resolve) and the fork walk. */
