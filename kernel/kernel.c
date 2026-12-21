@@ -86,6 +86,7 @@ static void enable_sse(void) {
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     cr0 &= ~(1u << 2); /* clear EM */
     cr0 |= (1u << 1);  /* set MP */
+    cr0 |= (1u << 16); /* set WP: ring-0 writes respect read-only and copy-on-write user pages */
     __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0));
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= (1u << 9);  /* set OSFXSR */

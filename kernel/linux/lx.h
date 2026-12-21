@@ -103,6 +103,11 @@ typedef struct { u64 start, end; u32 prot, flags; void *file; u64 foff; } lx_reg
 typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur; } lx_mm_t;
 void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack */
 u64  lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed);
+/* One CPU runs user tasks, so interrupts off is the lock for an address space:
+ * region-table changes, page faults (lx_vm.c resolve) and the fork walk. */
+static inline u64 lx_irq_save(void) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); return f; }
+static inline void lx_irq_restore(u64 f) { if (f & 0x200) __asm__ volatile ("sti" ::: "memory"); }
+
 int  lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags);
 int  lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void *file, u64 foff);
 int  lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap_page)(void *ctx, u64 va), void *ctx);
@@ -116,6 +121,7 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #define LX_FD_LIMIT 1024              /* RLIMIT_NOFILE */
 #define LX_FD_CHUNK 64
 #define LX_FD_FREE  0
+#define LX_FD_CLAIMED 0xFF   /* fd_alloc took it; its opener fills it (lookups see a free slot) */
 #define LX_FD_STDIO 1
 #define LX_FD_FILE  2
 #define LX_FD_DIR   3
@@ -233,6 +239,7 @@ typedef struct lx_thread {
     u64 clear_child_tid;              /* CLONE_CHILD_CLEARTID / set_tid_address */
     u64 robust_head;                  /* set_robust_list */
     char comm[16];                    /* prctl(PR_SET_NAME) */
+    volatile u8 doomed;               /* killed inside a syscall: unwinds, then ends at syscall exit */
 } lx_thread_t;
 
 /* Processes (lx_proc.c). */
@@ -248,6 +255,8 @@ int  lx_exec_lookup(u64 upath, char *abs, fs_node_t **out);   /* execve: resolve
 void lx_fd_close_on_exec(lx_proc_t *p);
 int  lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src);   /* fork: 0 or -ENOMEM */
 void lx_fd_free(lx_proc_t *p);
+void lx_thread_kill(int slot);        /* end a Linux thread: now in user mode, at syscall exit otherwise */
+__attribute__((noreturn)) void lx_doomed_exit(void);
 void lx_group_exit(u32 word);         /* end every other thread of this process; the caller exits next */
 __attribute__((noreturn)) void lx_thread_exit(u32 code);
 lx_proc_t *lx_proc_find(u32 pid);

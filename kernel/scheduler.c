@@ -327,10 +327,19 @@ int task_create(const char *name, task_func_t fn) {
     return (int)(task_count - 1);
 }
 
+/* Slots a Linux process holds for its pid until it is waited for: the pid
+ * is slot + 1, and an unreaped zombie's pid must not go to a new task. */
+static u64 s_held[MAX_TASKS / 64];
+static bool slot_free(u32 s) { return tasks[s].state == TASK_DEAD && !tasks[s].kstack && !((s_held[s >> 6] >> (s & 63)) & 1); }
+void task_slot_hold(u32 slot, bool on) {
+    if (slot >= MAX_TASKS) return;
+    if (on) s_held[slot >> 6] |= 1ULL << (slot & 63); else s_held[slot >> 6] &= ~(1ULL << (slot & 63));
+}
+
 int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) {
     u32 slot;
     for (slot = 1; slot < task_count; slot++)
-        if (tasks[slot].state == TASK_DEAD && !tasks[slot].kstack) break;
+        if (slot_free(slot)) break;
     if (slot >= MAX_TASKS) return -1;
 
     tcb_t *t = &tasks[slot];
@@ -719,7 +728,7 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
     u32 slot;
     for (slot = 1; slot < task_count; slot++)
-        if (tasks[slot].state == TASK_DEAD && !tasks[slot].kstack) break;
+        if (slot_free(slot)) break;
     if (slot >= MAX_TASKS) { if (fl & 0x200) __asm__ volatile ("sti"); return -1; }
     tcb_t *t = &tasks[slot];
     u8 *ks = (u8 *)kmalloc(LX_KSTACK_SIZE);

@@ -226,23 +226,25 @@ static void obj_unref(u8 kind, void *o) {
 }
 
 i64 lx_obj_read(lx_fd_t *x, u64 ubuf, u64 n) {
+    u64 f; IRQ_OFF(f);                               /* read the entry and hold its object as one step */
     u8 kind = x->kind; void *o = x->obj; u32 fl = x->flags;
-    if (!o) return -LX_EBADF;
-    if (kind == LX_FD_PIPE_W) return -LX_EBADF;
-    if (kind == LX_FD_EPOLL) return -LX_EINVAL;
+    bool ok = o && kind != LX_FD_PIPE_W && kind != LX_FD_EPOLL;
+    if (ok) obj_ref(kind, o);
+    IRQ_ON(f);
+    if (!ok) return !o || kind != LX_FD_EPOLL ? -LX_EBADF : -LX_EINVAL;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    obj_ref(kind, o);
     i64 r = kind == LX_FD_PIPE_R ? lxp_read((lx_pipe_t *)o, fl, ubuf, n) : event_read((lx_event_t *)o, fl, ubuf, n);
     obj_unref(kind, o);
     return r;
 }
 i64 lx_obj_write(lx_fd_t *x, u64 ubuf, u64 n) {
+    u64 f; IRQ_OFF(f);                               /* read the entry and hold its object as one step */
     u8 kind = x->kind; void *o = x->obj; u32 fl = x->flags;
-    if (!o) return -LX_EBADF;
-    if (kind == LX_FD_PIPE_R) return -LX_EBADF;
-    if (kind == LX_FD_EPOLL) return -LX_EINVAL;
+    bool ok = o && kind != LX_FD_PIPE_R && kind != LX_FD_EPOLL;
+    if (ok) obj_ref(kind, o);
+    IRQ_ON(f);
+    if (!ok) return !o || kind != LX_FD_EPOLL ? -LX_EBADF : -LX_EINVAL;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    obj_ref(kind, o);
     i64 r = kind == LX_FD_PIPE_W ? lxp_write((lx_pipe_t *)o, fl, ubuf, n) : event_write((lx_event_t *)o, fl, ubuf, n);
     obj_unref(kind, o);
     return r;

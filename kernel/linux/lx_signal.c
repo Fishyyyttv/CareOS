@@ -77,6 +77,7 @@ void lx_proc_put(lx_proc_t *p) {
     u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     u32 left = --p->refs;
     u32 hleft = left ? 1 : --p->sighand->refs;
+    if (!left && p->pid) task_slot_hold(p->pid - 1, false);   /* its pid may be reused now */
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     if (left) return;
     if (!hleft) kfree(p->sighand);
@@ -112,6 +113,7 @@ static u64 deliverable(lx_thread_t *t) {
 bool lx_signal_pending_interrupts(void) {
     lx_thread_t *t = lx_thread_current();
     if (!t) return false;
+    if (t->doomed) return true;                    /* killed: every wait unwinds (lx_thread_kill) */
     u64 d = deliverable(t);
     for (int s = 1; d && s <= LX_NSIG; s++, d >>= 1) {
         if (!(d & 1)) continue;
@@ -164,7 +166,7 @@ static bool setup_frame(registers_t *r, lx_thread_t *t, int sig, const lx_sigact
     u64 fr = ((fp - sizeof(lx_sigframe_t)) & ~15ULL) - 8;                 /* (rsp + 8) % 16 == 0 */
     if (!user_ok(fr)) return false;
 
-    static u8 fx[512] __attribute__((aligned(64)));
+    u8 fx[512] __attribute__((aligned(64)));           /* per task: another task may deliver meanwhile */
     fx_save(fx);
     if (!s_mxcsr_mask) { u32 m = *(u32 *)(fx + 28); s_mxcsr_mask = m ? m : 0xFFBF; }
 
@@ -345,7 +347,7 @@ i64 lx_sys_rt_sigreturn(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
     r->cs = 0x1B; r->ss = 0x23;
     t->sigmask = f.uc.sigmask & ~UNBLOCKABLE;
     if (m->fpstate) {
-        static u8 fx[512] __attribute__((aligned(64)));
+        u8 fx[512] __attribute__((aligned(64)));
         if (copy_from_user(fx, (const void *)(uintptr_t)m->fpstate, 512) == 0) {
             if (!s_mxcsr_mask) s_mxcsr_mask = 0xFFBF;
             *(u32 *)(fx + 24) &= s_mxcsr_mask;              /* reserved MXCSR bits would #GP */
@@ -380,20 +382,23 @@ i64 lx_sys_kill(u64 pid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     i64 p = (i64)(i32)pid;
     if (p == 0 || p == -1 || p == (i64)cur_pid() || p == -(i64)cur_pid()) return send_self((int)sig, SI_USER, false);
     if (!valid_sig(sig) && sig) return -LX_EINVAL;
-    lx_proc_t *q = lx_proc_find((u32)(p < 0 ? -p : p));
-    if (!q || q->state != LX_PS_ALIVE) return -LX_ESRCH;
-    if (!sig) return 0;
     lx_kinfo_t k = { SI_USER, cur_pid(), (u32)lx_sys_getuid(0, 0, 0, 0, 0, 0), 0 };
-    return lx_signal_send_proc(q, (int)sig, &k);
+    u64 fl = lx_irq_save();                        /* find and send as one step: no reap in between */
+    lx_proc_t *q = lx_proc_find((u32)(p < 0 ? -p : p));
+    i64 rc = !q || q->state != LX_PS_ALIVE ? -LX_ESRCH : !sig ? 0 : lx_signal_send_proc(q, (int)sig, &k);
+    lx_irq_restore(fl);
+    return rc;
 }
 static i64 to_thread(u32 tgid, u32 tid, int sig) {
-    lx_thread_t *t = (lx_thread_t *)task_slot_lx((int)tid - 1);
-    if (!t || task_slot_dead((int)tid - 1) || (tgid && t->proc->pid != tgid)) return -LX_ESRCH;
-    if (!sig) return 0;
-    if (!valid_sig((u64)sig)) return -LX_EINVAL;
+    if (sig && !valid_sig((u64)sig)) return -LX_EINVAL;
     lx_kinfo_t k = { SI_TKILL, cur_pid(), (u32)lx_sys_getuid(0, 0, 0, 0, 0, 0), 0 };
-    lx_signal_send_thread(t, sig, &k);
-    return 0;
+    u64 fl = lx_irq_save();                        /* find and send as one step: no reap in between */
+    lx_thread_t *t = (lx_thread_t *)task_slot_lx((int)tid - 1);
+    i64 rc = 0;
+    if (!t || task_slot_dead((int)tid - 1) || (tgid && t->proc->pid != tgid)) rc = -LX_ESRCH;
+    else if (sig) lx_signal_send_thread(t, sig, &k);
+    lx_irq_restore(fl);
+    return rc;
 }
 i64 lx_sys_tkill(u64 tid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     (void)c; (void)d; (void)e; (void)f;

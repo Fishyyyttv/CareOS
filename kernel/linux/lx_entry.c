@@ -82,6 +82,7 @@ static void lx_syscall_handler(registers_t *r) {
     t->frame = r; t->sys_nr = nr;
     lx_sys_fn fn = nr < LX_NSYS ? lx_table[nr] : 0;
     r->rax = fn ? (u64)fn(r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9) : (u64)lx_enosys(nr);
+    if (t->doomed) lx_doomed_exit();               /* its call has let go of everything it held */
     lx_signal_deliver(r);
     if ((i64)r->rax == -LX_ERESTARTSYS) { r->rax = nr; r->rip -= 2; }   /* nothing handled it: again */
     t->frame = 0;

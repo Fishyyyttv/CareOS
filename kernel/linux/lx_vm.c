@@ -105,7 +105,7 @@ void lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot) {
 }
 
 /* Make page va (inside a region allowing the access) usable; 0 or -LX_EFAULT/-LX_ENOMEM. */
-static int resolve(lx_vm_t *vm, u64 va, bool write) {
+static int resolve_locked(lx_vm_t *vm, u64 va, bool write) {
     const lx_region_t *rg = region_at(&vm->mm, va);
     if (!rg) return -LX_EFAULT;
     if (write ? !(rg->prot & LX_PROT_W) : !(rg->prot & (LX_PROT_R | LX_PROT_W | LX_PROT_X))) return -LX_EFAULT;
@@ -137,6 +137,13 @@ static int resolve(lx_vm_t *vm, u64 va, bool write) {
     return 0;
 }
 
+static int resolve(lx_vm_t *vm, u64 va, bool write) {
+    u64 f = lx_irq_save();
+    int rc = resolve_locked(vm, va, write);
+    lx_irq_restore(f);
+    return rc;
+}
+
 bool lx_fault(registers_t *r, u64 addr, u64 err) {
     (void)r;
     lx_vm_t *vm = lx_vm_current();
@@ -157,11 +164,14 @@ int lx_fault_in(u64 addr, u64 len, bool write) {
 }
 
 /* fork: the child gets the same regions and the same frames. Private
- * writable pages become read-only + COW in both; MAP_SHARED pages stay
- * writable and shared; read-only pages are simply shared. */
+ * every private page becomes read-only + COW in both (also one that is
+ * read-only now: a later mprotect back to RW must not share writes);
+ * MAP_SHARED pages stay writable and shared. Runs with interrupts off so a
+ * sibling thread cannot fault or remap pages under the walk. */
 lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
     lx_vm_t *c = lx_vm_new();
     if (!c) return 0;
+    u64 irq = lx_irq_save();
     c->mm = pv->mm;
     u64 *pml4 = (u64 *)pv->dir;
     for (u64 li = 1; li < 256; li++) {
@@ -179,11 +189,12 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
                     u64 va = (li << 39) | (pi << 30) | (di << 21) | (ti << 12);
                     const lx_region_t *rg = region_at(&pv->mm, va);
                     bool shared = rg && (rg->flags & 1u) && !(rg->flags & LX_REGION_BRK);   /* MAP_SHARED */
-                    if (!shared && (e & (PTE_RW | PTE_LX_COW))) { e = (e & ~(u64)PTE_RW) | PTE_LX_COW; pt[ti] = e; }
+                    if (!shared) { e = (e & ~(u64)PTE_RW) | PTE_LX_COW; pt[ti] = e; }
                     page_ref_get(FRAME_OF(e));
                     if (paging_map(c->dir, va, e & 0x000FFFFFFFFFF000ULL, (u32)(e & 0xFFFu)) != 0) {
                         page_ref_put(FRAME_OF(e));
                         paging_switch_dir((pde_t *)task_current_cr3());
+                        lx_irq_restore(irq);
                         lx_vm_put(c);
                         return 0;
                     }
@@ -192,6 +203,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
         }
     }
     paging_switch_dir((pde_t *)task_current_cr3());     /* the parent's PTEs lost RW: flush */
+    lx_irq_restore(irq);
     return c;
 }
 
@@ -200,11 +212,14 @@ int lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len) {
     const u8 *s = (const u8 *)src;
     while (len) {
         u64 va = uaddr & ~(PG - 1);
-        if (uaddr < LX_USER_MIN || uaddr >= LX_USER_MAX || resolve(vm, va, true)) return -LX_EFAULT;
+        if (uaddr < LX_USER_MIN || uaddr >= LX_USER_MAX) return -LX_EFAULT;
+        u64 f = lx_irq_save();                        /* resolve and copy as one step */
+        if (resolve_locked(vm, va, true)) { lx_irq_restore(f); return -LX_EFAULT; }
         u64 *pte = paging_pte(vm->dir, va);
         u32 n = (u32)(PG - (uaddr & (PG - 1)));
         if (n > len) n = len;
         kmemcpy((u8 *)(uintptr_t)((*pte & 0x000FFFFFFFFFF000ULL) + (uaddr & (PG - 1))), s, n);
+        lx_irq_restore(f);
         uaddr += n; s += n; len -= n;
     }
     return 0;

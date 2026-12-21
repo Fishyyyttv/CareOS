@@ -18,6 +18,7 @@ done < "$D/expect.txt"
 grep -a "^\[linux-test\]   FAIL\|unimplemented syscall" "$L" && bad=1
 lk=$(grep -a "^\[linux-test\] leak: " "$L" | tail -1 | tr -d '\r')
 set -- $lk; if [ -z "${3:-}" ] || [ $(( $3 > $4 ? $3 - $4 : $4 - $3 )) -gt 16 ]; then echo "LEAK? '$lk'"; bad=1; fi
+grep -aq "^\[linux-test\] LEAK" "$L" && { echo "LEAK (frames or kernel heap)"; bad=1; }
 grep -aq "^\[linux-test\] done" "$L" || { echo "no done line"; bad=1; }
 grep "HOSTFAIL\|FAIL" /tmp/lxcheck-host.log && bad=1
 grep -a "^\[qa\]" /tmp/lxcheck-run.log

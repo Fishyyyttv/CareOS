@@ -62,7 +62,7 @@ void idt_set_gate64(u8 num, u64 base, u16 sel, u8 flags) {
     idt[num].base_low  = (u16)(base & 0xFFFF);
     idt[num].selector  = sel;
     idt[num].ist       = 0;
-    idt[num].flags     = flags | 0x60; // DPL=3 so userspace can trigger if needed (though usually 0x8E)
+    idt[num].flags     = flags;   /* DPL from the caller: only int3/into and the syscall gate are user-callable */
     idt[num].base_mid  = (u16)((base >> 16) & 0xFFFF);
     idt[num].base_high = (u32)((base >> 32) & 0xFFFFFFFF);
     idt[num].reserved  = 0;
@@ -164,7 +164,8 @@ void isr_handler(registers_t *r) {
     if (r->int_no < 20) {
         klog_fault_regs(r);   /* register dump into the persistent log ring */
         /* Linux programs: demand paging and copy-on-write (kernel/linux/lx_vm.c). */
-        if (r->int_no == 14 && (r->cs & 3) == 3 && task_personality() == TASK_PERS_LINUX) {
+        /* Also a kernel copy into a Linux program's memory (CR0.WP): fill or copy the page, retry. */
+        if (r->int_no == 14 && task_personality() == TASK_PERS_LINUX) {
             extern bool lx_fault(registers_t *r, u64 addr, u64 err);
             u64 cr2; __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
             if (lx_fault(r, cr2, r->err_code)) return;
@@ -257,6 +258,7 @@ void idt_init(void) {
     SET_ISR(8);  SET_ISR(9);  SET_ISR(10); SET_ISR(11);
     SET_ISR(12); SET_ISR(13); SET_ISR(14); SET_ISR(15);
     SET_ISR(16); SET_ISR(17); SET_ISR(18); SET_ISR(19);
+    idt[3].flags = 0xEE; idt[4].flags = 0xEE;     /* int3 and into stay usable from ring 3 (debuggers) */
 
     SET_IRQ(0,32);  SET_IRQ(1,33);  SET_IRQ(2,34);  SET_IRQ(3,35);
     SET_IRQ(4,36);  SET_IRQ(5,37);  SET_IRQ(6,38);  SET_IRQ(7,39);

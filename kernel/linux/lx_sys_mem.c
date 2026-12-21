@@ -15,10 +15,7 @@ static void unmap_page(void *ctx, u64 va) { lx_vm_unmap((lx_vm_t *)ctx, va); }
 /* Linux's overcommit heuristic, roughly: one mapping may not exceed all RAM. */
 static bool too_big(u64 len) { return len > ((u64)pmm_ram_mib() << 20); }
 
-i64 lx_sys_brk(u64 addr, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    (void)b; (void)c; (void)d; (void)e; (void)f;
-    lx_vm_t *vm = lx_vm_current();
-    if (!vm) return -LX_ENOMEM;
+static i64 brk_locked(lx_vm_t *vm, u64 addr) {
     lx_mm_t *mm = &vm->mm;
     if (addr < mm->brk_start) return (i64)mm->brk_cur;
     if (addr > LX_USER_MAX) return (i64)mm->brk_cur;           /* would wrap when rounded up */
@@ -34,6 +31,18 @@ i64 lx_sys_brk(u64 addr, u64 b, u64 c, u64 d, u64 e, u64 f) {
     }
     mm->brk_cur = addr;
     return (i64)addr;
+}
+
+/* Every region-table change runs with interrupts off (lx.h lx_irq_save): a
+ * sibling thread's mmap or fault must not see it half done. */
+i64 lx_sys_brk(u64 addr, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    lx_vm_t *vm = lx_vm_current();
+    if (!vm) return -LX_ENOMEM;
+    u64 irq = lx_irq_save();
+    i64 rc = brk_locked(vm, addr);
+    lx_irq_restore(irq);
+    return rc;
 }
 
 /* File mappings are private copies filled on first touch (lx_vm.c); a
@@ -52,19 +61,25 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
         if (x->kind != LX_FD_FILE) return -LX_EACCES;
         if ((flags & MAP_SHARED) && (prot & LX_PROT_W)) return -LX_EACCES;   /* no write-back to files */
         file = x->node;
+        if (!file) return -LX_EBADF;
         flags &= ~(u64)MAP_SHARED;
     }
     if (too_big(len)) return -LX_ENOMEM;
     bool fixed = (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) != 0;
+    u64 irq = lx_irq_save();                           /* pick and insert as one step */
+    i64 rc;
     u64 a = lx_mm_pick(mm, addr, len, fixed);
-    if (a == LX_MAP_FAIL) return fixed ? -LX_EINVAL : -LX_ENOMEM;
+    if (a == LX_MAP_FAIL) { rc = fixed ? -LX_EINVAL : -LX_ENOMEM; goto out; }
     u64 end = a + ((len + PG - 1) & ~(PG - 1));
+    rc = (i64)a;
     if (flags & MAP_FIXED_NOREPLACE) {
-        for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < end && a < mm->r[i].end) return -LX_EEXIST;
+        for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < end && a < mm->r[i].end) { rc = -LX_EEXIST; goto out; }
     }
-    if (fixed && lx_mm_remove(mm, a, end, unmap_page, vm) != 0) return -LX_ENOMEM;
-    if (lx_mm_insert_file(mm, a, end, (u32)prot & 7u, (u32)flags & MAP_SHARED, file, off) != 0) return -LX_ENOMEM;
-    return (i64)a;
+    if (fixed && lx_mm_remove(mm, a, end, unmap_page, vm) != 0) rc = -LX_ENOMEM;
+    else if (lx_mm_insert_file(mm, a, end, (u32)prot & 7u, (u32)flags & MAP_SHARED, file, off) != 0) rc = -LX_ENOMEM;
+out:
+    lx_irq_restore(irq);
+    return rc;
 }
 
 i64 lx_sys_munmap(u64 addr, u64 len, u64 c, u64 d, u64 e, u64 f) {
@@ -72,7 +87,10 @@ i64 lx_sys_munmap(u64 addr, u64 len, u64 c, u64 d, u64 e, u64 f) {
     lx_vm_t *vm = lx_vm_current();
     if (!vm) return -LX_ENOMEM;
     if ((addr & (PG - 1)) || len == 0 || addr < LX_USER_MIN || addr + len < addr || addr + len > LX_USER_MAX) return -LX_EINVAL;
-    return lx_mm_remove(&vm->mm, addr, addr + ((len + PG - 1) & ~(PG - 1)), unmap_page, vm);
+    u64 irq = lx_irq_save();
+    int rc = lx_mm_remove(&vm->mm, addr, addr + ((len + PG - 1) & ~(PG - 1)), unmap_page, vm);
+    lx_irq_restore(irq);
+    return rc;
 }
 
 i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
@@ -83,10 +101,11 @@ i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
     if (len == 0) return 0;
     u64 end = addr + ((len + PG - 1) & ~(PG - 1));
     if (end < addr) return -LX_ENOMEM;
+    u64 irq = lx_irq_save();
     int rc = lx_mm_protect(&vm->mm, addr, end, (u32)prot & 7u);
-    if (rc) return rc;
-    for (u64 va = addr; va < end; va += PG) lx_vm_set_prot(vm, va, (u32)prot & 7u);
-    return 0;
+    if (!rc) for (u64 va = addr; va < end; va += PG) lx_vm_set_prot(vm, va, (u32)prot & 7u);
+    lx_irq_restore(irq);
+    return rc;
 }
 
 i64 lx_sys_madvise(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {

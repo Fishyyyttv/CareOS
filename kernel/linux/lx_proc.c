@@ -81,6 +81,7 @@ static lx_proc_t *s_tab[LX_PROC_MAX];
 void lx_proc_register(lx_proc_t *p) {
     u64 f; IRQ_OFF(f);
     for (u32 i = 0; i < LX_PROC_MAX; i++) if (!s_tab[i]) { s_tab[i] = p; p->refs++; break; }
+    if (p->pid) task_slot_hold(p->pid - 1, true);          /* released when the process is freed */
     IRQ_ON(f);
 }
 static lx_proc_t *find_pid(u32 pid) {
@@ -104,23 +105,53 @@ lx_proc_t *lx_proc_find(u32 pid) {
     return p;
 }
 
-/* Every other thread of the caller's process ends now (it never runs user
- * code again: task_kill takes it off the run queue wherever it was). */
-static void kill_siblings(void) {
-    lx_proc_t *p = lx_proc_current();
-    int self = task_current_idx();
+/* A thread in user mode (or not yet into its syscall) holds nothing in the
+ * kernel and ends at once. One inside a syscall may hold references, buffers
+ * or half-built objects: it is marked, woken, and its wait returns as for a
+ * signal (lx_signal_pending_interrupts); lx_syscall_handler ends it after the
+ * call unwound. Callers run with interrupts off or accept a stale decision. */
+void lx_thread_kill(int slot) {
     u64 f; IRQ_OFF(f);
-    for (int i = 1; i < task_slots(); i++) {
-        lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
-        if (t && t->proc == p && i != self && !task_slot_dead(i)) task_kill(i);
+    lx_thread_t *t = (lx_thread_t *)task_slot_lx(slot);
+    if (!task_slot_dead(slot)) {
+        if (t && t->frame) { t->doomed = 1; task_wake(slot); }
+        else task_kill(slot);
     }
     IRQ_ON(f);
+}
+__attribute__((noreturn)) void lx_doomed_exit(void) {
+    lx_thread_t *t = lx_thread_current();
+    t->frame = 0;
+    task_exit_with_status(128 + 9);                 /* word_of: the group's word, else SIGKILL */
+    for (;;) {}
+}
+
+/* Every other thread of the caller's process ends (it never runs user code
+ * again). With wait, return only once they are all gone: execve is about to
+ * free the address space they run in. */
+static void kill_siblings(bool wait) {
+    lx_proc_t *p = lx_proc_current();
+    int self = task_current_idx();
+    u32 start = timer_ms();
+    for (;;) {
+        bool alive = false;
+        u64 f; IRQ_OFF(f);
+        for (int i = 1; i < task_slots(); i++) {
+            lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
+            if (!t || t->proc != p || i == self || task_slot_dead(i)) continue;
+            if (timer_ms() - start > 2000) task_kill(i);   /* stuck in the kernel: last resort */
+            else { lx_thread_kill(i); alive = !task_slot_dead(i) || alive; }
+        }
+        IRQ_ON(f);
+        if (!wait || !alive) return;
+        task_block_timed(timer_ms() + 5); task_yield();
+    }
 }
 void lx_group_exit(u32 word) {
     lx_proc_t *p = lx_proc_current();
     if (!p) return;
     if (!p->group_set) { p->group_set = true; p->group_word = word; }
-    kill_siblings();
+    kill_siblings(false);
 }
 
 void lx_robust_exit(lx_thread_t *t, u32 tid);
@@ -179,7 +210,10 @@ void lx_run_end(void) {
     for (;;) {
         bool alive = false;
         for (int i = 1; i < task_slots(); i++)
-            if (task_slot_lx(i) && i != task_current_idx() && !task_slot_dead(i)) { task_kill(i); alive = true; }
+            if (task_slot_lx(i) && i != task_current_idx() && !task_slot_dead(i)) {
+                if (timer_ms() - start > 1000) task_kill(i); else lx_thread_kill(i);   /* hard kill: last resort */
+                alive = true;
+            }
         lx_reap_dead();
         if (!alive || timer_ms() - start > 2000) break;
         task_yield();
@@ -210,6 +244,8 @@ int lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls) 
     lx_thread_t *th = lx_thread_current();
     lx_proc_t *p = th->proc;
     if (newsp >= LX_USER_MAX) return -LX_EINVAL;
+    /* Linux's arch_prctl rule: the switch-time wrmsr would #GP in ring 0 on a non-canonical base. */
+    if ((flags & CLONE_SETTLS) && tls >= LX_USER_MAX) return -LX_EPERM;
     if (flags & CLONE_THREAD) {                                 /* a thread: everything shared */
         const u64 need = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
         if ((flags & need) != need || !newsp) return -LX_EINVAL;
@@ -383,7 +419,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     if (ev) kfree(ev);
     if (rc) return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc;
 
-    kill_siblings();                              /* the point of no return */
+    kill_siblings(true);                          /* the point of no return */
     lx_vm_t *old = p->vm;
     p->vm = vm;
     task_set_cr3((u64)vm->dir);
@@ -415,8 +451,9 @@ i64 lx_sys_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     if ((i32)a > 0 && (u32)a != lx_proc_current()->pid) {
         u64 fl; IRQ_OFF(fl);
         lx_proc_t *q = find_pid((u32)a);
+        i64 rc = q ? (i64)q->pid : -LX_ESRCH;
         IRQ_ON(fl);
-        return q ? (i64)q->pid : -LX_ESRCH;
+        return rc;
     }
     return lx_proc_current()->pid;
 }

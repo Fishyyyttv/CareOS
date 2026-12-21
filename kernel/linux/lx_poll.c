@@ -208,41 +208,34 @@ i64 lx_sys_epoll_create(u64 size, u64 b, u64 c, u64 d, u64 e, u64 f) {
     if ((i64)(i32)size <= 0) return -LX_EINVAL;
     return lx_sys_epoll_create1(0, 0, 0, 0, 0, 0);
 }
-static lx_epoll_t *epoll_of(u64 epfd) {
+/* The epoll set behind epfd, held (lx_epoll_ref) so a sibling's close cannot free it; 0 and *err if none. */
+static lx_epoll_t *epoll_hold(u64 epfd, i64 *err) {
+    u64 f; IRQ_OFF(f);
     lx_fd_t *x = lx_fd_get(epfd);
-    return x && x->kind == LX_FD_EPOLL ? (lx_epoll_t *)x->obj : 0;
+    lx_epoll_t *ep = x && x->kind == LX_FD_EPOLL ? (lx_epoll_t *)x->obj : 0;
+    if (ep) lx_epoll_ref(ep, 1);
+    IRQ_ON(f);
+    *err = x ? -LX_EINVAL : -LX_EBADF;
+    return ep;
 }
-i64 lx_sys_epoll_ctl(u64 epfd, u64 op, u64 fd, u64 uev, u64 e, u64 f) {
-    (void)e; (void)f;
-    if (!lx_fd_get(epfd)) return -LX_EBADF;
-    lx_epoll_t *ep = epoll_of(epfd);
-    if (!ep) return -LX_EINVAL;
-    lx_fd_t *t = lx_fd_get(fd);
-    if (!t) return -LX_EBADF;
-    if ((i32)fd == (i32)epfd) return -LX_EINVAL;
-    if (t->kind == LX_FD_FILE || t->kind == LX_FD_DIR) return -LX_EPERM;   /* regular files: as Linux */
-    lx_epoll_event_t ev = {0, 0};
-    if (op != EPOLL_CTL_DEL && copy_from_user(&ev, (const void *)(uintptr_t)uev, sizeof ev)) return -LX_EFAULT;
+/* Changes to the interest list run with interrupts off (epoll_wait walks and compacts it the same way). */
+static i64 epoll_ctl_locked(lx_epoll_t *ep, u64 op, u64 fd, const lx_epoll_event_t *ev, epitem_t **spare, u32 *spare_cap) {
     i32 at = -1;
     for (u32 i = 0; i < ep->n; i++) if (ep->it[i].fd == (i32)fd) { at = (i32)i; break; }
     switch (op) {
     case EPOLL_CTL_ADD:
         if (at >= 0) return -LX_EEXIST;
         if (ep->n == ep->cap) {
-            u32 cap = ep->cap ? ep->cap * 2 : 16;
-            epitem_t *it = (epitem_t *)kmalloc(cap * sizeof *it);
-            if (!it) return -LX_ENOMEM;
-            if (ep->n) kmemcpy(it, ep->it, ep->n * sizeof *it);
-            u64 fl; IRQ_OFF(fl);
-            epitem_t *old = ep->it; ep->it = it; ep->cap = cap;
-            IRQ_ON(fl);
-            if (old) kfree(old);
+            if (!*spare || *spare_cap <= ep->cap) return 1;          /* caller allocates, retries */
+            if (ep->n) kmemcpy(*spare, ep->it, ep->n * sizeof **spare);
+            epitem_t *old = ep->it; ep->it = *spare; ep->cap = *spare_cap;
+            *spare = old; *spare_cap = 0;                             /* the caller frees the old array */
         }
-        ep->it[ep->n].fd = (i32)fd; ep->it[ep->n].events = ev.events; ep->it[ep->n].data = ev.data; ep->n++;
+        ep->it[ep->n].fd = (i32)fd; ep->it[ep->n].events = ev->events; ep->it[ep->n].data = ev->data; ep->n++;
         return 0;
     case EPOLL_CTL_MOD:
         if (at < 0) return -LX_ENOENT;
-        ep->it[at].events = ev.events; ep->it[at].data = ev.data;
+        ep->it[at].events = ev->events; ep->it[at].data = ev->data;
         return 0;
     case EPOLL_CTL_DEL:
         if (at < 0) return -LX_ENOENT;
@@ -251,15 +244,42 @@ i64 lx_sys_epoll_ctl(u64 epfd, u64 op, u64 fd, u64 uev, u64 e, u64 f) {
     }
     return -LX_EINVAL;
 }
+i64 lx_sys_epoll_ctl(u64 epfd, u64 op, u64 fd, u64 uev, u64 e, u64 f) {
+    (void)e; (void)f;
+    i64 rc;
+    lx_epoll_t *ep = epoll_hold(epfd, &rc);
+    if (!ep) return rc;
+    lx_fd_t *t = lx_fd_get(fd);
+    lx_epoll_event_t ev = {0, 0};
+    if (!t) rc = -LX_EBADF;
+    else if ((i32)fd == (i32)epfd) rc = -LX_EINVAL;
+    else if (t->kind == LX_FD_FILE || t->kind == LX_FD_DIR) rc = -LX_EPERM;   /* regular files: as Linux */
+    else if (op != EPOLL_CTL_DEL && copy_from_user(&ev, (const void *)(uintptr_t)uev, sizeof ev)) rc = -LX_EFAULT;
+    else {
+        epitem_t *spare = 0; u32 spare_cap = 0;
+        for (;;) {
+            u64 fl; IRQ_OFF(fl);
+            rc = epoll_ctl_locked(ep, op, fd, &ev, &spare, &spare_cap);
+            u32 want = ep->cap ? ep->cap * 2 : 16;
+            IRQ_ON(fl);
+            if (rc != 1) break;
+            if (spare) kfree(spare);
+            spare = (epitem_t *)kmalloc(want * sizeof *spare); spare_cap = want;
+            if (!spare) { rc = -LX_ENOMEM; break; }
+        }
+        if (spare) kfree(spare);
+    }
+    lx_epoll_ref(ep, -1);
+    return rc;
+}
 
 static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
-    if (!lx_fd_get(epfd)) return -LX_EBADF;
-    lx_epoll_t *ep = epoll_of(epfd);
-    if (!ep) return -LX_EINVAL;
-    if ((i64)(i32)maxev <= 0 || maxev > 4096) return -LX_EINVAL;
+    i64 err;
+    lx_epoll_t *ep = epoll_hold(epfd, &err);
+    if (!ep) return err;
+    if ((i64)(i32)maxev <= 0 || maxev > 4096) { lx_epoll_ref(ep, -1); return -LX_EINVAL; }
     lx_epoll_event_t *out = (lx_epoll_event_t *)kmalloc(maxev * sizeof *out);
-    if (!out) return -LX_ENOMEM;
-    lx_epoll_ref(ep, 1);
+    if (!out) { lx_epoll_ref(ep, -1); return -LX_ENOMEM; }
     u32 deadline = timeout_ms > 0 ? timer_ms() + (u32)timeout_ms : 0;
     if (timeout_ms > 0 && !deadline) deadline = 1;
     i64 rc;

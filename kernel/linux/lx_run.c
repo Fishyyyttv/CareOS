@@ -197,18 +197,19 @@ void linux_selftest(void) {
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
         static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test", "/System/linux/pthread_test",
-                                            "/System/linux/hello_dyn" };
-        static const int times[] = { 50, 10, 3, 5 };
-        u32 before = pmm_free_count();
-        for (u32 k = 0; k < 4; k++)
+                                            "/System/linux/hello_dyn", "/System/linux/kill_blocked" };
+        static const int times[] = { 50, 10, 3, 5, 5 };
+        u32 before = pmm_free_count(), hbefore = kmem_used();
+        for (u32 k = 0; k < 5; k++)
             for (int i = 0; vfs_resolve_path(loop[k]) && i < times[k]; i++) {
                 char *argv[1] = { (char *)loop[k] };
                 linux_run(argv[0], 1, argv, "abc\n", out, sizeof out);
             }
-        u32 after = pmm_free_count();
-        char t[96]; ksprintf(t, "[linux-test] leak: %u %u\n", before, after); serial_write(t);
+        u32 after = pmm_free_count(), hafter = kmem_used();
+        char t[128]; ksprintf(t, "[linux-test] leak: %u %u heap %u %u\n", before, after, hbefore, hafter); serial_write(t);
         u32 d = before > after ? before - after : after - before;
-        serial_write(d <= 16 ? "[linux-test] leak ok\n" : "[linux-test] LEAK\n");
+        bool heap_ok = hafter <= hbefore + 16384;              /* kernel heap, not only frames */
+        serial_write(d <= 16 && heap_ok ? "[linux-test] leak ok\n" : "[linux-test] LEAK\n");
     }
     int rc = native_run("/System/apps/hello", "", out, sizeof out);
     report("native-hello", rc, out);

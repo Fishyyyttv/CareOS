@@ -27,3 +27,6 @@ bb-pipe3 0
 bb-pipe4 0
 hello_dyn 0
 dyn_pthread 0
+review_test 0
+kill_blocked 0
+race_test 0

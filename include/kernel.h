@@ -877,6 +877,7 @@ void  task_set_linux(int idx, u64 user_rsp, void *lx);
 int   task_create_frame(const char *name, pde_t *dir, int session, const registers_t *frame, u64 fs_base, void *lx);
 int   task_slots(void);                        /* slots in use (dead ones included) */
 bool  task_slot_dead(int idx);
+void  task_slot_hold(u32 slot, bool on);   /* keep a Linux pid's slot from reuse until it is reaped */
 void *task_slot_lx(int idx);                   /* NULL unless a Linux task */
 int   task_current_idx(void);
 int   task_current_session(void);
