@@ -9,7 +9,7 @@ const char *lx_exec_error(int code) {
     switch (code) {
     case LX_E_NOTELF:  return "not an x86-64 Linux program";
     case LX_E_CAREOS:  return "this is a CareOS program; use `native run`";
-    case LX_E_INTERP:  return "its dynamic loader is missing (see /System/linux/lib)";
+    case LX_E_INTERP:  return "its dynamic loader is missing (is the CareOS-Linux disk attached?)";
     case LX_E_LOWADDR: return "non-PIE binary at 0x400000 not supported yet";
     case LX_E_BAD:     return "damaged or unsupported ELF file";
     case -LX_ENOMEM:   return "out of memory";
@@ -45,19 +45,31 @@ static int load_segments(lx_vm_t *vm, const lx_plan_t *p, const u8 *data) {
     return 0;
 }
 
-/* The dynamic loader a program names. Until phase 3's /linux root,
- * /lib64/<x> and /lib/<x> come from /System/linux/lib/<x>. */
-static fs_node_t *interp_node(const char *interp) {
-    char p[FS_PATH_MAX];
-    if (!kstrncmp(interp, "/lib64/", 7) || !kstrncmp(interp, "/lib/", 5)) {
-        const char *b = interp;
-        for (const char *s = interp; *s; s++) if (*s == '/') b = s + 1;
-        if (kstrlen(b) + 18 >= FS_PATH_MAX) return 0;
-        ksprintf(p, "/System/linux/lib/%s", b);
-    } else kstrncpy(p, interp, FS_PATH_MAX - 1);
-    p[FS_PATH_MAX - 1] = 0;
-    fs_node_t *n = vfs_resolve_path(p);
-    return n && n->type == FS_FILE && n->data ? n : 0;
+/* The dynamic loader a program names, from the guest root; held. */
+static lx_node_t *interp_node(const char *interp) {
+    char *canon = (char *)kmalloc(LX_PATH_MAX);
+    if (!canon) return 0;
+    lx_node_t *n = 0;
+    int rc = lx_walk(0, "/", interp, 0, &n, canon, 0);
+    kfree(canon);
+    if (rc) return 0;
+    if (n->type != LX_NT_REG) { lx_node_put(n); return 0; }
+    return n;
+}
+
+/* The whole file in the heap (the ELF loader reads headers and segment bytes
+ * from it). Task 5 of phase 3 maps file pages from the page cache instead. */
+static u8 *slurp(lx_node_t *n) {
+    if (!n || n->type != LX_NT_REG || !n->ops || !n->ops->read || n->size < 64 || n->size > LX_IMAGE_MAX) return 0;
+    u8 *b = (u8 *)kmalloc((u32)n->size);
+    if (!b) return 0;
+    u64 done = 0;
+    while (done < n->size) {
+        i64 r = n->ops->read(n, done, b + done, n->size - done);
+        if (r <= 0) { kfree(b); return 0; }
+        done += (u64)r;
+    }
+    return b;
 }
 
 static void map_plan(lx_vm_t *vm, const lx_plan_t *p) {
@@ -69,16 +81,18 @@ static void map_plan(lx_vm_t *vm, const lx_plan_t *p) {
 static u32 cpuid1_edx(void) { u32 a = 1, b, c = 0, d; __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return d; }
 
 /* Build a program image in a fresh address space: segments, stack, auxv. */
-int lx_image_build(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp,
+int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp,
                    u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp_out) {
-    if (!f || f->type != FS_FILE || !f->data) return LX_E_NOTELF;
+    u8 *fdata = slurp(f), *idata = 0;
+    if (!fdata) return LX_E_NOTELF;
     lx_plan_t plan, iplan;
     lx_plan_t *pl = &plan, *ip = &iplan;
-    int rc = lx_elf_plan((const u8 *)f->data, f->size, pl);
-    fs_node_t *in = 0;
+    int rc = lx_elf_plan(fdata, f->size, pl);
+    lx_node_t *in = 0;
     if (!rc && pl->interp[0]) {                         /* a dynamic program: its loader runs first */
         in = interp_node(pl->interp);
-        rc = in ? lx_elf_plan((const u8 *)in->data, in->size, ip) : LX_E_INTERP;
+        idata = slurp(in);
+        rc = idata ? lx_elf_plan(idata, in->size, ip) : LX_E_INTERP;
         if (!rc && (ip->base == 0 || ip->interp[0])) rc = LX_E_BAD;   /* the loader: ET_DYN, itself static */
     }
     if (!rc) {   /* refuse up front what would eat the memory CareOS keeps for itself */
@@ -93,7 +107,7 @@ int lx_image_build(fs_node_t *f, const char *path, const char *const *argv, cons
         map_plan(vm, pl);
         lx_mm_insert(&vm->mm, LX_STACK_TOP - LX_STACK_SIZE, LX_STACK_TOP, LX_PROT_R | LX_PROT_W, 0);
         vm->mm.brk_start = vm->mm.brk_cur = pl->brk_start;
-        rc = load_segments(vm, pl, (const u8 *)f->data);
+        rc = load_segments(vm, pl, fdata);
     }
     u64 ibase = 0;
     if (!rc && in) {                                    /* the loader goes below the mmap area */
@@ -104,10 +118,13 @@ int lx_image_build(fs_node_t *f, const char *path, const char *const *argv, cons
         }
         ibase = lx_mm_pick(&vm->mm, 0, span, false);
         if (ibase == LX_MAP_FAIL) rc = -LX_ENOMEM;
-        if (!rc) rc = lx_elf_plan_base((const u8 *)in->data, in->size, ibase, ip);
-        if (!rc) { map_plan(vm, ip); rc = load_segments(vm, ip, (const u8 *)in->data); }
+        if (!rc) rc = lx_elf_plan_base(idata, in->size, ibase, ip);
+        if (!rc) { map_plan(vm, ip); rc = load_segments(vm, ip, idata); }
     }
     u64 ientry = in ? ip->entry : 0;
+    kfree(fdata);
+    if (idata) kfree(idata);
+    if (in) lx_node_put(in);
     if (rc) { if (vm) lx_vm_put(vm); return rc; }
 
     const user_t *u = user_get_by_uid(uid);
@@ -137,7 +154,7 @@ int lx_image_build(fs_node_t *f, const char *path, const char *const *argv, cons
     return 0;
 }
 
-int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
+int lx_exec_vfs(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
                 lx_console_t *con, void (*ready)(int tid, void *ctx), void *ctx) {
     lx_vm_t *vm; u64 entry, rsp;
     int rc = lx_image_build(f, path, argv, envp, (u32)session, &vm, &entry, &rsp);

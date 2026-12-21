@@ -29,7 +29,7 @@ int main(void) {
     if (!(c = fork())) *(volatile int *)0 = 0;
     CHECK(waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
 
-    if (!(c = fork())) { execl("/System/linux/hello_raw", "hello_raw", (char *)0); _exit(99); }
+    if (!(c = fork())) { execl("/careos/System/linux/hello_raw", "hello_raw", (char *)0); _exit(99); }
     CHECK(waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 
     char *buf = malloc(64); buf[0] = 0;

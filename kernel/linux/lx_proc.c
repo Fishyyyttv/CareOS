@@ -401,10 +401,11 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     lx_thread_t *th = lx_thread_current();
     lx_proc_t *p = th->proc;
-    char abs[FS_PATH_MAX];
-    fs_node_t *node;
+    char *abs = (char *)kmalloc(LX_PATH_MAX);
+    if (!abs) return -LX_ENOMEM;
+    lx_node_t *node;
     int rc = lx_exec_lookup(upath, abs, &node);
-    if (rc) return rc;
+    if (rc) { kfree(abs); return rc; }
     char *pool = (char *)kmalloc(EXEC_STRS);
     const char **av = (const char **)kmalloc(EXEC_PTRS * 8), **ev = (const char **)kmalloc(EXEC_PTRS * 8);
     rc = (!pool || !av || !ev) ? -LX_ENOMEM : 0;
@@ -417,7 +418,8 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     if (pool) kfree(pool);
     if (av) kfree(av);
     if (ev) kfree(ev);
-    if (rc) return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc;
+    lx_node_put(node);
+    if (rc) { kfree(abs); return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc; }
 
     kill_siblings(true);                          /* the point of no return */
     lx_vm_t *old = p->vm;
@@ -425,6 +427,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     task_set_cr3((u64)vm->dir);
     lx_vm_put(old);
     kstrncpy(p->exe, abs, sizeof p->exe - 1);
+    kfree(abs);
     for (int s = 1; s <= LX_NSIG; s++)            /* handled signals go back to default */
         if (p->sighand->act[s].handler > 1) { kmemset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]); }
     lx_fd_close_on_exec(p);

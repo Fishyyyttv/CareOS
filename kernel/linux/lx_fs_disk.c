@@ -1,0 +1,120 @@
+/* CareOS kernel/linux/lx_fs_disk.c -- the CareOS-Linux disk as guest nodes.
+ * Read-only this phase (ruling P1). One node per inode, kept in a cache for
+ * good (ruling P3); file contents come through the page cache, so read() and
+ * mmap share the same frames. */
+#include "lx.h"
+#include "lx_vfs.h"
+#include "pcache.h"
+#include "pageref.h"
+
+#define DISK_DEV   0x0810u              /* 8:16, "sdb" */
+#define DISK_KEY   (1ULL << 48)
+#define ICACHE     2048u
+
+typedef struct dnode { lx_node_t n; ext2v_inode_t in; struct dnode *next; } dnode_t;
+static dnode_t *s_ic[ICACHE];
+
+static inline u64 irq_save(void) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); return f; }
+static inline void irq_restore(u64 f) { if (f & 0x200) __asm__ volatile ("sti" ::: "memory"); }
+
+static const lx_node_ops_t disk_ops;
+
+static u8 type_of(u16 mode) {
+    switch (mode & 0170000) {
+    case 0040000: return LX_NT_DIR;
+    case 0120000: return LX_NT_LNK;
+    case 0020000: return LX_NT_CHR;
+    case 0010000: return LX_NT_FIFO;
+    case 0140000: return LX_NT_SOCK;
+    default:      return LX_NT_REG;
+    }
+}
+
+/* The node of inode ino, held. */
+static int node_get(u32 ino, lx_node_t **out) {
+    u32 b = ino % ICACHE;
+    u64 f = irq_save();
+    for (dnode_t *d = s_ic[b]; d; d = d->next)
+        if (d->in.ino == ino) { d->n.refs++; irq_restore(f); *out = &d->n; return 0; }
+    irq_restore(f);
+    dnode_t *d = (dnode_t *)kmalloc(sizeof *d);
+    if (!d) return -LX_ENOMEM;
+    kmemset(d, 0, sizeof *d);
+    int rc = ext2v_inode(lxdisk_volume(), ino, &d->in);
+    if (rc) { kfree(d); return rc; }
+    lx_node_t *n = &d->n;
+    n->refs = 2;                                         /* the cache's and the caller's */
+    n->cached = true;
+    n->type = type_of(d->in.mode);
+    n->mode = d->in.mode & 07777;
+    n->uid = d->in.uid; n->gid = d->in.gid; n->nlink = d->in.links;
+    n->size = d->in.size; n->ino = ino; n->dev = DISK_DEV;
+    n->atime = d->in.atime; n->mtime = d->in.mtime; n->ctime = d->in.ctime;
+    n->ops = &disk_ops; n->priv = &d->in;
+    f = irq_save();
+    for (dnode_t *o = s_ic[b]; o; o = o->next)           /* another task made it meanwhile */
+        if (o->in.ino == ino) { o->n.refs++; irq_restore(f); kfree(d); *out = &o->n; return 0; }
+    d->next = s_ic[b]; s_ic[b] = d;
+    irq_restore(f);
+    *out = n;
+    return 0;
+}
+
+static int fill(void *obj, u64 index, u8 *page) {
+    ext2v_inode_t *in = (ext2v_inode_t *)obj;
+    kmemset(page, 0, PAGE_SIZE);
+    i64 r = ext2v_read(lxdisk_volume(), in, index * PAGE_SIZE, page, PAGE_SIZE);
+    return r < 0 ? (int)r : 0;
+}
+
+static u32 d_getpage(lx_node_t *n, u64 index) {
+    ext2v_inode_t *in = (ext2v_inode_t *)n->priv;
+    return pc_get(DISK_KEY | in->ino, index, fill, in);
+}
+
+static i64 d_read(lx_node_t *n, u64 off, void *kbuf, u64 len) {
+    if (n->type == LX_NT_DIR) return -LX_EISDIR;
+    if (off >= n->size) return 0;
+    if (len > n->size - off) len = n->size - off;
+    u8 *dst = (u8 *)kbuf;
+    u64 done = 0;
+    while (done < len) {
+        u64 pos = off + done;
+        u32 fr = d_getpage(n, pos / PAGE_SIZE);
+        if (fr == PC_FAIL) return done ? (i64)done : -LX_EIO;
+        u32 in = (u32)(pos % PAGE_SIZE);
+        u64 k = PAGE_SIZE - in < len - done ? PAGE_SIZE - in : len - done;
+        kmemcpy(dst + done, (u8 *)(uintptr_t)((u64)fr * PAGE_SIZE) + in, (size_t)k);
+        page_ref_put(fr);
+        done += k;
+    }
+    return (i64)done;
+}
+
+static int d_lookup(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) {
+    u32 ino;
+    int rc = ext2v_lookup(lxdisk_volume(), (ext2v_inode_t *)dir->priv, name, len, &ino);
+    return rc ? rc : node_get(ino, out);
+}
+
+static int d_readdir(lx_node_t *dir, u64 *cookie, char name[LX_NAME_MAX + 1], u64 *ino, u8 *dtype) {
+    u32 i;
+    int rc = ext2v_readdir(lxdisk_volume(), (ext2v_inode_t *)dir->priv, cookie, name, &i, dtype);
+    if (rc == 1) *ino = i;
+    return rc;
+}
+
+static int d_readlink(lx_node_t *n, char *buf, u32 cap) {
+    if (n->type != LX_NT_LNK) return -LX_EINVAL;
+    return ext2v_readlink(lxdisk_volume(), (ext2v_inode_t *)n->priv, buf, cap);
+}
+
+static const lx_node_ops_t disk_ops = {
+    .read = d_read, .lookup = d_lookup, .readdir = d_readdir, .readlink = d_readlink, .getpage = d_getpage,
+};
+
+lx_node_t *lx_fs_disk_root(void) {
+    if (!lxdisk_volume()) return 0;
+    lx_node_t *n;
+    return node_get(EXT2V_ROOT, &n) ? 0 : n;
+}

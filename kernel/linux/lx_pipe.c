@@ -198,6 +198,7 @@ void lx_obj_hold(lx_fd_t *x) {
     case LX_FD_PIPE_W: lx_pipe_hold((lx_pipe_t *)x->obj, true); break;
     case LX_FD_EVENT:  { u64 f; IRQ_OFF(f); ((lx_event_t *)x->obj)->refs++; IRQ_ON(f); break; }
     case LX_FD_EPOLL:  lx_epoll_ref(x->obj, 1); break;
+    case LX_FD_FILE: case LX_FD_DIR: lx_file_hold((lx_file_t *)x->obj); break;
     }
 }
 void lx_obj_release(lx_fd_t *x) {
@@ -209,6 +210,7 @@ void lx_obj_release(lx_fd_t *x) {
     case LX_FD_PIPE_W: lx_pipe_release((lx_pipe_t *)o, true); break;
     case LX_FD_EVENT:  event_unref((lx_event_t *)o); break;
     case LX_FD_EPOLL:  lx_epoll_ref(o, -1); break;
+    case LX_FD_FILE: case LX_FD_DIR: lx_file_put((lx_file_t *)o); break;
     }
 }
 

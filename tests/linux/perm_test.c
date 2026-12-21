@@ -11,13 +11,13 @@
 int main(void) {
     struct stat st;
     CHECK(getuid() == 4242);
-    CHECK(open("/System/linux/x_secret", O_RDONLY) == -1 && errno == EACCES);
-    CHECK(stat("/System/linux/x_secret", &st) == 0);              /* stat needs only search on the path */
-    CHECK(access("/System/linux/x_secret", R_OK) == -1 && errno == EACCES);
-    CHECK(opendir("/System/linux/x_private") == NULL && errno == EACCES);
-    CHECK(chdir("/System/linux/x_private") == -1 && errno == EACCES);
-    CHECK(stat("/System/linux/x_private/inner", &st) == -1 && errno == EACCES);
-    CHECK(open("/System/linux/exit42", O_RDONLY) >= 0);           /* ordinary files still open */
+    CHECK(open("/careos/System/linux/x_secret", O_RDONLY) == -1 && errno == EACCES);
+    CHECK(stat("/careos/System/linux/x_secret", &st) == 0);              /* stat needs only search on the path */
+    CHECK(access("/careos/System/linux/x_secret", R_OK) == -1 && errno == EACCES);
+    CHECK(opendir("/careos/System/linux/x_private") == NULL && errno == EACCES);
+    CHECK(chdir("/careos/System/linux/x_private") == -1 && errno == EACCES);
+    CHECK(stat("/careos/System/linux/x_private/inner", &st) == -1 && errno == EACCES);
+    CHECK(open("/careos/System/linux/exit42", O_RDONLY) >= 0);           /* ordinary files still open */
     puts("PASS");
     return 0;
 }

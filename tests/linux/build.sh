@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build every tests/linux/<name>.c into tests/linux/bin/<name> (static-pie).
 # Files whose first line is "// nostdlib" use raw syscalls, no libc; files whose
-# first line is "// dynamic" link against glibc's shared libraries, which are
-# copied from this system into bin/lib/ (loaded from /System/linux/lib).
+# first line is "// dynamic" link against glibc's shared libraries, which come
+# from the CareOS-Linux disk (Debian's glibc, newer than the one built against).
 set -e
 cd "$(dirname "$0")"
 mkdir -p bin
@@ -21,11 +21,7 @@ for src in *.c; do
     echo "  LXT   $name"
   fi
 done
-mkdir -p bin/lib
-for lib in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libm.so.6; do
-  dst="bin/lib/$(basename "$lib")"
-  if [ ! -e "$dst" ] || [ "$(readlink -f "$lib")" -nt "$dst" ]; then cp -L "$lib" "$dst"; echo "  LXT   lib/$(basename "$lib")"; fi
-done
+rm -rf bin/lib     # dynamic tests use the Linux disk's own ld-linux and libc (phase 3)
 # busybox (Task 7): built once by get_busybox.sh, then copied from its cache.
 if [ ! -e bin/busybox ]; then
   bash ./get_busybox.sh >/dev/null 2>&1 && echo "  LXT   busybox" || echo "  LXT   busybox unavailable (run tests/linux/get_busybox.sh)"

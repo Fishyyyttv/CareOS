@@ -14,14 +14,25 @@ void syscall_ui_cleanup(int tid);
 static bool s_running;
 static int  s_as_uid = -1;          /* selftest: run as this uid instead of the logged-in user */
 
-/* Bare names live in /System/linux. The absolute path becomes the program's
- * /proc/self/exe, which glibc requires to start with '/'. */
-static fs_node_t *resolve(const char *path, char *full) {
-    if (path[0] == '/') kstrncpy(full, path, FS_PATH_MAX - 1);
-    else if (kstrlen(path) + 15 < FS_PATH_MAX) ksprintf(full, "/System/linux/%s", path);
-    else return 0;
-    full[FS_PATH_MAX - 1] = 0;
-    return vfs_resolve_path(full);
+/* A path is walked from the guest root; a bare name is looked up in CareOS's
+ * /System/linux (as /careos/System/linux), then along PATH. The canonical path
+ * becomes the program's /proc/self/exe, which glibc requires to start with '/'.
+ * 0 with *out held, or -errno. */
+static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **out) {
+    if (name[0] == '/' || kstrchr(name, '/')) return lx_walk(c, "/", name, 0, out, full, 0);
+    static const char *const dirs[] = { "/careos/System/linux/", "/usr/local/bin/", "/usr/bin/", "/bin/" };
+    char *p = (char *)kmalloc(LX_PATH_MAX);
+    if (!p) return -LX_ENOMEM;
+    int rc = -LX_ENOENT;
+    for (u32 i = 0; i < 4 && rc; i++) {
+        if (kstrlen(dirs[i]) + kstrlen(name) >= LX_PATH_MAX) { rc = -LX_ENAMETOOLONG; break; }
+        ksprintf(p, "%s%s", dirs[i], name);
+        rc = lx_walk(c, "/", p, 0, out, full, 0);
+        if (!rc && (*out)->type != LX_NT_REG) { lx_node_put(*out); rc = -LX_ENOENT; }
+        else if (rc && rc != -LX_ENOENT && rc != -LX_ENOTDIR) break;
+    }
+    kfree(p);
+    return rc;
 }
 
 typedef struct { const char *input; char *out; u32 cap, uid, gid; } run_ctx_t;
@@ -36,20 +47,23 @@ static void run_ready(int tid, void *p) {
 int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
     if (out && cap) out[0] = '\0';
     if (s_running) return -1000;
-    static char path[FS_PATH_MAX];
-    fs_node_t *f = resolve(name, path);
-    if (!f) return LX_E_NOTELF - 1000;
+    static char path[LX_PATH_MAX];
     u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : user_current_uid();
     const user_t *usr = user_get_by_uid(uid);
     u32 gid = usr ? usr->gid : uid;
+    lx_node_t *f;
     {   /* exec needs x on the file and search on its directories, as that user */
         cred_t c; kmemset(&c, 0, sizeof c);
         c.valid = true; c.uid = c.euid = uid; c.gid = c.egid = gid;
         c.caps = user_is_admin(uid) ? CAP_DEFAULT_ADMIN : CAP_DEFAULT_USER;
-        if (vfs_access_path(&c, f, ACC_X)) return -LX_EACCES - 1000;
+        int e = resolve(&c, name, path, &f);
+        if (e) return (e == -LX_ENOENT ? LX_E_NOTELF : e) - 1000;
+        if (f->type != LX_NT_REG) e = -LX_EACCES;
+        if (!e) e = lx_node_access(f, &c, ACC_X);
+        if (e) { lx_node_put(f); return e - 1000; }
     }
-    static const char *const envp[] = { "HOME=/", "PATH=/System/linux", "TERM=dumb", "LANG=C.UTF-8",
-                                        "LD_LIBRARY_PATH=/System/linux/lib", 0 };
+    static const char *const envp[] = { "HOME=/", "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
+                                        "TERM=dumb", "LANG=C.UTF-8", 0 };
     const char *av[33];
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
@@ -57,8 +71,9 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
     s_running = true;
     run_ctx_t rc_ = { input ? input : "", out, cap, uid, gid };
     lx_console_t *con = lx_console_new(input, out, cap);
-    if (!con) { s_running = false; return -LX_ENOMEM - 1000; }
+    if (!con) { s_running = false; lx_node_put(f); return -LX_ENOMEM - 1000; }
     int tid = lx_exec_vfs(f, path, av, envp, (int)uid, con, run_ready, &rc_);
+    lx_node_put(f);
     lx_console_put(con);                              /* the program holds it now */
     if (tid < 0) { s_running = false; return tid - 1000; }
     u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
@@ -187,7 +202,7 @@ void linux_selftest(void) {
         fs_node_t *c = dir->children[i];
         if (!c || c->type != FS_FILE) continue;
         if (!kstrncmp(c->name, "x_", 2) || !kstrcmp(c->name, "busybox") || !kstrcmp(c->name, "perm_test")) continue;
-        char path[FS_PATH_MAX]; ksprintf(path, "/System/linux/%s", c->name);
+        char path[FS_PATH_MAX + 8]; ksprintf(path, "/careos/System/linux/%s", c->name);
         char *argv[1] = { path };
         int rc = linux_run(path, 1, argv, "abc\n", out, sizeof out);
         report(c->name, rc, out);
@@ -195,14 +210,14 @@ void linux_selftest(void) {
     if (vfs_resolve_path("/System/linux/busybox")) {   /* a real-world program: busybox applets */
         static const struct { const char *name, *input; int argc; const char *argv[4]; const char *want; } bb[] = {
             { "bb-echo", "",          3, { "busybox", "echo", "hi" }, "hi\n" },
-            { "bb-ls",   "",          3, { "busybox", "ls", "/System" }, 0 },
-            { "bb-cat",  "",          3, { "busybox", "cat", "/System/install-native.cl" }, 0 },
+            { "bb-ls",   "",          3, { "busybox", "ls", "/careos/System" }, 0 },
+            { "bb-cat",  "",          3, { "busybox", "cat", "/careos/System/install-native.cl" }, 0 },
             { "bb-sh",   "",          4, { "busybox", "sh", "-c", "echo a; pwd; echo $((2+3))" }, 0 },
             { "bb-wc",   "1\n2\n3\n", 3, { "busybox", "wc", "-l" }, "3\n" },
             { "bb-pipe1", "", 4, { "busybox", "sh", "-c", "echo hello world | wc -w" }, "2\n" },
-            { "bb-pipe2", "", 4, { "busybox", "sh", "-c", "ls /System | sort -r | head -n 2" }, "version\nsamples\n" },
+            { "bb-pipe2", "", 4, { "busybox", "sh", "-c", "ls /careos/System | sort -r | head -n 2" }, "version\nsamples\n" },
             { "bb-pipe3", "", 4, { "busybox", "sh", "-c", "for i in 1 2 3; do echo $i; done | wc -l" }, "3\n" },
-            { "bb-pipe4", "", 4, { "busybox", "sh", "-c", "grep -c app_ /System/install-native.cl" }, "4\n" },
+            { "bb-pipe4", "", 4, { "busybox", "sh", "-c", "grep -c app_ /careos/System/install-native.cl" }, "4\n" },
         };
         for (u32 i = 0; i < sizeof bb / sizeof bb[0]; i++) {
             char *argv[4];
@@ -232,17 +247,24 @@ void linux_selftest(void) {
         s_as_uid = -1;
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test", "/System/linux/pthread_test",
-                                            "/System/linux/hello_dyn", "/System/linux/kill_blocked" };
-        static const int times[] = { 50, 10, 3, 5, 5 };
-        u32 before = pmm_free_count(), hbefore = kmem_used();
-        for (u32 k = 0; k < 5; k++)
-            for (int i = 0; vfs_resolve_path(loop[k]) && i < times[k]; i++) {
-                char *argv[1] = { (char *)loop[k] };
-                linux_run(argv[0], 1, argv, "abc\n", out, sizeof out);
-            }
+        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test" };
+        static const int times[] = { 50, 10, 3, 5, 5, 5 };
+        #define NLOOP (sizeof times / sizeof times[0])
+        /* One warm-up round first: the page cache and the guest node caches keep
+         * what it reads for good (phase-3 ruling P3), which is not a leak. */
+        u32 before = 0, hbefore = 0;
+        u64 pc0 = 0, pc1 = 0;
+        for (int round = 0; round < 2; round++) {
+            if (round == 1) { before = pmm_free_count(); hbefore = kmem_used(); pc_stats(&pc0, 0, 0); }
+            for (u32 k = 0; k < NLOOP; k++)
+                for (int i = 0; i < (round ? times[k] : 1); i++) {
+                    char *argv[1] = { (char *)loop[k] };
+                    linux_run(loop[k], 1, argv, "abc\n", out, sizeof out);
+                }
+        }
         u32 after = pmm_free_count(), hafter = kmem_used();
-        char t[128]; ksprintf(t, "[linux-test] leak: %u %u heap %u %u\n", before, after, hbefore, hafter); serial_write(t);
+        pc_stats(&pc1, 0, 0);
+        char t[160]; ksprintf(t, "[linux-test] leak: %u %u heap %u %u pcache %u %u\n", before, after, hbefore, hafter, (u32)pc0, (u32)pc1); serial_write(t);
         u32 d = before > after ? before - after : after - before;
         bool heap_ok = hafter <= hbefore + 16384;              /* kernel heap, not only frames */
         serial_write(d <= 16 && heap_ok ? "[linux-test] leak ok\n" : "[linux-test] LEAK\n");

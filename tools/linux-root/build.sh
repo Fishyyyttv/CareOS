@@ -54,7 +54,7 @@ done
 # The CareOS overlay, mount points, and test fixtures.
 cp -a "$HERE/overlay/." "$T/"
 mkdir -p "$T/proc" "$T/dev" "$T/sys" "$T/tmp" "$T/run" "$T/home" "$T/root"
-chmod 1777 "$T/tmp"
+chmod 1777 "$T/tmp"; chmod 700 "$T/root"
 F=$T/opt/careos-test
 mkdir -p "$F/many"
 printf 'hello from the linux disk\n' > "$F/hello.txt"

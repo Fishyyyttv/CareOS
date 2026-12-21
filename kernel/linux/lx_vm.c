@@ -104,19 +104,30 @@ void lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot) {
     __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
 }
 
-/* Make page va (inside a region allowing the access) usable; 0 or -LX_EFAULT/-LX_ENOMEM. */
-static int resolve_locked(lx_vm_t *vm, u64 va, bool write) {
+#define NEED_PAGE 1
+
+/* Make page va (inside a region allowing the access) usable; 0 or -LX_EFAULT/-LX_ENOMEM.
+ * A file page not yet in hand returns NEED_PAGE with *node / *index set: the
+ * caller fetches it with interrupts on (it may read the disk) and calls again
+ * with *have holding that frame. */
+static int resolve_locked(lx_vm_t *vm, u64 va, bool write, lx_node_t **node, u64 *index, u32 *have) {
     const lx_region_t *rg = region_at(&vm->mm, va);
     if (!rg) return -LX_EFAULT;
     if (write ? !(rg->prot & LX_PROT_W) : !(rg->prot & (LX_PROT_R | LX_PROT_W | LX_PROT_X))) return -LX_EFAULT;
     u64 *pte = paging_pte(vm->dir, va);
     if (!pte || !(*pte & PTE_PRESENT)) {
+        lx_node_t *n = (lx_node_t *)rg->file;
+        u64 off = rg->foff + (va - rg->start);
+        bool want = n && off < n->size;
+        if (want && (*have == ~0u || *node != n || *index != off / PG)) {   /* none yet, or the region changed */
+            *node = n; *index = off / PG;
+            return NEED_PAGE;
+        }
         u8 *k = lx_vm_map_new(vm, va, (rg->prot & LX_PROT_W) != 0);
         if (!k) return -LX_ENOMEM;
-        if (rg->file) {                                  /* file-backed: its bytes, zeroes past EOF */
-            const fs_node_t *n = (const fs_node_t *)rg->file;
-            u64 off = rg->foff + (va - rg->start);
-            if (n->data && off < n->size) kmemcpy(k, n->data + off, (size_t)(n->size - off < PG ? n->size - off : PG));
+        if (want) {                                      /* file-backed: its bytes, zeroes past EOF */
+            u64 len = n->size - off < PG ? n->size - off : PG;
+            kmemcpy(k, (const u8 *)((u64)*have * PAGE_SIZE), (size_t)len);
         }
         return 0;
     }
@@ -138,9 +149,19 @@ static int resolve_locked(lx_vm_t *vm, u64 va, bool write) {
 }
 
 static int resolve(lx_vm_t *vm, u64 va, bool write) {
-    u64 f = lx_irq_save();
-    int rc = resolve_locked(vm, va, write);
-    lx_irq_restore(f);
+    lx_node_t *node = 0; u64 index = 0; u32 have = ~0u;
+    int rc;
+    for (int tries = 0; ; tries++) {
+        u64 f = lx_irq_save();
+        rc = resolve_locked(vm, va, write, &node, &index, &have);
+        lx_irq_restore(f);
+        if (rc != NEED_PAGE) break;
+        if (have != ~0u) page_ref_put(have);
+        have = ~0u;
+        if (tries > 8) { rc = -LX_EFAULT; break; }       /* the mapping keeps changing under us */
+        if (!node->ops || !node->ops->getpage || (have = node->ops->getpage(node, index)) == ~0u) { rc = -LX_EFAULT; break; }
+    }
+    if (have != ~0u) page_ref_put(have);
     return rc;
 }
 
@@ -213,9 +234,14 @@ int lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len) {
     while (len) {
         u64 va = uaddr & ~(PG - 1);
         if (uaddr < LX_USER_MIN || uaddr >= LX_USER_MAX) return -LX_EFAULT;
-        u64 f = lx_irq_save();                        /* resolve and copy as one step */
-        if (resolve_locked(vm, va, true)) { lx_irq_restore(f); return -LX_EFAULT; }
-        u64 *pte = paging_pte(vm->dir, va);
+        u64 f = 0, *pte = 0;
+        for (int tries = 0; ; tries++) {              /* resolved (maybe reading the file), then checked and copied as one step */
+            if (tries > 8 || resolve(vm, va, true)) return -LX_EFAULT;
+            f = lx_irq_save();
+            pte = paging_pte(vm->dir, va);
+            if (pte && (*pte & PTE_PRESENT) && (*pte & PTE_RW)) break;
+            lx_irq_restore(f);
+        }
         u32 n = (u32)(PG - (uaddr & (PG - 1)));
         if (n > len) n = len;
         kmemcpy((u8 *)(uintptr_t)((*pte & 0x000FFFFFFFFFF000ULL) + (uaddr & (PG - 1))), s, n);

@@ -67,6 +67,13 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_ENODEV  19
 #define LX_ENAMETOOLONG 36
 #define LX_E2BIG_   7   /* E2BIG */
+#define LX_EBUSY   16
+#define LX_EXDEV   18
+#define LX_ENOSPC  28
+#define LX_ENOTEMPTY 39
+#define LX_ELOOP   40
+#define LX_ENODATA 61
+#define LX_EOPNOTSUPP 95
 
 #define LX_MAX_SEG 16
 
@@ -97,7 +104,7 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 /* Per-process memory regions (lx_mm.c, pure; host-tested). */
 #define LX_MM_MAX   8192          /* regions per address space (Linux allows 65530) */
 #define LX_MAP_FAIL (~0ULL)
-/* file/foff: a file-backed private mapping (an fs_node_t in the kernel) and the
+/* file/foff: a file-backed private mapping (an lx_node_t in the kernel) and the
  * file offset of `start`; NULL for anonymous memory. */
 typedef struct { u64 start, end; u32 prot, flags; void *file; u64 foff; } lx_region_t;
 typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur; } lx_mm_t;
@@ -115,6 +122,7 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 
 #ifndef HOST_TEST
 /* ── Kernel side ──────────────────────────────────────────────────────────── */
+#include "lx_vfs.h"
 
 
 /* File descriptors (lx_sys_file.c). */
@@ -130,7 +138,8 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #define LX_FD_EVENT  6
 #define LX_FD_EPOLL  7
 /* obj: the pipe / eventfd / epoll set (lx_pipe.c, lx_poll.c); each fd entry holds a reference. */
-typedef struct { u8 kind, std; u32 flags; fs_node_t *node; void *obj; u64 off; char path[FS_PATH_MAX]; } lx_fd_t;
+/* obj for LX_FD_FILE / LX_FD_DIR: an lx_file_t (lx_vfs.h), shared by dup and fork. */
+typedef struct { u8 kind, std; u32 flags; void *obj; } lx_fd_t;
 
 /* Readiness (lx_poll.c). A task waits on an object by joining its queue. */
 #define LX_POLLIN   0x001
@@ -217,13 +226,13 @@ typedef struct lx_proc {
     u32 status;                       /* wait status word once a zombie */
     bool group_set; u32 group_word;   /* exit_group / fatal signal: the whole process's status */
     lx_console_t *con;
-    char exe[FS_PATH_MAX];
+    char exe[LX_PATH_MAX];            /* canonical guest path of the program */
     lx_vm_t *vm;                      /* regions, brk, page directory */
     lx_sighand_t *sighand;
     u64 pending;                      /* process-directed signals */
     lx_kinfo_t info[LX_NSIG + 1];
     lx_fd_t *fdc[LX_FD_LIMIT / LX_FD_CHUNK];   /* fd n is fdc[n/64][n%64]; chunks never move */
-    char cwd[FS_PATH_MAX];
+    char cwd[LX_PATH_MAX];            /* canonical guest path */
 } lx_proc_t;
 
 /* A CareOS task running Linux code (task_lx() points here). */
@@ -249,9 +258,9 @@ void lx_proc_register(lx_proc_t *p);  /* into the process table */
 void lx_run_end(void);                /* kill and reap every Linux process (end of a linux_run) */
 lx_vm_t *lx_vm_fork(lx_vm_t *parent); /* copy-on-write copy */
 int  lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len);   /* into another address space */
-int  lx_image_build(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp,
+int  lx_image_build(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp,
                     u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp);
-int  lx_exec_lookup(u64 upath, char *abs, fs_node_t **out);   /* execve: resolve + CareOS x check */
+int  lx_exec_lookup(u64 upath, char *abs, lx_node_t **out);   /* execve: walk + x check; *out held */
 void lx_fd_close_on_exec(lx_proc_t *p);
 int  lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src);   /* fork: 0 or -ENOMEM */
 void lx_fd_free(lx_proc_t *p);
@@ -285,7 +294,7 @@ const char *lx_sys_name(u64 nr);
 
 void lx_init(void);
 /* Loads with interrupts on; ready(tid, ctx) runs with them off, before the task can run. */
-int  lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
+int  lx_exec_vfs(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
                  lx_console_t *con, void (*ready)(int tid, void *ctx), void *ctx);
 int  linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap);
 void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
@@ -313,7 +322,7 @@ LX_SYS(lx_sys_epoll_pwait); LX_SYS(lx_sys_eventfd); LX_SYS(lx_sys_eventfd2); LX_
 LX_SYS(lx_sys_clock_nanosleep); LX_SYS(lx_sys_pause); LX_SYS(lx_sys_prctl);
 LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_dup); LX_SYS(lx_sys_dup2);
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
-LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
+LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_lstat); LX_SYS(lx_sys_fchdir); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
 LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
 LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);

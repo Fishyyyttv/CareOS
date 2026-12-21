@@ -53,15 +53,15 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
     lx_mm_t *mm = &vm->mm;
     if (len == 0) return -LX_EINVAL;
     if ((flags & (MAP_SHARED | MAP_PRIVATE)) == 0) return -LX_EINVAL;
-    fs_node_t *file = 0;
+    lx_node_t *file = 0;
     if (!(flags & MAP_ANONYMOUS)) {
         if (off & (PG - 1)) return -LX_EINVAL;
         lx_fd_t *x = lx_fd_get(fd);
         if (!x) return -LX_EBADF;
         if (x->kind != LX_FD_FILE) return -LX_EACCES;
         if ((flags & MAP_SHARED) && (prot & LX_PROT_W)) return -LX_EACCES;   /* no write-back to files */
-        file = x->node;
-        if (!file) return -LX_EBADF;
+        file = ((lx_file_t *)x->obj)->node;           /* disk and CareOS nodes stay cached: no reference kept */
+        if (!file->ops || !file->ops->getpage) return -LX_ENODEV;
         flags &= ~(u64)MAP_SHARED;
     }
     if (too_big(len)) return -LX_ENOMEM;
