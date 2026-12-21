@@ -50,4 +50,6 @@ curl-badca 60
 py-net 0
 slow_reader 0
 both-stacks 0
+arp-lost 0
+net-lock 0
 unimplemented 0

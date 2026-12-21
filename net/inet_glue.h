@@ -12,6 +12,8 @@ void inet_pump_loop(void);              /* carry loopback segments until there a
 void inet_pump_wire(void);              /* send what is due; the network lock is held */
 void inet_pump_reset(void);             /* the task that was sending is gone */
 bool inet_wire_busy(void);              /* somebody has an endpoint on the network */
+extern bool net_arp_lossy;
+void net_arp_flush(void);               /* selftest: forget all neighbours (net.c) */
 u32  inet_settle(void);                 /* selftest: ends TIME_WAIT early; how many endpoints are left */
 void inet_kick(bool wire);              /* after a call that may have something to send */
 #endif

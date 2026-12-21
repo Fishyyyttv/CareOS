@@ -266,12 +266,21 @@ void net_poll(void){ if (e1000_is_up()) { e1000_poll(); inet_pump_wire(); } }   
  * than block the desktop. */
 static volatile int s_net_lock = 0;
 static task_t *volatile s_net_owner;
+static volatile u32 s_net_owner_id;
+/* Interrupts off, so that the lock never goes without the name of its owner: one
+ * that was killed while it had the network does not take it along. */
 bool net_trylock(void) {
-    if (__sync_lock_test_and_set(&s_net_lock, 1)) return false;
-    s_net_owner = task_current();
-    return true;
+    u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    if (s_net_lock && s_net_owner) {
+        task_t *t = task_get(s_net_owner_id);
+        if (!t || t->state == TASK_DEAD) { s_arp_wait = false; inet_pump_reset(); s_net_lock = 0; serial_write("[NET] taken back from a task that ended\n"); }
+    }
+    bool got = !s_net_lock;
+    if (got) { s_net_lock = 1; s_net_owner = task_current(); s_net_owner_id = s_net_owner->id; }
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    return got;
 }
-void net_lock(void)    { while (__sync_lock_test_and_set(&s_net_lock, 1)) task_yield(); s_net_owner = task_current(); }
+void net_lock(void)    { while (!net_trylock()) task_yield(); }
 void net_unlock(void)  { s_net_owner = NULL; __sync_lock_release(&s_net_lock); }
 /* This task was torn out of what it did (gui/hang.c): nobody else would ever let
  * go of the network for it, and DHCP could not renew. */
@@ -306,10 +315,17 @@ static void arp_set(u32 ip, const u8 mac[6]){
             return;
         }
     }
-    arp_cache[0].ip = ip;
-    kmemcpy(arp_cache[0].mac, mac, 6);
-    arp_cache[0].valid = true;
+    /* Full: the next in turn makes room, never the router. */
+    static u32 turn;
+    do turn = (turn + 1) % ARP_CACHE_SZ; while (arp_cache[turn].ip == nic_gateway);
+    arp_cache[turn].ip = ip;
+    kmemcpy(arp_cache[turn].mac, mac, 6);
 }
+
+#ifdef CAREOS_LINUX_SELFTEST
+bool net_arp_lossy;                            /* every other answer is lost: QEMU's own come at once, a real network's do not */
+void net_arp_flush(void) { kmemset(arp_cache, 0, sizeof arp_cache); }
+#endif
 
 void arp_request(u32 tgt){
     u8 *f = tx_frame;
@@ -356,33 +372,8 @@ static void arp_reply(const arp_packet_t *req){
 
 /* IPv4 */
 static u16 ip_id = 0;
-void ip_send(u32 dst, u8 proto, const u8 *data, u32 dlen){
-    u32 nexthop = dst;
-    if (nic_netmask && (dst & nic_netmask) != (nic_ip & nic_netmask)) nexthop = nic_gateway;
-
-    u8 *dst_mac = arp_lookup(nexthop);
-    if (!dst_mac) {
-        /* Resolve ARP synchronously. The reply only lands when the NIC is
-         * polled, so pump it here (retrying the request) instead of a blind
-         * wait -- otherwise the first packet to any next-hop, e.g. the gateway
-         * for an outbound TCP SYN, is silently dropped. The guard avoids
-         * re-entering net_poll if we were called from inside RX processing. */
-        if (s_arp_wait) { arp_request(nexthop); return; }
-        s_arp_wait = true;
-        arp_request(nexthop);
-        for (int t = 0; t < 40 && !dst_mac; t++) {
-            net_poll();
-            dst_mac = arp_lookup(nexthop);
-            if (dst_mac) break;
-            if ((t & 7) == 7) arp_request(nexthop);
-            timer_wait(5);
-        }
-        s_arp_wait = false;
-        if (!dst_mac) {
-            return;   /* ARP unresolved, drop */
-        }
-    }
-
+static u32 next_hop(u32 dst) { return nic_netmask && (dst & nic_netmask) != (nic_ip & nic_netmask) ? nic_gateway : dst; }
+static void ip_frame(const u8 *dst_mac, u32 dst, u8 proto, const u8 *data, u32 dlen){
     if (34 + dlen > sizeof tx_frame || 20 + dlen > 1500) {   /* bigger than one Ethernet frame */
         serial_write("[net] ip_send: packet too big, dropped\n");
         return;
@@ -409,6 +400,41 @@ void ip_send(u32 dst, u8 proto, const u8 *data, u32 dlen){
 
     kmemcpy(f + 34, data, dlen);
     net_send_frame(f, 14 + tot);
+}
+/* Without waiting: false when the neighbour is not known (asked for when `ask`). */
+bool ip_try_send(u32 dst, u8 proto, const u8 *data, u32 dlen, bool ask){
+    u32 hop = next_hop(dst);
+    const u8 *mac = arp_lookup(hop);
+    if (!mac) { if (ask) arp_request(hop); return false; }
+    ip_frame(mac, dst, proto, data, dlen);
+    return true;
+}
+void ip_send(u32 dst, u8 proto, const u8 *data, u32 dlen){
+    u32 nexthop = next_hop(dst);
+
+    u8 *dst_mac = arp_lookup(nexthop);
+    if (!dst_mac) {
+        /* Resolve ARP synchronously. The reply only lands when the NIC is
+         * polled, so pump it here (retrying the request) instead of a blind
+         * wait -- otherwise the first packet to any next-hop, e.g. the gateway
+         * for an outbound TCP SYN, is silently dropped. The guard avoids
+         * re-entering net_poll if we were called from inside RX processing. */
+        if (s_arp_wait) { arp_request(nexthop); return; }
+        s_arp_wait = true;
+        arp_request(nexthop);
+        for (int t = 0; t < 40 && !dst_mac; t++) {
+            net_poll();
+            dst_mac = arp_lookup(nexthop);
+            if (dst_mac) break;
+            if ((t & 7) == 7) arp_request(nexthop);
+            timer_wait(5);
+        }
+        s_arp_wait = false;
+        if (!dst_mac) {
+            return;   /* ARP unresolved, drop */
+        }
+    }
+    ip_frame(dst_mac, dst, proto, data, dlen);
 }
 
 /* ICMP */
@@ -645,6 +671,10 @@ void net_handle_frame(const u8 *frame, u32 len){
         u16 op = ntohs16(a->opcode);
         u32 sender_ip = ntohl32(a->sender_ip);
         u32 target_ip = ntohl32(a->target_ip);
+#ifdef CAREOS_LINUX_SELFTEST
+        static u32 answers;
+        if (net_arp_lossy && op == 2 && (++answers & 1)) return;
+#endif
         if (sender_ip) arp_set(sender_ip, a->sender_mac);     /* 0: somebody only looks whether an address is free */
         if (op == 1 && target_ip == nic_ip) arp_reply(a);
         return;

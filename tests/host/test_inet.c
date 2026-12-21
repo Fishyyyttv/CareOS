@@ -278,12 +278,37 @@ static void t_reuse_after_close(void) {        /* a server restarts on its port;
     for (int k = 0; k < 5; k++) { inet_ep_t *a, *b; pair(8040, &a, &b); CHECK(bulk(a, b, 3000) > 0); inet_close(b); inet_close(a); run(30); }
 }
 
+static void t_eof_after_reset(void) {          /* the server answers, closes, and resets what we still send */
+    inet_ep_t *a, *b; char g[8]; pair(8050, &a, &b);
+    inet_send(b, "abc", 3); inet_close(b); run(30); inet_send(a, "x", 1); run(30);
+    CHECK(inet_recv(a, g, 8, false) == 3 && inet_recv(a, g, 8, false) == 0 && inet_recv(a, g, 8, false) == 0);
+    CHECK(inet_send(a, "y", 1) == -INET_E_PIPE);
+    inet_close(a);
+}
+static void t_listener_shutdown(void) {
+    int one = 1; inet_ep_t *l = inet_new(INET_TCP, wake, &one), *c = inet_new(INET_TCP, NULL, NULL);
+    CHECK(inet_bind(l, LO, 8060, true) == 0 && inet_listen(l, 4) == 0 && inet_connect(c, LO, 8060, now) == -INET_E_INPROGRESS); run(30);
+    CHECK(inet_shutdown(l, false, true) == 0 && (inet_ready(l) & INET_IN));              /* only the write side: nothing happens */
+    woke = 0; CHECK(inet_shutdown(l, true, true) == 0 && woke > 0 && !inet_listening(l) && !inet_accept(l, NULL, NULL)); run(30);
+    char g; CHECK(inet_recv(c, &g, 1, false) == -INET_E_CONNRESET);
+    CHECK(inet_listen(l, 4) == 0); inet_close(c); inet_close(l);
+}
+static void t_udp_full(void) {
+    int one = 1; inet_config(0x0A00020Fu); inet_ep_t *u = inet_new(INET_UDP, wake, &one); int n = 0; u8 o[INET_SEG_MAX]; u32 s, d; u8 p;
+    while (n < 5000 && inet_sendto(u, 0x0A000202u, 9, "x", 1) == 1) n++;
+    CHECK(n > 0 && n < 5000 && !(inet_ready(u) & INET_OUT)); woke = 0;
+    CHECK(inet_output(now, INET_WIRE, o, &s, &d, &p) && woke == 1000 && (inet_ready(u) & INET_OUT));
+    while (inet_output(now, INET_WIRE, o, &s, &d, &p)) { } CHECK(woke == 1000);
+    inet_close(u); inet_config(0);
+}
+
 int main(void) {
     static const struct { const char *n; void (*f)(void); } T[] = {
         {"handshake",t_handshake},{"bulk_clean",t_bulk_clean},{"bulk_lossy",t_bulk_lossy},{"fin_after_gap",t_fin_after_gap},
         {"half_close",t_half_close},{"zero_window",t_zero_window},{"lost_window_update",t_lost_window_update},{"prompt_window_update",t_prompt_window_update},{"refused",t_refused},{"syn_timeout",t_syn_timeout},{"reset",t_reset},
         {"dead_peer",t_dead_peer},{"backlog",t_backlog},{"ports",t_ports},{"udp",t_udp},{"bad_segments",t_bad_segments},
         {"seq_wrap",t_seq_wrap},{"wake",t_wake},{"reuse_after_close",t_reuse_after_close},
+        {"eof_after_reset",t_eof_after_reset},{"listener_shutdown",t_listener_shutdown},{"udp_full",t_udp_full},
     };
     inet_seed(0x1234567890ULL);
     for (u32 i = 0; i < sizeof T / sizeof T[0]; i++) { in = T[i].n; clean(); T[i].f(); drain(); }

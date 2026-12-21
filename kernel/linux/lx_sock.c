@@ -570,7 +570,7 @@ static i64 many(u64 fd, u64 vec, u32 n, u32 flags, bool out, u32 deadline) {
         u32 len = (u32)r;
         if (copy_to_user(UP(at + 56), &len, 4)) { r = -LX_EFAULT; break; }
         if (flags & MSG_WAITFORONE) flags |= MSG_DONTWAIT;
-        if (deadline && (i32)(timer_ms() - deadline) >= 0) { done++; break; }
+        if ((deadline && (i32)(timer_ms() - deadline) >= 0) || lx_signal_pending_interrupts()) { done++; break; }
     }
     lx_sock_put(s);
     return done ? (i64)done : r;

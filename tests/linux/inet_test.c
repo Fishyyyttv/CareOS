@@ -137,11 +137,43 @@ static void host_udp(void) {
     int c = socket(AF_INET, SOCK_DGRAM, 0), ok = 0; char b[2000], o[1400]; struct sockaddr_in a = at(HOST, 18007); struct timeval tv = { 0, 500000 }; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); connect(c, SA(a));
     memset(o, 'u', sizeof o); for (int i = 0; i < 20; i++) { o[0] = (char)i; send(c, o, sizeof o, 0); if (recv(c, b, sizeof b, 0) == (ssize_t)sizeof o && b[0] == i) ok++; } CHECK(ok >= 19); close(c);
 }
-int main(void) {
+static void accept_shutdown(void) {             /* shutdown() ends an accept() that waits */
+    int port, l = server(&port), st; fflush(stdout); pid_t p = fork();
+    if (!p) { int c = accept(l, 0, 0); _exit(c == -1 && errno == EINVAL ? 0 : 1); }
+    usleep(100000); CHECK(shutdown(l, SHUT_RDWR) == 0);
+    for (int i = 0; i < 100 && waitpid(p, &st, WNOHANG) == 0; i++) { usleep(10000); if (i == 98) kill(p, SIGKILL); }
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0); close(l);
+}
+static void answer_then_reset(void) {           /* a whole answer, then end of file, whatever we still sent */
+    int port, l = server(&port), c = tcp(); char b[8]; struct sockaddr_in a = at("127.0.0.1", port); CHECK(connect(c, SA(a)) == 0); int s = accept(l, 0, 0);
+    CHECK(write(s, "abc", 3) == 3); close(s); usleep(30000); CHECK(write(c, "x", 1) == 1); usleep(30000);
+    CHECK(read(c, b, 8) == 3 && read(c, b, 8) == 0); close(c); close(l);
+}
+static void absent(void) {                      /* machines that are not there must not slow down one that is */
+    int c = tcp(), s[30], u = socket(AF_INET, SOCK_DGRAM, 0), ok = 0; char b, ip[32]; struct sockaddr_in a = at(HOST, 18007); CHECK(connect(c, SA(a)) == 0);
+    long t = now_ms();
+    for (int i = 0; i < 30; i++) { sprintf(ip, "10.0.2.%d", 50 + i); a = at(ip, 81); s[i] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); connect(s[i], SA(a)); }
+    for (int i = 0; i < 100; i++) { sprintf(ip, "10.0.2.%d", 100 + i % 20); a = at(ip, 81); sendto(u, "x", 1, 0, SA(a)); }
+    long q = now_ms(); for (int i = 0; i < 20; i++) ok += write(c, "x", 1) == 1 && read(c, &b, 1) == 1;
+    q = now_ms() - q; t = now_ms() - t; CHECK(ok == 20 && t < 1000); if (t >= 1000) printf("  absent hosts: %ld ms in all, 20 answers in %ld ms\n", t, q);
+    for (int i = 0; i < 30; i++) close(s[i]); close(u); close(c);
+}
+/* Programs that end with connections open (run while lx_run.c keeps wiping the ARP cache). */
+static int leave(void) {
+    int ok = 0, st;
+    for (int i = 0; i < 10; i++) {
+        pid_t p = fork();
+        if (!p) { int c = tcp(); char b; struct sockaddr_in a = at(HOST, 18007); int good = connect(c, SA(a)) == 0 && write(c, "x", 1) == 1 && read(c, &b, 1) == 1; usleep(20000); _exit(!good); }   /* by now the neighbour is forgotten */
+        waitpid(p, &st, 0); ok += WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    }
+    printf("left %d of 10\n", ok); return ok != 10;
+}
+int main(int argc, char **argv) {
     if (getenv("INET_HOST")) HOST = getenv("INET_HOST");
     signal(SIGPIPE, SIG_IGN);
+    if (argc > 1 && !strcmp(argv[1], "leave")) return leave();
 #define RUN(f) do { in = #f; long t0 = now_ms(); f(); long t1 = now_ms() - t0; if (t1 > 1500) printf("  %s took %ld ms\n", #f, t1); fflush(stdout); } while (0)
-    RUN(tcp_loop); RUN(prompt); RUN(udp_loop); RUN(refused); RUN(nonblock_connect); RUN(sockopts); RUN(edges); RUN(unreachable); RUN(host_echo); RUN(host_parallel); RUN(host_udp);
+    RUN(tcp_loop); RUN(prompt); RUN(udp_loop); RUN(refused); RUN(nonblock_connect); RUN(sockopts); RUN(edges); RUN(unreachable); RUN(host_echo); RUN(host_parallel); RUN(host_udp); RUN(accept_shutdown); RUN(answer_then_reset); RUN(absent);
     printf(fails ? "inet_test: %d failed\n" : "inet_test: ok\n", fails);
     return fails != 0;
 }

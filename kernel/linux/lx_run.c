@@ -215,6 +215,35 @@ static void native_fetcher(void) {
     s_native_done = true;
     task_exit();
 }
+/* The adapter's neighbours are forgotten every few ms while programs end with connections open. */
+static void arp_wiper(void) {
+    while (!s_native_stop) { net_arp_flush(); task_sleep_until(timer_ms() + 3); }
+    s_native_done = true;
+    task_exit();
+}
+static void lock_holder(void) { net_lock(); s_native_done = true; for (;;) task_sleep_until(timer_ms() + 1000); }
+static void lock_lost(void) {                  /* a task killed while it has the network does not keep it */
+    s_native_done = false;
+    int t = task_create("x_lock", lock_holder);
+    for (u32 t0 = timer_ms(); !s_native_done && timer_ms() - t0 < 2000; ) task_sleep_until(timer_ms() + 5);
+    bool busy = !net_trylock();
+    if (!busy) net_unlock();
+    task_kill(t);
+    bool got = false;
+    for (u32 t0 = timer_ms(); !got && timer_ms() - t0 < 500; ) if (!(got = net_trylock())) task_sleep_until(timer_ms() + 5);
+    if (got) net_unlock();
+    report("net-lock", t >= 0 && s_native_done && busy && got ? 0 : 1, "");
+}
+static void arp_lost(char *out, u32 cap) {
+    s_native_stop = s_native_done = false; net_arp_lossy = true;
+    if (task_create("x_arp", arp_wiper) < 0) { report("arp-lost", 1, "no task"); return; }
+    char *argv[2] = { (char *)"inet_test", (char *)"leave" };
+    int rc = linux_run(argv[0], 2, argv, "", out, cap);
+    s_native_stop = true; net_arp_lossy = false;
+    for (u32 t0 = timer_ms(); !s_native_done && timer_ms() - t0 < 2000; ) task_sleep_until(timer_ms() + 10);
+    task_sleep_until(timer_ms() + 1500);         /* the last connections close, now that answers arrive */
+    report("arp-lost", rc, out);
+}
 static void both_stacks(char *out, u32 cap) {
     s_native_stop = s_native_done = false; s_native_ok = s_native_bad = 0;
     if (task_create("x_native", native_fetcher) < 0) { report("both-stacks", 1, "no task"); return; }
@@ -240,6 +269,7 @@ void linux_selftest(void) {
         report("disk", (int)ext2v_block_size(lxdisk_volume()), "");
         report("pcache", pcache_selftest(), "");
     }
+    lock_lost();
     for (u32 i = 0; dir && i < dir->child_count; i++) {
         fs_node_t *c = dir->children[i];
         if (!c || c->type != FS_FILE) continue;
@@ -323,6 +353,7 @@ void linux_selftest(void) {
                 serial_write("[linux-test]   FAIL output differs\n");
         }
         both_stacks(out, sizeof out);
+        arp_lost(out, sizeof out);
         report("unimplemented", (int)(lx_unimpl_count - before), "");
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
@@ -334,6 +365,7 @@ void linux_selftest(void) {
         u32 before = 0, hbefore = 0;
         u64 pc0 = 0, pc1 = 0;
         for (int round = 0; round < 2; round++) {
+            task_sleep_until(timer_ms() + 300);        /* the network task sends the last FINs */
             u32 left = inet_settle();                  /* closed connections linger for ten seconds */
             if (left) { char l[64]; ksprintf(l, "[linux-test]   FAIL %u network endpoints left\n", left); serial_write(l); }
             if (round == 1) { before = pmm_free_count(); hbefore = kmem_used(); pc_stats(&pc0, 0, 0); }
@@ -343,7 +375,8 @@ void linux_selftest(void) {
                     linux_run(loop[k], 1, argv, "abc\n", out, sizeof out);
                 }
         }
-        inet_settle();
+        task_sleep_until(timer_ms() + 300);
+        if (inet_settle()) serial_write("[linux-test]   FAIL network endpoints left at the end\n");
         u32 after = pmm_free_count(), hafter = kmem_used();
         pc_stats(&pc1, 0, 0);
         char t[160]; ksprintf(t, "[linux-test] leak: %u %u heap %u %u pcache %u %u\n", before, after, hbefore, hafter, (u32)pc0, (u32)pc1); serial_write(t);

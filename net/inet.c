@@ -73,7 +73,7 @@ struct inet_ep {
 static inet_ep_t *s_all, *s_cursor;
 static u32 s_nic, s_serial;
 static u64 s_secret = 0x9E3779B97F4A7C15ULL;
-static dgram_t *s_out, *s_outt; static u32 s_nout;
+static dgram_t *s_out, *s_outt; static u32 s_nout; static bool s_outfull;
 static struct { u32 src, dst, seq, ack; u16 sp, dp; bool with_ack; } s_rst[NRST]; static u32 s_nrst;
 
 static i32 cmp(u32 a, u32 b) { return (i32)(a - b); }
@@ -257,8 +257,9 @@ i64 inet_recv(inet_ep_t *e, void *buf, u32 n, bool peek) {
         if (!e->fin_in && e->state != S_CLOSED && (gain >= INET_RCVBUF / 4 || (cmp(e->edge, e->rcv) < (i32)(2 * MSS_WIRE) && gain >= 2 * MSS_WIRE))) e->acks = umax(e->acks, 1);
         return k;
     }
+    if (e->fin_in) return 0;                             /* the end was reached; what broke later is for the sender */
     if (e->err) return -(i64)take(e);
-    if (e->rd_shut || e->fin_in || e->state == S_CLOSED || e->state == S_TIME_WAIT) return 0;
+    if (e->rd_shut || e->state == S_CLOSED || e->state == S_TIME_WAIT) return 0;
     return -INET_E_AGAIN;
 }
 u32 inet_unread(const inet_ep_t *e) { return e->proto == INET_TCP ? e->rl : e->qh ? e->qh->len : 0; }
@@ -275,13 +276,12 @@ static void queue_fin(inet_ep_t *e) {
     e->state = e->state == S_CLOSE_WAIT ? S_LAST_ACK : S_FW1;
 }
 
+static void drop_kids(inet_ep_t *l) {
+    for (inet_ep_t *k = s_all, *nx; k; k = nx) { nx = k->next; if (k->parent == l) { reset_peer(k); ep_free(k); } }
+}
 void inet_close(inet_ep_t *e) {
     e->wake = NULL; e->ctx = NULL;
-    if (e->state == S_LISTEN) {
-        for (inet_ep_t *k = s_all, *nx; k; k = nx) { nx = k->next; if (k->parent == e) { reset_peer(k); ep_free(k); } }
-        ep_free(e);
-        return;
-    }
+    if (e->state == S_LISTEN) { drop_kids(e); ep_free(e); return; }
     if (e->proto == INET_UDP || e->state == S_CLOSED || e->state == S_SYN_SENT) { ep_free(e); return; }
     if (e->rl && e->state != S_TIME_WAIT) { reset_peer(e); ep_free(e); return; }   /* data nobody will read */
     e->orphan = true;
@@ -296,7 +296,11 @@ void inet_disconnect(inet_ep_t *e) {
 }
 int inet_shutdown(inet_ep_t *e, bool rd, bool wr) {
     if (e->proto == INET_UDP) { if (!e->peer) return -INET_E_NOTCONN; if (rd) { e->rd_shut = true; wake(e); } return 0; }
-    if (e->state == S_CLOSED || e->state == S_LISTEN || e->state == S_SYN_SENT) return -INET_E_NOTCONN;
+    if (e->state == S_LISTEN) {                          /* as Linux: it stops listening, and may start again */
+        if (rd) { drop_kids(e); e->state = S_CLOSED; wake(e); }
+        return 0;
+    }
+    if (e->state == S_CLOSED || e->state == S_SYN_SENT) return -INET_E_NOTCONN;
     if (rd) e->rd_shut = true;
     if (wr && (e->state == S_EST || e->state == S_CLOSE_WAIT)) queue_fin(e);
     wake(e);
@@ -308,7 +312,7 @@ u32 inet_ready(const inet_ep_t *e) {
     if (e->proto == INET_UDP) {
         if (e->qh || e->rd_shut) r |= INET_IN;
         if (e->err) r |= INET_ERR | INET_IN;
-        return r | INET_OUT;
+        return s_nout < UDP_OUTMAX ? r | INET_OUT : r;
     }
     if (e->state == S_LISTEN) {
         for (inet_ep_t *k = s_all; k; k = k->next) if (k->parent == e && k->ready) return INET_IN;
@@ -380,7 +384,7 @@ i64 inet_sendto(inet_ep_t *e, u32 ip, u16 port, const void *buf, u32 n) {
         if (!udp_in(src, e->lport, ip, port, (const u8 *)buf, n) && e->peer) { e->err = INET_E_CONNREFUSED; wake(e); }
         return n;
     }
-    if (s_nout >= UDP_OUTMAX) return -INET_E_AGAIN;
+    if (s_nout >= UDP_OUTMAX) { s_outfull = true; return -INET_E_AGAIN; }
     dgram_t *d = dgram_new(buf, n);
     if (!d) return -INET_E_NOBUFS;
     d->src = src; d->dst = ip; d->sport = e->lport; d->port = port;
@@ -509,6 +513,7 @@ u32 inet_output(u32 now, int where, u8 o[INET_SEG_MAX], u32 *src, u32 *dst, u8 *
         dgram_t *d = s_out;
         s_out = d->next; if (!s_out) s_outt = NULL;
         s_nout--;
+        if (s_outfull) { s_outfull = false; for (inet_ep_t *e = s_all; e; e = e->next) if (e->proto == INET_UDP) wake_for(e, INET_OUT); }
         u32 n = d->len + 8;
         wr16(o, d->sport); wr16(o + 2, d->port); wr16(o + 4, n);
         if (d->len) kmemcpy(o + 8, d->b, d->len);
@@ -661,7 +666,7 @@ static void tcp_seg(inet_ep_t *e, u32 now, const u8 *s, u32 h, u32 len) {
     }
     u32 room = INET_RCVBUF - e->rl;
     if (flags & F_RST) {
-        if (seq == e->rcv) ep_end(e, e->state == S_TIME_WAIT || e->state == S_LAST_ACK || e->state == S_CLOSING ? 0 : INET_E_CONNRESET);
+        if (seq == e->rcv) ep_end(e, e->state == S_TIME_WAIT || e->state == S_LAST_ACK || e->state == S_CLOSING ? 0 : e->state == S_CLOSE_WAIT ? INET_E_PIPE : INET_E_CONNRESET);
         else if (cmp(seq, e->rcv) > 0 && seq - e->rcv < room) e->acks = umax(e->acks, 1);     /* RFC 5961 */
         return;
     }

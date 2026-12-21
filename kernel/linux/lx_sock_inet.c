@@ -138,7 +138,12 @@ static i64 in_recv(lx_sock_t *s, lx_skin_t *in) {
     in->fromlen = put(in->from, ip, port);
     return r;
 }
-static int in_shutdown(lx_sock_t *s, bool rd, bool wr) { return s->ep ? inet_shutdown(EP(s), rd, wr) : -LX_EBADF; }
+static int in_shutdown(lx_sock_t *s, bool rd, bool wr) {
+    if (!s->ep) return -LX_EBADF;
+    int rc = inet_shutdown(EP(s), rd, wr);
+    if (s->type == LX_SOCK_STREAM) s->listening = inet_listening(EP(s));       /* an accept() that waits ends */
+    return rc;
+}
 static u32 in_poll(lx_sock_t *s) { return s->ep ? inet_ready(EP(s)) : LX_POLLHUP; }       /* the bits are poll's own */
 static int in_name(lx_sock_t *s, bool peer, u8 *out) {
     if (!s->ep) return -LX_EBADF;
@@ -172,7 +177,9 @@ static void in_end(lx_sock_t *s) {
     s->ep = 0;
     if (e) inet_close(e);
     lx_irq_restore(f);
-    inet_kick(true);                                       /* its FIN, or the reset */
+    /* A process that ends comes here with interrupts off: the adapter is not for
+     * now. The network task sends the FIN or the reset within milliseconds. */
+    inet_kick(false);
 }
 
 const lx_sock_ops_t lx_inet_ops = {
