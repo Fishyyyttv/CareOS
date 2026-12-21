@@ -287,6 +287,7 @@ C_SRC     := kernel/kernel.c       \
              drivers/net/e1000.c   \
              net/net.c             \
              net/dhcp.c            \
+             net/inet.c            \
              net/sha256.c          \
              net/aes_gcm.c         \
              net/x25519.c          \
@@ -860,6 +861,10 @@ HT_SRC_spectrum := kernel/spectrum.c
 $(HOST_TEST_DIR)/test_spectrum: HOST_LIBS := -lm
 $(HOST_TEST_DIR)/test_spectrum: kernel/spectrum.h
 HT_SRC_dhcp := net/dhcp.c
+HOST_TESTS    += inet
+HT_SRC_inet := net/inet.c
+$(HOST_TEST_DIR)/test_inet: HOST_CFLAGS += -Inet
+$(HOST_TEST_DIR)/test_inet: net/inet.h
 $(HOST_TEST_DIR)/test_dhcp: HOST_CFLAGS += -Inet
 $(HOST_TEST_DIR)/test_dhcp: net/dhcp.h
 HT_SRC_vfont := gui/vfont.c
