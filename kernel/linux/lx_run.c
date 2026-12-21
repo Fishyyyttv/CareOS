@@ -53,20 +53,30 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
     av[n] = 0;
     s_running = true;
     run_ctx_t rc_ = { input ? input : "", out, cap, uid, gid };
-    int tid = lx_exec_vfs(f, path, av, envp, (int)uid, run_ready, &rc_);
+    lx_console_t *con = lx_console_new(input, out, cap);
+    if (!con) { s_running = false; return -LX_ENOMEM - 1000; }
+    int tid = lx_exec_vfs(f, path, av, envp, (int)uid, con, run_ready, &rc_);
+    lx_console_put(con);                              /* the program holds it now */
     if (tid < 0) { s_running = false; return tid - 1000; }
+    u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    lx_proc_t *root = ((lx_thread_t *)task_slot_lx(tid))->proc;   /* not reaped yet: only we reap */
+    root->refs++;
+    if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
 
+    /* The run ends when its first process does; whatever it left running is killed. */
     u32 start = timer_ms();
     bool timed_out = false;
-    while (!task_has_exited(tid)) {
-        if (timer_ms() - start >= LX_RUN_BUDGET_MS) { task_kill(tid); timed_out = true; break; }
+    while (root->state != LX_PS_ZOMBIE) {
+        if (timer_ms() - start >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
+        lx_reap_dead();
         task_yield();
     }
-    int rc = timed_out ? 124 : task_exit_status(tid);
-    syscall_ui_cleanup(tid);
-    task_reap(tid);
+    u32 st = root->status;
+    lx_run_end();
+    lx_proc_put(root);
     s_running = false;
-    return rc;
+    if (timed_out) return 124;
+    return (st & 0x7f) ? 128 + (int)(st & 0x7f) : (int)((st >> 8) & 0xff);
 }
 
 static void append(char *out, u32 cap, const char *s) {
@@ -152,12 +162,19 @@ void linux_selftest(void) {
         report("noexec", rc <= -1000 ? rc + 1000 : rc, out);   /* -13: refused before loading */
         s_as_uid = -1;
     }
-    {   /* frames must come back after many runs (paging_free_dir of PML4 1..255) */
-        char *argv[1] = { (char *)"/System/linux/x_leak" };
+    {   /* frames must come back after many runs, forks and copy-on-write included */
+        static const char *const loop[] = { "/System/linux/x_leak", "/System/linux/fork_test" };
+        static const int times[] = { 50, 10 };
         u32 before = pmm_free_count();
-        for (int i = 0; i < 50; i++) linux_run(argv[0], 1, argv, "", out, sizeof out);
+        for (u32 k = 0; k < 2; k++)
+            for (int i = 0; vfs_resolve_path(loop[k]) && i < times[k]; i++) {
+                char *argv[1] = { (char *)loop[k] };
+                linux_run(argv[0], 1, argv, "abc\n", out, sizeof out);
+            }
         u32 after = pmm_free_count();
-        char t[80]; ksprintf(t, "[linux-test] leak: %u %u\n", before, after); serial_write(t);
+        char t[96]; ksprintf(t, "[linux-test] leak: %u %u\n", before, after); serial_write(t);
+        u32 d = before > after ? before - after : after - before;
+        serial_write(d <= 16 ? "[linux-test] leak ok\n" : "[linux-test] LEAK\n");
     }
     int rc = native_run("/System/apps/hello", "", out, sizeof out);
     report("native-hello", rc, out);

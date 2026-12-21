@@ -694,3 +694,59 @@ void task_set_linux(int idx, u64 user_rsp, void *lx) {
 void *task_lx(void) { return tasks[current_task].lx; }
 void task_set_fs_base(u64 base) { tasks[current_task].fs_base = base; wrmsr_fs_base(base); }
 u64 task_fs_base(void) { return tasks[current_task].fs_base; }
+
+/* Linux fork/clone: a user task whose first instruction is the end of a
+ * syscall -- it starts by restoring a copied registers_t and iretq. */
+void lx_frame_return(void);
+__asm__(
+    ".global lx_frame_return\n"
+    "lx_frame_return:\n"
+    "  pop %r15\n  pop %r14\n  pop %r13\n  pop %r12\n  pop %r11\n  pop %r10\n  pop %r9\n  pop %r8\n"
+    "  pop %rbp\n  pop %rdi\n  pop %rsi\n  pop %rdx\n  pop %rcx\n  pop %rbx\n  pop %rax\n"
+    "  add $16, %rsp\n"
+    "  iretq\n"
+);
+int task_create_frame(const char *name, pde_t *dir, int session, const registers_t *frame, u64 fs_base, void *lx) {
+    u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    u32 slot;
+    for (slot = 1; slot < task_count; slot++)
+        if (tasks[slot].state == TASK_DEAD && !tasks[slot].kstack) break;
+    if (slot >= MAX_TASKS) { if (fl & 0x200) __asm__ volatile ("sti"); return -1; }
+    tcb_t *t = &tasks[slot];
+    u8 *ks = (u8 *)kmalloc(TASK_STACK_SIZE);
+    if (!ks) { if (fl & 0x200) __asm__ volatile ("sti"); return -1; }
+    kmemset(t, 0, sizeof(tcb_t));
+    t->id = slot + 1;
+    kstrncpy(t->name, name, 31);
+    t->timeslice = t->ticks_remaining = TIMESLICE_DEFAULT;
+    t->entry = frame->rip;
+    t->is_user = true;
+    t->cr3 = (u64)dir;
+    t->session_id = session;
+    t->parent_id = tasks[current_task].id;
+    t->fault_vector = 0xFFFF;
+    t->personality = TASK_PERS_LINUX;
+    t->fs_base = fs_base;
+    t->lx = lx;
+    t->kstack = ks;
+    u64 *sp = (u64 *)(ks + TASK_STACK_SIZE);
+    sp -= sizeof(registers_t) / 8;
+    kmemcpy(sp, frame, sizeof(registers_t));
+    *--sp = (u64)lx_frame_return;
+    *--sp = 0x202;
+    for (int i = 0; i < 15; i++) *--sp = 0;
+    t->rsp = (u64)sp;
+    __asm__ volatile ("fxsaveq %0" : "=m"(t->sse_state));       /* the child inherits the FPU state */
+    t->state = TASK_READY;
+    if (slot == task_count) task_count++;
+    if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
+    return (int)slot;
+}
+int task_slots(void) { return (int)task_count; }
+bool task_slot_dead(int idx) { return idx < 0 || (u32)idx >= task_count || tasks[idx].state == TASK_DEAD; }
+void *task_slot_lx(int idx) {
+    return idx >= 0 && (u32)idx < task_count && tasks[idx].personality == TASK_PERS_LINUX ? tasks[idx].lx : 0;
+}
+int task_current_idx(void) { return (int)current_task; }
+int task_current_session(void) { return tasks[current_task].session_id; }
+void task_set_cr3(u64 cr3) { tasks[current_task].cr3 = cr3; paging_switch_dir((pde_t *)cr3); }

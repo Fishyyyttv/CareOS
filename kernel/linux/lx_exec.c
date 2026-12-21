@@ -47,8 +47,9 @@ static int load_segments(lx_vm_t *vm, const lx_plan_t *p, const u8 *data) {
 
 static u32 cpuid1_edx(void) { u32 a = 1, b, c = 0, d; __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return d; }
 
-int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
-                void (*ready)(int tid, void *ctx), void *ctx) {
+/* Build a program image in a fresh address space: segments, stack, auxv. */
+int lx_image_build(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp,
+                   u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp_out) {
     if (!f || f->type != FS_FILE || !f->data) return LX_E_NOTELF;
     lx_plan_t plan;
     int rc = lx_elf_plan((const u8 *)f->data, f->size, &plan);
@@ -69,7 +70,6 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     rc = load_segments(vm, &plan, (const u8 *)f->data);
     if (rc) { lx_vm_put(vm); return rc; }
 
-    u32 uid = (u32)session;                          /* the user the program runs as */
     const user_t *u = user_get_by_uid(uid);
     u32 gid = u ? u->gid : uid;
     lx_auxv_t aux[] = {
@@ -93,6 +93,15 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
         kmemcpy(kva, img + off, PAGE_SIZE);
     }
     kfree(img);
+    *vm_out = vm; *entry = plan.entry; *rsp_out = rsp;
+    return 0;
+}
+
+int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
+                lx_console_t *con, void (*ready)(int tid, void *ctx), void *ctx) {
+    lx_vm_t *vm; u64 entry, rsp;
+    int rc = lx_image_build(f, path, argv, envp, (u32)session, &vm, &entry, &rsp);
+    if (rc) return rc;
 
     lx_proc_t *lx = lx_proc_new();
     lx_thread_t *th = (lx_thread_t *)kmalloc(sizeof *th);
@@ -102,12 +111,14 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     kstrncpy(lx->exe, path, sizeof lx->exe - 1);
     lx_fd_init(lx);
     lx->vm = vm;
+    lx->con = con; if (con) con->refs++;
+    lx->nthreads = 1; lx->ppid = 1; lx->root = true;
 
     const char *name = path;
     for (const char *s = path; *s; s++) if (*s == '/' && s[1]) name = s + 1;
     u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
-    int tid = task_create_user(name, plan.entry, vm->dir, session);
-    if (tid >= 0) task_set_linux(tid, rsp, th);
+    int tid = task_create_user(name, entry, vm->dir, session);
+    if (tid >= 0) { task_set_linux(tid, rsp, th); lx->pid = (u32)tid + 1; lx_proc_register(lx); }
     if (tid >= 0 && ready) ready(tid, ctx);         /* before it can be scheduled */
     if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
     if (tid < 0) { lx_proc_free(th); return -LX_ENOMEM; }

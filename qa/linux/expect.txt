@@ -17,3 +17,4 @@ perm_test 0
 noexec -13
 native-hello 0
 signal_test 134
+fork_test 0

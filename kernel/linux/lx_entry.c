@@ -10,6 +10,7 @@
  * use it. */
 #include "lx.h"
 #include "pageref.h"
+#include "native.h"
 
 #define MSR_EFER   0xC0000080u
 #define MSR_STAR   0xC0000081u
@@ -45,7 +46,7 @@ static const struct { u16 nr; const char *name; } s_names[] = {
     {14,"rt_sigprocmask"},{16,"ioctl"},{17,"pread64"},{20,"writev"},{21,"access"},{22,"pipe"},
     {28,"madvise"},{32,"dup"},{33,"dup2"},{39,"getpid"},{41,"socket"},{56,"clone"},{57,"fork"},
     {59,"execve"},{60,"exit"},{61,"wait4"},{62,"kill"},{63,"uname"},{72,"fcntl"},{79,"getcwd"},
-    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{15,"rt_sigreturn"},{127,"rt_sigpending"},{128,"rt_sigtimedwait"},{130,"rt_sigsuspend"},{200,"tkill"},{234,"tgkill"},{97,"getrlimit"},{102,"getuid"},
+    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{15,"rt_sigreturn"},{127,"rt_sigpending"},{128,"rt_sigtimedwait"},{130,"rt_sigsuspend"},{200,"tkill"},{234,"tgkill"},{58,"vfork"},{247,"waitid"},{109,"setpgid"},{111,"getpgrp"},{112,"setsid"},{121,"getpgid"},{124,"getsid"},{97,"getrlimit"},{102,"getuid"},
     {104,"getgid"},{107,"geteuid"},{108,"getegid"},{110,"getppid"},{131,"sigaltstack"},
     {158,"arch_prctl"},{186,"gettid"},{202,"futex"},{217,"getdents64"},{218,"set_tid_address"},
     {228,"clock_gettime"},{231,"exit_group"},{257,"openat"},{262,"newfstatat"},
@@ -105,6 +106,17 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [130] = lx_sys_rt_sigsuspend,
     [200] = lx_sys_tkill,
     [234] = lx_sys_tgkill,
+    [56]  = lx_sys_clone,
+    [57]  = lx_sys_fork,
+    [58]  = lx_sys_vfork,
+    [59]  = lx_sys_execve,
+    [61]  = lx_sys_wait4,
+    [247] = lx_sys_waitid,
+    [109] = lx_sys_setpgid,
+    [111] = lx_sys_pgid,
+    [112] = lx_sys_pgid,
+    [121] = lx_sys_pgid,
+    [124] = lx_sys_pgid,
     [9]   = lx_sys_mmap,
     [10]  = lx_sys_mprotect,
     [11]  = lx_sys_munmap,
@@ -150,7 +162,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [110] = lx_sys_getppid,
     [131] = lx_sys_sigaltstack,
     [158] = lx_sys_arch_prctl,
-    [186] = lx_sys_getpid,     /* gettid: one thread per process in phase 1 */
+    [186] = lx_sys_gettid,
     [201] = lx_sys_time,
     [218] = lx_sys_set_tid_address,
     [228] = lx_sys_clock_gettime,

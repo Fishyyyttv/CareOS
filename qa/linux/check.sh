@@ -9,6 +9,7 @@ HP=$!
 bash "$D/run.sh" "${1:-90}" "${@:2}" > /tmp/lxcheck-run.log 2>&1
 wait $HP
 L="$D/last-serial.log"; bad=0
+if grep -a "error:\|Error [0-9]" /tmp/lxcheck-run.log; then echo "check: BUILD FAILED"; exit 2; fi
 while read -r name want; do
   [ -z "$name" ] || [ "${name#\#}" != "$name" ] && continue
   got=$(grep -a "^\[linux-test\] $name: exit " "$L" | tail -1 | sed 's/.*: exit //' | tr -d '\r')

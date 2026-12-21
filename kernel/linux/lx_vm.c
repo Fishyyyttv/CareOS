@@ -147,3 +147,57 @@ int lx_fault_in(u64 addr, u64 len, bool write) {
     }
     return 0;
 }
+
+/* fork: the child gets the same regions and the same frames. Private
+ * writable pages become read-only + COW in both; MAP_SHARED pages stay
+ * writable and shared; read-only pages are simply shared. */
+lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
+    lx_vm_t *c = lx_vm_new();
+    if (!c) return 0;
+    c->mm = pv->mm;
+    u64 *pml4 = (u64 *)pv->dir;
+    for (u64 li = 1; li < 256; li++) {
+        if (!(pml4[li] & PTE_PRESENT)) continue;
+        u64 *pdpt = (u64 *)(pml4[li] & 0x000FFFFFFFFFF000ULL);
+        for (u64 pi = 0; pi < 512; pi++) {
+            if (!(pdpt[pi] & PTE_PRESENT) || (pdpt[pi] & 0x80)) continue;
+            u64 *pd = (u64 *)(pdpt[pi] & 0x000FFFFFFFFFF000ULL);
+            for (u64 di = 0; di < 512; di++) {
+                if (!(pd[di] & PTE_PRESENT) || (pd[di] & 0x80)) continue;
+                u64 *pt = (u64 *)(pd[di] & 0x000FFFFFFFFFF000ULL);
+                for (u64 ti = 0; ti < 512; ti++) {
+                    u64 e = pt[ti];
+                    if (!(e & PTE_PRESENT)) continue;
+                    u64 va = (li << 39) | (pi << 30) | (di << 21) | (ti << 12);
+                    const lx_region_t *rg = region_at(&pv->mm, va);
+                    bool shared = rg && (rg->flags & 1u) && !(rg->flags & LX_REGION_BRK);   /* MAP_SHARED */
+                    if (!shared && (e & (PTE_RW | PTE_LX_COW))) { e = (e & ~(u64)PTE_RW) | PTE_LX_COW; pt[ti] = e; }
+                    page_ref_get(FRAME_OF(e));
+                    if (paging_map(c->dir, va, e & 0x000FFFFFFFFFF000ULL, (u32)(e & 0xFFFu)) != 0) {
+                        page_ref_put(FRAME_OF(e));
+                        paging_switch_dir((pde_t *)task_current_cr3());
+                        lx_vm_put(c);
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    paging_switch_dir((pde_t *)task_current_cr3());     /* the parent's PTEs lost RW: flush */
+    return c;
+}
+
+/* Write into an address space that is not the current one (CLONE_CHILD_SETTID). */
+int lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len) {
+    const u8 *s = (const u8 *)src;
+    while (len) {
+        u64 va = uaddr & ~(PG - 1);
+        if (uaddr < LX_USER_MIN || uaddr >= LX_USER_MAX || resolve(vm, va, true)) return -LX_EFAULT;
+        u64 *pte = paging_pte(vm->dir, va);
+        u32 n = (u32)(PG - (uaddr & (PG - 1)));
+        if (n > len) n = len;
+        kmemcpy((u8 *)(uintptr_t)((*pte & 0x000FFFFFFFFFF000ULL) + (uaddr & (PG - 1))), s, n);
+        uaddr += n; s += n; len -= n;
+    }
+    return 0;
+}

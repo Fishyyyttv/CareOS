@@ -1,0 +1,359 @@
+/* CareOS kernel/linux/lx_proc.c -- Linux processes: the process table, fork
+ * and clone, execve, wait4/waitid, zombies, and the console a run's
+ * processes share for stdio.
+ *
+ * A process's pid is the CareOS task id of its first thread. When its last
+ * thread dies (noticed by lx_reap_dead, which runs from waiters and from
+ * linux_run), it becomes a zombie holding its wait status until the parent
+ * collects it; orphans are dropped at once. Only one linux_run is active at a
+ * time, so "every Linux process" is "every process of this run". */
+#include "lx.h"
+#include "cred.h"
+#include "native.h"
+
+int copy_to_user(void *user_dst, const void *src, u32 len);
+int copy_from_user(void *dst, const void *user_src, u32 len);
+void syscall_ui_cleanup(int tid);
+
+#define CLONE_VM             0x00000100u
+#define CLONE_FS             0x00000200u
+#define CLONE_FILES          0x00000400u
+#define CLONE_SIGHAND        0x00000800u
+#define CLONE_VFORK          0x00004000u
+#define CLONE_THREAD         0x00010000u
+#define CLONE_SETTLS         0x00080000u
+#define CLONE_PARENT_SETTID  0x00100000u
+#define CLONE_CHILD_CLEARTID 0x00200000u
+#define CLONE_CHILD_SETTID   0x01000000u
+#define WNOHANG 1
+#define LX_SIGCHLD 17
+#define CLD_EXITED 1
+#define CLD_KILLED 2
+
+#define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
+#define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
+
+/* ── console ──────────────────────────────────────────────────────────────── */
+lx_console_t *lx_console_new(const char *in, char *out, u32 cap) {
+    lx_console_t *c = (lx_console_t *)kmalloc(sizeof *c);
+    if (!c) return 0;
+    kmemset(c, 0, sizeof *c);
+    c->refs = 1; c->in = in ? in : ""; c->in_len = (u32)kstrlen(c->in); c->out = out; c->cap = cap;
+    if (out && cap) out[0] = 0;
+    return c;
+}
+void lx_console_put(lx_console_t *c) {
+    if (!c) return;
+    u64 f; IRQ_OFF(f);
+    u32 left = --c->refs;
+    IRQ_ON(f);
+    if (!left) kfree(c);
+}
+i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
+    if (!c) return (i64)n;
+    char tmp[256];
+    u64 done = 0;
+    while (done < n) {
+        u32 k = n - done > sizeof tmp ? (u32)sizeof tmp : (u32)(n - done);
+        if (copy_from_user(tmp, (const void *)(uintptr_t)(ubuf + done), k)) return done ? (i64)done : -LX_EFAULT;
+        u64 f; IRQ_OFF(f);
+        for (u32 i = 0; i < k && c->out && c->len + 1 < c->cap; i++) c->out[c->len++] = tmp[i];
+        if (c->out && c->cap) c->out[c->len] = 0;
+        IRQ_ON(f);
+        done += k;
+    }
+    return (i64)n;                                   /* past the buffer's end output is dropped */
+}
+i64 lx_console_read(lx_console_t *c, u64 ubuf, u64 n) {
+    if (!c) return 0;
+    u64 f; IRQ_OFF(f);
+    u32 left = c->in_len - c->in_off, k = n < left ? (u32)n : left;
+    u32 at = c->in_off; c->in_off += k;
+    IRQ_ON(f);
+    if (k && copy_to_user((void *)(uintptr_t)ubuf, c->in + at, k)) return -LX_EFAULT;
+    return k;
+}
+
+/* ── process table ────────────────────────────────────────────────────────── */
+#define LX_PROC_MAX 512
+static lx_proc_t *s_tab[LX_PROC_MAX];
+
+void lx_proc_register(lx_proc_t *p) {
+    u64 f; IRQ_OFF(f);
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (!s_tab[i]) { s_tab[i] = p; p->refs++; break; }
+    IRQ_ON(f);
+}
+static lx_proc_t *find_pid(u32 pid) {
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] && s_tab[i]->pid == pid) return s_tab[i];
+    return 0;
+}
+/* Drop p from the table; the caller has interrupts off and puts the ref after. */
+static void unlist(lx_proc_t *p) {
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] == p) { s_tab[i] = 0; return; }
+}
+
+static u32 word_of(lx_thread_t *t) { return t->exit_set ? t->exit_word : 9u /* SIGKILL */; }
+
+/* p's last thread is gone: it becomes a zombie, children become orphans. */
+static void proc_exit(lx_proc_t *p, u32 word, lx_proc_t **drop, u32 *ndrop) {
+    p->state = LX_PS_ZOMBIE; p->status = word; p->vfork_done = true;
+    for (u32 i = 0; i < LX_PROC_MAX; i++) {
+        lx_proc_t *q = s_tab[i];
+        if (!q || q->ppid != p->pid || q == p) continue;
+        q->ppid = 0;
+        if (q->state == LX_PS_ZOMBIE && !q->root) { s_tab[i] = 0; drop[(*ndrop)++] = q; }
+    }
+    lx_proc_t *parent = p->ppid ? find_pid(p->ppid) : 0;
+    if (parent && parent->state == LX_PS_ALIVE) {
+        lx_kinfo_t k = { (word & 0x7f) ? CLD_KILLED : CLD_EXITED, p->pid, 0, 0 };
+        lx_signal_send_proc(parent, LX_SIGCHLD, &k);
+    } else if (!p->root) {
+        unlist(p); drop[(*ndrop)++] = p;                /* nobody will wait for it */
+    }
+}
+
+void lx_reap_dead(void) {
+    static lx_proc_t *drop[LX_PROC_MAX];
+    u32 ndrop = 0;
+    u64 f; IRQ_OFF(f);
+    int self = task_current_idx();
+    for (int i = 1; i < task_slots(); i++) {
+        lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
+        if (!t || i == self || !task_slot_dead(i)) continue;
+        lx_proc_t *p = t->proc;
+        if (p->nthreads && --p->nthreads == 0 && p->state == LX_PS_ALIVE) proc_exit(p, word_of(t), drop, &ndrop);
+        syscall_ui_cleanup(i);
+        task_reap(i);                                   /* frees the thread, puts the process */
+    }
+    IRQ_ON(f);
+    for (u32 i = 0; i < ndrop; i++) lx_proc_put(drop[i]);
+}
+
+/* End of a run: nothing may outlive the caller's buffers. */
+void lx_run_end(void) {
+    u32 start = timer_ms();
+    for (;;) {
+        bool alive = false;
+        for (int i = 1; i < task_slots(); i++)
+            if (task_slot_lx(i) && i != task_current_idx() && !task_slot_dead(i)) { task_kill(i); alive = true; }
+        lx_reap_dead();
+        if (!alive || timer_ms() - start > 2000) break;
+        task_yield();
+    }
+    lx_reap_dead();
+    u64 f; IRQ_OFF(f);
+    static lx_proc_t *drop[LX_PROC_MAX];
+    u32 n = 0;
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i]) { drop[n++] = s_tab[i]; s_tab[i] = 0; }
+    IRQ_ON(f);
+    for (u32 i = 0; i < n; i++) lx_proc_put(drop[i]);
+}
+
+/* ── fork / clone ─────────────────────────────────────────────────────────── */
+static lx_proc_t *proc_copy(lx_proc_t *p) {
+    lx_proc_t *c = lx_proc_new();
+    if (!c) return 0;
+    kmemcpy(c->exe, p->exe, sizeof c->exe);
+    kmemcpy(c->cwd, p->cwd, sizeof c->cwd);
+    kmemcpy(c->fd, p->fd, sizeof c->fd);
+    kmemcpy(c->sighand->act, p->sighand->act, sizeof c->sighand->act);
+    c->con = p->con; if (c->con) c->con->refs++;
+    c->ppid = p->pid; c->nthreads = 1;
+    return c;
+}
+
+int lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls) {
+    lx_thread_t *th = lx_thread_current();
+    lx_proc_t *p = th->proc;
+    if (flags & CLONE_THREAD) return -LX_EINVAL;               /* threads: Task 4 */
+    if ((flags & CLONE_VM) && !(flags & CLONE_VFORK)) return -LX_EINVAL;
+    if (newsp >= LX_USER_MAX) return -LX_EINVAL;
+
+    lx_vm_t *vm = lx_vm_fork(p->vm);
+    if (!vm) return -LX_ENOMEM;
+    lx_proc_t *cp = proc_copy(p);
+    lx_thread_t *ct = (lx_thread_t *)kmalloc(sizeof *ct);
+    if (!cp || !ct) { if (ct) kfree(ct); lx_proc_put(cp); lx_vm_put(vm); return -LX_ENOMEM; }
+    cp->vm = vm;
+    kmemset(ct, 0, sizeof *ct);
+    ct->proc = cp; ct->sigmask = th->sigmask;
+    ct->alt_sp = th->alt_sp; ct->alt_size = th->alt_size; ct->alt_flags = th->alt_flags;
+
+    registers_t frame = *r;
+    frame.rax = 0;
+    if (newsp) frame.rsp = newsp;
+    u64 fs = (flags & CLONE_SETTLS) ? tls : task_fs_base();
+    cred_t *pc = cred_of_current();
+
+    u64 f; IRQ_OFF(f);                                          /* not runnable until set up */
+    int tid = task_create_frame(task_current()->name, vm->dir, task_current_session(), &frame, fs, ct);
+    if (tid < 0) { IRQ_ON(f); kfree(ct); lx_proc_put(cp); return -LX_EAGAIN; }
+    u32 pid = (u32)tid + 1;
+    cp->pid = pid;
+    lx_proc_register(cp);
+    if (pc) cred_init_task(tid, pc->uid, pc->gid);
+    if (flags & CLONE_CHILD_SETTID) lx_vm_copy_out(vm, ctid, &pid, 4);
+    if (flags & CLONE_CHILD_CLEARTID) ct->clear_child_tid = ctid;
+    if (flags & CLONE_VFORK) cp->refs++;
+    IRQ_ON(f);
+    if (flags & CLONE_PARENT_SETTID) copy_to_user((void *)(uintptr_t)ptid, &pid, 4);
+    if (flags & CLONE_VFORK) {                                   /* fork semantics; wait for exec or exit */
+        while (!cp->vfork_done) { lx_reap_dead(); task_block_timed(timer_ms() + 2); task_yield(); }
+        lx_proc_put(cp);
+    }
+    return (int)pid;
+}
+
+i64 lx_sys_clone(u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls, u64 f) {
+    (void)f;
+    return lx_clone(lx_thread_current()->frame, flags, newsp, ptid, ctid, tls);
+}
+i64 lx_sys_fork(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return lx_clone(lx_thread_current()->frame, LX_SIGCHLD, 0, 0, 0, 0);
+}
+i64 lx_sys_vfork(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return lx_clone(lx_thread_current()->frame, CLONE_VFORK | LX_SIGCHLD, 0, 0, 0, 0);
+}
+
+/* ── wait ─────────────────────────────────────────────────────────────────── */
+/* pid > 0: that child; -1, 0 or < -1: any child (no process groups yet). */
+static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {
+    lx_proc_t *self = lx_proc_current();
+    for (;;) {
+        lx_reap_dead();
+        bool any = false; lx_proc_t *z = 0;
+        u64 f; IRQ_OFF(f);
+        for (u32 i = 0; i < LX_PROC_MAX && !z; i++) {
+            lx_proc_t *q = s_tab[i];
+            if (!q || q->ppid != self->pid || (pid > 0 && q->pid != (u32)pid)) continue;
+            any = true;
+            if (q->state == LX_PS_ZOMBIE) { z = q; s_tab[i] = 0; }
+        }
+        IRQ_ON(f);
+        if (z) { *status = z->status; *who = z->pid; lx_proc_put(z); return (i64)*who; }
+        if (!any) return -LX_ECHILD;
+        if (options & WNOHANG) return 0;
+        if (lx_signal_pending_interrupts()) return -LX_ERESTARTSYS;
+        task_block_timed(timer_ms() + 2);
+        task_yield();
+    }
+}
+
+i64 lx_sys_wait4(u64 pid, u64 ustatus, u64 options, u64 rusage, u64 e, u64 f) {
+    (void)e; (void)f;
+    u32 st = 0, who = 0;
+    i64 rc = wait_common((i64)(i32)pid, (u32)options, &st, &who);
+    if (rc <= 0) return rc;
+    if (ustatus && copy_to_user((void *)(uintptr_t)ustatus, &st, 4)) return -LX_EFAULT;
+    if (rusage) { u8 z[144] = {0}; if (copy_to_user((void *)(uintptr_t)rusage, z, sizeof z)) return -LX_EFAULT; }
+    return rc;
+}
+
+/* waitid(idtype, id, infop, options): P_ALL 0, P_PID 1, P_PGID 2; WEXITED required. */
+i64 lx_sys_waitid(u64 idtype, u64 id, u64 infop, u64 options, u64 rusage, u64 f) {
+    (void)rusage; (void)f;
+    if (!(options & 4)) return -LX_EINVAL;
+    i64 pid = idtype == 1 ? (i64)(u32)id : -1;
+    u32 st = 0, who = 0;
+    i64 rc = wait_common(pid, (u32)options, &st, &who);
+    if (rc < 0) return rc;
+    if (infop) {
+        u8 si[128] = {0};
+        if (rc > 0) {
+            *(i32 *)(si + 0) = LX_SIGCHLD;
+            *(i32 *)(si + 8) = (st & 0x7f) ? CLD_KILLED : CLD_EXITED;
+            *(u32 *)(si + 16) = who;
+            *(i32 *)(si + 24) = (st & 0x7f) ? (i32)(st & 0x7f) : (i32)((st >> 8) & 0xff);
+        }
+        if (copy_to_user((void *)(uintptr_t)infop, si, sizeof si)) return -LX_EFAULT;
+    }
+    return 0;
+}
+
+/* ── execve ───────────────────────────────────────────────────────────────── */
+#define EXEC_STRS (60u * 1024u)
+#define EXEC_PTRS 512u
+
+/* Copy a user string vector into pool; ptrs gets kernel pointers, NULL-terminated. */
+static int copy_vec(u64 uvec, char *pool, u32 *used, const char **ptrs) {
+    u32 n = 0;
+    for (; uvec; n++) {
+        u64 up;
+        if (n + 1 >= EXEC_PTRS) return -LX_E2BIG_;
+        if (copy_from_user(&up, (const void *)(uintptr_t)(uvec + n * 8), 8)) return -LX_EFAULT;
+        if (!up) break;
+        ptrs[n] = pool + *used;
+        for (;; (*used)++, up++) {
+            if (*used >= EXEC_STRS) return -LX_E2BIG_;
+            if (copy_from_user(pool + *used, (const void *)(uintptr_t)up, 1)) return -LX_EFAULT;
+            if (!pool[*used]) { (*used)++; break; }
+        }
+    }
+    ptrs[n] = 0;
+    return 0;
+}
+
+i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
+    (void)d; (void)e; (void)f;
+    lx_thread_t *th = lx_thread_current();
+    lx_proc_t *p = th->proc;
+    static char abs[FS_PATH_MAX];
+    fs_node_t *node;
+    int rc = lx_exec_lookup(upath, abs, &node);
+    if (rc) return rc;
+    char *pool = (char *)kmalloc(EXEC_STRS);
+    const char **av = (const char **)kmalloc(EXEC_PTRS * 8), **ev = (const char **)kmalloc(EXEC_PTRS * 8);
+    rc = (!pool || !av || !ev) ? -LX_ENOMEM : 0;
+    u32 used = 0;
+    if (!rc) rc = copy_vec(uargv, pool, &used, av);
+    if (!rc) rc = copy_vec(uenvp, pool, &used, ev);
+    lx_vm_t *vm = 0; u64 entry = 0, rsp = 0;
+    cred_t *c = cred_of_current();
+    if (!rc) rc = lx_image_build(node, abs, av, ev, c ? c->uid : user_current_uid(), &vm, &entry, &rsp);
+    if (pool) kfree(pool);
+    if (av) kfree(av);
+    if (ev) kfree(ev);
+    if (rc) return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc;
+
+    lx_vm_t *old = p->vm;                         /* the point of no return */
+    p->vm = vm;
+    task_set_cr3((u64)vm->dir);
+    lx_vm_put(old);
+    kstrncpy(p->exe, abs, sizeof p->exe - 1);
+    for (int s = 1; s <= LX_NSIG; s++)            /* handled signals go back to default */
+        if (p->sighand->act[s].handler > 1) { kmemset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]); }
+    lx_fd_close_on_exec(p);
+    th->alt_sp = th->alt_size = 0; th->alt_flags = 0;
+    th->clear_child_tid = 0;
+    task_set_fs_base(0);
+    p->vfork_done = true;
+
+    registers_t *r = th->frame;
+    u64 cs = r->cs, ss = r->ss, in = r->int_no;
+    kmemset(r, 0, sizeof *r);
+    r->int_no = in; r->rip = entry; r->rsp = rsp; r->rflags = 0x202; r->cs = cs; r->ss = ss;
+    return 0;
+}
+
+/* ── ids ──────────────────────────────────────────────────────────────────── */
+i64 lx_sys_gettid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return task_current()->id;
+}
+/* getpgid / getpgrp / getsid / setsid: every process is its own group and session. */
+i64 lx_sys_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    if ((i32)a > 0 && (u32)a != lx_proc_current()->pid) {
+        u64 fl; IRQ_OFF(fl);
+        lx_proc_t *q = find_pid((u32)a);
+        IRQ_ON(fl);
+        return q ? (i64)q->pid : -LX_ESRCH;
+    }
+    return lx_proc_current()->pid;
+}
+i64 lx_sys_setpgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return 0;
+}

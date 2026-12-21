@@ -122,6 +122,22 @@ static int lookup(const char *abs, u32 want, fs_node_t **out) {
     }
 }
 
+static int ensure_data(fs_node_t *n);
+/* execve: absolute path of a user path, after the CareOS checks for executing it. */
+int lx_exec_lookup(u64 upath, char *abs, fs_node_t **out) {
+    int rc = at_path(AT_FDCWD, upath, abs, false);
+    if (rc) return rc < 0 ? rc : -LX_ENOENT;
+    rc = lookup(abs, ACC_X, out);
+    if (rc) return rc;
+    if ((*out)->type != FS_FILE) return -LX_EACCES;
+    return ensure_data(*out);
+}
+
+void lx_fd_close_on_exec(lx_proc_t *p) {
+    for (u32 i = 0; i < LX_FD_MAX; i++)
+        if (p->fd[i].kind != LX_FD_FREE && (p->fd[i].flags & O_CLOEXEC)) kmemset(&p->fd[i], 0, sizeof p->fd[i]);
+}
+
 static int ensure_data(fs_node_t *n) {
     if (n->type != FS_FILE) return 0;
     if (n->inode_num && !n->data && n->size) { char dummy; int r = vfs_read(n, &dummy, 1); if (r == -13) return -LX_EACCES; }
@@ -217,8 +233,7 @@ i64 lx_file_read(u64 fd, u64 buf, u64 n) {
     if (x->kind == LX_FD_STDIO) {
         if (x->std != 0) return -LX_EBADF;
         if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-        i32 r = syscall_user_read(0, (char *)(uintptr_t)buf, (u32)n);
-        return r == -14 ? -LX_EFAULT : r;
+        return lx_console_read(proc()->con, buf, n);
     }
     i64 r = file_read_at(x, buf, n, x->off);
     if (r > 0) x->off += (u64)r;

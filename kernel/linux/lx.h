@@ -47,6 +47,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_EBADF    9
 #define LX_ECHILD  10
 #define LX_EAGAIN  11
+#define LX_ENOEXEC 8
 #define LX_ENOMEM  12
 #define LX_EACCES  13
 #define LX_EFAULT  14
@@ -142,9 +143,28 @@ typedef struct { u64 handler, flags, restorer, mask; } lx_sigaction_t;   /* stru
 typedef struct lx_sighand { u32 refs; lx_sigaction_t act[LX_NSIG + 1]; } lx_sighand_t;
 typedef struct { i32 code; u32 pid, uid; u64 addr; } lx_kinfo_t;          /* what siginfo will carry */
 
+/* Where a run's stdio goes: the caller's input string and output buffer,
+ * shared by every process of the run (fork keeps it, exec keeps it). */
+typedef struct lx_console { u32 refs; const char *in; u32 in_len, in_off; char *out; u32 cap, len; } lx_console_t;
+lx_console_t *lx_console_new(const char *in, char *out, u32 cap);
+void lx_console_put(lx_console_t *c);
+i64  lx_console_write(lx_console_t *c, u64 ubuf, u64 n);
+i64  lx_console_read(lx_console_t *c, u64 ubuf, u64 n);
+
+#define LX_PS_ALIVE  0
+#define LX_PS_ZOMBIE 1
+#define LX_REGION_BRK 0x80000000u     /* region flag: the heap (no Linux MAP_* bit) */
+
 /* A Linux process: what its threads share. */
 typedef struct lx_proc {
-    u32 refs;                         /* threads (and Task 3 zombies) holding it */
+    u32 refs;                         /* threads, the process table, waiters */
+    u32 pid, ppid;                    /* pid = task id of its first thread */
+    u8  state;                        /* LX_PS_* */
+    bool root;                        /* started by linux_run: it collects the status */
+    bool vfork_done;                  /* exec or exit happened (vfork parent waits) */
+    u32 nthreads;
+    u32 status;                       /* wait status word once a zombie */
+    lx_console_t *con;
     char exe[FS_PATH_MAX];
     lx_vm_t *vm;                      /* regions, brk, page directory */
     lx_sighand_t *sighand;
@@ -163,7 +183,21 @@ typedef struct lx_thread {
     lx_kinfo_t info[LX_NSIG + 1];
     registers_t *frame;               /* the syscall in progress (rt_sigreturn rewrites it) */
     u64 sys_nr;                       /* its number, for SA_RESTART */
+    u32 exit_word; bool exit_set;     /* wait status this thread ends the process with */
+    u64 clear_child_tid;              /* CLONE_CHILD_CLEARTID / set_tid_address */
 } lx_thread_t;
+
+/* Processes (lx_proc.c). */
+int  lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls);
+void lx_reap_dead(void);              /* collect dead Linux tasks; turn processes into zombies */
+void lx_proc_register(lx_proc_t *p);  /* into the process table */
+void lx_run_end(void);                /* kill and reap every Linux process (end of a linux_run) */
+lx_vm_t *lx_vm_fork(lx_vm_t *parent); /* copy-on-write copy */
+int  lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len);   /* into another address space */
+int  lx_image_build(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp,
+                    u32 uid, lx_vm_t **vm_out, u64 *entry, u64 *rsp);
+int  lx_exec_lookup(u64 upath, char *abs, fs_node_t **out);   /* execve: resolve + CareOS x check */
+void lx_fd_close_on_exec(lx_proc_t *p);
 
 lx_thread_t *lx_thread_current(void);
 lx_proc_t   *lx_proc_current(void);
@@ -185,7 +219,7 @@ const char *lx_sys_name(u64 nr);
 void lx_init(void);
 /* Loads with interrupts on; ready(tid, ctx) runs with them off, before the task can run. */
 int  lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
-                 void (*ready)(int tid, void *ctx), void *ctx);
+                 lx_console_t *con, void (*ready)(int tid, void *ctx), void *ctx);
 int  linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap);
 void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
 void linux_selftest(void);
@@ -213,6 +247,8 @@ LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx
 LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);
 LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill);
+LX_SYS(lx_sys_clone); LX_SYS(lx_sys_fork); LX_SYS(lx_sys_vfork); LX_SYS(lx_sys_execve); LX_SYS(lx_sys_wait4);
+LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid);
 lx_fd_t *lx_fd_get(u64 fd);
 void lx_fd_init(lx_proc_t *p);
 i64  lx_file_read(u64 fd, u64 buf, u64 n);

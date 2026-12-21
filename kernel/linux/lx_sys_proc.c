@@ -5,6 +5,8 @@
 
 i64 lx_sys_exit(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
+    lx_thread_t *t = lx_thread_current();
+    if (t) { t->exit_word = (u32)(code & 0xFF) << 8; t->exit_set = true; }
     task_exit_with_status((int)(code & 0xFF));
 }
 
@@ -15,9 +17,7 @@ i64 lx_sys_write(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
     if (x->kind != LX_FD_STDIO) return x->kind == LX_FD_DIR ? -LX_EISDIR : -LX_EBADF;   /* read-only files */
     if (x->std == 0) return -LX_EBADF;
     if (n > 0x7FFFFFFFu) n = 0x7FFFFFFFu;
-    i32 r = syscall_user_write(x->std, (const char *)(uintptr_t)buf, (u32)n);
-    if (r == -14) return -LX_EFAULT;
-    return r;
+    return lx_console_write(lx_proc_current()->con, buf, n);
 }
 
 /* ── Identity, time, limits, signals bookkeeping (phase 1: no delivery) ───── */
@@ -34,8 +34,8 @@ static u32 cur_gid(void) {
     const user_t *u = user_get_by_uid(cur_uid()); return u ? u->gid : cur_uid();
 }
 
-i64 lx_sys_getpid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return task_current()->id; }
-i64 lx_sys_getppid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { UNUSED6; return 1; }
+i64 lx_sys_getpid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return lx_proc_current()->pid; }
+i64 lx_sys_getppid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { UNUSED6; u32 pp = lx_proc_current()->ppid; return pp ? pp : 1; }
 i64 lx_sys_getuid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return cur_uid(); }
 i64 lx_sys_getgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return cur_gid(); }
 i64 lx_sys_zero(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)    { UNUSED6; return 0; }

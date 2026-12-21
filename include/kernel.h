@@ -874,6 +874,13 @@ bool task_is_user_idx(int idx);
 #define TASK_PERS_LINUX  1
 int   task_personality(void);                  /* of the current task */
 void  task_set_linux(int idx, u64 user_rsp, void *lx);
+int   task_create_frame(const char *name, pde_t *dir, int session, const registers_t *frame, u64 fs_base, void *lx);
+int   task_slots(void);                        /* slots in use (dead ones included) */
+bool  task_slot_dead(int idx);
+void *task_slot_lx(int idx);                   /* NULL unless a Linux task */
+int   task_current_idx(void);
+int   task_current_session(void);
+void  task_set_cr3(u64 cr3);                   /* current task: new address space, loaded now */
 void *task_lx(void);                           /* current task's lx_proc_t, NULL if CareOS */
 void  task_set_fs_base(u64 base);              /* current task; writes MSR_FS_BASE too */
 u64   task_fs_base(void);

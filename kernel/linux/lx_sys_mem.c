@@ -9,7 +9,6 @@
 #define MAP_ANONYMOUS       0x20
 #define MAP_FIXED_NOREPLACE 0x100000
 #define PG 0x1000ULL
-#define LX_REGION_BRK 0x80000000u     /* region flag: the heap (no Linux MAP_* bit) */
 
 static void unmap_page(void *ctx, u64 va) { lx_vm_unmap((lx_vm_t *)ctx, va); }
 

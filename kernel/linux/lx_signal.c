@@ -13,6 +13,7 @@
  * choose forced: ring 3 selectors, no IOPL, canonical user rip/rsp, a valid
  * MXCSR. A bad context ends in SIGSEGV for the program, never a kernel fault. */
 #include "lx.h"
+#include "native.h"
 
 int copy_to_user(void *user_dst, const void *src, u32 len);
 int copy_from_user(void *dst, const void *user_src, u32 len);
@@ -78,6 +79,7 @@ void lx_proc_put(lx_proc_t *p) {
     if (left) return;
     if (!hleft) kfree(p->sighand);
     lx_vm_put(p->vm);
+    lx_console_put(p->con);
     kfree(p);
 }
 
@@ -120,6 +122,8 @@ static bool is_stop_or_cont(int s) { return s == 18 || s == 19 || s == 20 || s =
 static bool s_stop_logged;
 __attribute__((noreturn)) static void die_by(int sig) {
     char b[12];
+    lx_thread_t *t = lx_thread_current();
+    if (t) { t->exit_word = (u32)sig; t->exit_set = true; }
     serial_write("[linux] "); serial_write(task_current()->name); serial_write(" killed by signal ");
     kutoa((u32)sig, b, 10); serial_write(b); serial_write("\n");
     task_exit_with_status(128 + sig);
@@ -233,7 +237,7 @@ bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr) {
     if ((t->sigmask & BIT(sig)) || a->handler == SIG_IGN) {     /* forced: blocked/ignored faults kill */
         a->handler = SIG_DFL; t->sigmask &= ~BIT(sig);
     }
-    if (a->handler == SIG_DFL) return false;
+    if (a->handler == SIG_DFL) { t->exit_word = (u32)sig; t->exit_set = true; return false; }   /* crash path kills */
     lx_kinfo_t k = { code, 0, 0, addr };
     lx_signal_send_thread(t, sig, &k);
     lx_signal_deliver(r);
