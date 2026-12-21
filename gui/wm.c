@@ -1268,7 +1268,10 @@ static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **su
 static u32 wm_content_scale(const window_t *w) {
     return w->fullscreen ? CSCALE_ONE : cscale_get(w->cscale);
 }
-typedef struct { bool on; rect_t real, logical; i32 x, y; } cs_save_t;
+typedef struct { bool on; rect_t real, logical; i32 x, y; struct cs_view *prev; } cs_save_t;
+/* While an app of a scaled window draws or takes input, wm_pointer answers in
+ * its content's positions too, so hover states land under the pointer. */
+static struct cs_view { i32 ox, oy; u32 s; } s_cs_view, *s_cs_cur;
 static void cs_enter(window_t *w, mouse_t *m, cs_save_t *sv) {
     u32 s = wm_content_scale(w);
     sv->on = s != CSCALE_ONE;
@@ -1279,12 +1282,16 @@ static void cs_enter(window_t *w, mouse_t *m, cs_save_t *sv) {
         m->x = cscale_to_content(w->rect.x, m->x, s);
         m->y = cscale_to_content(w->rect.y + TITLEBAR_H, m->y, s);
     }
+    sv->prev = s_cs_cur;
+    s_cs_view = (struct cs_view){ w->rect.x, w->rect.y + TITLEBAR_H, s };
+    s_cs_cur = &s_cs_view;
     w->rect.w = cscale_logical(w->rect.w, s);
     w->rect.h = TITLEBAR_H + cscale_logical(w->rect.h - TITLEBAR_H, s);
     sv->logical = w->rect;
 }
 static void cs_leave(window_t *w, mouse_t *m, cs_save_t *sv) {
     if (!sv->on) return;
+    s_cs_cur = sv->prev;
     if (m) { m->x = sv->x; m->y = sv->y; }
     if (w->rect.x == sv->logical.x && w->rect.y == sv->logical.y &&
         w->rect.w == sv->logical.w && w->rect.h == sv->logical.h) w->rect = sv->real;   /* unless the app moved it */
@@ -1678,7 +1685,13 @@ static void window_paint(window_t *w, bool transition) {
 }
 
 /* Where the pointer is, for apps that draw hover states in their content. */
-void wm_pointer(i32 *x, i32 *y) { *x = s_wm_mouse_x; *y = s_wm_mouse_y; }
+void wm_pointer(i32 *x, i32 *y) {
+    *x = s_wm_mouse_x; *y = s_wm_mouse_y;
+    if (s_cs_cur) {                            /* inside a scaled window's content */
+        *x = cscale_to_content(s_cs_cur->ox, *x, s_cs_cur->s);
+        *y = cscale_to_content(s_cs_cur->oy, *y, s_cs_cur->s);
+    }
+}
 
 /* Snap preview while a window is dragged to an edge (set by wm_handle_mouse,
  * drawn above the windows): accent tint with a 2 px accent edge. */
