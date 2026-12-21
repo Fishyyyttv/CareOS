@@ -3,6 +3,8 @@
  * way `native run` runs a CareOS one: stdin is a string, stdout/stderr are
  * captured, and the caller waits (30 s at most). */
 #include "lx.h"
+#include "pcache.h"
+#include "pageref.h"
 #include "native.h"
 #include "cred.h"
 
@@ -142,11 +144,45 @@ static void report(const char *name, int rc, const char *out) {
 }
 #endif
 
+#ifdef CAREOS_LINUX_SELFTEST
+/* The Linux disk and the page cache, below the guest file layer. */
+static int st_fill(void *obj, u64 index, u8 *page) {
+    ext2v_inode_t *in = (ext2v_inode_t *)obj;
+    kmemset(page, 0, PAGE_SIZE);
+    return ext2v_read(lxdisk_volume(), in, index * PAGE_SIZE, page, PAGE_SIZE) < 0 ? -LX_EIO : 0;
+}
+static int pcache_selftest(void) {
+    ext2v_t *v = lxdisk_volume();
+    ext2v_inode_t in;
+    u32 ino = EXT2V_ROOT;
+    static const char *const path[] = { "opt", "careos-test", "hello.txt" };
+    for (u32 i = 0; i < 3; i++)
+        if (ext2v_inode(v, ino, &in) || ext2v_lookup(v, &in, path[i], kstrlen(path[i]), &ino)) return __LINE__;
+    if (ext2v_inode(v, ino, &in)) return __LINE__;
+    u64 h0, h1, m0, m1;
+    pc_stats(0, &h0, &m0);
+    u32 a = pc_get(0x7E57ULL << 32 | ino, 0, st_fill, &in);
+    u32 b = pc_get(0x7E57ULL << 32 | ino, 0, st_fill, &in);
+    pc_stats(0, &h1, &m1);
+    int rc = 0;
+    if (a == PC_FAIL || a != b) rc = __LINE__;
+    else if (h1 != h0 + 1 || m1 != m0 + 1) rc = __LINE__;
+    else if (kstrncmp((const char *)(uintptr_t)((u64)a * PAGE_SIZE), "hello from the linux disk\n", 26)) rc = __LINE__;
+    if (a != PC_FAIL) page_ref_put(a);
+    if (b != PC_FAIL) page_ref_put(b);
+    return rc;
+}
+#endif
+
 void linux_selftest(void) {
 #ifdef CAREOS_LINUX_SELFTEST
     static char out[4096];
     fs_node_t *dir = vfs_resolve_path("/System/linux");
     serial_write("[linux-test] starting\n");
+    if (lxdisk_volume()) {
+        report("disk", (int)ext2v_block_size(lxdisk_volume()), "");
+        report("pcache", pcache_selftest(), "");
+    }
     for (u32 i = 0; dir && i < dir->child_count; i++) {
         fs_node_t *c = dir->children[i];
         if (!c || c->type != FS_FILE) continue;

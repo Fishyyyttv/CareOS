@@ -27,7 +27,30 @@ int blk_register(const blk_dev_t *d) {
 }
 u32 blk_count(void) { return g_ndevs; }
 blk_dev_t *blk_get(u32 i) { return i < g_ndevs ? &g_devs[i] : NULL; }
-blk_dev_t *blk_primary(void) { return g_ndevs ? &g_devs[0] : NULL; }
+/* The CareOS data disk is the first device that is not the Linux guest disk
+ * (careos-linux.img, ext2 label "CareOS-Linux"): with both on AHCI the Linux
+ * disk may enumerate first, and ext2/home/settings must never land on it. */
+static int  g_primary = 0;
+static bool g_linux[BLK_MAX_DEVS];
+bool blk_is_linux_disk(u32 i) { return i < g_ndevs && g_linux[i]; }
+blk_dev_t *blk_primary(void) { return g_primary >= 0 && (u32)g_primary < g_ndevs ? &g_devs[g_primary] : NULL; }
+
+static void blk_pick_primary(void) {
+    static u8 sec[512] __attribute__((aligned(16)));
+    g_primary = -1;
+    for (u32 i = 0; i < g_ndevs; i++) {
+        /* superblock at byte 1024 = sector 2: magic at 56, volume name at 120 */
+        static const char want[] = "CareOS-Linux";
+        bool lx = false;
+        if (blk_read(&g_devs[i], 2, 1, sec) == 0 && sec[56] == 0x53 && sec[57] == 0xEF) {
+            lx = true;
+            for (u32 k = 0; k < sizeof want; k++) if (sec[120 + k] != (u8)want[k]) { lx = false; break; }
+        }
+        g_linux[i] = lx;
+        if (lx) { serial_write("[blk] "); serial_write(g_devs[i].name); serial_write(" is the Linux guest disk\n"); }
+        else if (g_primary < 0) g_primary = (int)i;
+    }
+}
 
 int blk_read(blk_dev_t *d, u64 lba, u32 count, void *buf) {
     if (!d || !d->read || lba + count > d->sectors) return -1;
@@ -102,6 +125,7 @@ void blk_init_all(void) {
     virtio_blk_init();
     nvme_init();
     blk_log_u64("[blk] devices registered: ", g_ndevs);
+    blk_pick_primary();
 #ifdef CAREOS_BLK_SELFTEST
     blk_selftest();
 #endif

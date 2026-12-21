@@ -263,6 +263,7 @@ void kernel_main(u64 magic, u64 mbi_addr){
     /* Block-device registry (AHCI / virtio-blk / NVMe) is probed from inside
      * ata_init(), so every disk is registered before ext2 mounts. */
     ata_init();          slog_ok("ATA/IDE");
+    { extern void lxdisk_init(void); lxdisk_init(); }
     acpi_init();         slog_ok("ACPI");
     usb_init();          slog_ok("USB (xHCI)");
 #ifdef CAREOS_USB_TEST
