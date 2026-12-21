@@ -125,7 +125,22 @@ static void file_refs(void) {
     CHECK(refs_F == 0 && m.n == 0);
 }
 
+/* A shared file mapping opened without write access never becomes writable. */
+static void shared_write_needs_maywrite(void) {
+    static lx_mm_t m;
+    fresh(&m);
+    u64 A = 0x610000000000ULL;
+    CHECK(lx_mm_insert_file(&m, A, A + 0x2000, LX_PROT_R, 1u, &F2, 0) == 0);                       /* MAP_SHARED, read-only fd */
+    CHECK(lx_mm_protect(&m, A, A + 0x1000, LX_PROT_R | LX_PROT_W) == -LX_EACCES && m.r[0].prot == LX_PROT_R);
+    CHECK(lx_mm_insert_file(&m, A + 0x4000, A + 0x5000, LX_PROT_R, 1u | LX_REGION_MAYWRITE, &F2, 0) == 0);
+    CHECK(lx_mm_protect(&m, A + 0x4000, A + 0x5000, LX_PROT_R | LX_PROT_W) == 0);
+    CHECK(lx_mm_insert_file(&m, A + 0x8000, A + 0x9000, LX_PROT_R, 0, &F2, 0) == 0);                /* private: a copy */
+    CHECK(lx_mm_protect(&m, A + 0x8000, A + 0x9000, LX_PROT_R | LX_PROT_W) == 0);
+    lx_mm_release(&m);
+}
+
 int main(void) {
+    shared_write_needs_maywrite();
     pick_topdown(); fixed_replaces(); remove_splits(); protect_ranges(); len_zero_and_huge(); table_full();
     file_offsets(); file_refs();
     if (fails) { printf("test_lx_mm: %d failures\n", fails); return 1; }

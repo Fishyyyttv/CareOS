@@ -223,6 +223,14 @@ static void put_comm(tb_t *t, const lx_proc_t *p) {
     u32 n = (u32)kstrlen(b);
     tb_put(t, b, n > 15 ? 15 : n);
 }
+/* p's address space, held (exec may swap it and drop the old one meanwhile), or NULL. */
+static lx_vm_t *proc_vm(lx_proc_t *p) {
+    u64 f = lx_irq_save();
+    lx_vm_t *vm = p->vm;
+    if (vm) lx_vm_get(vm);
+    lx_irq_restore(f);
+    return vm;
+}
 static u64 vm_size(lx_vm_t *vm) {
     u64 s = 0, irq = lx_irq_save();
     for (u32 i = 0; i < vm->mm.n; i++) s += vm->mm.r[i].end - vm->mm.r[i].start;
@@ -232,7 +240,9 @@ static u64 vm_size(lx_vm_t *vm) {
 static void gen_status(tb_t *t, lx_proc_t *p) {
     cred_t *c = cred_of_tid((int)p->pid);
     u32 uid = c ? c->uid : 0, euid = c ? c->euid : 0, gid = c ? c->gid : 0, egid = c ? c->egid : 0;
-    u64 rss = p->vm ? lx_vm_rss_pages(p->vm) * 4 : 0, vsz = p->vm ? vm_size(p->vm) / 1024 : 0;
+    lx_vm_t *vm = proc_vm(p);
+    u64 rss = vm ? lx_vm_rss_pages(vm) * 4 : 0, vsz = vm ? vm_size(vm) / 1024 : 0;
+    if (vm) lx_vm_put(vm);
     tb_s(t, "Name:\t"); put_comm(t, p);
     tb_s(t, "\nUmask:\t0"); tb_x(t, p->umask, 3);
     tb_s(t, "\nState:\tR (running)\nTgid:\t"); tb_u(t, p->pid);
@@ -248,7 +258,9 @@ static void gen_status(tb_t *t, lx_proc_t *p) {
     tb_s(t, "\nCpus_allowed:\t1\nCpus_allowed_list:\t0\nvoluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n");
 }
 static void gen_pidstat(tb_t *t, lx_proc_t *p) {
-    u64 rss = p->vm ? lx_vm_rss_pages(p->vm) : 0, vsz = p->vm ? vm_size(p->vm) : 0;
+    lx_vm_t *vm = proc_vm(p);
+    u64 rss = vm ? lx_vm_rss_pages(vm) : 0, vsz = vm ? vm_size(vm) : 0;
+    if (vm) lx_vm_put(vm);
     tb_u(t, p->pid); tb_s(t, " ("); put_comm(t, p); tb_s(t, ") R "); tb_u(t, p->ppid);
     tb_c(t, ' '); tb_u(t, p->pid); tb_c(t, ' '); tb_u(t, p->pid);            /* pgrp, session */
     tb_s(t, " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 "); tb_u(t, p->nthreads);
@@ -257,9 +269,8 @@ static void gen_pidstat(tb_t *t, lx_proc_t *p) {
 }
 /* /proc/<pid>/maps: one line per region, under the address-space lock. */
 static void gen_maps(tb_t *t, lx_proc_t *p) {
-    lx_vm_t *vm = p->vm;
+    lx_vm_t *vm = proc_vm(p);
     if (!vm) return;
-    lx_vm_get(vm);
     u64 irq = lx_irq_save();
     for (u32 i = 0; i < vm->mm.n && !t->oom; i++) {
         const lx_region_t *r = &vm->mm.r[i];
@@ -525,6 +536,26 @@ static int s_lookup(lx_node_t *dn, const char *name, u32 len, lx_node_t **out) {
 static int s_readdir(lx_node_t *dn, u64 *cookie, char name[LX_NAME_MAX + 1], u64 *ino, u8 *dtype) {
     snode_t *d = S(dn);
     static const u8 dt[] = { 0, LX_DT_REG, LX_DT_DIR, LX_DT_LNK, LX_DT_CHR, LX_DT_FIFO, LX_DT_SOCK };
+    if (d->kind == K_ETC && d->under && d->under->ops && d->under->ops->readdir) {
+        /* The disk's /etc first, with the disk's own cookies ("." and ".." included);
+         * then CareOS's names the disk lacks, in a cookie space past any offset. */
+        const u64 SYN = 1ULL << 62;
+        if (*cookie < SYN) {
+            int r = d->under->ops->readdir(d->under, cookie, name, ino, dtype);
+            if (r != 0) return r;
+            *cookie = SYN;
+        }
+        for (u64 k = *cookie - SYN; k < N(etc_ents); k++) {
+            lx_node_t *o = 0;
+            const char *nm = etc_ents[k].name;
+            if (d->under->ops->lookup && !d->under->ops->lookup(d->under, nm, (u32)kstrlen(nm), &o)) { lx_node_put(o); continue; }
+            kstrncpy(name, nm, LX_NAME_MAX); *ino = ino_of(0, (K_ETC << 6) + (u32)k + 1); *dtype = LX_DT_REG;
+            *cookie = SYN + k + 1;
+            return 1;
+        }
+        *cookie = SYN + N(etc_ents);
+        return 0;
+    }
     u64 i = *cookie;
     if (i < 2) { kstrncpy(name, i ? ".." : ".", LX_NAME_MAX); *ino = dn->ino; *dtype = LX_DT_DIR; (*cookie)++; return 1; }
     i -= 2;
@@ -532,10 +563,6 @@ static int s_readdir(lx_node_t *dn, u64 *cookie, char name[LX_NAME_MAX + 1], u64
         if (i >= NDEV) return 0;
         kstrncpy(name, dev_ents[i].name, LX_NAME_MAX); *ino = 100 + i; *dtype = dt[dev_ents[i].type]; (*cookie)++;
         return 1;
-    }
-    if (d->kind == K_ETC && d->under) {                 /* the disk's names; CareOS's replace same-named files */
-        if (!d->under->ops || !d->under->ops->readdir) return 0;
-        return d->under->ops->readdir(d->under, cookie, name, ino, dtype);
     }
     u32 n; const fent_t *tab = table(d->kind, &n);
     if (i < n) { kstrncpy(name, tab[i].name, LX_NAME_MAX); *ino = ino_of(d->pid, (d->kind << 6) + (u32)i + 1); *dtype = dt[tab[i].type]; (*cookie)++; return 1; }
@@ -552,9 +579,11 @@ static int s_readdir(lx_node_t *dn, u64 *cookie, char name[LX_NAME_MAX + 1], u64
         if (!p) return 0;
         int rc = 0;
         for (u64 fd = i; fd < LX_FD_LIMIT && !rc; fd++) {
+            u64 irq = lx_irq_save();                    /* the process may be closing fds or exiting */
             lx_fd_t *c = p->fdc[fd / LX_FD_CHUNK];
+            u8 k = c ? c[fd % LX_FD_CHUNK].kind : LX_FD_FREE;
+            lx_irq_restore(irq);
             if (!c) { fd = (fd / LX_FD_CHUNK + 1) * LX_FD_CHUNK - 1; continue; }
-            u8 k = c[fd % LX_FD_CHUNK].kind;
             if (k == LX_FD_FREE || k == LX_FD_CLAIMED) continue;
             ksprintf(name, "%u", (u32)fd); *ino = ino_of(d->pid, 0x800 + (u32)fd); *dtype = LX_DT_LNK;
             *cookie = fd + 3;
@@ -601,11 +630,7 @@ static i64 s_write(lx_node_t *n, u64 off, const void *kbuf, u64 len) {
 static u32 s_getpage(lx_node_t *n, u64 index) {        /* /dev/zero mappings: fresh zeroed pages */
     (void)index;
     if (S(n)->kind != K_DEVZERO) return ~0u;
-    u32 fr = pmm_alloc_frame();
-    if (fr == ~0u) return fr;
-    kmemset((void *)(uintptr_t)((u64)fr * PAGE_SIZE), 0, PAGE_SIZE);
-    page_ref_get(fr);
-    return fr;
+    return pc_zero_frame();                            /* mapped copy-on-write: writes get their own page */
 }
 
 static const lx_node_ops_t synth_ops = {

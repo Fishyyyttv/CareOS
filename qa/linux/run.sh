@@ -29,7 +29,11 @@ LXDRV=()
 MAINDRV=(-drive file=careos.img,format=raw,if=ide,index=0)
 if [ -f "$LXIMG" ] && [ -z "$NO_LXDISK" ]; then
   [ "$LXIMG" -nt careos-linux.img ] && cp --sparse=always "$LXIMG" careos-linux.img
-  if [ -n "$LXDISK_FIRST" ]; then   # both on AHCI, the Linux disk on port 0 (enumerates first)
+  if [ -n "$LXDISK_IDE" ]; then     # the Linux disk as the legacy-IDE primary master (a throwaway copy:
+    cp --sparse=always careos-linux.img careos-linux-ide.img   # the native ext2 must refuse it, but a bug would write)
+    MAINDRV=(-drive file=careos-linux-ide.img,format=raw,if=ide,index=0)
+    LXDRV=(-drive file=careos.img,format=raw,if=virtio)
+  elif [ -n "$LXDISK_FIRST" ]; then   # both on AHCI, the Linux disk on port 0 (enumerates first)
     MAINDRV=()
     LXDRV=(-device ahci,id=ahci0 -drive file=careos-linux.img,format=raw,if=none,id=lxd -device ide-hd,drive=lxd,bus=ahci0.0
            -drive file=careos.img,format=raw,if=none,id=cad -device ide-hd,drive=cad,bus=ahci0.1)

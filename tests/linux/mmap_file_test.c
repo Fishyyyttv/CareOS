@@ -38,13 +38,15 @@ static void *toucher(void *arg) {
 
 static char *racing;
 static volatile int stop;
+static volatile unsigned rounds;
 static void *reader(void *arg) {                  /* the range stays mapped: only what backs it changes */
     (void)arg;
-    for (unsigned k = 0; !stop; k++) { volatile char c = racing[4096 * (k & 3)]; (void)c; }
+    for (unsigned k = 0; !stop; k++) { volatile char c = racing[4096 * (k & 3)]; (void)c; rounds++; }
     return 0;
 }
 
 int main(void) {
+    setvbuf(stdout, 0, _IONBF, 0);                   /* a timed-out run still shows how far it got */
     int fd = open("/opt/careos-test/hello.txt", O_RDONLY);
     CHECK(fd >= 0);
     char *a = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
@@ -129,6 +131,32 @@ int main(void) {
         CHECK(mremap(m, 3 * 4096, 8 * 4096, 0) == MAP_FAILED);              /* blocked, may not move */
         CHECK(mremap((char *)m + 1, 4096, 4096, 0) == MAP_FAILED);
         munmap(m, 4 * 4096);
+    }
+    {   /* review 4: reading a hole costs no cache frames */
+        struct sysinfo s0, s1; char hb[65536];
+        sysinfo(&s0);
+        for (long off = 0; off < (32L << 20); off += sizeof hb) pread(bigfd, hb, sizeof hb, 3 * GiB + (512L << 20) + off);
+        sysinfo(&s1);
+        long used = (long)s0.freeram - (long)s1.freeram;
+        CHECK(used < (4L << 20));
+        if (used >= (4L << 20)) printf("holes took %ld KiB\n", used >> 10);
+    }
+    {   /* review 2: a fault that waits for a page while its region is replaced keeps the file alive */
+        for (int it = 0; it < 40; it++) {
+            int tf = open("/tmp/t_race", O_RDWR | O_CREAT | O_TRUNC, 0600);
+            char pg[4096]; memset(pg, 'r', sizeof pg);
+            for (int k = 0; k < 4; k++) pwrite(tf, pg, sizeof pg, k * 4096L);
+            char *tm = mmap(0, 4 * 4096, PROT_READ, MAP_SHARED, tf, 0);
+            close(tf); unlink("/tmp/t_race");                        /* the mapping holds the only reference */
+            CHECK(tm != MAP_FAILED);
+            racing = tm; stop = 0;
+            unsigned r0 = rounds;
+            pthread_t rt; pthread_create(&rt, 0, reader, 0);
+            while (rounds - r0 < (unsigned)(it % 5)) sched_yield();   /* replace it after a few of the reader's touches */
+            mmap(tm, 4 * 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0);
+            stop = 1; pthread_join(rt, 0);
+            munmap(tm, 4 * 4096);
+        }
     }
     printf("mmap_file_test: %d failures\n", fails);
     return fails ? 1 : 0;

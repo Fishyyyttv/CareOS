@@ -161,6 +161,15 @@ static int set_rest(walk_t *w, const char *s1, const char *s2) {
 
 int lx_walk(const cred_t *c, const char *base, const char *path, u32 flags,
             lx_node_t **out, char canon[LX_PATH_MAX], char last[LX_NAME_MAX + 1]) {
+    return lx_walk_at(c, base, 0, 0, path, flags, out, canon, last);
+}
+
+/* A relative path starts at the directory a dirfd (or the cwd) holds, not at
+ * whatever its path names now: when base_ino is set, base is walked first
+ * with no symlinks allowed and must arrive at (base_dev, base_ino), or the
+ * walk fails with ENOENT (the directory was moved or replaced). */
+int lx_walk_at(const cred_t *c, const char *base, u64 base_dev, u64 base_ino, const char *path, u32 flags,
+               lx_node_t **out, char canon[LX_PATH_MAX], char last[LX_NAME_MAX + 1]) {
     if (!path[0]) return -LX_ENOENT;
     lx_vfs_init();                                    /* the namespace is made on first use */
     if (!c) c = cred_of_current();
@@ -169,7 +178,8 @@ int lx_walk(const cred_t *c, const char *base, const char *path, u32 flags,
     w->depth = 0; w->clen[0] = 1; kstrncpy(w->canon, "/", 2);
     w->node[0] = mounted_at("/");
     if (!w->node[0]) { kfree(w); return -LX_ENOENT; }
-    int rc = path[0] == '/' ? set_rest(w, "", path) : set_rest(w, base, path);
+    bool pinned = base_ino && path[0] != '/';         /* phase 1 walks base alone, then checks it */
+    int rc = path[0] == '/' ? set_rest(w, "", path) : pinned ? set_rest(w, "", base) : set_rest(w, base, path);
     u32 plen = (u32)kstrlen(path);
     bool trailing = path[plen - 1] == '/';            /* "dir/" must be a directory, and follows links */
     u32 links = 0;
@@ -179,11 +189,19 @@ int lx_walk(const cred_t *c, const char *base, const char *path, u32 flags,
     char *p = w->rest;
     while (!rc) {
         while (*p == '/') p++;
+        if (!*p && pinned) {                           /* base walked: is it still the directory held? */
+            pinned = false;
+            lx_node_t *b = w->node[w->depth];
+            if (b->dev != base_dev || b->ino != base_ino) { rc = -LX_ENOENT; break; }
+            rc = set_rest(w, "", path);
+            p = w->rest;
+            continue;
+        }
         if (!*p) break;
         char *e = p; while (*e && *e != '/') e++;
         u32 len = (u32)(e - p);
         char *q = e; while (*q == '/') q++;
-        bool final = !*q;                              /* nothing after this component */
+        bool final = !*q && !pinned;                   /* nothing after this component */
         if (len > LX_NAME_MAX) { rc = -LX_ENAMETOOLONG; break; }
         lx_node_t *cur = w->node[w->depth];
         if (final && (flags & LX_WALK_PARENT)) {
@@ -209,6 +227,10 @@ int lx_walk(const cred_t *c, const char *base, const char *path, u32 flags,
         if (!child) {
             rc = cur->ops && cur->ops->lookup ? cur->ops->lookup(cur, name, len, &child) : -LX_ENOENT;
             if (rc) { w->canon[w->clen[w->depth]] = 0; break; }
+        }
+        if (child->type == LX_NT_LNK && pinned) {     /* a canonical base has no links: it changed */
+            w->canon[w->clen[w->depth]] = 0;
+            lx_node_put(child); rc = -LX_ENOENT; break;
         }
         if (child->type == LX_NT_LNK && (!final || trailing || !(flags & LX_WALK_NOFOLLOW))) {
             w->canon[w->clen[w->depth]] = 0;
@@ -260,6 +282,31 @@ void lx_vfs_init(void) {
     lx_node_t *etc = 0;                               /* /etc: the disk's, with CareOS's users and network over it */
     if (root && root->ops && root->ops->lookup && root->ops->lookup(root, "etc", 3, &etc)) etc = 0;
     lx_mount("/etc", lx_fs_etc_new(etc));
+}
+
+int lx_vfs_mkfile_owned(const char *path, u32 mode, u32 uid, u32 gid, const void *data, u32 len) {
+    cred_t c; kmemset(&c, 0, sizeof c);
+    c.valid = true; c.uid = c.euid = uid; c.gid = c.egid = gid;
+    char *canon = (char *)kmalloc(LX_PATH_MAX), *last = (char *)kmalloc(LX_NAME_MAX + 1);
+    lx_node_t *dir = 0, *n = 0;
+    int rc = canon && last ? lx_walk(0, "/", path, LX_WALK_PARENT, &dir, canon, last) : -LX_ENOMEM;
+    if (!rc) {
+        rc = dir->ops && dir->ops->create ? dir->ops->create(dir, last, mode, &c, &n) : -LX_EROFS;
+        if (!rc) { if (n->ops && n->ops->write) n->ops->write(n, 0, data, len); lx_node_put(n); }
+        lx_node_put(dir);
+    }
+    if (canon) kfree(canon);
+    if (last) kfree(last);
+    return rc;
+}
+int lx_vfs_unlink_path(const char *path) {
+    char *canon = (char *)kmalloc(LX_PATH_MAX), *last = (char *)kmalloc(LX_NAME_MAX + 1);
+    lx_node_t *dir = 0;
+    int rc = canon && last ? lx_walk(0, "/", path, LX_WALK_PARENT, &dir, canon, last) : -LX_ENOMEM;
+    if (!rc) { rc = dir->ops && dir->ops->unlink ? dir->ops->unlink(dir, last) : -LX_EROFS; lx_node_put(dir); }
+    if (canon) kfree(canon);
+    if (last) kfree(last);
+    return rc;
 }
 
 int lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid) {

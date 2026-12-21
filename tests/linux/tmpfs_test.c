@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/sysinfo.h>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s (errno %d)\n", __LINE__, #c, errno); fflush(stdout); fails++; } } while (0)
@@ -110,6 +111,31 @@ int main(void) {
     CHECK(unlink("/tmp/t_um") == 0);
     CHECK(fsync(1) == 0 || errno == EINVAL);
 
+    {   /* review 5: a far sparse write costs pages, not an index sized by the offset */
+        struct sysinfo s0, s1; sysinfo(&s0);
+        int sf = open("/tmp/t_sparse", O_RDWR | O_CREAT | O_TRUNC, 0600);
+        CHECK(sf >= 0 && pwrite(sf, "x", 1, 256LL << 30) == 1 && pwrite(sf, "y", 1, 400LL << 30) == 1);
+        char c = 0; struct stat st;
+        CHECK(pread(sf, &c, 1, 256LL << 30) == 1 && c == 'x' && fstat(sf, &st) == 0 && st.st_size == (400LL << 30) + 1);
+        CHECK(pread(sf, &c, 1, 300LL << 30) == 1 && c == 0);
+        CHECK(pwrite(sf, "z", 1, (1LL << 40) - 8192) == 1);         /* near the 1 TiB limit (a dense index would be 1 GiB) */
+        CHECK(pread(sf, &c, 1, (1LL << 40) - 8192) == 1 && c == 'z');
+        sysinfo(&s1);
+        CHECK((long)s0.freeram - (long)s1.freeram < (16L << 20));
+        close(sf); CHECK(unlink("/tmp/t_sparse") == 0);
+    }
+    {   /* review 6: a dirfd keeps naming the directory it was opened on, not a path a symlink can take over */
+        CHECK(mkdir("/tmp/t_ra", 0755) == 0 && mkdir("/tmp/t_ra/sub", 0755) == 0 && mkdir("/tmp/t_rb", 0755) == 0);
+        int dfd = open("/tmp/t_ra/sub", O_RDONLY | O_DIRECTORY);
+        CHECK(dfd >= 0);
+        CHECK(rename("/tmp/t_ra/sub", "/tmp/t_ra/sub2") == 0 && symlink("/tmp/t_rb", "/tmp/t_ra/sub") == 0);
+        int nf = openat(dfd, "f", O_WRONLY | O_CREAT, 0644);
+        CHECK(access("/tmp/t_rb/f", F_OK) == -1);
+        if (nf >= 0) { close(nf); CHECK(unlink("/tmp/t_ra/sub2/f") == 0); }
+        close(dfd);
+        unlink("/tmp/t_rb/f");
+        CHECK(unlink("/tmp/t_ra/sub") == 0 && rmdir("/tmp/t_ra/sub2") == 0 && rmdir("/tmp/t_ra") == 0 && rmdir("/tmp/t_rb") == 0);
+    }
     printf("tmpfs_test: %d failures\n", fails);
     return fails ? 1 : 0;
 }

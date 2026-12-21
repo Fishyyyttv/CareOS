@@ -109,6 +109,7 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 /* Per-process memory regions (lx_mm.c, pure; host-tested). */
 #define LX_MM_MAX   8192          /* regions per address space (Linux allows 65530) */
 #define LX_MAP_FAIL (~0ULL)
+#define LX_REGION_MAYWRITE 0x40000000u  /* region flag: a MAP_SHARED file mapping whose fd was opened O_RDWR */
 /* file/foff: a file-backed mapping (an lx_node_t in the kernel) and the file
  * offset of `start`; NULL for anonymous memory. Each region pointing at a file
  * holds a reference to it through file_ref (+1 / -1; may be NULL). */
@@ -263,6 +264,7 @@ typedef struct lx_proc {
     lx_kinfo_t info[LX_NSIG + 1];
     lx_fd_t *fdc[LX_FD_LIMIT / LX_FD_CHUNK];   /* fd n is fdc[n/64][n%64]; chunks never move */
     char cwd[LX_PATH_MAX];            /* canonical guest path */
+    u64 cwd_dev, cwd_ino;             /* the directory it named at chdir (0: not checked) */
     u32 umask;
     char cmdline[256]; u16 cmdlen;    /* argv, NUL-separated (truncated): /proc/<pid>/cmdline */
 } lx_proc_t;

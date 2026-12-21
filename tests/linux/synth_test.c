@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/utsname.h>
@@ -82,6 +83,16 @@ int main(int argc, char **argv) {
     CHECK(slurp("/etc/hostname") > 0 && slurp("/etc/machine-id") == 33);
     CHECK(slurp("/etc/os-release") > 0);                 /* the disk's /etc shows through */
 
+    {   /* review 3: /etc lists the disk's names and CareOS's, each once */
+        DIR *d = opendir("/etc");
+        CHECK(d != 0);
+        int npass = 0, osrel = 0, mid = 0, n = 0;
+        struct dirent *e;
+        errno = 0;
+        while (d && (e = readdir(d))) { n++; npass += !strcmp(e->d_name, "passwd"); osrel += !strcmp(e->d_name, "os-release"); mid += !strcmp(e->d_name, "machine-id"); }
+        CHECK(errno == 0 && n > 10 && npass == 1 && osrel == 1 && mid == 1);
+        if (d) closedir(d);
+    }
     printf("synth_test: %d failures\n", fails);
     return fails ? 1 : 0;
 }

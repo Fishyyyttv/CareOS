@@ -56,6 +56,14 @@ int ext2_mount(void) {
     if (sb.s_magic != EXT2_MAGIC) {
         serial_write("[ext2] bad magic -- run make format-disk\n"); return -2;
     }
+    {   /* The Linux guest disk is read only by the Linux layer, whichever
+         * controller it sits on (legacy IDE is not in the block registry
+         * that blk_pick_primary filters): never mount it as CareOS's disk. */
+        static const char lx[] = "CareOS-Linux";
+        bool same = true;
+        for (u32 k = 0; k < sizeof lx; k++) if (sb.s_volume_name[k] != (u8)lx[k]) { same = false; break; }
+        if (same) { serial_write("[ext2] refusing the CareOS-Linux guest disk as the system disk\n"); return -4; }
+    }
     block_size        = 1024u << sb.s_log_block_size;
     sectors_per_block = block_size / 512;
     inodes_per_group  = sb.s_inodes_per_group;

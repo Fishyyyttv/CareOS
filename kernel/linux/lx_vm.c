@@ -165,13 +165,19 @@ static int resolve_locked(lx_vm_t *vm, u64 va, bool write, lx_node_t **node, u64
     return 0;
 }
 
+/* While the lock is dropped for getpage the region may go, and with it the
+ * last reference to its file (an unlinked tmpfs file): the fault holds the
+ * node it is reading until it is done with it. */
 static int resolve(lx_vm_t *vm, u64 va, bool write) {
-    lx_node_t *node = 0; u64 index = 0; u32 have = ~0u;
+    lx_node_t *node = 0, *held = 0; u64 index = 0; u32 have = ~0u;
     int rc;
     for (int tries = 0; ; tries++) {
         u64 f = lx_irq_save();
         rc = resolve_locked(vm, va, write, &node, &index, &have);
+        if (rc == NEED_PAGE) lx_node_hold(node);         /* taken while the region still holds it */
         lx_irq_restore(f);
+        if (held) lx_node_put(held);                     /* the previous round's, compared above */
+        held = rc == NEED_PAGE ? node : 0;
         if (rc != NEED_PAGE) break;
         if (have != ~0u) page_ref_put(have);
         have = ~0u;
@@ -179,6 +185,7 @@ static int resolve(lx_vm_t *vm, u64 va, bool write) {
         if (!node->ops || !node->ops->getpage || (have = node->ops->getpage(node, index)) == ~0u) { rc = -LX_EFAULT; break; }
     }
     if (have != ~0u) page_ref_put(have);
+    if (held) lx_node_put(held);
     return rc;
 }
 

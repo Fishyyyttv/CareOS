@@ -279,6 +279,7 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
     if (!c) return 0;
     kmemcpy(c->exe, p->exe, sizeof c->exe);
     kmemcpy(c->cwd, p->cwd, sizeof c->cwd);
+    c->cwd_dev = p->cwd_dev; c->cwd_ino = p->cwd_ino;
     c->umask = p->umask;
     kmemcpy(c->cmdline, p->cmdline, sizeof c->cmdline); c->cmdlen = p->cmdlen;
     if (lx_fd_copy(c, p)) { lx_proc_put(c); return 0; }

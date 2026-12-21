@@ -248,6 +248,8 @@ void linux_selftest(void) {
         if (priv) { priv->permissions = 0700; priv->uid = priv->gid = 0; }
         if (inner) { vfs_write(inner, "x", 1); inner->permissions = 0644; inner->uid = inner->gid = 0; }
         if (noexec && prog && prog->data) { vfs_write(noexec, (const char *)prog->data, prog->size); noexec->permissions = 0644; }
+        lx_vfs_mkfile_owned("/tmp/x_rootfile", 0644, 0, 0, "root\n", 5);   /* tmpfs files of root's */
+        lx_vfs_mkfile_owned("/tmp/x_wonly", 0622, 0, 0, "wonly\n", 6);
         s_as_uid = 4242;                         /* an ordinary user, not an admin */
         char *argv[1] = { (char *)"perm_test" };
         int rc = linux_run("perm_test", 1, argv, "", out, sizeof out);
@@ -256,6 +258,8 @@ void linux_selftest(void) {
         rc = linux_run("x_noexec", 1, argv, "", out, sizeof out);
         report("noexec", rc <= -1000 ? rc + 1000 : rc, out);   /* -13: refused before loading */
         s_as_uid = -1;
+        lx_vfs_unlink_path("/tmp/x_rootfile");
+        lx_vfs_unlink_path("/tmp/x_wonly");
     }
     if (lxdisk_volume()) {   /* Debian's own programs, from the Linux disk */
         static const struct { const char *name; int argc; const char *argv[4]; const char *want, *has; } deb[] = {

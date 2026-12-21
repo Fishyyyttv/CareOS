@@ -49,7 +49,7 @@ i64 lx_sys_brk(u64 addr, u64 b, u64 c, u64 d, u64 e, u64 f) {
  * the page cache's frames copy-on-write. MAP_SHARED reaches the file only on a
  * shared_ok node (tmpfs); elsewhere a read-only one behaves as private and a
  * writable one is refused. The region holds the node while it maps it. */
-static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot);
+static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot, u32 oflags);
 static i64 map_at(lx_vm_t *vm, u64 addr, u64 len, u64 prot, u64 flags, lx_node_t *file, u64 off);
 i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
     lx_vm_t *vm = lx_vm_current();
@@ -62,11 +62,13 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
         u64 irq0 = lx_irq_save();                      /* a sibling may close fd meanwhile */
         lx_fd_t *x = lx_fd_get(fd);
         u8 kind = x ? x->kind : 0;
+        u32 oflags = x ? x->flags : 0;
         if (kind == LX_FD_FILE) file = lx_node_hold(((lx_file_t *)x->obj)->node);   /* the region takes its own */
         lx_irq_restore(irq0);
         if (!x) return -LX_EBADF;
+        if (oflags & 0x200000) { if (file) lx_node_put(file); return -LX_EBADF; }   /* O_PATH: names a file, nothing more */
         if (kind != LX_FD_FILE) return -LX_EACCES;
-        i64 r = map_file_checks(file, &flags, prot);
+        i64 r = map_file_checks(file, &flags, prot, oflags);
         if (r) { lx_node_put(file); return r; }
     }
     i64 rc = map_at(vm, addr, len, prot, flags, file, off);
@@ -74,10 +76,17 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
     return rc;
 }
 
-static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot) {
+/* What the fd was opened for bounds the mapping: it must be readable, and a
+ * shared writable mapping (now or by a later mprotect) needs O_RDWR. */
+static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot, u32 oflags) {
     u64 flags = *pflags;
+    u32 acc = oflags & 3u;
+    if (acc == 1u) return -LX_EACCES;                   /* O_WRONLY */
+    flags &= ~(u64)LX_REGION_MAYWRITE;
     {
         if (!file->ops || !file->ops->getpage) return -LX_ENODEV;
+        if ((flags & MAP_SHARED) && (prot & LX_PROT_W) && acc != 2u) return -LX_EACCES;
+        if ((flags & MAP_SHARED) && acc == 2u && file->shared_ok) flags |= LX_REGION_MAYWRITE;
         if ((flags & MAP_SHARED) && !file->shared_ok) {
             if (prot & LX_PROT_W) return -LX_EACCES;    /* no write-back to this file */
             flags &= ~(u64)MAP_SHARED;
@@ -101,7 +110,7 @@ static i64 map_at(lx_vm_t *vm, u64 addr, u64 len, u64 prot, u64 flags, lx_node_t
         for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < end && a < mm->r[i].end) { rc = -LX_EEXIST; goto out; }
     }
     if (fixed && lx_mm_remove(mm, a, end, unmap_page, vm) != 0) rc = -LX_ENOMEM;
-    else if (lx_mm_insert_file(mm, a, end, (u32)prot & 7u, (u32)flags & MAP_SHARED, file, off) != 0) rc = -LX_ENOMEM;
+    else if (lx_mm_insert_file(mm, a, end, (u32)prot & 7u, (u32)flags & (MAP_SHARED | LX_REGION_MAYWRITE), file, off) != 0) rc = -LX_ENOMEM;
 out:
     lx_irq_restore(irq);
     return rc;

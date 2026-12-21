@@ -23,6 +23,29 @@ static u32 find_locked(u32 b, u64 key, u64 index) {
     return PC_FAIL;
 }
 
+/* One frame of zeroes for every hole and every all-zero page: never written
+ * (it is only ever mapped read-only / copy-on-write), never freed. */
+static u32 s_zero = PC_FAIL;
+u32 pc_zero_frame(void) {
+    if (s_zero == PC_FAIL) {
+        u32 z = pmm_alloc_frame();
+        if (z == PC_FAIL) return PC_FAIL;
+        kmemset((void *)(uintptr_t)((u64)z * PAGE_SIZE), 0, PAGE_SIZE);
+        page_ref_get(z);                                   /* the zero page's own, never put */
+        u64 f = irq_save();
+        if (s_zero == PC_FAIL) { s_zero = z; z = PC_FAIL; }
+        irq_restore(f);
+        if (z != PC_FAIL) page_ref_put(z);
+    }
+    page_ref_get(s_zero);
+    return s_zero;
+}
+static bool all_zero(const u8 *page) {
+    const u64 *q = (const u64 *)page;
+    for (u32 i = 0; i < PAGE_SIZE / 8; i++) if (q[i]) return false;
+    return true;
+}
+
 u32 pc_get(u64 key, u64 index, pc_fill_fn fill, void *obj) {
     u32 b = hash(key, index);
     u64 f = irq_save();
@@ -31,12 +54,23 @@ u32 pc_get(u64 key, u64 index, pc_fill_fn fill, void *obj) {
     irq_restore(f);
     if (fr != PC_FAIL) return fr;
 
-    pc_ent_t *e = (pc_ent_t *)kmalloc(sizeof *e);
+    /* Below the reserve the page is read into a frame the caller alone owns
+     * (nothing is cached), so guest reads cannot eat the memory CareOS keeps. */
+    u64 freef = pmm_free_count();
+    if (freef <= PC_FLOOR_FRAMES) return PC_FAIL;
+    bool cache = freef > PC_RESERVE_FRAMES;
+    pc_ent_t *e = cache ? (pc_ent_t *)kmalloc(sizeof *e) : 0;
     u32 mine = pmm_alloc_frame();
-    if (!e || mine == PC_FAIL) { if (e) kfree(e); if (mine != PC_FAIL) pmm_free_frame(mine); return PC_FAIL; }
-    page_ref_get(mine);                                    /* the cache's reference */
+    if ((cache && !e) || mine == PC_FAIL) { if (e) kfree(e); if (mine != PC_FAIL) pmm_free_frame(mine); return PC_FAIL; }
+    page_ref_get(mine);                                    /* the cache's reference (or the caller's, uncached) */
     u8 *page = (u8 *)(uintptr_t)((u64)mine * PAGE_SIZE);
-    if (fill(obj, index, page) != 0) { page_ref_put(mine); kfree(e); return PC_FAIL; }
+    if (fill(obj, index, page) != 0) { page_ref_put(mine); if (e) kfree(e); return PC_FAIL; }
+    if (all_zero(page)) {                                  /* holes and zero pages share one frame */
+        page_ref_put(mine);
+        if (e) kfree(e);
+        return pc_zero_frame();
+    }
+    if (!cache) return mine;
 
     f = irq_save();
     fr = find_locked(b, key, index);                       /* someone filled it meanwhile? */

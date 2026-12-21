@@ -143,6 +143,8 @@ int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
     for (u32 i = 0; i < mm->n && at < end; i++) {          /* [start,end) must be fully mapped */
         if (mm->r[i].end <= at) continue;
         if (mm->r[i].start > at) return -LX_ENOMEM;
+        if ((prot & LX_PROT_W) && mm->r[i].file && (mm->r[i].flags & 1u) && !(mm->r[i].flags & LX_REGION_MAYWRITE))
+            return -LX_EACCES;                               /* a shared file mapping its fd could not write */
         if (mm->r[i].start < start) splits++;
         if (mm->r[i].end > end) splits++;
         at = mm->r[i].end;

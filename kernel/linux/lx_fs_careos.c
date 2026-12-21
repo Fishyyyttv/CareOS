@@ -96,6 +96,7 @@ static int c_readdir(lx_node_t *dir, u64 *cookie, char name[LX_NAME_MAX + 1], u6
 }
 
 static u32 c_getpage(lx_node_t *n, u64 index) {
+    if (!lx_can_commit(PAGE_SIZE)) return ~0u;            /* the reserve CareOS keeps */
     u32 fr = pmm_alloc_frame();
     if (fr == ~0u) return fr;
     page_ref_get(fr);
