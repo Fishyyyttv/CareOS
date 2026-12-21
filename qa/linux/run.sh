@@ -14,6 +14,12 @@ rsync -a --delete --exclude .git --exclude .superpowers --exclude 'tests/linux/b
 echo "[qa] sync $(( $(date +%s) - t0 ))s"
 cd "$B"
 t0=$(date +%s)
+# make does not rebuild when only -D flags change: drop the objects of files
+# that test QA/selftest defines whenever the extra make variables differ.
+if [ "$(cat .qa-vars 2>/dev/null)" != "$*" ]; then
+  grep -rl --include='*.c' -E 'CAREOS_(QA_|LINUX_SELFTEST)' . | sed 's/\.c$/.o/' | xargs rm -f
+  echo "$*" > .qa-vars
+fi
 make -j12 LINUX_TESTS=1 LINUX_SELFTEST=1 QA_AUTOLOGIN=1 "$@" > build.log 2>&1 || { tail -40 build.log; exit 1; }
 echo "[qa] build $(( $(date +%s) - t0 ))s"; t0=$(date +%s)
 [ -f careos.img ] || truncate -s 64M careos.img
