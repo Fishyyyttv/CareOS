@@ -27,6 +27,7 @@ lx_pipe_t *lx_pipe_new(void) {
     if (!p || !b) { if (p) kfree(p); if (b) kfree(b); return 0; }
     kmemset(p, 0, sizeof *p);
     p->buf = b;
+    lx_waitq_init(&p->wq);
     return p;
 }
 static void pipe_unref(lx_pipe_t *p) {
@@ -59,8 +60,9 @@ static i64 lxp_read(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
             u32 first = PIPE_CAP - p->head < k ? PIPE_CAP - p->head : k;
             if (copy_to_user((void *)(uintptr_t)ubuf, p->buf + p->head, first) ||
                 (k > first && copy_to_user((void *)(uintptr_t)(ubuf + first), p->buf, k - first))) { rc = -LX_EFAULT; IRQ_ON(f); break; }
+            bool tight = PIPE_CAP - p->len < PIPE_BUF;      /* only then can a writer be waiting */
             p->head = (p->head + k) % PIPE_CAP; p->len -= k;
-            lx_waitq_wake(&p->wq);
+            if (tight) lx_waitq_wake_out(&p->wq);
             IRQ_ON(f);
             rc = k; break;
         }
@@ -98,7 +100,7 @@ static i64 lxp_write(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
                 IRQ_ON(f); return done ? (i64)done : -LX_EFAULT;
             }
             p->len += k; done += k;
-            lx_waitq_wake(&p->wq);
+            lx_waitq_wake_in(&p->wq);
             IRQ_ON(f);
             if (done == n) return (i64)n;
             continue;
@@ -132,6 +134,7 @@ lx_event_t *lx_event_new(u64 init, bool semaphore) {
     if (!e) return 0;
     kmemset(e, 0, sizeof *e);
     e->count = init; e->semaphore = semaphore;
+    lx_waitq_init(&e->wq);
     return e;
 }
 static void event_unref(lx_event_t *e) {
@@ -149,7 +152,7 @@ static i64 event_read(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
             u64 v = e->semaphore ? 1 : e->count;
             if (copy_to_user((void *)(uintptr_t)ubuf, &v, 8)) { IRQ_ON(f); return -LX_EFAULT; }
             e->count -= v;
-            lx_waitq_wake(&e->wq);
+            lx_waitq_wake_out(&e->wq);
             IRQ_ON(f);
             return 8;
         }
@@ -170,7 +173,7 @@ static i64 event_write(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
         u64 f; IRQ_OFF(f);
         if (EV_MAX - e->count >= v) {
             e->count += v;
-            lx_waitq_wake(&e->wq);
+            lx_waitq_wake_in(&e->wq);
             IRQ_ON(f);
             return 8;
         }
@@ -264,10 +267,14 @@ u32 lx_obj_poll(lx_fd_t *x, bool sub) {
     }
     return 0;
 }
-void lx_obj_unsubscribe(lx_fd_t *x) {
-    if (!x->obj) return;
-    if (x->kind == LX_FD_PIPE_R || x->kind == LX_FD_PIPE_W) lx_waitq_del(&((lx_pipe_t *)x->obj)->wq);
-    else if (x->kind == LX_FD_EVENT) lx_waitq_del(&((lx_event_t *)x->obj)->wq);
-    else if (x->kind == LX_FD_SOCK) lx_waitq_del(&((lx_sock_t *)x->obj)->wq);
+lx_waitq_t *lx_obj_waitq(lx_fd_t *x) {
+    if (!x->obj) return 0;
+    switch (x->kind) {
+    case LX_FD_PIPE_R: case LX_FD_PIPE_W: return &((lx_pipe_t *)x->obj)->wq;
+    case LX_FD_EVENT: return &((lx_event_t *)x->obj)->wq;
+    case LX_FD_SOCK:  return &((lx_sock_t *)x->obj)->wq;
+    }
+    return 0;
 }
+void lx_obj_unsubscribe(lx_fd_t *x) { lx_waitq_t *q = lx_obj_waitq(x); if (q) lx_waitq_del(q); }
 u32 lx_pipe_unread(lx_fd_t *x) { return x->kind == LX_FD_PIPE_R && x->obj ? ((lx_pipe_t *)x->obj)->len : 0; }

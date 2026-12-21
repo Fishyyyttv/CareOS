@@ -41,6 +41,7 @@ lx_sock_t *lx_sock_new(u8 family, u8 type, int proto, const lx_sock_ops_t *ops) 
     kmemset(s, 0, sizeof *s);
     s->family = family; s->type = type; s->proto = proto; s->ops = ops; s->refs = 1;
     s->opt[7] = s->opt[8] = (i32)LX_SOCK_BUF;              /* SO_SNDBUF, SO_RCVBUF */
+    lx_waitq_init(&s->wq);
     s->opt[18] = 1;                                        /* SO_RCVLOWAT */
     u64 f = lx_irq_save();
     s->next = s_all; s_all = s;

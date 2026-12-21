@@ -159,10 +159,17 @@ typedef struct { u8 kind, std; u32 flags; void *obj; } lx_fd_t;
 #define LX_POLLERR  0x008
 #define LX_POLLHUP  0x010
 #define LX_POLLNVAL 0x020
-typedef struct { taskset_t tasks; } lx_waitq_t;
+/* in / out count the changes that may have made the object readable / writable;
+ * edge-triggered epoll compares them. id tells one object from the next that
+ * gets its memory (or its fd number). */
+typedef struct { taskset_t tasks; u32 in, out; u64 id; } lx_waitq_t;
+void lx_waitq_init(lx_waitq_t *q);
 void lx_waitq_add(lx_waitq_t *q);       /* interrupts off for these three */
 void lx_waitq_del(lx_waitq_t *q);
-void lx_waitq_wake(lx_waitq_t *q);
+void lx_waitq_wake(lx_waitq_t *q);      /* both ways: ends, errors, shutdowns */
+void lx_waitq_wake_in(lx_waitq_t *q);   /* something came */
+void lx_waitq_wake_out(lx_waitq_t *q);  /* room was made */
+lx_waitq_t *lx_obj_waitq(lx_fd_t *x);   /* NULL: always ready */
 void lx_block_slice(u32 deadline);      /* sleep <= 20 ms or to deadline; interrupts off */
 u32  lx_fd_poll(lx_fd_t *x, bool subscribe);
 i64  lx_fd_install(u8 kind, void *obj, u32 flags);      /* new fd holding obj, or -errno */

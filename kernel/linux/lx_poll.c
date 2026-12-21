@@ -17,7 +17,11 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 /* ── wait queues ──────────────────────────────────────────────────────────── */
 void lx_waitq_add(lx_waitq_t *q) { int me = task_current_idx(); if (me > 0 && me < MAX_TASKS) ts_add(&q->tasks, (u32)me); }
 void lx_waitq_del(lx_waitq_t *q) { int me = task_current_idx(); if (me > 0 && me < MAX_TASKS) ts_del(&q->tasks, (u32)me); }
-void lx_waitq_wake(lx_waitq_t *q) {
+void lx_waitq_init(lx_waitq_t *q) { static u64 s_id; u64 f; IRQ_OFF(f); q->id = ++s_id; IRQ_ON(f); }
+void lx_waitq_wake(lx_waitq_t *q) { q->out++; lx_waitq_wake_in(q); }
+void lx_waitq_wake_out(lx_waitq_t *q) { q->out++; q->in--; lx_waitq_wake_in(q); }
+void lx_waitq_wake_in(lx_waitq_t *q) {
+    q->in++;
     for (u32 w = 0; w < MAX_TASKS / 64; w++) {
         u64 m = q->tasks.m[w];
         q->tasks.m[w] = 0;
@@ -173,17 +177,25 @@ i64 lx_sys_pselect6(u64 nfds, u64 r, u64 w, u64 x, u64 uts, u64 sig) {
 }
 
 /* ── epoll ────────────────────────────────────────────────────────────────── */
-/* An interest list of fd numbers, looked up at each wait: an fd closed since
- * leaves the list then. Edge-triggered entries are reported like level-
- * triggered ones; EPOLLONESHOT entries go quiet after one report. */
+/* An interest list of fd numbers, looked up at each wait: an fd that was closed
+ * since, or is another object now, leaves the list then. An edge-triggered
+ * entry is reported when its object changed after its last report;
+ * EPOLLONESHOT entries go quiet after one. An epoll fd inside another is never
+ * reported ready. */
 #define EPOLL_CTL_ADD 1
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
 #define EPOLLONESHOT (1u << 30)
 #define EPOLLET      (1u << 31)
 typedef struct __attribute__((packed)) { u32 events; u64 data; } lx_epoll_event_t;
-typedef struct { i32 fd; u32 events; u64 data; } epitem_t;
-typedef struct lx_epoll { u32 refs, n, cap; epitem_t *it; } lx_epoll_t;
+typedef struct { i32 fd; u32 events; u64 data; u64 id; u32 in, out; bool fresh; } epitem_t;   /* fresh: not reported since it was set */
+typedef struct lx_epoll { u32 refs, n, cap, turn; epitem_t *it; } lx_epoll_t;                 /* turn: where a wait starts looking */
+
+static u64 fd_id(lx_fd_t *x) { lx_waitq_t *q = lx_obj_waitq(x); return q ? q->id : 0; }
+static bool edge_passed(const epitem_t *it, const lx_waitq_t *q) {
+    if (it->fresh || !q) return it->fresh;
+    return ((it->events & (LX_POLLIN | 0x2000)) && q->in != it->in) || ((it->events & LX_POLLOUT) && q->out != it->out) || (q->in != it->in && q->out != it->out);
+}
 
 void lx_epoll_ref(void *o, int d) {
     lx_epoll_t *ep = (lx_epoll_t *)o;
@@ -221,7 +233,10 @@ static lx_epoll_t *epoll_hold(u64 epfd, i64 *err) {
 /* Changes to the interest list run with interrupts off (epoll_wait walks and compacts it the same way). */
 static i64 epoll_ctl_locked(lx_epoll_t *ep, u64 op, u64 fd, const lx_epoll_event_t *ev, epitem_t **spare, u32 *spare_cap) {
     i32 at = -1;
+    lx_fd_t *x = lx_fd_get(fd);
+    if (!x) return -LX_EBADF;
     for (u32 i = 0; i < ep->n; i++) if (ep->it[i].fd == (i32)fd) { at = (i32)i; break; }
+    if (at >= 0 && ep->it[at].id != fd_id(x)) { ep->it[at] = ep->it[--ep->n]; at = -1; }   /* left over from an earlier use of the number */
     switch (op) {
     case EPOLL_CTL_ADD:
         if (at >= 0) return -LX_EEXIST;
@@ -231,11 +246,11 @@ static i64 epoll_ctl_locked(lx_epoll_t *ep, u64 op, u64 fd, const lx_epoll_event
             epitem_t *old = ep->it; ep->it = *spare; ep->cap = *spare_cap;
             *spare = old; *spare_cap = 0;                             /* the caller frees the old array */
         }
-        ep->it[ep->n].fd = (i32)fd; ep->it[ep->n].events = ev->events; ep->it[ep->n].data = ev->data; ep->n++;
+        ep->it[ep->n++] = (epitem_t){ .fd = (i32)fd, .events = ev->events, .data = ev->data, .id = fd_id(x), .fresh = true };
         return 0;
     case EPOLL_CTL_MOD:
         if (at < 0) return -LX_ENOENT;
-        ep->it[at].events = ev->events; ep->it[at].data = ev->data;
+        ep->it[at].events = ev->events; ep->it[at].data = ev->data; ep->it[at].fresh = true;
         return 0;
     case EPOLL_CTL_DEL:
         if (at < 0) return -LX_ENOENT;
@@ -289,13 +304,20 @@ static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
         bool sub = timeout_ms != 0;
         for (u32 i = 0; i < ep->n; ) {
             lx_fd_t *x = lx_fd_get((u64)(i64)ep->it[i].fd);
-            if (!x) { ep->it[i] = ep->it[--ep->n]; continue; }      /* closed: drop it */
-            u32 ev = lx_fd_poll(x, sub) & ((ep->it[i].events & 0xFFFF) | LX_POLLERR | LX_POLLHUP);
-            if (ev && got < maxev && (ep->it[i].events & 0xFFFF)) {
-                out[got].events = ev; out[got].data = ep->it[i].data; got++;
-                if (ep->it[i].events & EPOLLONESHOT) ep->it[i].events = 0;
-            }
-            i++;
+            if (!x || fd_id(x) != ep->it[i].id) ep->it[i] = ep->it[--ep->n]; else i++;     /* closed: drop it */
+        }
+        u32 n = ep->n, first = n ? ep->turn % n : 0;
+        for (u32 k = 0; k < n && got < maxev; k++) {
+            epitem_t *it = &ep->it[(first + k) % n];
+            lx_fd_t *x = lx_fd_get((u64)(i64)it->fd);
+            lx_waitq_t *q = lx_obj_waitq(x);
+            u32 ev = lx_fd_poll(x, sub) & ((it->events & 0xFFFF) | LX_POLLERR | LX_POLLHUP);
+            if (!ev || !(it->events & 0xFFFF) || ((it->events & EPOLLET) && !edge_passed(it, q))) continue;
+            out[got].events = ev; out[got].data = it->data; got++;
+            it->fresh = false;
+            if (q) { it->in = q->in; it->out = q->out; }
+            if (it->events & EPOLLONESHOT) it->events = 0;
+            ep->turn = (first + k + 1) % n;                         /* more than fits: the others come first next time */
         }
         bool stop = got || timeout_ms == 0 || past(deadline);
         rc = got;

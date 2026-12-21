@@ -41,7 +41,7 @@ if [ -f "$LXIMG" ] && [ -z "$NO_LXDISK" ]; then
     LXDRV=(-drive file=careos-linux.img,format=raw,if=virtio)
   fi
 fi
-rm -f serial.log
+rm -f serial.log /tmp/lxqa-times
 qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-reboot \
   -serial file:serial.log -vga std -display none -machine pc,usb=off \
   "${MAINDRV[@]}" "${LXDRV[@]}" \
@@ -50,6 +50,7 @@ qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-re
 QPID=$!
 for i in $(seq 1 "$T"); do
   sleep 1
+  echo "$i $(grep -a '^\[linux' serial.log 2>/dev/null | tail -1)" >> /tmp/lxqa-times
   grep -aq -E "${DONE:-\[linux-test\] done}" serial.log 2>/dev/null && break
   kill -0 $QPID 2>/dev/null || break
 done

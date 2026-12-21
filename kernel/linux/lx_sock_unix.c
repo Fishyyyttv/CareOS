@@ -175,7 +175,7 @@ static int un_connect(lx_sock_t *s, const u8 *a, u32 len, bool nonblock) {
             n->users = 1; n->refs++;                       /* the queue stands in for a descriptor */
             if (t->at) t->at->anext = n; else t->ah = n;
             t->at = n; t->nacc++;
-            lx_waitq_wake(&t->wq);
+            lx_waitq_wake_in(&t->wq);
             rc = 0;
             break;
         }
@@ -194,7 +194,7 @@ static int un_accept(lx_sock_t *s, lx_sock_t **out) {
     s->ah = n->anext; if (!s->ah) s->at = 0;
     n->anext = 0; s->nacc--;
     n->users--;                                            /* its reference is the caller's now */
-    lx_waitq_wake(&s->wq);                                 /* room for whoever waits to connect */
+    lx_waitq_wake_out(&s->wq);                             /* room for whoever waits to connect */
     *out = n;
     return 0;
 }
@@ -219,7 +219,7 @@ static i64 un_send(lx_sock_t *s, lx_skout_t *o) {
             if (k > t->cap - t->len) k = t->cap - t->len;
             kmemcpy(t->data + t->len, o->buf, k);
             t->len += k; d->rbytes += k;
-            lx_waitq_wake(&d->wq);
+            lx_waitq_wake_in(&d->wq);
             return k;
         }
         cap = k < 2000 ? 2000 : k;
@@ -238,7 +238,7 @@ static i64 un_send(lx_sock_t *s, lx_skout_t *o) {
     m->fds = o->fds; m->nfds = o->nfds; o->fds = 0; o->nfds = 0;
     if (d->mt) d->mt->next = m; else d->mh = m;
     d->mt = m; d->rused += m->charge; d->rbytes += k;
-    lx_waitq_wake(&d->wq);
+    lx_waitq_wake_in(&d->wq);
     return k;
 }
 /* The descriptors of m go to the reader: the array itself, or a copy when it only peeks. */
@@ -294,7 +294,7 @@ static i64 un_recv(lx_sock_t *s, lx_skin_t *in) {
             m = nx;
         }
     }
-    if (!in->peek) { lx_waitq_wake(&s->wq); if (s->peer) lx_waitq_wake(&s->peer->wq); }
+    if (!in->peek && s->peer) lx_waitq_wake_out(&s->peer->wq);
     return got;
 }
 static int un_shutdown(lx_sock_t *s, bool rd, bool wr) {
