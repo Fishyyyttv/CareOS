@@ -16,3 +16,4 @@ bb-wc 0
 perm_test 0
 noexec -13
 native-hello 0
+signal_test 134

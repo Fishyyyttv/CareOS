@@ -134,24 +134,6 @@ i64 lx_sys_time(u64 tp, u64 b, u64 c, u64 d, u64 e, u64 f) {
 }
 
 /* Signal state is accepted and reported empty; delivery comes in phase 2. */
-i64 lx_sys_rt_sigaction(u64 sig, u64 act, u64 oact, u64 sz, u64 e, u64 f) {
-    u64 a = 0, b = 0, c = 0, d = 0; UNUSED6; (void)act;
-    if (sig == 0 || sig > 64 || sz != 8) return -LX_EINVAL;
-    if (oact) { u8 z[32] = {0}; if (copy_to_user((void *)(uintptr_t)oact, z, sizeof z)) return -LX_EFAULT; }
-    return 0;
-}
-i64 lx_sys_rt_sigprocmask(u64 how, u64 set, u64 oset, u64 sz, u64 e, u64 f) {
-    u64 a = 0, b = 0, c = 0, d = 0; UNUSED6; (void)how; (void)set;
-    if (sz != 8) return -LX_EINVAL;
-    if (oset) { u64 z = 0; if (copy_to_user((void *)(uintptr_t)oset, &z, sizeof z)) return -LX_EFAULT; }
-    return 0;
-}
-i64 lx_sys_sigaltstack(u64 ss, u64 oss, u64 c, u64 d, u64 e, u64 f) {
-    u64 a = 0, b = 0; UNUSED6; (void)ss;
-    if (oss) { u64 z[3] = {0, 2 /* SS_DISABLE */, 0}; if (copy_to_user((void *)(uintptr_t)oss, z, sizeof z)) return -LX_EFAULT; }
-    return 0;
-}
-
 /* ── stdio ─────────────────────────────────────────────────────────────────── */
 i64 lx_sys_read(u64 fd, u64 buf, u64 n, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;

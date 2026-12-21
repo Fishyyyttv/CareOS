@@ -45,7 +45,7 @@ static const struct { u16 nr; const char *name; } s_names[] = {
     {14,"rt_sigprocmask"},{16,"ioctl"},{17,"pread64"},{20,"writev"},{21,"access"},{22,"pipe"},
     {28,"madvise"},{32,"dup"},{33,"dup2"},{39,"getpid"},{41,"socket"},{56,"clone"},{57,"fork"},
     {59,"execve"},{60,"exit"},{61,"wait4"},{62,"kill"},{63,"uname"},{72,"fcntl"},{79,"getcwd"},
-    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{97,"getrlimit"},{102,"getuid"},
+    {80,"chdir"},{89,"readlink"},{96,"gettimeofday"},{99,"sysinfo"},{15,"rt_sigreturn"},{127,"rt_sigpending"},{128,"rt_sigtimedwait"},{130,"rt_sigsuspend"},{200,"tkill"},{234,"tgkill"},{97,"getrlimit"},{102,"getuid"},
     {104,"getgid"},{107,"geteuid"},{108,"getegid"},{110,"getppid"},{131,"sigaltstack"},
     {158,"arch_prctl"},{186,"gettid"},{202,"futex"},{217,"getdents64"},{218,"set_tid_address"},
     {228,"clock_gettime"},{231,"exit_group"},{257,"openat"},{262,"newfstatat"},
@@ -77,8 +77,13 @@ static void lx_syscall_handler(registers_t *r) {
     }
     __asm__ volatile ("sti" ::: "memory");        /* same as an int 0x80 trap gate */
     u64 nr = r->rax;
+    lx_thread_t *t = lx_thread_current();
+    t->frame = r; t->sys_nr = nr;
     lx_sys_fn fn = nr < LX_NSYS ? lx_table[nr] : 0;
     r->rax = fn ? (u64)fn(r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9) : (u64)lx_enosys(nr);
+    lx_signal_deliver(r);
+    if ((i64)r->rax == -LX_ERESTARTSYS) { r->rax = nr; r->rip -= 2; }   /* nothing handled it: again */
+    t->frame = 0;
 }
 
 void lx_init(void) {
@@ -94,6 +99,12 @@ void lx_init(void) {
 const lx_sys_fn lx_table[LX_NSYS] = {
     [1]   = lx_sys_write,
     [99]  = lx_sys_sysinfo,
+    [15]  = lx_sys_rt_sigreturn,
+    [62]  = lx_sys_kill,
+    [127] = lx_sys_rt_sigpending,
+    [130] = lx_sys_rt_sigsuspend,
+    [200] = lx_sys_tkill,
+    [234] = lx_sys_tgkill,
     [9]   = lx_sys_mmap,
     [10]  = lx_sys_mprotect,
     [11]  = lx_sys_munmap,

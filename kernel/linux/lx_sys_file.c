@@ -17,7 +17,7 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 #define O_DIRECTORY     0x10000
 #define O_CLOEXEC       0x80000
 
-static lx_proc_t *proc(void) { return (lx_proc_t *)task_lx(); }
+static lx_proc_t *proc(void) { return lx_proc_current(); }
 
 lx_fd_t *lx_fd_get(u64 fd64) {
     i32 fd = (i32)fd64;                              /* Linux fds are ints: upper bits ignored */

@@ -169,6 +169,16 @@ void isr_handler(registers_t *r) {
             u64 cr2; __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
             if (lx_fault(r, cr2, r->err_code)) return;
         }
+        if ((r->cs & 3) == 3 && task_personality() == TASK_PERS_LINUX) {   /* to the program's handler */
+            extern bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr);
+            static const u8 sig_of[20] = { 8, 5, 11, 5, 11, 11, 4, 8, 11, 11, 11, 11, 7, 11, 11, 11, 8, 7, 11, 8 };
+            int sig = sig_of[r->int_no];
+            i32 code = 0x80; u64 addr = 0;                                   /* SI_KERNEL */
+            if (r->int_no == 14) { __asm__ volatile ("mov %%cr2, %0" : "=r"(addr)); code = (r->err_code & 1) ? 2 : 1; }
+            else if (r->int_no == 0) { code = 1; addr = r->rip; }            /* FPE_INTDIV */
+            else if (r->int_no == 6) { code = 2; addr = r->rip; }            /* ILL_ILLOPN */
+            if (lx_signal_fault(r, sig, code, addr)) return;
+        }
         /* Ring-3 fault: kill only the offending process (never returns). */
         if ((r->cs & 3) == 3) { klog_user_crash(r); crash_user_fault(r); }
         /* Ring-0 fault inside a user task's syscall: kill that task too. */
@@ -226,6 +236,10 @@ void irq_handler(registers_t *r) {
     pic_send_eoi(irq);
     if (isr_handlers[r->int_no])
         isr_handlers[r->int_no](r);
+    if ((r->cs & 3) == 3 && task_personality() == TASK_PERS_LINUX) {      /* signals for a busy loop */
+        extern void lx_signal_deliver(registers_t *r);
+        lx_signal_deliver(r);
+    }
 }
 
 void idt_init(void) {

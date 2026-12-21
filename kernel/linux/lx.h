@@ -136,13 +136,46 @@ lx_vm_t *lx_vm_current(void);
 u64     *paging_pte(pde_t *dir, u64 virt);
 void     paging_free_user(pde_t *dir, void (*leaf)(u64 pte));
 
-/* Per-process Linux state, hung off the task (task_lx()). */
+/* Signals (lx_signal.c). Numbers and structures are Linux x86-64's. */
+#define LX_NSIG 64
+typedef struct { u64 handler, flags, restorer, mask; } lx_sigaction_t;   /* struct kernel_sigaction */
+typedef struct lx_sighand { u32 refs; lx_sigaction_t act[LX_NSIG + 1]; } lx_sighand_t;
+typedef struct { i32 code; u32 pid, uid; u64 addr; } lx_kinfo_t;          /* what siginfo will carry */
+
+/* A Linux process: what its threads share. */
 typedef struct lx_proc {
+    u32 refs;                         /* threads (and Task 3 zombies) holding it */
     char exe[FS_PATH_MAX];
     lx_vm_t *vm;                      /* regions, brk, page directory */
+    lx_sighand_t *sighand;
+    u64 pending;                      /* process-directed signals */
+    lx_kinfo_t info[LX_NSIG + 1];
     lx_fd_t fd[LX_FD_MAX];
     char cwd[FS_PATH_MAX];
 } lx_proc_t;
+
+/* A CareOS task running Linux code (task_lx() points here). */
+typedef struct lx_thread {
+    lx_proc_t *proc;
+    u64 sigmask, pending;             /* blocked; thread-directed pending */
+    u64 saved_mask; bool restore_mask;/* rt_sigsuspend: mask to put back after the handler */
+    u64 alt_sp, alt_size; u32 alt_flags;
+    lx_kinfo_t info[LX_NSIG + 1];
+    registers_t *frame;               /* the syscall in progress (rt_sigreturn rewrites it) */
+    u64 sys_nr;                       /* its number, for SA_RESTART */
+} lx_thread_t;
+
+lx_thread_t *lx_thread_current(void);
+lx_proc_t   *lx_proc_current(void);
+lx_proc_t   *lx_proc_new(void);       /* refs 1, fresh sighand, no vm */
+void         lx_proc_put(lx_proc_t *p);
+
+void lx_signal_send_thread(lx_thread_t *t, int sig, const lx_kinfo_t *info);
+int  lx_signal_send_proc(lx_proc_t *p, int sig, const lx_kinfo_t *info);
+void lx_signal_deliver(registers_t *r);                 /* on the way back to ring 3 */
+bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr);  /* false: default action (kill) */
+bool lx_signal_pending_interrupts(void);                 /* for -EINTR in blocking calls */
+#define LX_ERESTARTSYS 512                               /* internal: restart if SA_RESTART */
 
 #define LX_NSYS 440
 typedef i64 (*lx_sys_fn)(u64, u64, u64, u64, u64, u64);
@@ -178,6 +211,8 @@ LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys
 LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_getdents64); LX_SYS(lx_sys_getcwd);
 LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
 LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
+LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);
+LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill);
 lx_fd_t *lx_fd_get(u64 fd);
 void lx_fd_init(lx_proc_t *p);
 i64  lx_file_read(u64 fd, u64 buf, u64 n);

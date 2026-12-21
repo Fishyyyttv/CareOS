@@ -13,7 +13,7 @@
 #define FRAME_OF(pte) ((u32)(((pte) & 0x000FFFFFFFFFF000ULL) / PAGE_SIZE))
 
 lx_vm_t *lx_vm_current(void) {
-    lx_proc_t *p = (lx_proc_t *)task_lx();
+    lx_proc_t *p = lx_proc_current();
     return p ? p->vm : 0;
 }
 

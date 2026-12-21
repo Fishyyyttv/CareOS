@@ -19,11 +19,12 @@ const char *lx_exec_error(int code) {
     }
 }
 
+/* Task teardown (task_reap): the thread goes, the process when its last thread does. */
 void lx_proc_free(void *p) {
-    lx_proc_t *lx = (lx_proc_t *)p;
-    if (!lx) return;
-    lx_vm_put(lx->vm);
-    kfree(lx);
+    lx_thread_t *t = (lx_thread_t *)p;
+    if (!t) return;
+    lx_proc_put(t->proc);
+    kfree(t);
 }
 
 /* Pages that carry file bytes get frames now; the rest of each segment (bss)
@@ -93,9 +94,11 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     }
     kfree(img);
 
-    lx_proc_t *lx = (lx_proc_t *)kmalloc(sizeof *lx);
-    if (!lx) { lx_vm_put(vm); return -LX_ENOMEM; }
-    kmemset(lx, 0, sizeof *lx);
+    lx_proc_t *lx = lx_proc_new();
+    lx_thread_t *th = (lx_thread_t *)kmalloc(sizeof *th);
+    if (!lx || !th) { if (th) kfree(th); if (lx) lx_proc_put(lx); lx_vm_put(vm); return -LX_ENOMEM; }
+    kmemset(th, 0, sizeof *th);
+    th->proc = lx;
     kstrncpy(lx->exe, path, sizeof lx->exe - 1);
     lx_fd_init(lx);
     lx->vm = vm;
@@ -104,10 +107,10 @@ int lx_exec_vfs(fs_node_t *f, const char *path, const char *const *argv, const c
     for (const char *s = path; *s; s++) if (*s == '/' && s[1]) name = s + 1;
     u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
     int tid = task_create_user(name, plan.entry, vm->dir, session);
-    if (tid >= 0) task_set_linux(tid, rsp, lx);
+    if (tid >= 0) task_set_linux(tid, rsp, th);
     if (tid >= 0 && ready) ready(tid, ctx);         /* before it can be scheduled */
     if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
-    if (tid < 0) { lx_proc_free(lx); return -LX_ENOMEM; }
+    if (tid < 0) { lx_proc_free(th); return -LX_ENOMEM; }
     serial_write("[linux] started "); serial_write(path); serial_write("\n");
     return tid;
 }
