@@ -1,7 +1,8 @@
 /* CareOS kernel/linux/lx_run.c -- `linux <program> [args...]` in the terminal,
  * and the boot selftest (LINUX_SELFTEST=1). Phase 1 runs a Linux program the
  * way `native run` runs a CareOS one: stdin is a string, stdout/stderr are
- * captured, and the caller waits (30 s at most). */
+ * captured, and the caller waits (30 s at most). linux_start leaves a program
+ * running instead; the task linuxd ends its session when it is done. */
 #include "../../net/inet_glue.h"
 #include "lx.h"
 #include "pcache.h"
@@ -21,11 +22,11 @@ static int  s_as_uid = -1;          /* selftest: run as this uid instead of the 
  * 0 with *out held, or -errno. */
 static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **out) {
     if (name[0] == '/' || kstrchr(name, '/')) return lx_walk(c, "/", name, 0, out, full, 0);
-    static const char *const dirs[] = { "/careos/System/linux/", "/usr/local/bin/", "/usr/bin/", "/bin/" };
+    static const char *const dirs[] = { "/careos/System/linux/", "/careos/System/linux2/", "/usr/local/bin/", "/usr/bin/", "/bin/" };
     char *p = (char *)kmalloc(LX_PATH_MAX);
     if (!p) return -LX_ENOMEM;
     int rc = -LX_ENOENT;
-    for (u32 i = 0; i < 4 && rc; i++) {
+    for (u32 i = 0; i < 5 && rc; i++) {
         if (kstrlen(dirs[i]) + kstrlen(name) >= LX_PATH_MAX) { rc = -LX_ENAMETOOLONG; break; }
         ksprintf(p, "%s%s", dirs[i], name);
         rc = lx_walk(c, "/", p, 0, out, full, 0);
@@ -36,68 +37,157 @@ static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **ou
     return rc;
 }
 
-typedef struct { const char *input; char *out; u32 cap, uid, gid; } run_ctx_t;
-
+typedef struct { const char *input; char *out; u32 cap, uid, gid, session; lx_proc_t *root; } run_ctx_t;
 
 /* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
 static void run_ready(int tid, void *p) {
     run_ctx_t *c = (run_ctx_t *)p;
     syscall_prepare(tid, c->input, c->out, c->cap, "");
     cred_init_task(tid, c->uid, c->gid);          /* the user it runs as (the selftest may differ) */
+    c->root = ((lx_thread_t *)task_slot_lx(tid))->proc;
+    c->root->refs++;
+    c->root->session = c->session;
+}
+
+/* The programs that go on by themselves, and the task that looks after them. */
+#define LX_SESSIONS 32
+static struct { u32 id; lx_proc_t *root; bool kill; } s_ses[LX_SESSIONS];
+static u32 s_next_session = 1;
+static bool s_linuxd;
+
+static void linuxd(void) {
+    for (;;) {
+        lx_reap_dead();
+        for (u32 i = 0; i < LX_SESSIONS; i++) {
+            lx_proc_t *root = s_ses[i].root;
+            if (!root || (root->state != LX_PS_ZOMBIE && !s_ses[i].kill)) continue;
+            u32 st = root->status;
+            bool own = root->state == LX_PS_ZOMBIE;
+            lx_run_end(s_ses[i].id);              /* its last helpers go with it */
+            char t[80]; ksprintf(t, own ? "[linux] session %u ended, status %u\n" : "[linux] session %u was ended\n", s_ses[i].id, st); serial_write(t);
+            u64 f = lx_irq_save();
+            s_ses[i].root = 0; s_ses[i].id = 0; s_ses[i].kill = false;
+            lx_irq_restore(f);
+            lx_proc_put(root);
+        }
+        u32 until = lx_alarms_tick(timer_ms() + 20);
+        task_sleep_until(until ? until : 1);
+    }
+}
+static bool linuxd_up(void) {
+    if (!s_linuxd) s_linuxd = task_create("linuxd", linuxd) >= 0;
+    return s_linuxd;
+}
+/* Hand a running program over to linuxd. */
+static bool adopt(u32 id, lx_proc_t *root) {
+    bool ok = false;
+    u64 f = lx_irq_save();
+    for (u32 i = 0; i < LX_SESSIONS && !ok; i++) if (!s_ses[i].id) { s_ses[i].id = id; s_ses[i].root = root; ok = true; }
+    lx_irq_restore(f);
+    return ok;
+}
+bool linux_session_alive(u32 id) {
+    bool a = false;
+    u64 f = lx_irq_save();
+    for (u32 i = 0; id && i < LX_SESSIONS; i++) a |= s_ses[i].id == id;
+    lx_irq_restore(f);
+    return a;
+}
+void linux_session_kill(u32 id) { for (u32 i = 0; id && i < LX_SESSIONS; i++) if (s_ses[i].id == id) s_ses[i].kill = true; }
+void linux_kill_all(void) {
+    for (u32 i = 0; i < LX_SESSIONS; i++) if (s_ses[i].id) s_ses[i].kill = true;
+    for (u32 t0 = timer_ms(); timer_ms() - t0 < 5000; ) {
+        bool any = false;
+        for (u32 i = 0; i < LX_SESSIONS; i++) any |= s_ses[i].id != 0;
+        if (!any) break;
+        task_sleep_until(timer_ms() + 10);
+    }
+}
+u32 linux_session_of(u32 pid) {
+    lx_proc_t *p = lx_proc_get(pid);
+    u32 s = p ? p->session : 0;
+    if (p) lx_proc_put(p);
+    return s;
+}
+
+/* Find, check and load a program as the logged-in user; 0 with c->root held, or a linux_run code. */
+#define ENV_MAX 24
+static int start(run_ctx_t *c, const char *name, int argc, char **argv, const char *const *env, bool log) {
+    char *path = (char *)kmalloc(LX_PATH_MAX);
+    if (!path) return -LX_ENOMEM - 1000;
+    u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : user_current_uid();
+    const user_t *usr = user_get_by_uid(uid);
+    u32 gid = usr ? usr->gid : uid;
+    lx_node_t *f = 0;
+    int e;
+    {   /* exec needs x on the file and search on its directories, as that user */
+        cred_t cr; kmemset(&cr, 0, sizeof cr);
+        cr.valid = true; cr.uid = cr.euid = uid; cr.gid = cr.egid = gid;
+        cr.caps = user_is_admin(uid) ? CAP_DEFAULT_ADMIN : CAP_DEFAULT_USER;
+        e = resolve(&cr, name, path, &f);
+        if (e) { kfree(path); return (e == -LX_ENOENT ? LX_E_NOTELF : e) - 1000; }
+        if (f->type != LX_NT_REG) e = -LX_EACCES;
+        if (!e) e = lx_node_access(f, &cr, ACC_X);
+        if (e) { lx_node_put(f); kfree(path); return e - 1000; }
+    }
+    /* HOME is writable (tmpfs, ruling P1): /root for root, else /home/<name>, made on first use. */
+    char home[64], home_env[sizeof home + 5], run[32], run_env[sizeof run + 16];
+    lx_home_of(uid, home, sizeof home);
+    if (uid) lx_vfs_mkdir_owned(home, 0755, uid, gid);
+    ksprintf(home_env, "HOME=%s", home);
+    lx_vfs_mkdir_owned("/run/user", 0755, 0, 0);
+    ksprintf(run, "/run/user/%u", uid);
+    lx_vfs_mkdir_owned(run, 0700, uid, gid);
+    ksprintf(run_env, "XDG_RUNTIME_DIR=%s", run);
+    const char *envp[ENV_MAX + 1] = { home_env, run_env, "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
+                                      "TERM=dumb", "LANG=C.UTF-8" };
+    for (u32 n = 5; env && *env && n < ENV_MAX; ) envp[n++] = *env++;
+    const char *av[33];
+    int n = 0;
+    for (; n < argc && n < 32; n++) av[n] = argv[n];
+    av[n] = 0;
+    lx_console_t *con = lx_console_new(c->input, c->out, c->cap);
+    if (!con || !linuxd_up()) e = -LX_ENOMEM - 1000;
+    else {
+        con->log = log;
+        c->uid = uid; c->gid = gid;
+        u64 fl = lx_irq_save(); c->session = s_next_session++; lx_irq_restore(fl);
+        int tid = lx_exec_vfs(f, path, av, envp, (int)uid, con, run_ready, c);
+        e = tid < 0 ? tid - 1000 : 0;
+    }
+    lx_node_put(f); kfree(path);
+    if (con) lx_console_put(con);                     /* the program holds it now */
+    return e;
+}
+
+int linux_start(const char *name, int argc, char **argv, const char *const *env, u32 *session) {
+    run_ctx_t c; kmemset(&c, 0, sizeof c); c.input = "";
+    int e = start(&c, name, argc, argv, env, true);
+    if (e) return e;
+    if (!adopt(c.session, c.root)) { lx_run_end(c.session); lx_proc_put(c.root); return -LX_EAGAIN - 1000; }
+    if (session) *session = c.session;
+    return 0;
 }
 
 int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
     if (out && cap) out[0] = '\0';
     if (s_running) return -1000;
-    static char path[LX_PATH_MAX];
-    u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : user_current_uid();
-    const user_t *usr = user_get_by_uid(uid);
-    u32 gid = usr ? usr->gid : uid;
-    lx_node_t *f;
-    {   /* exec needs x on the file and search on its directories, as that user */
-        cred_t c; kmemset(&c, 0, sizeof c);
-        c.valid = true; c.uid = c.euid = uid; c.gid = c.egid = gid;
-        c.caps = user_is_admin(uid) ? CAP_DEFAULT_ADMIN : CAP_DEFAULT_USER;
-        int e = resolve(&c, name, path, &f);
-        if (e) return (e == -LX_ENOENT ? LX_E_NOTELF : e) - 1000;
-        if (f->type != LX_NT_REG) e = -LX_EACCES;
-        if (!e) e = lx_node_access(f, &c, ACC_X);
-        if (e) { lx_node_put(f); return e - 1000; }
-    }
-    /* HOME is writable (tmpfs, ruling P1): /root for root, else /home/<name>, made on first use. */
-    static char home[64], home_env[sizeof home + 5];
-    lx_home_of(uid, home, sizeof home);
-    if (uid) lx_vfs_mkdir_owned(home, 0755, uid, gid);
-    ksprintf(home_env, "HOME=%s", home);
-    const char *envp[] = { home_env, "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
-                           "TERM=dumb", "LANG=C.UTF-8", 0 };
-    const char *av[33];
-    int n = 0;
-    for (; n < argc && n < 32; n++) av[n] = argv[n];
-    av[n] = 0;
     s_running = true;
-    run_ctx_t rc_ = { input ? input : "", out, cap, uid, gid };
-    lx_console_t *con = lx_console_new(input, out, cap);
-    if (!con) { s_running = false; lx_node_put(f); return -LX_ENOMEM - 1000; }
-    int tid = lx_exec_vfs(f, path, av, envp, (int)uid, con, run_ready, &rc_);
-    lx_node_put(f);
-    lx_console_put(con);                              /* the program holds it now */
-    if (tid < 0) { s_running = false; return tid - 1000; }
-    u64 fl; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
-    lx_proc_t *root = ((lx_thread_t *)task_slot_lx(tid))->proc;   /* not reaped yet: only we reap */
-    root->refs++;
-    if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
+    run_ctx_t c; kmemset(&c, 0, sizeof c); c.input = input ? input : ""; c.out = out; c.cap = cap;
+    int e = start(&c, name, argc, argv, 0, false);
+    if (e) { s_running = false; return e; }
+    lx_proc_t *root = c.root;
 
     /* The run ends when its first process does; whatever it left running is killed. */
-    u32 start = timer_ms();
+    u32 t0 = timer_ms();
     bool timed_out = false;
     while (root->state != LX_PS_ZOMBIE) {
-        if (timer_ms() - start >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
+        if (timer_ms() - t0 >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
         lx_reap_dead();
         task_yield();
     }
     u32 st = root->status;
-    lx_run_end();
+    lx_run_end(c.session);
     lx_proc_put(root);
     s_running = false;
     if (timed_out) return 124;
@@ -234,6 +324,27 @@ static void lock_lost(void) {                  /* a task killed while it has the
     if (got) net_unlock();
     report("net-lock", t >= 0 && s_native_done && busy && got ? 0 : 1, "");
 }
+/* Programs that go on by themselves, beside one that is waited for. */
+static bool gone(u32 id, u32 ms) { for (u32 t0 = timer_ms(); linux_session_alive(id); task_sleep_until(timer_ms() + 5)) if (timer_ms() - t0 > ms) return false; return true; }
+static void background(void) {
+    static char o[256];
+    char *sl[1] = { (char *)"x_sleeper" }, *ec[3] = { (char *)"busybox", (char *)"echo", (char *)"beside" }, *no[1] = { (char *)"x_nothing" };
+    u32 a = 0, b = 0, c = 0; int bad = 0;
+#define WANT(x) do { if (!bad && !(x)) bad = __LINE__; } while (0)
+    WANT(linux_start("x_nothing", 1, no, 0, &c) <= -1000 && !c);
+    WANT(!linux_start("x_sleeper", 1, sl, 0, &a) && !linux_start("x_sleeper", 1, sl, 0, &b) && a && b && a != b);
+    task_sleep_until(timer_ms() + 300);
+    WANT(linux_run("busybox", 3, ec, "", o, sizeof o) == 0 && !kstrcmp(o, "beside\n"));
+    WANT(linux_session_alive(a) && linux_session_alive(b));
+    linux_session_kill(a);
+    WANT(gone(a, 1000) && linux_session_alive(b));
+    linux_kill_all();
+    WANT(gone(b, 100) && !lx_procs_left());
+    char *ec1[3] = { (char *)"busybox", (char *)"echo", (char *)"from the background" };
+    WANT(!linux_start("busybox", 3, ec1, 0, &c) && gone(c, 3000));      /* one that ends by itself */
+#undef WANT
+    report("background", bad, "");
+}
 static void arp_lost(char *out, u32 cap) {
     s_native_stop = s_native_done = false; net_arp_lossy = true;
     if (task_create("x_arp", arp_wiper) < 0) { report("arp-lost", 1, "no task"); return; }
@@ -270,11 +381,13 @@ void linux_selftest(void) {
         report("pcache", pcache_selftest(), "");
     }
     lock_lost();
-    for (u32 i = 0; dir && i < dir->child_count; i++) {
-        fs_node_t *c = dir->children[i];
+    background();
+    fs_node_t *more = vfs_resolve_path("/System/linux2");             /* a folder holds 32 files */
+    for (u32 i = 0; dir && i < dir->child_count + (more ? more->child_count : 0); i++) {
+        fs_node_t *c = i < dir->child_count ? dir->children[i] : more->children[i - dir->child_count];
         if (!c || c->type != FS_FILE) continue;
         if (!kstrncmp(c->name, "x_", 2) || !kstrcmp(c->name, "busybox") || !kstrcmp(c->name, "perm_test")) continue;
-        char path[FS_PATH_MAX + 8]; ksprintf(path, "/careos/System/linux/%s", c->name);
+        char path[FS_PATH_MAX + 8]; ksprintf(path, i < dir->child_count ? "/careos/System/linux/%s" : "/careos/System/linux2/%s", c->name);
         char *argv[1] = { path };
         int rc = linux_run(path, 1, argv, "abc\n", out, sizeof out);
         report(c->name, rc, out);
@@ -357,8 +470,8 @@ void linux_selftest(void) {
         report("unimplemented", (int)(lx_unimpl_count - before), "");
     }
     {   /* frames must come back after many runs, forks and copy-on-write included */
-        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test", "tmpfs_test", "unix_test", "epoll_test", "inet_test" };
-        static const int times[] = { 50, 10, 3, 5, 5, 5, 3, 3, 2, 2, 2 };
+        static const char *const loop[] = { "x_leak", "fork_test", "pthread_test", "hello_dyn", "kill_blocked", "vfs_test", "mmap_file_test", "tmpfs_test", "unix_test", "epoll_test", "inet_test", "memfd_test", "timer_test" };
+        static const int times[] = { 50, 10, 3, 5, 5, 5, 3, 3, 2, 2, 2, 3, 1 };
         #define NLOOP (sizeof times / sizeof times[0])
         /* One warm-up round first: the page cache and the guest node caches keep
          * what it reads for good (phase-3 ruling P3), which is not a leak. */

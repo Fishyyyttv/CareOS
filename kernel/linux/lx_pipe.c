@@ -18,7 +18,6 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 #define O_NONBLOCK 0x800
 
 typedef struct lx_pipe { u32 refs, readers, writers, head, len; lx_waitq_t wq; u8 *buf; } lx_pipe_t;
-typedef struct lx_event { u32 refs; bool semaphore; u64 count; lx_waitq_t wq; } lx_event_t;
 
 /* ── pipes ────────────────────────────────────────────────────────────────── */
 lx_pipe_t *lx_pipe_new(void) {
@@ -141,13 +140,14 @@ static void event_unref(lx_event_t *e) {
     u64 f; IRQ_OFF(f);
     u32 left = --e->refs;
     IRQ_ON(f);
-    if (!left) kfree(e);
+    if (!left) { lx_timer_forget(e); kfree(e); }
 }
 
 static i64 event_read(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
     if (n < 8) return -LX_EINVAL;
     for (;;) {
         u64 f; IRQ_OFF(f);
+        lx_timer_tick(e);
         if (e->count) {
             u64 v = e->semaphore ? 1 : e->count;
             if (copy_to_user((void *)(uintptr_t)ubuf, &v, 8)) { IRQ_ON(f); return -LX_EFAULT; }
@@ -165,7 +165,7 @@ static i64 event_read(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
     }
 }
 static i64 event_write(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
-    if (n < 8) return -LX_EINVAL;
+    if (n < 8 || e->timer) return -LX_EINVAL;
     u64 v;
     if (copy_from_user(&v, (const void *)(uintptr_t)ubuf, 8)) return -LX_EFAULT;
     if (v == ~0ULL) return -LX_EINVAL;
@@ -187,8 +187,9 @@ static i64 event_write(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
 }
 static u32 event_poll(lx_event_t *e, bool sub) {
     u32 ev = 0;
+    lx_timer_tick(e);
     if (e->count) ev |= LX_POLLIN;
-    if (e->count < EV_MAX) ev |= LX_POLLOUT;
+    if (e->count < EV_MAX && !e->timer) ev |= LX_POLLOUT;
     if (sub) lx_waitq_add(&e->wq);
     return ev;
 }

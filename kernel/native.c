@@ -140,6 +140,11 @@ static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_
     fs_node_t *dir = vfs_find(sys, "linux");
     if (!dir) dir = vfs_mkdir(sys, "linux");
     if (!dir) return;
+    if (!plain && dir->child_count >= 28) {          /* a folder holds 32 files */
+        dir = vfs_find(sys, "linux2");
+        if (!dir) dir = vfs_mkdir(sys, "linux2");
+        if (!dir) return;
+    }
     if (!kstrncmp(name, "lib/", 4)) {
         name += 4;
         fs_node_t *lib = vfs_find(dir, "lib");

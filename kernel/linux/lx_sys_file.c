@@ -327,6 +327,21 @@ i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
     case 2: x->flags = (arg & 1) ? (x->flags | O_CLOEXEC) : (x->flags & ~(u32)O_CLOEXEC); return 0; /* F_SETFD */
     case 3: if (x->kind == LX_FD_SOCK) return 2 | (((lx_sock_t *)x->obj)->nonblock ? 0x800 : 0); return x->flags & ~(u32)O_CLOEXEC;                                                       /* F_GETFL */
     case 4: if (x->kind == LX_FD_SOCK) { ((lx_sock_t *)x->obj)->nonblock = (arg & 0x800) != 0; return 0; } x->flags = (x->flags & ~(u32)0xC00) | ((u32)arg & 0xC00); return 0;                     /* F_SETFL: O_APPEND, O_NONBLOCK */
+    case 1033: case 1034: {                                          /* F_ADD_SEALS, F_GET_SEALS */
+        if (x->kind != LX_FD_FILE) return -LX_EINVAL;
+        u32 how = x->flags & O_ACCMODE;
+        u64 irq; IRQ_OFF(irq);
+        lx_node_t *n = ((lx_file_t *)x->obj)->node;
+        i64 rc = 0;
+        if (!(n->seals & LX_SEALS)) rc = -LX_EINVAL;
+        else if (cmd == 1034) rc = n->seals & 31u;
+        else if (arg & ~31ULL) rc = -LX_EINVAL;
+        else if (!how || (n->seals & LX_SEAL_SEAL)) rc = -LX_EPERM;
+        else if ((arg & LX_SEAL_WRITE) && !(n->seals & LX_SEAL_WRITE) && lx_node_shared_rw(n)) rc = -LX_EBUSY;
+        else n->seals |= (u32)arg;
+        IRQ_ON(irq);
+        return rc;
+    }
     default: return -LX_EINVAL;
     }
 }
@@ -664,6 +679,42 @@ i64 lx_sys_truncate(u64 path, u64 len, u64 c, u64 d, u64 e, u64 f) {
     if (!rc) rc = lx_node_access(n, 0, ACC_W);
     if (!rc) rc = do_truncate(n, (i64)len);
     lx_node_put(n);
+    return rc;
+}
+
+/* A file in memory that has no name. */
+i64 lx_sys_memfd_create(u64 uname, u64 flags, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    char path[64] = "/memfd:"; u32 n = 7;
+    if (flags & ~3ULL) return -LX_EINVAL;                /* CLOEXEC, ALLOW_SEALING; no huge pages */
+    for (char ch;; uname++) {
+        if (copy_from_user(&ch, (const void *)(uintptr_t)uname, 1)) return -LX_EFAULT;
+        if (!ch) break;
+        if (n < sizeof path - 12) path[n++] = ch;
+    }
+    kmemcpy(path + n, " (deleted)", 11);
+    cred_t *cr = cred_of_current();
+    lx_node_t *nd = lx_fs_tmp_file(cr ? cr->euid : 0, cr ? cr->egid : 0);
+    if (!nd) return -LX_ENOMEM;
+    nd->seals = LX_SEALS | (flags & 2 ? 0 : LX_SEAL_SEAL);
+    lx_file_t *fl = lx_file_new(nd, path);
+    if (!fl) { lx_node_put(nd); return -LX_ENOMEM; }
+    i64 r = lx_fd_install(LX_FD_FILE, fl, 2u | (flags & 1 ? O_CLOEXEC : 0));
+    lx_file_put(fl);                                     /* the descriptor holds it now */
+    return r;
+}
+i64 lx_sys_fallocate(u64 fd, u64 mode, u64 off, u64 len, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
+    u32 ofl; i64 err;
+    if ((i64)off < 0 || (i64)len <= 0) return -LX_EINVAL;
+    lx_file_t *fl = writable_fd(fd, &ofl, &err);
+    if (!fl) { lx_fd_t *x = lx_fd_get(fd); return x && x->kind != LX_FD_FILE && x->kind != LX_FD_DIR ? -LX_ESPIPE : err; }
+    i64 rc = 0;
+    if (mode & ~1ULL) rc = -LX_EOPNOTSUPP;               /* only "make it this long" (or not: KEEP_SIZE) */
+    else if (off + len > (1ULL << 40)) rc = -LX_EFBIG;
+    else if (!lx_can_commit(len)) rc = -LX_ENOSPC;
+    else if (!mode && off + len > fl->node->size) rc = do_truncate(fl->node, (i64)(off + len));
+    lx_file_put(fl);
     return rc;
 }
 

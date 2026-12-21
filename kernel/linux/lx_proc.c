@@ -5,8 +5,8 @@
  * A process's pid is the CareOS task id of its first thread. When its last
  * thread dies (noticed by lx_reap_dead, which runs from waiters and from
  * linux_run), it becomes a zombie holding its wait status until the parent
- * collects it; orphans are dropped at once. Only one linux_run is active at a
- * time, so "every Linux process" is "every process of this run". */
+ * collects it; orphans are dropped at once. Every process belongs to a session,
+ * the run (lx_run.c) that its first ancestor was started by. */
 #include "lx.h"
 #include "lx_sock.h"
 #include "cred.h"
@@ -52,15 +52,16 @@ void lx_console_put(lx_console_t *c) {
 }
 i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
     if (!c) return (i64)n;
-    char tmp[256];
+    char tmp[257];
     u64 done = 0;
     while (done < n) {
-        u32 k = n - done > sizeof tmp ? (u32)sizeof tmp : (u32)(n - done);
+        u32 k = n - done > 256 ? 256 : (u32)(n - done);
         if (copy_from_user(tmp, (const void *)(uintptr_t)(ubuf + done), k)) return done ? (i64)done : -LX_EFAULT;
         u64 f; IRQ_OFF(f);
         for (u32 i = 0; i < k && c->out && c->len + 1 < c->cap; i++) c->out[c->len++] = tmp[i];
         if (c->out && c->cap) c->out[c->len] = 0;
         IRQ_ON(f);
+        if (c->log && c->logged < 65536) { tmp[k] = 0; c->logged += k; serial_write("[linux-out] "); serial_write(tmp); if (tmp[k - 1] != '\n') serial_write("\n"); }
         done += k;
     }
     return (i64)n;                                   /* past the buffer's end output is dropped */
@@ -251,13 +252,36 @@ void lx_reap_dead(void) {
     for (u32 i = 0; i < ndrop; i++) lx_proc_put(drop[i]);
 }
 
+bool lx_procs_left(void) {
+    bool any = false;
+    u64 f; IRQ_OFF(f);
+    for (u32 i = 0; i < LX_PROC_MAX && !any; i++) any = s_tab[i] != 0;
+    for (int i = 1; i < task_slots() && !any; i++) any = task_slot_lx(i) != 0;
+    IRQ_ON(f);
+    return any;
+}
+u32 lx_alarms_tick(u32 until) {
+    u64 f; IRQ_OFF(f);
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i]) until = lx_alarm_tick(s_tab[i], until);
+    IRQ_ON(f);
+    return until;
+}
+bool lx_node_shared_rw(lx_node_t *n) {
+    for (u32 i = 0; i < LX_PROC_MAX; i++) {
+        lx_vm_t *vm = s_tab[i] ? s_tab[i]->vm : 0;
+        for (u32 k = 0; vm && k < vm->mm.n; k++)
+            if (vm->mm.r[k].file == n && (vm->mm.r[k].flags & 1u) && (vm->mm.r[k].flags & LX_REGION_MAYWRITE)) return true;
+    }
+    return false;
+}
+
 /* End of a run: nothing may outlive the caller's buffers. */
-void lx_run_end(void) {
+void lx_run_end(u32 session) {
     u32 start = timer_ms();
     for (;;) {
         bool alive = false;
         for (int i = 1; i < task_slots(); i++)
-            if (task_slot_lx(i) && i != task_current_idx() && !task_slot_dead(i)) {
+            if (task_slot_lx(i) && ((lx_thread_t *)task_slot_lx(i))->proc->session == session && i != task_current_idx() && !task_slot_dead(i)) {
                 if (timer_ms() - start > 1000) task_kill(i); else lx_thread_kill(i);   /* hard kill: last resort */
                 alive = true;
             }
@@ -267,12 +291,12 @@ void lx_run_end(void) {
     }
     lx_reap_dead();
     u64 f; IRQ_OFF(f);
-    static lx_proc_t *drop[LX_PROC_MAX];
+    lx_proc_t *drop[LX_PROC_MAX];                       /* on the stack: two runs may end at once */
     u32 n = 0;
-    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i]) { drop[n++] = s_tab[i]; s_tab[i] = 0; }
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] && s_tab[i]->session == session) { drop[n++] = s_tab[i]; s_tab[i] = 0; }
     IRQ_ON(f);
     for (u32 i = 0; i < n; i++) lx_proc_put(drop[i]);
-    lx_sock_purge();
+    if (!lx_procs_left()) lx_sock_purge();
 }
 
 /* ── fork / clone ─────────────────────────────────────────────────────────── */
@@ -287,7 +311,7 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
     if (lx_fd_copy(c, p)) { lx_proc_put(c); return 0; }
     kmemcpy(c->sighand->act, p->sighand->act, sizeof c->sighand->act);
     c->con = p->con; if (c->con) c->con->refs++;
-    c->ppid = p->pid; c->nthreads = 1;
+    c->ppid = p->pid; c->nthreads = 1; c->session = p->session;
     return c;
 }
 

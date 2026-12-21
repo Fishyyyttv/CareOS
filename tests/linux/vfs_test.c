@@ -95,7 +95,7 @@ int main(void) {
     DIR *d = opendir("/careos/System/linux");                                 /* the CareOS VFS, mounted */
     CHECK(d != NULL);
     int any = 0; struct dirent *e;
-    while ((e = readdir(d))) if (!strcmp(e->d_name, "vfs_test")) any = 1;
+    while ((e = readdir(d))) if (!strcmp(e->d_name, "exit42")) any = 1;
     closedir(d);
     CHECK(any);
     CHECK(stat("/careos/System/linux/..", &st) == 0 && S_ISDIR(st.st_mode));

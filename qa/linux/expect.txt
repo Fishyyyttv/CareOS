@@ -52,4 +52,7 @@ slow_reader 0
 both-stacks 0
 arp-lost 0
 net-lock 0
+background 0
+memfd_test 0
+timer_test 0
 unimplemented 0

@@ -55,8 +55,12 @@ qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-re
   -netdev user,id=net0 -device e1000,netdev=net0 \
   ${SHOT:+-monitor unix:/tmp/lxqa-mon.sock,server,nowait} >/dev/null 2>&1 &
 QPID=$!
+quiet=0; size=0
 for i in $(seq 1 "$T"); do
   sleep 1
+  now=$(stat -c %s serial.log 2>/dev/null || echo 0)              # a guest silent for ${QUIET:-40} s is stuck
+  if [ "$now" = "$size" ]; then quiet=$((quiet + 1)); else quiet=0; size=$now; fi
+  [ $quiet -ge "${QUIET:-40}" ] && { echo "[qa] silent for $quiet s: stuck"; break; }
   echo "$i $(grep -a '^\[linux' serial.log 2>/dev/null | tail -1)" >> /tmp/lxqa-times
   grep -aq -E "${DONE:-\[linux-test\] done}" serial.log 2>/dev/null && break
   kill -0 $QPID 2>/dev/null || break

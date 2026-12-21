@@ -23,6 +23,12 @@ enum { LX_NT_REG = 1, LX_NT_DIR, LX_NT_LNK, LX_NT_CHR, LX_NT_FIFO, LX_NT_SOCK };
 #define LX_DT_SOCK 12
 
 typedef struct lx_node lx_node_t;
+#define LX_SEAL_SEAL 1u
+#define LX_SEAL_SHRINK 2u
+#define LX_SEAL_GROW 4u
+#define LX_SEAL_WRITE 8u
+#define LX_SEAL_FUTURE 16u
+#define LX_SEALS 0x80000000u           /* in lx_node.seals: the file has them at all */
 
 /* setattr: what to change (valid is a mask of LX_ATTR_*). */
 #define LX_ATTR_MODE  1
@@ -61,6 +67,7 @@ struct lx_node {
     bool shared_ok;                    /* MAP_SHARED writes reach the file (getpage frames are the file) */
     u32 mode;                          /* permission bits (07777) */
     u32 uid, gid, nlink;
+    u32 seals;                         /* F_SEAL_*, on a memory file (LX_SEALS set) */
     u64 size, ino, dev, rdev;
     i64 atime, mtime, ctime;
     const lx_node_ops_t *ops;
@@ -113,6 +120,7 @@ lx_node_t *lx_fs_etc_new(lx_node_t *under);             /* the disk's /etc (held
 void lx_home_of(u32 uid, char *out, u32 cap);           /* /root, /home/<name> or /home/u<uid> */
 #define LX_OSRELEASE "6.1.0-careos"
 lx_node_t *lx_fs_tmp_new(u32 mode, u32 uid, u32 gid);   /* a fresh tmpfs: its root, held */
+lx_node_t *lx_fs_tmp_file(u32 uid, u32 gid);           /* a file without a name (memfd_create), held */
 /* Make directory path (its parent must exist) owned by uid:gid unless it exists. */
 int  lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid);
 void lx_vfs_init(void);                    /* builds the guest namespace (once) */

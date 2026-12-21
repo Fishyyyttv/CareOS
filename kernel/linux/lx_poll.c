@@ -38,6 +38,7 @@ void lx_waitq_wake_in(lx_waitq_t *q) {
 void lx_block_slice(u32 deadline) {
     u32 until = timer_ms() + 20;
     if (deadline && (i32)(deadline - until) < 0) until = deadline;
+    until = lx_timer_soonest(until);
     if (!until) until = 1;
     task_block_timed(until);
     task_yield();

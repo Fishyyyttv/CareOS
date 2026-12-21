@@ -176,7 +176,12 @@ i64  lx_fd_install(u8 kind, void *obj, u32 flags);      /* new fd holding obj, o
 
 /* Pipes and eventfds (lx_pipe.c); epoll sets (lx_poll.c). */
 typedef struct lx_pipe lx_pipe_t;
-typedef struct lx_event lx_event_t;
+/* An eventfd, or a timerfd (timer): then `count` is expiries nobody read yet. */
+typedef struct lx_event { u32 refs; bool semaphore; u64 count; lx_waitq_t wq;
+                          bool timer, wall, armed; u32 due, every; struct lx_event *tnext; } lx_event_t;
+void lx_timer_tick(lx_event_t *e);      /* lx_timer.c; interrupts off for these four */
+void lx_timer_forget(lx_event_t *e);
+u32  lx_timer_soonest(u32 until);
 lx_pipe_t  *lx_pipe_new(void);
 void        lx_pipe_hold(lx_pipe_t *p, bool write_end);
 void        lx_pipe_release(lx_pipe_t *p, bool write_end);
@@ -223,7 +228,7 @@ typedef struct { i32 code; u32 pid, uid; u64 addr; } lx_kinfo_t;          /* wha
 
 /* Where a run's stdio goes: the caller's input string and output buffer,
  * shared by every process of the run (fork keeps it, exec keeps it). */
-typedef struct lx_console { u32 refs; const char *in; u32 in_len, in_off; char *out; u32 cap, len; } lx_console_t;
+typedef struct lx_console { u32 refs; bool log; u32 logged; const char *in; u32 in_len, in_off; char *out; u32 cap, len; } lx_console_t;
 lx_console_t *lx_console_new(const char *in, char *out, u32 cap);
 void lx_console_put(lx_console_t *c);
 i64  lx_console_write(lx_console_t *c, u64 ubuf, u64 n);
@@ -265,6 +270,14 @@ i64 lx_sys_socketpair(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_setsockopt(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_getsockopt(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_readv(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_timerfd_create(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_timerfd_settime(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_timerfd_gettime(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_alarm(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_setitimer(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_getitimer(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_memfd_create(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_fallocate(u64, u64, u64, u64, u64, u64);
 i64  lx_console_kwrite(lx_console_t *c, const void *kbuf, u64 n);
 i64  lx_console_kread(lx_console_t *c, void *kbuf, u64 n);
 
@@ -278,6 +291,8 @@ typedef struct lx_proc {
     u32 pid, ppid;                    /* pid = task id of its first thread */
     u8  state;                        /* LX_PS_* */
     bool root;                        /* started by linux_run: it collects the status */
+    u32 session;                      /* the run it belongs to (lx_run.c), as its parent's */
+    bool alarm_on; u32 alarm_due, alarm_every;   /* alarm, setitimer */
     bool vfork_done;                  /* exec or exit happened (vfork parent waits) */
     u32 nthreads;
     u32 status;                       /* wait status word once a zombie */
@@ -315,7 +330,11 @@ typedef struct lx_thread {
 int  lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls);
 void lx_reap_dead(void);              /* collect dead Linux tasks; turn processes into zombies */
 void lx_proc_register(lx_proc_t *p);  /* into the process table */
-void lx_run_end(void);                /* kill and reap every Linux process (end of a linux_run) */
+void lx_run_end(u32 session);         /* kill and reap every process of a run */
+bool lx_procs_left(void);             /* any Linux process or thread at all */
+u32  lx_alarms_tick(u32 until);       /* linuxd: send what is due; the next expiry or `until` */
+u32  lx_alarm_tick(lx_proc_t *p, u32 until);
+bool lx_node_shared_rw(lx_node_t *n); /* some process has it mapped shared and writable */
 lx_vm_t *lx_vm_fork(lx_vm_t *parent); /* copy-on-write copy */
 int  lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len);   /* into another address space */
 int  lx_image_build(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp,
@@ -361,6 +380,13 @@ void lx_init(void);
 int  lx_exec_vfs(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
                  lx_console_t *con, void (*ready)(int tid, void *ctx), void *ctx);
 int  linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap);
+/* Start a program that goes on by itself: 0 and *session, or what linux_run
+ * returns when it cannot start. env: more NAME=value, NULL-terminated, or NULL. */
+int  linux_start(const char *name, int argc, char **argv, const char *const *env, u32 *session);
+bool linux_session_alive(u32 session);
+void linux_session_kill(u32 session);         /* returns at once; linuxd does it */
+void linux_kill_all(void);                    /* the user logs out: returns when all are gone */
+u32  linux_session_of(u32 pid);               /* 0: no such process */
 void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
 void linux_selftest(void);
 const char *lx_exec_error(int code);

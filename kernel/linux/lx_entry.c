@@ -51,7 +51,7 @@ static const struct { u16 nr; const char *name; } s_names[] = {
     {158,"arch_prctl"},{186,"gettid"},{202,"futex"},{217,"getdents64"},{218,"set_tid_address"},
     {228,"clock_gettime"},{231,"exit_group"},{257,"openat"},{262,"newfstatat"},
     {267,"readlinkat"},{269,"faccessat"},{273,"set_robust_list"},{302,"prlimit64"},
-    {318,"getrandom"},{334,"rseq"},
+    {318,"getrandom"},{334,"rseq"},{253,"inotify_init"},{294,"inotify_init1"},{254,"inotify_add_watch"},{282,"signalfd"},{289,"signalfd4"},{203,"sched_setaffinity"},{144,"sched_setscheduler"},{27,"mincore"},{86,"link"},{326,"copy_file_range"},{98,"getrusage"},{229,"clock_getres"},{324,"membarrier"},{26,"msync"},{73,"flock"},{93,"fchown"},
 };
 const char *lx_sys_name(u64 nr) {
     for (u32 i = 0; i < sizeof s_names / sizeof s_names[0]; i++) if (s_names[i].nr == nr) return s_names[i].name;
@@ -179,6 +179,9 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [53]  = lx_sys_socketpair,    [54]  = lx_sys_setsockopt,    [55]  = lx_sys_getsockopt,
     [288] = lx_sys_accept4,       [299] = lx_sys_recvmmsg,      [307] = lx_sys_sendmmsg,
     [19]  = lx_sys_readv,
+    [36]  = lx_sys_getitimer,     [37]  = lx_sys_alarm,         [38]  = lx_sys_setitimer,
+    [283] = lx_sys_timerfd_create, [286] = lx_sys_timerfd_settime, [287] = lx_sys_timerfd_gettime,
+    [285] = lx_sys_fallocate,     [319] = lx_sys_memfd_create,
     [115] = lx_sys_getgroups,     [116] = lx_sys_setgroups,
     [137] = lx_sys_statfs,        [138] = lx_sys_fstatfs,
     [140] = lx_sys_getpriority,   [141] = lx_sys_setpriority,

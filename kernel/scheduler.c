@@ -396,6 +396,17 @@ __asm__(
 void task_yield(void) {
     if (!sched_ready) return;
     __asm__ volatile ("int $0x30");
+    /* A caller that blocked itself comes straight back when every task sleeps
+     * (task 0 is the desktop, there is no idle task). It waits here, with
+     * interrupts on: callers block with them off, and would otherwise look
+     * again and again while the timer that ends every sleep cannot tick. */
+    volatile tcb_t *me = &tasks[current_task];
+    if (me->state != TASK_BLOCKED && me->state != TASK_DEAD) return;
+    u64 f;
+    __asm__ volatile ("pushfq; pop %0" : "=r"(f));
+    while (me->state == TASK_BLOCKED || me->state == TASK_DEAD) __asm__ volatile ("sti; hlt; cli" ::: "memory");
+    me->state = TASK_RUNNING;
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
 
 /* Block the calling task until task_wake(), unless *flag is already set.
@@ -450,10 +461,6 @@ void task_sleep_until(u32 ms) {
     tasks[current_task].state   = TASK_BLOCKED;
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     task_yield();
-    /* Nobody else could run: the yield came straight back, so wait here. */
-    volatile tcb_t *me = &tasks[current_task];
-    while (me->state == TASK_BLOCKED) __asm__ volatile ("sti; hlt");
-    me->state = TASK_RUNNING;
 }
 
 /* Make a blocked task (by task_create index) runnable again. */

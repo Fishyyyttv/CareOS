@@ -86,7 +86,8 @@ static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot, u32 oflags) {
     {
         if (!file->ops || !file->ops->getpage) return -LX_ENODEV;
         if ((flags & MAP_SHARED) && (prot & LX_PROT_W) && acc != 2u) return -LX_EACCES;
-        if ((flags & MAP_SHARED) && acc == 2u && file->shared_ok) flags |= LX_REGION_MAYWRITE;
+        if ((flags & MAP_SHARED) && (prot & LX_PROT_W) && (file->seals & (LX_SEAL_WRITE | LX_SEAL_FUTURE))) return -LX_EPERM;
+        if ((flags & MAP_SHARED) && acc == 2u && file->shared_ok && !(file->seals & (LX_SEAL_WRITE | LX_SEAL_FUTURE))) flags |= LX_REGION_MAYWRITE;
         if ((flags & MAP_SHARED) && !file->shared_ok) {
             if (prot & LX_PROT_W) return -LX_EACCES;    /* no write-back to this file */
             flags &= ~(u64)MAP_SHARED;

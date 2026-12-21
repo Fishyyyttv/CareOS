@@ -146,6 +146,8 @@ static i64 t_write(lx_node_t *n, u64 off, const void *kbuf, u64 len) {
     tnode_t *t = T(n);
     if (n->type != LX_NT_REG) return -LX_EINVAL;
     if (off + len < off || off + len > (1ULL << 40)) return -LX_EFBIG;
+    if (n->seals & (LX_SEAL_WRITE | LX_SEAL_FUTURE)) return -LX_EPERM;
+    if ((n->seals & LX_SEAL_GROW) && off + len > n->size) return -LX_EPERM;
     u64 f = irq_save();
     u64 done = 0;
     while (done < len) {
@@ -174,6 +176,7 @@ static int t_truncate(lx_node_t *n, u64 size) {
     tnode_t *t = T(n);
     if (n->type != LX_NT_REG) return -LX_EINVAL;
     if (size > (1ULL << 40)) return -LX_EFBIG;
+    if (((n->seals & LX_SEAL_SHRINK) && size < n->size) || ((n->seals & LX_SEAL_GROW) && size > n->size)) return -LX_EPERM;
     u64 f = irq_save();
     if (size < n->size) {
         drop_pages(t, (size + PAGE_SIZE - 1) / PAGE_SIZE);
@@ -362,5 +365,13 @@ lx_node_t *lx_fs_tmp_new(u32 mode, u32 uid, u32 gid) {
     tnode_t *t = tnew(LX_NT_DIR, mode, 0, dev);
     if (!t) return 0;
     t->n.uid = uid; t->n.gid = gid;
+    return &t->n;
+}
+lx_node_t *lx_fs_tmp_file(u32 uid, u32 gid) {
+    static u32 s_memdev;
+    if (!s_memdev) s_memdev = ++s_dev + 0x100;
+    tnode_t *t = tnew(LX_NT_REG, 0777, 0, s_memdev);
+    if (!t) return 0;
+    t->n.uid = uid; t->n.gid = gid; t->n.nlink = 0;
     return &t->n;
 }
