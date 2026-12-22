@@ -144,4 +144,5 @@ lx_node_t *lx_fs_tmp_file(u32 uid, u32 gid);           /* a file without a name 
 /* Make directory path (its parent must exist) owned by uid:gid unless it exists. */
 int  lx_vfs_mkdir_owned(const char *path, u32 mode, u32 uid, u32 gid);
 void lx_vfs_init(void);                    /* builds the guest namespace (once) */
+int  lx_synth_fd(lx_node_t *n, u32 pid);   /* /proc/<pid>/fd/<n>: n, else -1 */
 #endif

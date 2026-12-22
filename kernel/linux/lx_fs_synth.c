@@ -27,6 +27,7 @@ typedef struct snode {
     u32 pid;                        /* /proc/<pid>/... */
     char *text; u64 len;            /* file contents or link target */
     lx_node_t *under;               /* /etc: the disk's directory */
+    u32 fd1;                        /* /proc/<pid>/fd/<n>: n + 1 */
 } snode_t;
 #define S(n) ((snode_t *)(n))
 
@@ -534,12 +535,16 @@ static int s_lookup(lx_node_t *dn, const char *name, u32 len, lx_node_t **out) {
         lx_proc_put(p);
         if (!open) { if (t.p) kfree(t.p); return -LX_ENOENT; }
         *out = from_text(LX_NT_LNK, SYNTH_DEV_PROC, ino_of(d->pid, 0x800 + v), &t);
+        if (*out) { S(*out)->pid = d->pid; S(*out)->fd1 = v + 1; }
         return *out ? 0 : -LX_ENOMEM;
     }
     if (d->kind == K_ETC && d->under && d->under->ops && d->under->ops->lookup)
         return d->under->ops->lookup(d->under, name, len, out);
     return -LX_ENOENT;
 }
+
+/* The open file a link in /proc/<pid>/fd stands for, or -1. */
+int lx_synth_fd(lx_node_t *n, u32 pid) { return n->ops == &synth_ops && S(n)->fd1 && S(n)->pid == pid ? (int)S(n)->fd1 - 1 : -1; }
 
 static int s_readdir(lx_node_t *dn, u64 *cookie, char name[LX_NAME_MAX + 1], u64 *ino, u8 *dtype) {
     snode_t *d = S(dn);

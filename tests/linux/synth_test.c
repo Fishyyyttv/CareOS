@@ -1,6 +1,7 @@
 // dynamic
 /* Synthesized files: /dev devices, /proc, /sys and the /etc files CareOS
  * writes for its users. */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,10 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <sys/sysmacros.h>
 #include <sys/utsname.h>
@@ -117,6 +122,20 @@ int main(int argc, char **argv) {
             v[0] = v[1] = 1; CHECK(syscall(SYS_capset, h, v) == -1 && errno == EPERM);
         }
         CHECK(slurp("/proc/sys/fs/inotify/max_user_watches") > 0);
+    }
+    {   /* /proc/self/fd/N leads to the open file itself, also where that has no name */
+        int p[2], s[2], m = memfd_create("shared", 0), q; char b[8]; struct stat st;
+        CHECK(!pipe(p) && !socketpair(AF_UNIX, SOCK_STREAM, 0, s) && m >= 0 && write(m, "inside", 6) == 6);
+        int all[] = { p[0], p[1], s[0], m, epoll_create1(0), eventfd(0, 0) };
+        for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
+            char n[40]; snprintf(n, sizeof n, "/proc/self/fd/%d", all[i]);
+            struct stat a; CHECK(!stat(n, &a) && !fstat(all[i], &st) && a.st_mode == st.st_mode && a.st_ino == st.st_ino);
+            struct statx x; CHECK(!statx(AT_FDCWD, n, 0, STATX_BASIC_STATS, &x) && x.stx_mode == (unsigned short)st.st_mode);
+            CHECK(!lstat(n, &a) && S_ISLNK(a.st_mode));
+        }
+        char n[40]; snprintf(n, sizeof n, "/proc/self/fd/%d", m);
+        CHECK((q = open(n, O_RDONLY)) >= 0 && read(q, b, 8) == 6 && !memcmp(b, "inside", 6) && write(q, "x", 1) == -1);
+        close(m); CHECK(stat(n, &st) == -1 && errno == ENOENT);
     }
     printf("synth_test: %d failures\n", fails);
     return fails ? 1 : 0;
