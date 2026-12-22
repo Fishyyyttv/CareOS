@@ -5,7 +5,8 @@
  * shared isr_common_stub path, which returns with iretq. That reuses the
  * scheduler, crash isolation and registers_t, and needs no GDT reshuffle
  * (sysret would need user data just below user code; ours is the other way).
- * User tasks only run on the BSP, so one scratch slot for the user rsp is
+ * This is the way in on the BSP; the other processors have one of their own
+ * each (kernel/smp.c). So one scratch slot for the user rsp is
  * enough; FMASK clears IF so nothing can interrupt the two instructions that
  * use it. */
 #include "lx.h"
