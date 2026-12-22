@@ -488,10 +488,14 @@ def near(name, names):
 
 
 def here(path):
-    """A file as the person names it: ~ is their CareOS home, / is CareOS or the Linux disk."""
+    """A file as the person names it: ~ is their CareOS home, / is CareOS or the Linux disk; a name alone may be in Downloads."""
+    home = os.environ.get("CAREOS_HOME", "/careos")
     if path.startswith("~"):
-        path = os.environ.get("CAREOS_HOME", "/careos") + path[1:]
-    for p in (path, "/careos" + path if path.startswith("/") else path):
+        path = home + path[1:]
+    tries = [path, "/careos" + path] if path.startswith("/") else [path]
+    if "/" not in path:        # what is too large for CareOS's folders stays in the Linux programs' Downloads
+        tries += [f"{home}/Downloads/{path}", f"/home/{os.path.basename(home)}/Downloads/{path}"]
+    for p in tries:
         if os.path.isfile(p):
             return p
     raise Stop(f"There is no file {path}.")

@@ -87,6 +87,7 @@ static void typed(char ch) {
     scan(k, true); scan(k, false);
     if (up) scan(42, false);
 }
+static char s_later[256];                                     /* opened once this line is done: it asks something, and the script answers */
 static bool word(const char **p, const char *w) {
     u32 n = (u32)kstrlen(w);
     if (kstrncmp(*p, w, n) || ((*p)[n] && (*p)[n] != ' ')) return false;
@@ -152,6 +153,7 @@ static bool step(u32 now) {                                 /* true: on to the n
         char full[256]; ksprintf(full, "/home/%s/%s", user_current_name(), p); p = full;
         fs_node_t *f = vfs_resolve_path(p);
         if (!f) { char d[256]; kstrncpy(d, p, sizeof d - 1); d[255] = 0; char *s = kstrrchr(d, '/'); *s = 0; fs_node_t *dir = vfs_resolve_path(d); f = dir ? vfs_mkfile(dir, s + 1) : 0; static const char T[] = "<!doctype html><title>From Files</title>hello"; if (f) vfs_write(f, T, sizeof T - 1); }
+        if (kstrlen(p) > 4 && !kstrcmp(p + kstrlen(p) - 4, ".deb")) { kstrcpy(s_later, p); return true; }
         bool ok = fassoc_open(p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", 0); return true;
     }
     if (word(&p, "picker")) { rect_t r; bool on = pickfile_qa("", &r); return settled(on == (num(&p) != 0), now, 8000, on ? "open" : "closed"); }
@@ -320,5 +322,6 @@ void wl_win_qa(void) {
     }
     in = true; bool next = step(now); in = false;
     if (next) { busy = false; s_wait = timer_ms(); }
+    if (s_later[0]) { char at[256]; kstrcpy(at, s_later); s_later[0] = 0; fassoc_open(at); }
 }
 #endif

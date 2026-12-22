@@ -100,6 +100,7 @@ static void init_builtin(void) {
         { "cl",   "text/x-care",      "Care script",     APP_EDITOR, APP_TERMINAL },
         { "care", "text/x-care",      "Care script",     APP_EDITOR, APP_TERMINAL },
         { "cwidget", "text/x-cwidget", "Widget",         APP_EDITOR, APP_NONE },
+        { "deb",  "application/vnd.debian.binary-package", "App package", APP_TERMINAL, APP_NONE },
         { "png",  "image/png",        "PNG image",       APP_PHOTOS, APP_NONE },
         { "bmp",  "image/bmp",        "Bitmap image",    APP_PHOTOS, APP_NONE },
         { "tga",  "image/x-tga",      "TGA image",       APP_PHOTOS, APP_NONE },
@@ -253,6 +254,19 @@ bool fassoc_open_with(const char *path, app_id_t app) {
     case APP_TERMINAL: {
         char cmd[FS_PATH_MAX + 8];
         const char *e = ext_of(f->name);
+        if (e && ieq(e, "deb")) {                                      /* an app: the installer asks for the password */
+            char line[256]; u32 o = 0;
+            kstrcpy(line, "care install \""); o = (u32)kstrlen(line);
+            for (const char *q = path; *q; q++) {
+                if ((u8)*q < 32 || o + 4 > sizeof line) return false;
+                if (*q == '"' || *q == '\\') line[o++] = '\\';
+                line[o++] = *q;
+            }
+            line[o++] = '"'; line[o] = '\0';
+            window_t *tw = open_app(APP_TERMINAL, "Terminal", 55, 60);
+            if (tw) app_terminal_run(tw, line);
+            return tw != NULL;
+        }
         kstrcpy(cmd, (e && (ieq(e, "cl") || ieq(e, "care"))) ? "care " : "cat ");
         kstrncpy(cmd + kstrlen(cmd), path, FS_PATH_MAX - 1);
         window_t *tw = open_app(APP_TERMINAL, "Terminal", 55, 60);

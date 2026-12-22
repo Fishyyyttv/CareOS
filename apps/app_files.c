@@ -210,6 +210,7 @@ static const fkind_t KINDS[] = {
     { ".log",  "Log file",             CD_KIND_TEXT, CD_KIND_TEXT_INK, true  },
     { ".json", "JSON data",            CD_KIND_C, CD_KIND_C_INK, true  },
     { ".care", "CareOS package",       CD_KIND_PACKAGE, CD_KIND_PACKAGE_INK, false },
+    { ".deb",  "App package",           CD_KIND_PACKAGE, CD_KIND_PACKAGE_INK, false },
     { ".iso",  "Disk image",           CD_KIND_PACKAGE, CD_KIND_PACKAGE_INK, false },
     { ".png",  "PNG image",            CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },
     { ".bmp",  "Bitmap image",         CD_KIND_IMAGE, CD_KIND_IMAGE_INK, false },

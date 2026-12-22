@@ -1,0 +1,24 @@
+# mem 4096
+# want Downloads
+# A .deb from the web, opened in Files: the installer, after the password. Then one that is no package, and one by its name alone.
+start /usr/bin/python3 -c "import urllib.request as u,os;d=os.path.expanduser('~/Downloads');os.makedirs(d,exist_ok=True);u.urlretrieve('https://deb.debian.org/debian/pool/main/c/cowsay/cowsay_3.03+dfsg2-8_all.deb',d+'/cow.deb')"
+over 30000
+there Downloads/cow.deb 9000
+openfile Downloads/cow.deb
+wait 1500
+shot deb1
+type CareOS123
+key 1C
+saw 90 dfsg2-8 is installed
+type cowsay moo
+key 1C
+saw 8 moo >
+type care remove cowsay
+key 1C
+saw 40 removed
+openfile bad.deb
+saw 20 not a .deb package
+type care install cow.deb
+key 1C
+saw 90 dfsg2-8 is installed
+shot deb2
