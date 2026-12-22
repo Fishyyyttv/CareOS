@@ -293,6 +293,23 @@ static void t_listener_shutdown(void) {
     char g; CHECK(inet_recv(c, &g, 1, false) == -INET_E_CONNRESET);
     CHECK(inet_listen(l, 4) == 0); inet_close(c); inet_close(l);
 }
+static void t_multicast(void) {
+    u32 G = 0xE00000FBu, ME = 0x0A00020Fu; inet_config(ME); u8 o[INET_SEG_MAX], g[16]; u32 s, d, ip; u8 p; u16 port;
+    inet_ep_t *a = inet_new(INET_UDP, NULL, NULL), *b = inet_new(INET_UDP, NULL, NULL), *t = inet_new(INET_UDP, NULL, NULL);
+    CHECK(inet_bind(a, 0, 5353, true) == 0 && inet_bind(b, G, 5353, true) == 0);
+    CHECK(inet_sendto(t, G, 5353, "zero", 4) == 4 && inet_unread(a) == 0);                          /* nobody is in the group */
+    CHECK(inet_output(now, INET_WIRE, o, &s, &d, &p) == 12 && s == ME && d == G);                   /* it goes out all the same */
+    CHECK(inet_join(a, ME) == -INET_E_INVAL && inet_join(a, G) == 0 && inet_join(a, G) == -INET_E_ADDRINUSE && inet_join(b, G) == 0);
+    CHECK(inet_sendto(t, G, 5353, "one", 3) == 3 && inet_recvfrom(a, g, 9, &ip, &port, false) == 3 && ip == ME && inet_recvfrom(b, g, 9, NULL, NULL, false) == 3);
+    CHECK(inet_output(now, INET_WIRE, o, &s, &d, &p) == 11);
+    CHECK(inet_input(now, ME, G, INET_UDP, o, 11) && inet_unread(a) == 3 && inet_unread(b) == 3);      /* and from the network, to everyone */
+    inet_recvfrom(a, g, 9, NULL, NULL, false); inet_multicast_loop(t, false); inet_sendto(t, G, 5353, "two", 3); CHECK(inet_unread(a) == 0);
+    CHECK(inet_leave(a, G) == 0 && inet_leave(a, G) == -INET_E_ADDRNOTAVAIL); inet_close(b);
+    inet_input(now, ME, G, INET_UDP, o, 11); CHECK(inet_unread(a) == 0);
+    while (inet_output(now, INET_WIRE, o, &s, &d, &p)) { }
+    inet_config(0); CHECK(inet_sendto(t, G, 5353, "x", 1) == -INET_E_NETUNREACH);
+    inet_close(a); inet_close(t);
+}
 static void t_udp_full(void) {
     int one = 1; inet_config(0x0A00020Fu); inet_ep_t *u = inet_new(INET_UDP, wake, &one); int n = 0; u8 o[INET_SEG_MAX]; u32 s, d; u8 p;
     while (n < 5000 && inet_sendto(u, 0x0A000202u, 9, "x", 1) == 1) n++;
@@ -308,7 +325,7 @@ int main(void) {
         {"half_close",t_half_close},{"zero_window",t_zero_window},{"lost_window_update",t_lost_window_update},{"prompt_window_update",t_prompt_window_update},{"refused",t_refused},{"syn_timeout",t_syn_timeout},{"reset",t_reset},
         {"dead_peer",t_dead_peer},{"backlog",t_backlog},{"ports",t_ports},{"udp",t_udp},{"bad_segments",t_bad_segments},
         {"seq_wrap",t_seq_wrap},{"wake",t_wake},{"reuse_after_close",t_reuse_after_close},
-        {"eof_after_reset",t_eof_after_reset},{"listener_shutdown",t_listener_shutdown},{"udp_full",t_udp_full},
+        {"eof_after_reset",t_eof_after_reset},{"listener_shutdown",t_listener_shutdown},{"udp_full",t_udp_full},{"multicast",t_multicast},
     };
     inet_seed(0x1234567890ULL);
     for (u32 i = 0; i < sizeof T / sizeof T[0]; i++) { in = T[i].n; clean(); T[i].f(); drain(); }

@@ -79,12 +79,13 @@ static i64 con_typed(lx_console_t *c, char *to, u32 n) {
     }
 }
 i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
-    if (!c) return (i64)n;
     char tmp[257];
     u64 done = 0;
     while (done < n) {
         u32 k = n - done > 256 ? 256 : (u32)(n - done);
         if (copy_from_user(tmp, (const void *)(uintptr_t)(ubuf + done), k)) return done ? (i64)done : -LX_EFAULT;
+        lx_crash_output(tmp, k);
+        if (!c) { done += k; continue; }
         con_room(c, k);
         u64 f; IRQ_OFF(f);
         for (u32 i = 0; i < k && c->out && c->len + 1 < c->cap; i++) c->out[c->len++] = tmp[i];

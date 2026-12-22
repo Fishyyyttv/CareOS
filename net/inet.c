@@ -40,6 +40,7 @@ static void mem_free(void *p) { if (p) kfree(p); }
 enum { S_CLOSED = 0, S_LISTEN, S_SYN_SENT, S_SYN_RCVD, S_EST, S_FW1, S_FW2, S_CLOSE_WAIT, S_CLOSING, S_LAST_ACK, S_TIME_WAIT };
 enum { T_NONE = 0, T_RTX, T_PERSIST, T_WAIT };
 
+#define NGRP 20u                        /* groups an endpoint may be in, as Linux */
 typedef struct dgram { struct dgram *next; u32 ip, len; u16 port; u32 src, dst; u16 sport; u8 b[]; } dgram_t;
 
 struct inet_ep {
@@ -67,7 +68,7 @@ struct inet_ep {
     /* listening */
     inet_ep_t *parent; bool ready; u32 backlog, nkids, serial;
     /* UDP */
-    bool peer, addressed; dgram_t *qh, *qt; u32 qn;    /* addressed: bind chose lip, not connect */
+    bool peer, addressed; dgram_t *qh, *qt; u32 qn; u32 grp[NGRP]; u8 ngrp; bool noloop;    /* addressed: bind chose lip, not connect */
 };
 
 static inet_ep_t *s_all, *s_cursor;
@@ -159,7 +160,7 @@ static int pick_port(inet_ep_t *e, u32 ip) {
 }
 int inet_bind(inet_ep_t *e, u32 ip, u16 port, bool reuse) {
     if (e->bound || e->state != S_CLOSED) return -INET_E_INVAL;
-    if (ip && !inet_is_local(ip)) return -INET_E_ADDRNOTAVAIL;
+    if (ip && !inet_is_local(ip) && !(e->proto == INET_UDP && inet_is_multicast(ip))) return -INET_E_ADDRNOTAVAIL;
     if (port >= INET_PORT_LIMIT) return -INET_E_ADDRINUSE;
     e->reuse = reuse;
     if (!port) { int rc = pick_port(e, ip); if (rc) return rc; }
@@ -353,14 +354,7 @@ static dgram_t *dgram_new(const void *b, u32 n) {
     if (n) kmemcpy(d->b, b, n);
     return d;
 }
-static bool udp_in(u32 src, u16 sp, u32 dst, u16 dp, const u8 *b, u32 n) {
-    inet_ep_t *hit = NULL;
-    for (inet_ep_t *e = s_all; e; e = e->next) {
-        if (e->proto != INET_UDP || !e->bound || e->lport != dp || (e->lip && e->lip != dst)) continue;
-        if (e->peer) { if (e->rip == src && e->rport == sp) { hit = e; break; } continue; }
-        if (!hit) hit = e;
-    }
-    if (!hit) return false;
+static bool udp_give(inet_ep_t *hit, u32 src, u16 sp, const u8 *b, u32 n) {
     if (hit->qn >= UDP_QMAX || hit->rd_shut) return true;
     dgram_t *d = dgram_new(b, n);
     if (!d) return true;
@@ -369,6 +363,37 @@ static bool udp_in(u32 src, u16 sp, u32 dst, u16 dp, const u8 *b, u32 n) {
     hit->qt = d; hit->qn++;
     wake_for(hit, INET_IN);
     return true;
+}
+static u32 place(const inet_ep_t *e, u32 group) { u32 i = 0; while (i < e->ngrp && e->grp[i] != group) i++; return i; }
+int inet_join(inet_ep_t *e, u32 group) {
+    if (e->proto != INET_UDP || !inet_is_multicast(group)) return -INET_E_INVAL;
+    if (place(e, group) < e->ngrp) return -INET_E_ADDRINUSE;
+    if (e->ngrp == NGRP) return -INET_E_NOBUFS;
+    e->grp[e->ngrp++] = group;
+    return 0;
+}
+int inet_leave(inet_ep_t *e, u32 group) {
+    u32 i = place(e, group);
+    if (i == e->ngrp) return -INET_E_ADDRNOTAVAIL;
+    e->grp[i] = e->grp[--e->ngrp];
+    return 0;
+}
+void inet_multicast_loop(inet_ep_t *e, bool on) { e->noloop = !on; }
+static void group_in(u32 src, u16 sp, u32 dst, u16 dp, const u8 *b, u32 n) {
+    bool any = false;
+    for (inet_ep_t *e = s_all; e && !any; e = e->next) any = place(e, dst) < e->ngrp;
+    for (inet_ep_t *e = s_all; any && e; e = e->next)
+        if (e->proto == INET_UDP && e->bound && e->lport == dp && (!e->lip || e->lip == dst) && (!e->peer || (e->rip == src && e->rport == sp))) udp_give(e, src, sp, b, n);
+}
+static bool udp_in(u32 src, u16 sp, u32 dst, u16 dp, const u8 *b, u32 n) {
+    inet_ep_t *hit = NULL;
+    if (inet_is_multicast(dst)) { group_in(src, sp, dst, dp, b, n); return true; }
+    for (inet_ep_t *e = s_all; e; e = e->next) {
+        if (e->proto != INET_UDP || !e->bound || e->lport != dp || (e->lip && e->lip != dst)) continue;
+        if (e->peer) { if (e->rip == src && e->rport == sp) { hit = e; break; } continue; }
+        if (!hit) hit = e;
+    }
+    return hit && udp_give(hit, src, sp, b, n);
 }
 i64 inet_sendto(inet_ep_t *e, u32 ip, u16 port, const void *buf, u32 n) {
     if (e->err) return -(i64)take(e);
@@ -379,7 +404,8 @@ i64 inet_sendto(inet_ep_t *e, u32 ip, u16 port, const void *buf, u32 n) {
     if (!local && !s_nic) return -INET_E_NETUNREACH;
     if (n > (local ? INET_UDP_MAX : INET_SEG_MAX - 8)) return -INET_E_MSGSIZE;
     if (!e->bound) { int rc = pick_port(e, 0); if (rc) return rc; }
-    u32 src = e->lip ? e->lip : source_for(ip);
+    u32 src = e->lip && !inet_is_multicast(e->lip) ? e->lip : source_for(ip);
+    if (inet_is_multicast(ip) && !e->noloop && s_nout < UDP_OUTMAX) group_in(src, e->lport, ip, port, (const u8 *)buf, n);
     if (local) {
         if (!udp_in(src, e->lport, ip, port, (const u8 *)buf, n) && e->peer) { e->err = INET_E_CONNREFUSED; wake(e); }
         return n;

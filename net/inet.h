@@ -61,6 +61,12 @@ i64        inet_recv(inet_ep_t *e, void *buf, u32 n, bool peek);         /* TCP:
 i64        inet_sendto(inet_ep_t *e, u32 ip, u16 port, const void *buf, u32 n);    /* UDP; ip 0 = the connected one */
 i64        inet_recvfrom(inet_ep_t *e, void *buf, u32 n, u32 *ip, u16 *port, bool peek);  /* UDP: the datagram's whole length */
 void       inet_disconnect(inet_ep_t *e);                 /* UDP: no peer any more */
+/* Multicast: what arrives for a group any endpoint is in goes to every endpoint
+ * bound to its port. What is sent to a group comes back here too, unless told not to. */
+int        inet_join(inet_ep_t *e, u32 group);
+int        inet_leave(inet_ep_t *e, u32 group);
+void       inet_multicast_loop(inet_ep_t *e, bool on);
+static inline bool inet_is_multicast(u32 ip) { return ip >> 28 == 14; }
 int        inet_shutdown(inet_ep_t *e, bool rd, bool wr);
 u32        inet_ready(const inet_ep_t *e);
 int        inet_take_error(inet_ep_t *e);                 /* positive errno, cleared */

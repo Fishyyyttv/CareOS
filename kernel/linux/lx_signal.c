@@ -133,7 +133,7 @@ static bool s_stop_logged;
 __attribute__((noreturn)) static void die_by(int sig) {
     char b[12];
     lx_thread_t *t = lx_thread_current();
-    if (t) { t->exit_word = (u32)sig; t->exit_set = true; lx_group_exit((u32)sig); }
+    if (t) { lx_crash_died(t->proc->pid, sig); t->exit_word = (u32)sig; t->exit_set = true; lx_group_exit((u32)sig); }
     serial_write("[linux] "); serial_write(task_current()->name); serial_write(" killed by signal ");
     kutoa((u32)sig, b, 10); serial_write(b); serial_write("\n");
     task_exit_with_status(128 + sig);
@@ -220,6 +220,7 @@ void lx_signal_deliver(registers_t *r) {
         if (!sig) break;
         lx_sigaction_t *a = &t->proc->sighand->act[sig];
         if (a->handler == SIG_IGN) continue;
+        if (sig == 6) lx_crash_note(r, sig, 0);
         if (a->handler == SIG_DFL) {
             if (default_ignores(sig)) continue;
             if (is_stop_or_cont(sig)) {
@@ -282,11 +283,13 @@ bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr) {
 #ifdef CAREOS_QA_WL
     qa_fault(r, sig, addr);
 #endif
+    lx_crash_note(r, sig, addr);
     lx_sigaction_t *a = &t->proc->sighand->act[sig];
     if ((t->sigmask & BIT(sig)) || a->handler == SIG_IGN) {     /* forced: blocked/ignored faults kill */
         a->handler = SIG_DFL; t->sigmask &= ~BIT(sig);
     }
     if (a->handler == SIG_DFL) {                                  /* the crash path kills this thread */
+        lx_crash_died(t->proc->pid, sig);
         t->exit_word = (u32)sig; t->exit_set = true; lx_group_exit((u32)sig);
         return false;
     }

@@ -33,6 +33,9 @@ static void body(void) {
     char *fx = (char *)lxt_sys6(SYS_mmap, (long)m + 4096 * 10, 4096, 3, 0x32 /*FIXED*/, -1, 0);
     if (fx != m + 4096 * 10) fail("mmap fixed");
     fx[5] = 9;
+    if (lxt_sys(149, (long)m + 5, 8192, 0) != 0 || lxt_sys(150, (long)m, 4096, 0) != 0 || lxt_sys(325, (long)m, 4096, 0) != 0) fail("mlock");
+    if (lxt_sys(149, (long)m + 4096 * 9, 4096 * 3, 0) != -12) fail("mlock over a hole ENOMEM");
+    if (lxt_sys(151, 1, 0, 0) != 0 || lxt_sys(151, 0, 0, 0) != -22 || lxt_sys(152, 0, 0, 0) != 0) fail("mlockall");
     if (lxt_sys(SYS_munmap, (long)m, n, 0) != 0) fail("munmap all");
     lxt_puts("mem ok\n");
 }

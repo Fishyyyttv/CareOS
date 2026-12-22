@@ -391,7 +391,7 @@ static void ip_frame(const u8 *dst_mac, u32 dst, u8 proto, const u8 *data, u32 d
     h->total_len = htons16((u16)tot);
     h->id = htons16(ip_id++);
     h->flags_frag = 0;
-    h->ttl = 64;
+    h->ttl = inet_is_multicast(dst) ? (dst >> 8 == 0xE00000u ? 255 : 4) : 64;     /* a group: this network's only, or near it */
     h->protocol = proto;
     h->checksum = 0;
     h->src_ip = htonl32(nic_ip);
@@ -403,6 +403,11 @@ static void ip_frame(const u8 *dst_mac, u32 dst, u8 proto, const u8 *data, u32 d
 }
 /* Without waiting: false when the neighbour is not known (asked for when `ask`). */
 bool ip_try_send(u32 dst, u8 proto, const u8 *data, u32 dlen, bool ask){
+    if (inet_is_multicast(dst) || (nic_netmask && dst == (nic_ip | ~nic_netmask))) {      /* no neighbour of its own */
+        u8 group[6] = { 0x01, 0x00, 0x5E, (u8)(dst >> 16 & 0x7F), (u8)(dst >> 8), (u8)dst }, everyone[6] = { 255, 255, 255, 255, 255, 255 };
+        ip_frame(inet_is_multicast(dst) ? group : everyone, dst, proto, data, dlen);
+        return true;
+    }
     u32 hop = next_hop(dst);
     const u8 *mac = arp_lookup(hop);
     if (!mac) { if (ask) arp_request(hop); return false; }
@@ -695,7 +700,8 @@ void net_handle_frame(const u8 *frame, u32 len){
         if (n >= 8 && n <= plen) dhcp_input(&s_dhcp, timer_ms(), pl + 8, n - 8);
         return;
     }
-    if (dst_ip != nic_ip && dst_ip != 0xffffffffu) return;
+    if (inet_is_multicast(dst_ip)) { inet_from_wire(ntohl32(iph->src_ip), dst_ip, iph->protocol, pl, plen); return; }
+    if (dst_ip != nic_ip && dst_ip != 0xffffffffu && !(nic_netmask && dst_ip == (nic_ip | ~nic_netmask))) return;
     if (inet_from_wire(ntohl32(iph->src_ip), dst_ip, iph->protocol, pl, plen)) return;      /* a Linux program's */
 
     if (iph->protocol == IP_PROTO_UDP && plen >= 8) {

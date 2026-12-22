@@ -1,0 +1,5 @@
+# interfaces, routes and multicast as programs ask for them (tests/linux/netif_test.c)
+# want ^\[linux-out\] \[netif\] good
+# never linux-out. FAIL
+start netif_test
+over 20000

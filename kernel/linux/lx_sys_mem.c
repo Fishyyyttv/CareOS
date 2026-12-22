@@ -172,6 +172,21 @@ i64 lx_sys_msync(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {
     return rc;
 }
 
+/* Memory never goes to a disk here, so all of it is locked. What is asked for is
+ * looked at, and brought in when that is little: keys, mostly. */
+i64 lx_sys_mlock(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {       /* mlock, munlock, mlock2 */
+    (void)flags; (void)d; (void)e; (void)f;
+    lx_vm_t *vm = lx_vm_current();
+    u64 at = addr & ~(PG - 1), end = (addr + len + PG - 1) & ~(PG - 1);
+    if (!vm || end < addr) return -LX_EINVAL;
+    bool few = end - at <= 64 * PG;
+    u64 irq = lx_irq_save();
+    for (u64 p = at; p < end;) { const lx_region_t *r = lx_vm_region(vm, p); if (!r) { lx_irq_restore(irq); return -LX_ENOMEM; } p = r->end; }
+    lx_irq_restore(irq);
+    return few && at < end && lx_fault_in(at, end - at, false) ? -LX_ENOMEM : 0;
+}
+i64 lx_sys_mlockall(u64 flags, u64 b, u64 c, u64 d, u64 e, u64 f) { (void)b; (void)c; (void)d; (void)e; (void)f; return !flags || flags > 7 || flags == 4 ? -LX_EINVAL : 0; }
+i64 lx_sys_munlockall(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return 0; }
 i64 lx_sys_madvise(u64 addr, u64 len, u64 how, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     /* What is only a hint is taken and ignored. MADV_WIPEONFORK, REMOVE and

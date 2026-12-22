@@ -17,8 +17,8 @@
 
 enum {                              /* what a node is */
     K_FILE = 1, K_LINK, K_DEVNULL, K_DEVZERO, K_DEVFULL, K_DEVRAND, K_DEVTTY,
-    K_DEVROOT, K_PROCROOT, K_PID, K_PIDFD, K_PIDTASK, K_PSYS, K_PSYSK, K_PSYSVM, K_PSYSFS, K_PSYSINO,
-    K_SYSROOT, K_SYSDEVICES, K_SYSSYSTEM, K_SYSCPU, K_EMPTY, K_ETC,
+    K_DEVROOT, K_PROCROOT, K_PID, K_PIDFD, K_PIDTASK, K_PSYS, K_PSYSK, K_PSYSVM, K_PSYSFS, K_PSYSINO, K_PNET,
+    K_SYSROOT, K_SYSDEVICES, K_SYSSYSTEM, K_SYSCLASS, K_SYSNET, K_SYSIF, K_SYSCPU, K_EMPTY, K_ETC,
 };
 
 typedef struct snode {
@@ -384,15 +384,21 @@ static void gen_machine_id(tb_t *t) {
 /* ── directory tables ─────────────────────────────────────────────────────── */
 typedef struct { const char *name; u8 type; } fent_t;
 static const fent_t proc_root[] = { {"self",LX_NT_LNK},{"thread-self",LX_NT_LNK},{"cpuinfo",LX_NT_REG},{"meminfo",LX_NT_REG},
-    {"stat",LX_NT_REG},{"uptime",LX_NT_REG},{"version",LX_NT_REG},{"filesystems",LX_NT_REG},{"mounts",LX_NT_LNK},{"sys",LX_NT_DIR} };
+    {"stat",LX_NT_REG},{"uptime",LX_NT_REG},{"version",LX_NT_REG},{"filesystems",LX_NT_REG},{"mounts",LX_NT_LNK},{"net",LX_NT_LNK},{"sys",LX_NT_DIR} };
 static const fent_t pid_ents[] = { {"exe",LX_NT_LNK},{"cwd",LX_NT_LNK},{"fd",LX_NT_DIR},{"maps",LX_NT_REG},{"status",LX_NT_REG},
-    {"stat",LX_NT_REG},{"cmdline",LX_NT_REG},{"environ",LX_NT_REG},{"comm",LX_NT_REG},{"task",LX_NT_DIR},{"mounts",LX_NT_REG} };
+    {"stat",LX_NT_REG},{"cmdline",LX_NT_REG},{"environ",LX_NT_REG},{"comm",LX_NT_REG},{"task",LX_NT_DIR},{"mounts",LX_NT_REG},{"net",LX_NT_DIR} };
+static const fent_t pnet_ents[] = { {"dev",LX_NT_REG},{"route",LX_NT_REG} };
 static const fent_t psys_ents[] = { {"kernel",LX_NT_DIR},{"vm",LX_NT_DIR},{"fs",LX_NT_DIR} };
 static const fent_t psysk_ents[] = { {"osrelease",LX_NT_REG},{"ostype",LX_NT_REG},{"hostname",LX_NT_REG},{"pid_max",LX_NT_REG} };
 static const fent_t psysvm_ents[] = { {"overcommit_memory",LX_NT_REG} };
 static const fent_t psysfs_ents[] = { {"inotify",LX_NT_DIR} };
 static const fent_t psysino_ents[] = { {"max_user_watches",LX_NT_REG},{"max_user_instances",LX_NT_REG},{"max_queued_events",LX_NT_REG} };
-static const fent_t sys_ents[] = { {"devices",LX_NT_DIR} };
+static const fent_t sys_ents[] = { {"devices",LX_NT_DIR},{"class",LX_NT_DIR} };
+static const fent_t sysclass_ents[] = { {"net",LX_NT_DIR} };
+static const fent_t sysnet_ents[] = { {"lo",LX_NT_DIR},{"eth0",LX_NT_DIR} };
+static const fent_t sysif_ents[] = { {"address",LX_NT_REG},{"operstate",LX_NT_REG},{"carrier",LX_NT_REG},{"mtu",LX_NT_REG},{"type",LX_NT_REG},{"ifindex",LX_NT_REG},{"flags",LX_NT_REG},{"speed",LX_NT_REG} };
+u32 lx_netif_proc(const char *what, char *b);               /* lx_netif.c */
+bool lx_netif_sys(u32 index, const char *what, char b[64]);
 static const fent_t sysdev_ents[] = { {"system",LX_NT_DIR} };
 static const fent_t syssys_ents[] = { {"cpu",LX_NT_DIR} };
 static const fent_t syscpu_ents[] = { {"online",LX_NT_REG},{"possible",LX_NT_REG},{"present",LX_NT_REG},{"cpu0",LX_NT_DIR} };
@@ -409,6 +415,10 @@ static const fent_t *table(u8 kind, u32 *n) {
     case K_PSYSVM:   *n = N(psysvm_ents); return psysvm_ents;
     case K_PSYSFS:   *n = N(psysfs_ents); return psysfs_ents;
     case K_PSYSINO:  *n = N(psysino_ents); return psysino_ents;
+    case K_PNET:     *n = N(pnet_ents); return pnet_ents;
+    case K_SYSCLASS: *n = N(sysclass_ents); return sysclass_ents;
+    case K_SYSNET:   *n = N(sysnet_ents); return sysnet_ents;
+    case K_SYSIF:    *n = N(sysif_ents); return sysif_ents;
     case K_SYSROOT:  *n = N(sys_ents); return sys_ents;
     case K_SYSDEVICES: *n = N(sysdev_ents); return sysdev_ents;
     case K_SYSSYSTEM:  *n = N(syssys_ents); return syssys_ents;
@@ -443,6 +453,7 @@ static int make_entry(snode_t *d, u32 i, lx_node_t **out) {
         if (!kstrcmp(name, "self")) { tb_u(&t, self_pid()); *out = from_text(LX_NT_LNK, dev, ino, &t); }
         else if (!kstrcmp(name, "thread-self")) { tb_u(&t, self_pid()); tb_s(&t, "/task/"); tb_u(&t, self_pid()); *out = from_text(LX_NT_LNK, dev, ino, &t); }
         else if (!kstrcmp(name, "mounts")) *out = link_to(dev, ino, "self/mounts");
+        else if (!kstrcmp(name, "net")) *out = link_to(dev, ino, "self/net");
         else if (!kstrcmp(name, "sys")) *out = dir(K_PSYS, 0, dev, ino, 0555);
         else {
             if (!kstrcmp(name, "cpuinfo")) gen_cpuinfo(&t);
@@ -458,6 +469,7 @@ static int make_entry(snode_t *d, u32 i, lx_node_t **out) {
         if (!kstrcmp(name, "exe")) *out = link_to(dev, ino, p->exe);
         else if (!kstrcmp(name, "cwd")) *out = link_to(dev, ino, p->cwd);
         else if (!kstrcmp(name, "fd")) *out = dir(K_PIDFD, p->pid, dev, ino, 0555);
+        else if (!kstrcmp(name, "net")) *out = dir(K_PNET, p->pid, dev, ino, 0555);
         else if (!kstrcmp(name, "task")) { *out = dir(K_PIDTASK, p->pid, dev, ino, 0555); if (*out) (*out)->nlink = 2 + p->nthreads; }     /* Chromium counts its threads this way */
         else {
             if (!kstrcmp(name, "maps")) gen_maps(&t, p);
@@ -477,7 +489,11 @@ static int make_entry(snode_t *d, u32 i, lx_node_t **out) {
     case K_PSYSFS: *out = dir(K_PSYSINO, 0, dev, ino, 0555); break;
     case K_PSYSINO: tb_s(&t, i == 0 ? "65536\n" : i == 1 ? "128\n" : "16384\n"); *out = from_text(LX_NT_REG, dev, ino, &t); break;
     case K_PSYSVM: tb_s(&t, "0\n"); *out = from_text(LX_NT_REG, dev, ino, &t); break;
-    case K_SYSROOT: *out = dir(K_SYSDEVICES, 0, dev, ino, 0555); break;
+    case K_PNET: { char *b = (char *)kmalloc(2048); if (b) { tb_put(&t, b, lx_netif_proc(name, b)); kfree(b); *out = from_text(LX_NT_REG, dev, ino, &t); } break; }
+    case K_SYSCLASS: *out = dir(K_SYSNET, 0, dev, ino, 0555); break;
+    case K_SYSNET: { char b[64]; if (!lx_netif_sys(i + 1, "", b)) return -LX_ENOENT; *out = dir(K_SYSIF, i + 1, dev, ino, 0555); break; }     /* its number stands in pid */
+    case K_SYSIF: { char b[64]; if (!lx_netif_sys(d->pid, name, b)) return -LX_ENOENT; tb_s(&t, b); *out = from_text(LX_NT_REG, dev, ino, &t); break; }
+    case K_SYSROOT: *out = dir(i ? K_SYSCLASS : K_SYSDEVICES, 0, dev, ino, 0555); break;
     case K_SYSDEVICES: *out = dir(K_SYSSYSTEM, 0, dev, ino, 0555); break;
     case K_SYSSYSTEM: *out = dir(K_SYSCPU, 0, dev, ino, 0555); break;
     case K_SYSCPU:

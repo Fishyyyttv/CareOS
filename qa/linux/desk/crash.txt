@@ -1,0 +1,5 @@
+# a program that crashes leaves a record (tests/linux/x_crash.c)
+# want ^\[linux-out\] \[crash-test\] good
+# never linux-out. FAIL
+start x_crash
+over 20000

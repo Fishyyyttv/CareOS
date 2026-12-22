@@ -108,10 +108,15 @@ static int sock_new(u64 family, u64 type, u64 proto, lx_sock_t **out) {
         if (proto && proto != want) return -LX_EPROTONOSUPPORT;
         proto = want;
         ops = &lx_inet_ops;
+    } else if (family == LX_AF_NETLINK) {
+        if (t != 3 && t != LX_SOCK_DGRAM) return -LX_ESOCKTNOSUPPORT;
+        if (proto != 0 && proto != 15) return -LX_EPROTONOSUPPORT;     /* NETLINK_ROUTE, NETLINK_KOBJECT_UEVENT */
+        ops = &lx_netlink_ops;
     } else return -LX_EAFNOSUPPORT;
     lx_sock_t *s = lx_sock_new((u8)family, (u8)t, (int)proto, ops);
     if (!s) return -LX_ENOMEM;
     if (family == LX_AF_INET && lx_inet_init(s)) { lx_sock_drop(s); return -LX_ENOBUFS; }
+    if (family == LX_AF_NETLINK && lx_netlink_init(s)) { lx_sock_drop(s); return -LX_ENOBUFS; }
     s->nonblock = (type & O_NONBLOCK) != 0;
     *out = s;
     return 0;
@@ -621,7 +626,7 @@ i64 lx_sys_setsockopt(ARGS) {
         i32 lo = name == 7 || name == 32 ? 2304 : 1152, hi = (i32)LX_SOCK_BUF;
         s->opt[name >= 32 ? name - 25 : name] = 2 * (i < lo ? lo : i > hi ? hi : i);
     } else if (remembered(name)) s->opt[name] = name == 12 || name == 18 || name == 36 ? i : i != 0;
-    else r = -LX_ENOPROTOOPT;
+    else r = s->family == LX_AF_NETLINK && (name == 26 || name == 27) ? 0 : -LX_ENOPROTOOPT;     /* a filter on what never comes */
     lx_sock_put(s);
     return r;
 }

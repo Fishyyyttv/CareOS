@@ -103,6 +103,7 @@ static void look(void) {
     char user[40]; if (kstrlen(u->name) >= sizeof user) return;
     kstrcpy(user, u->name);
     char home[64]; lx_home_of(uid, home, sizeof home);
+    lx_crash_write(home, uid, u->gid);
     saved(uid, user, &c);
     ksprintf(path, "%s/Downloads", home);
     lx_node_t *dir = 0;

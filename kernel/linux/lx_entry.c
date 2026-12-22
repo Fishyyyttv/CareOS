@@ -64,10 +64,9 @@ static i64 lx_enosys(u64 nr) {
     u64 slot = nr < LX_NSYS ? nr : LX_NSYS + (nr & 0x1FF);
     if (slot / 8 < sizeof s_logged && !(s_logged[slot / 8] & (1u << (slot % 8)))) {
         s_logged[slot / 8] |= (u8)(1u << (slot % 8));
-        char b[24];
-        serial_write("[linux] unimplemented syscall "); kutoa((u32)nr, b, 10); serial_write(b);
-        serial_write(" ("); serial_write(lx_sys_name(nr)); serial_write(") from ");
-        serial_write(task_current()->name); serial_write("\n");
+        char b[120];
+        u32 n = (u32)ksprintf(b, "[linux] unimplemented syscall %u (%s) from %s\n", (u32)nr, lx_sys_name(nr), task_current()->name);
+        serial_write(b); lx_crash_output(b, n);
     }
     return -LX_ENOSYS;
 }
@@ -176,6 +175,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [11]  = lx_sys_munmap,
     [12]  = lx_sys_brk,
     [28]  = lx_sys_madvise,
+    [149] = lx_sys_mlock, [150] = lx_sys_mlock, [325] = lx_sys_mlock, [151] = lx_sys_mlockall, [152] = lx_sys_munlockall,
     [0]   = lx_sys_read,
     [125] = lx_sys_capget,        [126] = lx_sys_capset,
     [2]   = lx_sys_open,          [85]  = lx_sys_creat,

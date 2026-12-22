@@ -361,6 +361,10 @@ int  lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src);   /* fork: 0 or -ENOMEM *
 void lx_fd_free(lx_proc_t *p);
 void lx_thread_kill(int slot);        /* end a Linux thread: now in user mode, at syscall exit otherwise */
 __attribute__((noreturn)) void lx_doomed_exit(void);
+void lx_crash_note(registers_t *r, int sig, u64 addr);     /* lx_crash.c: interrupts off */
+void lx_crash_died(u32 pid, int sig);
+void lx_crash_output(const char *t, u32 n);
+void lx_crash_write(const char *home, u32 uid, u32 gid);
 void lx_group_exit(u32 word);         /* end every other thread of this process; the caller exits next */
 __attribute__((noreturn)) void lx_thread_exit(u32 code);
 lx_proc_t *lx_proc_find(u32 pid);
@@ -430,6 +434,7 @@ i64 lx_sys_munmap(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_mprotect(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_madvise(u64, u64, u64, u64, u64, u64);
 #define LX_SYS(name) i64 name(u64, u64, u64, u64, u64, u64)
+LX_SYS(lx_sys_mlock); LX_SYS(lx_sys_mlockall); LX_SYS(lx_sys_munlockall);
 LX_SYS(lx_sys_getpid); LX_SYS(lx_sys_getppid); LX_SYS(lx_sys_getuid); LX_SYS(lx_sys_getgid);
 LX_SYS(lx_sys_zero); LX_SYS(lx_sys_nosys_quiet); LX_SYS(lx_sys_arch_prctl); LX_SYS(lx_sys_set_tid_address);
 LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX_SYS(lx_sys_uname);

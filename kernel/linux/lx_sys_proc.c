@@ -269,6 +269,7 @@ i64 lx_sys_ioctl(u64 fd, u64 req, u64 arg, u64 d, u64 e, u64 f) {
         if (copy_from_user(&v, (const void *)(uintptr_t)arg, 4)) return -LX_EFAULT;
         s->nonblock = v != 0; return 0;
     }
+    if (x->kind == LX_FD_SOCK) { i64 r = lx_netif_ioctl(req, arg); if (r != -LX_ENOTTY) return r; }
     if (req == 0x5421) {                                                                 /* FIONBIO */
         i32 on; if (copy_from_user(&on, (const void *)(uintptr_t)arg, 4)) return -LX_EFAULT;
         x->flags = on ? (x->flags | 0x800) : (x->flags & ~0x800u); return 0;

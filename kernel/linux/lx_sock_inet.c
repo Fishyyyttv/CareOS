@@ -13,6 +13,7 @@ int lx_inet_init(lx_sock_t *s) {
     s->ep = inet_new(s->proto, on_wake, s);
     lx_irq_restore(f);
     s->ipopt[2] = 64;                                      /* IP_TTL */
+    s->ipopt[33] = s->ipopt[34] = 1;                       /* IP_MULTICAST_TTL, _LOOP */
     return s->ep ? 0 : -LX_ENOBUFS;
 }
 static void in_kick(lx_sock_t *s) {
@@ -159,6 +160,37 @@ static int in_option(lx_sock_t *s, int level, int name, void *v, u32 *len, bool 
     static const u32 TCP_OK = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 12 | 1u << 18 | 1u << 25;
     static const u64 IP_OK = 1ull << 1 | 1ull << 2 | 1ull << 8 | 1ull << 10 | 1ull << 11 | 1ull << 12 | 1ull << 13 | 1ull << 15 | 1ull << 24 | 1ull << 33 | 1ull << 34;
     i32 *at = 0;
+    if (level == 0 && s->type == LX_SOCK_DGRAM && (name == 32 || name == 35 || name == 36 || name == 42 || name == 45)) {
+        const u8 *b = (const u8 *)v; u32 group, ip = 0, index = 0, i;
+#define IP_AT(p) ((u32)(p)[0] << 24 | (u32)(p)[1] << 16 | (u32)(p)[2] << 8 | (p)[3])
+        if (!set) {                                        /* IP_MULTICAST_IF: its address */
+            if (name != 32) return -LX_ENOPROTOOPT;
+            put((u8 *)v, (u32)s->ipopt[32], 0); kmemcpy(v, (u8 *)v + 4, 4); *len = 4;
+            return 0;
+        }
+        if (name == 32) {
+            if (*len < 4) return -LX_EINVAL;
+            if (*len >= 8) { ip = IP_AT(b + 4); if (*len >= 12) kmemcpy(&index, b + 8, 4); } else ip = IP_AT(b);
+            if (!ip && !index) { s->ipopt[32] = 0; return 0; }
+            if (!(i = lx_netif_find(index, ip))) return -LX_EADDRNOTAVAIL;
+            s->ipopt[32] = (i32)lx_netif_ip(i);
+            return 0;
+        }
+        if (name >= 42) {                                  /* MCAST_JOIN_GROUP, _LEAVE_GROUP: struct group_req */
+            if (*len < 16) return -LX_EINVAL;
+            kmemcpy(&index, b, 4); if ((b[8] | b[9] << 8) != LX_AF_INET) return -LX_EADDRNOTAVAIL;
+            group = IP_AT(b + 12);
+        } else {
+            if (*len < 8) return -LX_EINVAL;
+            group = IP_AT(b); ip = IP_AT(b + 4); if (*len >= 12) kmemcpy(&index, b + 8, 4);
+        }
+        if (!inet_is_multicast(group)) return -LX_EINVAL;
+        if (!lx_netif_find(index, ip)) return -LX_ENODEV;
+        u64 f = lx_irq_save();
+        int rc = !s->ep ? -LX_EBADF : name == 35 || name == 42 ? inet_join(EP(s), group) : inet_leave(EP(s), group);
+        lx_irq_restore(f);
+        return rc;
+    }
     if (level == 6 && s->type == LX_SOCK_STREAM && name > 0 && name < 32 && (TCP_OK >> name & 1)) at = &s->tcpopt[name];
     else if (level == 0 && name > 0 && name < 40 && (IP_OK >> name & 1)) at = &s->ipopt[name];
     if (!at) return level == 6 || level == 0 || level == 17 ? -LX_ENOPROTOOPT : -LX_EOPNOTSUPP;
@@ -169,6 +201,7 @@ static int in_option(lx_sock_t *s, int level, int name, void *v, u32 *len, bool 
     }
     if (*len < 1 || (level == 6 && *len < 4)) return -LX_EINVAL;
     kmemcpy(at, v, 4);
+    if (level == 0 && name == 34) { *at = *at != 0; u64 f = lx_irq_save(); if (s->ep) inet_multicast_loop(EP(s), *at); lx_irq_restore(f); }
     return 0;
 }
 static void in_end(lx_sock_t *s) {
