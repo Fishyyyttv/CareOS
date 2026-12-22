@@ -36,6 +36,14 @@ void wl_downloads_tick(void) {
         s_told = true;
         notify_push_ex(APP_NONE, "Linux programs cannot save", "The Linux disk had an error. Restart CareOS; what was saved before is kept.", 0, 0, 0);
     }
+    static u32 s_ooms, s_at;
+    if (lx_oom_count() != s_ooms) {
+        if (!s_ooms || timer_ms() - s_at > 60000) {
+            s_at = timer_ms();
+            notify_push_ex(APP_NONE, "Memory is full", "Part of a Linux program was closed to make room. Closing tabs or programs helps.", 0, 0, 0);
+        }
+        s_ooms = lx_oom_count();
+    }
     const lx_dl_t *d = lx_dl_waiting();
     if (!d) return;
     char as[FS_NAME_MAX], msg[200]; const char *why = 0;

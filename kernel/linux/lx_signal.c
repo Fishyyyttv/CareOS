@@ -258,6 +258,7 @@ static void qa_fault(registers_t *r, int sig, u64 addr) {
     shown++;
     char l[320], w[160]; qa_where(w, r->rip);
     ksprintf(l, "[fault] %u %s: signal %d at %s, address %lx\n", t->proc->pid, t->comm[0] ? t->comm : "main", sig, w, addr); serial_write(l);
+    u8 at[8]; if (sig == 4 && !copy_from_user(at, (const void *)(uintptr_t)r->rip, 8)) { ksprintf(l, "[fault]   code %x %x %x %x %x %x %x %x\n", at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7]); serial_write(l); }
     for (u32 i = 0; i < vm->mm.n; i++) {
         const lx_node_t *n = (const lx_node_t *)vm->mm.r[i].file;
         if (!n || !n->name || vm->mm.r[i].foff || kstrcmp(n->name, "/usr/lib/firefox-esr/firefox-esr")) continue;
@@ -275,11 +276,12 @@ static void qa_fault(registers_t *r, int sig, u64 addr) {
 }
 #endif
 bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr) {
+    lx_thread_t *t = lx_thread_current();
+    if (!t) return false;
+    if (t->proc->pending & BIT(LX_SIGKILL)) { lx_signal_deliver(r); return true; }     /* ended for its memory (lx_oom), not for a fault */
 #ifdef CAREOS_QA_WL
     qa_fault(r, sig, addr);
 #endif
-    lx_thread_t *t = lx_thread_current();
-    if (!t) return false;
     lx_sigaction_t *a = &t->proc->sighand->act[sig];
     if ((t->sigmask & BIT(sig)) || a->handler == SIG_IGN) {     /* forced: blocked/ignored faults kill */
         a->handler = SIG_DFL; t->sigmask &= ~BIT(sig);

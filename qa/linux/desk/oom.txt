@@ -1,0 +1,9 @@
+# memory runs out: the biggest helper ends, the rest and the desktop go on
+# mem 1536
+# want ^\[linux-out\] \[oom\] good
+# want session [0-9]+ ended, status 0
+# never linux-out. FAIL
+start x_oom
+wait 14000
+lag 600
+shot oom

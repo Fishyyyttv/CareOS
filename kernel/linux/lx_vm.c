@@ -73,15 +73,8 @@ bool lx_reclaim(u64 frames) {
     return left > LX_RESERVE_FRAMES && frames <= left - LX_RESERVE_FRAMES;
 }
 
-static bool oom_logged;
 static u32 new_frame(void) {
-    if (!lx_can_commit(PAGE_SIZE)) {
-        if (!oom_logged) {
-            oom_logged = true;
-            serial_write("[linux] out of memory: "); serial_write(task_current()->name); serial_write(" killed\n");
-        }
-        return (u32)~0u;
-    }
+    if (!lx_can_commit(PAGE_SIZE)) return (u32)~0u;
     u32 fr = pmm_alloc_frame();
     if (fr == (u32)~0u) return fr;
     kmemset((void *)((u64)fr * PAGE_SIZE), 0, PAGE_SIZE);
@@ -195,7 +188,7 @@ static int resolve_locked(lx_vm_t *vm, u64 va, bool write, lx_node_t **node, u64
 /* While the lock is dropped for getpage the region may go, and with it the
  * last reference to its file (an unlinked tmpfs file): the fault holds the
  * node it is reading until it is done with it. */
-static int resolve(lx_vm_t *vm, u64 va, bool write) {
+static int resolve_once(lx_vm_t *vm, u64 va, bool write) {
     lx_node_t *node = 0, *held = 0; u64 index = 0; u32 have = ~0u;
     int rc;
     for (int tries = 0; ; tries++) {
@@ -209,11 +202,38 @@ static int resolve(lx_vm_t *vm, u64 va, bool write) {
         if (have != ~0u) page_ref_put(have);
         have = ~0u;
         if (tries > 8) { rc = -LX_EFAULT; break; }       /* the mapping keeps changing under us */
-        if (!node->ops || !node->ops->getpage || (have = node->ops->getpage(node, index)) == ~0u) { rc = -LX_EFAULT; break; }
+        if (!node->ops || !node->ops->getpage || (have = node->ops->getpage(node, index)) == ~0u) { rc = lx_can_commit(2 * PAGE_SIZE) ? -LX_EFAULT : -LX_ENOMEM; break; }
     }
     if (have != ~0u) page_ref_put(have);
     if (held) lx_node_put(held);
     return rc;
+}
+/* No memory left: a program ends to make room (lx_oom) and the page is tried again. */
+static int resolve(lx_vm_t *vm, u64 va, bool write) {
+    for (;;) {
+        int rc = resolve_once(vm, va, write);
+        if (rc != -LX_ENOMEM || !lx_oom()) return rc;
+    }
+}
+
+/* Pages only this address space holds: what its end would give back. Interrupts are off. */
+u32 lx_vm_own(lx_vm_t *vm) {
+    const u64 at = 0x000FFFFFFFFFF000ULL; u32 n = 0;
+    u64 *pml4 = (u64 *)vm->dir;
+    for (u64 li = 1; li < 256; li++) {
+        if (!(pml4[li] & PTE_PRESENT)) continue;
+        u64 *pdpt = (u64 *)(pml4[li] & at);
+        for (u64 pi = 0; pi < 512; pi++) {
+            if (!(pdpt[pi] & PTE_PRESENT) || (pdpt[pi] & 0x80)) continue;
+            u64 *pd = (u64 *)(pdpt[pi] & at);
+            for (u64 di = 0; di < 512; di++) {
+                if (!(pd[di] & PTE_PRESENT) || (pd[di] & 0x80)) continue;
+                u64 *pt = (u64 *)(pd[di] & at);
+                for (u64 ti = 0; ti < 512; ti++) if ((pt[ti] & PTE_PRESENT) && page_ref_count(FRAME_OF(pt[ti])) == 1) n++;
+            }
+        }
+    }
+    return n;
 }
 
 bool lx_fault(registers_t *r, u64 addr, u64 err) {

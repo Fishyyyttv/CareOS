@@ -1,0 +1,20 @@
+# mem 2048
+# many heavy pages on a small machine: Firefox may lose tabs or end, the desktop goes on
+# never session 2 ended
+start /usr/lib/firefox-esr/firefox-esr https://en.wikipedia.org/wiki/Operating_system https://github.com/torvalds/linux https://vite.dev https://nextjs.org https://www.youtube.com/watch?v=aqz-KE-bpKQ https://react.dev https://en.wikipedia.org/wiki/World_War_II https://www.bbc.com
+windows 1 40000
+wait 20000
+shot ffmem
+keydown 1D
+key F
+keyup 1D
+wait 5000
+keydown 1D
+key F
+keyup 1D
+wait 5000
+lag 600
+start x_wl pattern
+wait 4000
+do close
+shot ffmemb

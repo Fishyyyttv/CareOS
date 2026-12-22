@@ -162,6 +162,43 @@ lx_proc_t *lx_proc_find(u32 pid) {
     return p;
 }
 
+/* A page is needed and there is none: the process whose end gives back the most
+ * is killed, but a program's first process only when its helpers are small (of
+ * Firefox a tab goes, not the browser). True: something is ending, the caller
+ * waited a little and may try again. False: the caller is the one to go. */
+static u32 s_ooms;
+u32 lx_oom_count(void);                                   /* lx_dl.h: the desktop tells */
+u32 lx_oom_count(void) { return s_ooms; }
+static bool ending(lx_proc_t *p) { return p->group_set || (p->pending & (1ULL << (LX_SIGKILL - 1))); }
+bool lx_oom(void) {
+    static u32 s_since, s_victim;
+    lx_thread_t *t = lx_thread_current();
+    if (!t || t->doomed || ending(t->proc)) return false;
+    u64 f; IRQ_OFF(f);
+    lx_proc_t *v = s_victim ? find_pid(s_victim) : 0;
+    if (!v || v->state != LX_PS_ALIVE || !ending(v) || timer_ms() - s_since > 3000) {   /* else the last one is still going */
+        lx_proc_t *root = 0; u32 most = 0, rmost = 0; v = 0;
+        for (u32 i = 0; i < LX_PROC_MAX; i++) {
+            lx_proc_t *p = s_tab[i];
+            if (!p || p->state != LX_PS_ALIVE || !p->vm || ending(p)) continue;
+            u32 n = lx_vm_own(p->vm);
+            if (p->root) { if (n > rmost) { rmost = n; root = p; } }
+            else if (n > most) { most = n; v = p; }
+        }
+        if (most < 4096 && rmost > most) v = root;       /* helpers under 16 MB: ending them helps nobody */
+        if (v) {
+            lx_kinfo_t k = { 0x80, 0, 0, 0 };            /* SI_KERNEL */
+            lx_signal_send_proc(v, LX_SIGKILL, &k);
+            s_victim = v->pid; s_since = timer_ms(); s_ooms++;
+            char l[120]; ksprintf(l, "[linux] out of memory: %u (%u MB, %s) ended\n", v->pid, (v == root ? rmost : most) / 256, v->root ? "a program" : "a helper"); serial_write(l);
+        }
+    }
+    bool wait = v && v != t->proc;
+    IRQ_ON(f);
+    if (wait) { task_block_timed(timer_ms() + 5); task_yield(); }
+    return wait;
+}
+
 /* A thread in user mode (or not yet into its syscall) holds nothing in the
  * kernel and ends at once. One inside a syscall may hold references, buffers
  * or half-built objects: it is marked, woken, and its wait returns as for a
@@ -245,6 +282,7 @@ static void proc_exit(lx_proc_t *p, u32 word, lx_proc_t **drop, u32 *ndrop) {
 
 void lx_reap_dead(void) {
     lx_proc_t *drop[LX_PROC_MAX];                       /* on the stack: two tasks may reap at once */
+    lx_vm_t *room[32]; u32 nroom = 0;                   /* memory goes back now, not when a parent waits */
     u32 ndrop = 0;
     u64 f; IRQ_OFF(f);
     int self = task_current_idx();
@@ -252,12 +290,16 @@ void lx_reap_dead(void) {
         lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
         if (!t || i == self || !task_slot_dead(i)) continue;
         lx_proc_t *p = t->proc;
-        if (p->nthreads && --p->nthreads == 0 && p->state == LX_PS_ALIVE) proc_exit(p, word_of(t), drop, &ndrop);
+        if (p->nthreads && --p->nthreads == 0 && p->state == LX_PS_ALIVE) {
+            proc_exit(p, word_of(t), drop, &ndrop);
+            if (nroom < 32 && p->vm) { room[nroom++] = p->vm; p->vm = 0; }
+        }
         syscall_ui_cleanup(i);
         lx_futex_forget(i);
         task_reap(i);                                   /* frees the thread, puts the process */
     }
     IRQ_ON(f);
+    for (u32 i = 0; i < nroom; i++) lx_vm_put(room[i]);
     for (u32 i = 0; i < ndrop; i++) lx_proc_put(drop[i]);
 }
 

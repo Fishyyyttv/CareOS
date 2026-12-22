@@ -172,7 +172,7 @@ static void gen_meminfo(tb_t *t) {
     pc_stats(&cached, 0, 0);
     cached *= 4;
     tb_kv(t, "MemTotal:       ", total, " kB"); tb_kv(t, "MemFree:        ", free, " kB");
-    tb_kv(t, "MemAvailable:   ", free + cached, " kB"); tb_kv(t, "Buffers:        ", 0, " kB");
+    tb_kv(t, "MemAvailable:   ", free + cached > LX_RESERVE_FRAMES * 4 ? free + cached - LX_RESERVE_FRAMES * 4 : 0, " kB"); tb_kv(t, "Buffers:        ", 0, " kB");
     tb_kv(t, "Cached:         ", cached, " kB"); tb_kv(t, "SwapCached:     ", 0, " kB");
     tb_kv(t, "Active:         ", total - free, " kB"); tb_kv(t, "Inactive:       ", 0, " kB");
     tb_kv(t, "SwapTotal:      ", 0, " kB"); tb_kv(t, "SwapFree:       ", 0, " kB");

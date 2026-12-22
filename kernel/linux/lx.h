@@ -201,6 +201,8 @@ i64  lx_pipe_kio(lx_pipe_t *p, u8 *b, u32 n, bool write);   /* one try with a ke
 /* Memory a guest may take: never so much that fewer than LX_RESERVE_FRAMES
  * stay free for the rest of CareOS (GUI surfaces, network, heap growth). */
 #define LX_RESERVE_FRAMES 65536u            /* 256 MiB */
+bool lx_oom(void);                     /* none left: end the biggest program (lx_proc.c); true: try again */
+#define LX_SIGKILL 9
 bool lx_reclaim(u64 frames);           /* give up what the disk also has; is there room now? */
 static inline bool lx_can_commit(u64 bytes) {
     u64 free = pmm_free_count(), want = (bytes + 0xFFFULL) >> 12;
@@ -336,6 +338,7 @@ typedef struct lx_thread {
 } lx_thread_t;
 
 /* Processes (lx_proc.c). */
+u32  lx_vm_own(lx_vm_t *vm);          /* pages its end would give back */
 int  lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls);
 void lx_reap_dead(void);              /* collect dead Linux tasks; turn processes into zombies */
 void lx_proc_register(lx_proc_t *p);  /* into the process table */
