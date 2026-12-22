@@ -1,0 +1,20 @@
+/* CareOS kernel/linux/lx_dl.h -- what Linux programs download shows in CareOS's Downloads.
+ *
+ * A task looks through ~/Downloads of the person at the desktop. A file that
+ * is finished (nobody has it open, not a .part) is read here, put into CareOS's
+ * folder by the desktop's own loop (gui/wl/wl_downloads.c), and then replaced by
+ * a link to it, so there is one file, seen from both sides. A file CareOS has no
+ * room for (over 16 MB, a full folder) stays where it is, and that is said once. */
+#ifndef CAREOS_LX_DL_H
+#define CAREOS_LX_DL_H
+#include "kernel.h"
+
+enum { LX_DL_FILE, LX_DL_BIG };                           /* a file to take in; one too large for CareOS */
+typedef struct { u32 kind, uid, size; const u8 *data; char name[256]; } lx_dl_t;
+const lx_dl_t *lx_dl_waiting(void);                       /* NULL: nothing now */
+/* as: the name it has in CareOS now, NULL when it could not be taken in.
+ * lasts: it is on CareOS's disk, so the Linux one may go. */
+void lx_dl_done(const char *as, bool lasts);
+void lx_dl_start(void);
+bool lx_home_broken(void);                                /* the disk failed: home folders can only be read now */
+#endif

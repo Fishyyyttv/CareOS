@@ -179,6 +179,7 @@ static int settle(int rc) {
     lxdisk_unlock();
     return rc;
 }
+static bool s_stopped;
 static bool writable(void) { return ext2w_writable(s_w); }
 /* Out of room, perhaps only until what was deleted is off the disk: once more after a flush. */
 #define ROOM(rc, call) do { if (((rc) = (call)) == -LX_ENOSPC && !flush()) (rc) = (call); } while (0)
@@ -499,10 +500,12 @@ static bool orphan_open(void) {                           /* a file without a na
     for (u32 b = 0; b < BUCKETS; b++) for (hnode_t *h = s_tab[b]; h; h = h->next) if (!h->n.nlink) return true;
     return false;
 }
+bool lx_home_broken(void) { return s_w && !s_stopped && !writable(); }
 int lx_home_sync(void) { return s_w ? h_sync(0) : 0; }
 /* The machine stops: everything to the disk, and nothing after it. */
 void lx_home_stop(void) {
     if (!s_w || !lxdisk_lock_last()) return;
+    s_stopped = true;
     int rc = flush();
     if (!rc) rc = orphan_open() ? 0 : ext2w_rest(s_w);
     serial_write(rc ? "[linux] home folder: not saved\n" : "[linux] home folder saved\n");

@@ -1,0 +1,11 @@
+# what a program saves in its Downloads turns up in CareOS's
+# ext2
+# want ^\[linux-out\] \[dl\] good
+# want download: report \(1\).pdf is in Downloads
+# want download: more.iso is larger than 16 MB
+# want which is full
+# never linux-out. FAIL
+start x_dl
+wait 25000
+shot downloads
+wait 28000

@@ -6,6 +6,7 @@
  * task linuxd ends its session when it is done. */
 #include "../../net/inet_glue.h"
 #include "lx.h"
+#include "lx_dl.h"
 #include "blk.h"
 #include "pcache.h"
 #include "pageref.h"
@@ -117,6 +118,41 @@ u32 linux_session_of(u32 pid) {
     return s;
 }
 
+/* The home folder is this person's alone. A folder in /home that belongs to this
+ * user id under another name, or has this name and another owner, was that of
+ * someone who is gone: it is put aside, for root only. */
+static void home_ready(const char *home, u32 uid, u32 gid) {
+    char *canon = (char *)kmalloc(LX_PATH_MAX), *name = (char *)kmalloc(LX_NAME_MAX + 1), *last = (char *)kmalloc(LX_NAME_MAX + 1);
+    lx_node_t *dir = 0;
+    const char *own = home + 6;                                       /* after "/home/" */
+    if (canon && name && last && !lx_walk(0, "/", "/home", 0, &dir, canon, last)) {
+        u64 at = 0, ino; u8 type;
+        while (dir->ops->readdir(dir, &at, name, &ino, &type) == 1) {
+            lx_node_t *n = 0;
+            if (!kstrcmp(name, ".") || !kstrcmp(name, "..") || dir->ops->lookup(dir, name, (u32)kstrlen(name), &n)) continue;
+            bool mine = !kstrcmp(name, own);
+            if (mine != (n->uid == uid) && n->ops->setattr) {
+                lx_attr_t a = { .valid = LX_ATTR_MODE | LX_ATTR_UID | LX_ATTR_GID, .mode = 0700 };
+                bool ok = !n->ops->setattr(n, &a);
+                if (ok && mine) {
+                    char old[80]; ksprintf(old, "%s.old-%u", own, (u32)n->ino);
+                    ok = !dir->ops->rename(dir, name, dir, old, 0);
+                }
+                serial_write(ok ? "[linux] put aside an old home folder\n" : "[linux] an old home folder could not be put aside\n");
+            } else if (mine && n->mode != 0700 && n->ops->setattr) {
+                lx_attr_t a = { .valid = LX_ATTR_MODE, .mode = 0700 };
+                n->ops->setattr(n, &a);
+            }
+            lx_node_put(n);
+        }
+        lx_node_put(dir);
+    }
+    if (canon) kfree(canon);
+    if (name) kfree(name);
+    if (last) kfree(last);
+    lx_vfs_mkdir_owned(home, 0700, uid, gid);
+}
+
 /* Find, check and load a program as the logged-in user; 0 with c->root and c->con held, or a linux_run code. */
 #define ENV_MAX 24
 static int start(run_ctx_t *c, const char *name, int argc, char **argv, const char *const *env, bool own) {
@@ -137,10 +173,11 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
         if (!e) e = lx_node_access(f, &cr, ACC_X);
         if (e) { lx_node_put(f); kfree(path); return e - 1000; }
     }
-    /* HOME is writable (tmpfs, ruling P1): /root for root, else /home/<name>, made on first use. */
+    /* HOME: /root for root, else /home/<name>, made on first use. */
     char home[64], home_env[sizeof home + 5], run[32], run_env[sizeof run + 16];
     lx_home_of(uid, home, sizeof home);
-    if (uid) lx_vfs_mkdir_owned(home, 0755, uid, gid);
+    if (uid) home_ready(home, uid, gid);
+    lx_dl_start();
     ksprintf(home_env, "HOME=%s", home);
     lx_vfs_mkdir_owned("/run/user", 0755, 0, 0);
     ksprintf(run, "/run/user/%u", uid);

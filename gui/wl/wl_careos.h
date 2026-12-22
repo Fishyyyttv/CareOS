@@ -17,6 +17,7 @@ void wl_win_flush(void);                      /* before the desktop sleeps */
 void wl_win_popups_draw(void);
 void wl_win_pause(void);                      /* the lock screen is coming up */
 void wl_win_session_end(void);                /* the user logged out: every Linux program ends */
+void wl_downloads_tick(void);   /* what Linux programs downloaded goes into CareOS's Downloads */
 void wl_win_qa(void);                         /* QA builds only: gui/wl/wl_qa.c */
 
 /* the window manager (gui/wm.c) */
