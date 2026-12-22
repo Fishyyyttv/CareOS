@@ -62,6 +62,38 @@ static int node_get(u32 ino, lx_node_t **out) {
     return 0;
 }
 
+#define DISK_KEY_OF(in) (DISK_KEY | (in)->ino)
+#define AHEAD 16u                                        /* pages: what one command to the disk moves */
+typedef struct { const u8 *b; u64 first; } ahead_t;
+static int from_ahead(void *obj, u64 index, u8 *page) { const ahead_t *a = (const ahead_t *)obj; kmemcpy(page, a->b + (index - a->first) * PAGE_SIZE, PAGE_SIZE); return 0; }
+/* Page index lies in block b, and its neighbours of the same 64 KiB mostly next
+ * to it: all of them in one go, or a program that starts asks the disk ten
+ * thousand times. false: not possible, the page is to be read alone. */
+static bool fill_ahead(ext2v_inode_t *in, u64 index, u64 b, u8 *page) {
+    ext2v_t *v = lxdisk_volume();
+    u64 lo = index, hi = index + 1, pages = (in->size + PAGE_SIZE - 1) / PAGE_SIZE, from = index & ~(u64)(AHEAD - 1), to = from + AHEAD, q;
+    if (to > pages) to = pages;
+    if (hi >= to && lo <= from) return false;
+    if (pmm_free_count() < 2 * PC_RESERVE_FRAMES) return false;
+    lxdisk_lock();
+    while (lo > from && !pc_has(DISK_KEY_OF(in), lo - 1) && ext2v_bmap(v, in, lo - 1, &q) >= 0 && q && q + (index - lo + 1) == b) lo--;
+    while (hi < to && !pc_has(DISK_KEY_OF(in), hi) && ext2v_bmap(v, in, hi, &q) >= 0 && q == b + (hi - index)) hi++;
+    lxdisk_unlock();
+    u32 n = (u32)(hi - lo);
+    u8 *buf = n > 1 ? (u8 *)kmalloc(n * PAGE_SIZE) : 0;
+    if (!buf) return false;
+    bool ok = lxdisk_read((b - (index - lo)) * PAGE_SIZE, n * PAGE_SIZE, buf) >= 0;
+    if (ok) {
+        u64 end = in->size - lo * PAGE_SIZE;
+        if (end < n * PAGE_SIZE) kmemset(buf + end, 0, (size_t)(n * PAGE_SIZE - end));
+        kmemcpy(page, buf + (index - lo) * PAGE_SIZE, PAGE_SIZE);
+        ahead_t a = { buf, lo };
+        for (u64 i = lo; i < hi; i++) if (i != index) { u32 fr = pc_get(DISK_KEY_OF(in), i, from_ahead, &a); if (fr != PC_FAIL) page_ref_put(fr); }
+    }
+    kfree(buf);
+    return ok;
+}
+
 static int fill(void *obj, u64 index, u8 *page) {
     ext2v_inode_t *in = (ext2v_inode_t *)obj;
     ext2v_t *v = lxdisk_volume();
@@ -72,6 +104,7 @@ static int fill(void *obj, u64 index, u8 *page) {
     bool whole = ext2v_block_size(v) == PAGE_SIZE;
     i64 r = whole ? ext2v_bmap(v, in, index, &b) : ext2v_read(v, in, at, page, PAGE_SIZE);
     lxdisk_unlock();                                     /* the contents never change: read without holding others up */
+    if (r >= 0 && whole && b && fill_ahead(in, index, b, page)) return 0;
     if (r >= 0 && whole && b) {
         r = lxdisk_read(b * PAGE_SIZE, PAGE_SIZE, page);
         if (end < PAGE_SIZE) kmemset(page + end, 0, (size_t)(PAGE_SIZE - end));

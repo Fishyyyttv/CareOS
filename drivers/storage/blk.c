@@ -24,6 +24,8 @@ static void blk_unlock(void) {
     if (w >= 0 && w != task_current_idx()) { if (!task_slot_dead(w)) task_wake(w); task_yield(); }
 }
 
+blk_stats_t blk_stats;
+
 void blk_log(const char *s) { serial_write(s); }
 void blk_log_u64(const char *pre, u64 v) {
     char b[24]; int n = 0; char t[24];
@@ -87,6 +89,7 @@ int blk_read(blk_dev_t *d, u64 lba, u32 count, void *buf) {
     delay();
     while (count && !rc) {
         u32 n = count > BLK_MAX_XFER ? BLK_MAX_XFER : count;
+        blk_stats.reads++; blk_stats.rsec += n;
         rc = d->read(d->ctx, lba, n, p);
         lba += n; count -= n; p += (u64)n * 512;
     }
@@ -99,6 +102,7 @@ int blk_write(blk_dev_t *d, u64 lba, u32 count, const void *buf) {
     blk_lock();
     while (count && !rc) {
         u32 n = count > BLK_MAX_XFER ? BLK_MAX_XFER : count;
+        blk_stats.writes++; blk_stats.wsec += n;
         rc = d->write(d->ctx, lba, n, p);
         lba += n; count -= n; p += (u64)n * 512;
     }
@@ -107,7 +111,7 @@ int blk_write(blk_dev_t *d, u64 lba, u32 count, const void *buf) {
 }
 int blk_flush(blk_dev_t *d) {
     if (!d || !d->flush) return 0;
-    blk_lock(); int rc = d->flush(d->ctx); blk_unlock();
+    blk_lock(); blk_stats.flushes++; int rc = d->flush(d->ctx); blk_unlock();
     return rc;
 }
 

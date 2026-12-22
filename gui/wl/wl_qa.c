@@ -23,6 +23,7 @@ void wl_win_qa(void) {}
 #include "canvas.h"
 #include "usb.h"
 #include "webopen.h"
+#include "blk.h"
 #include "fassoc.h"
 #include "shellprefs.h"
 extern char webopen_qa_prog[64];
@@ -221,12 +222,12 @@ static bool step(u32 now) {                                 /* true: on to the n
     if (word(&p, "program")) return settled(w && !kstrcmp(shell_win_name(w), p), now, 3000, w ? shell_win_name(w) : "no window");
     if (word(&p, "busy")) {                                  /* the processor over 3 s: at most this many % */
         extern u64 cpustat_prof[]; extern u32 cpustat_prof_n; static bool on;
-        if (!on) { on = true; cpustat_prof_n = 0; return false; }
+        static blk_stats_t b0; if (!on) { on = true; cpustat_prof_n = 0; b0 = blk_stats; return false; }
         if (now - s_since < 3000) return false;
         on = false; u32 n = cpustat_prof_n, idle = 0, user = 0; cpustat_prof_n = 1000;
         for (u32 i = 0; i < n; i++) { idle += !cpustat_prof[i]; user += cpustat_prof[i] == 1; }
         for (u32 i = 0; i < n; i++) if (cpustat_prof[i] > 1) { if (!(i % 16)) serial_write("\n[prof]"); ksprintf(got, " %lx", cpustat_prof[i]); serial_write(got); }
-        serial_write("\n");
+        ksprintf(got, "\n[disk] in 3 s: %u reads %u KiB, %u writes %u KiB, %u flushes\n", blk_stats.reads - b0.reads, (u32)(blk_stats.rsec - b0.rsec) / 2, blk_stats.writes - b0.writes, (u32)(blk_stats.wsec - b0.wsec) / 2, blk_stats.flushes - b0.flushes); serial_write(got);
         u32 b = n ? (n - idle) * 100 / n : 100; ksprintf(got, "%u%% busy, %u%% in programs", b, n ? user * 100 / n : 0);
         bool ok = b <= (u32)num(&p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", got); return true;
     }

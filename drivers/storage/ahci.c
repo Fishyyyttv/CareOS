@@ -1,13 +1,17 @@
 /* =============================================================================
  * CareOS - drivers/storage/ahci.c
- * AHCI 1.x SATA driver (polled, one command slot, DMA via a 64 KiB bounce
+ * AHCI 1.x SATA driver (one command slot; whoever waits sleeps until the
+ * interrupt, or looks again and again where none comes; DMA via a 64 KiB bounce
  * buffer). Registers one blk_dev_t per attached SATA disk. Tested with
  * QEMU "-device ahci" + "-device ide-hd,bus=ahci.0".
  * ============================================================================= */
 #include "blk.h"
 
 #define HBA_GHC   0x04
+#define HBA_IS    0x08
 #define HBA_PI    0x0C
+#define GHC_IE    (1u << 1)
+#define P_IE_WANT (1u | 1u << 30)   /* the disk has answered, or failed */
 #define GHC_HR    (1u << 0)
 #define GHC_AE    (1u << 31)
 
@@ -42,6 +46,7 @@
 typedef struct {
     volatile u8 *hba;
     u32  port;
+    bool clean;
 } ahci_port_t;
 
 static u8 cl_mem[AHCI_MAX_PORTS][1024]  __attribute__((aligned(1024)));
@@ -68,13 +73,39 @@ static void port_start(volatile u8 *pr) {
     wr(pr, P_CMD, rd(pr, P_CMD) | CMD_ST);
 }
 
+/* The interrupt. Its line may be shared with a device whose driver never asked
+ * for any and cannot quiet it: then the line is closed and we look ourselves. */
+static volatile bool s_done, s_failed, s_irq; static volatile int s_waiter = -1; static u8 s_line; static u32 s_strange, s_missed;
+static void ahci_irq(registers_t *r) {
+    bool ours = false;
+    for (u32 i = 0; i < nports; i++) {
+        u32 is = rd(ports[i].hba, HBA_IS);
+        if (!(is & (1u << ports[i].port))) continue;
+        volatile u8 *pr = preg(&ports[i]);
+        u32 pis = rd(pr, P_IS);
+        if (pis & (1u << 30)) s_failed = true;
+        wr(pr, P_IS, pis); wr(ports[i].hba, HBA_IS, 1u << ports[i].port);
+        ours = true;
+    }
+    if (!ours) { if (++s_strange > 1000) { pic_unmask(s_line, false); s_irq = false; } return; }
+    s_strange = 0; s_done = true;
+    int w = s_waiter;
+    if (w >= 0) task_wake_irq(r, w);
+}
+
 /* Issue one command in slot 0. dir_write: 1 = host->device. */
 static int port_cmd(u32 idx, u8 cmd, u64 lba, u32 count, int has_data, int dir_write, u32 bytes) {
     ahci_port_t *p = &ports[idx];
     volatile u8 *pr = preg(p);
 
-    for (u32 i = 0; i < SPIN && (rd(pr, P_TFD) & (TFD_BSY | TFD_DRQ)); i++) __asm__ volatile("pause");
-    if (rd(pr, P_TFD) & (TFD_BSY | TFD_DRQ)) return -10;
+    const bool clean = p->clean;                         /* the last command ended well, by its interrupt: nothing to look after */
+    p->clean = false;
+    if (!clean) {
+        for (u32 i = 0; i < SPIN && (rd(pr, P_TFD) & (TFD_BSY | TFD_DRQ)); i++) __asm__ volatile("pause");
+        if (rd(pr, P_TFD) & (TFD_BSY | TFD_DRQ)) return -10;
+        wr(pr, P_IS, 0xFFFFFFFFu);
+        wr(pr, P_SERR, 0xFFFFFFFFu);
+    }
 
     u32 *hdr = (u32 *)cl_mem[idx];
     hdr[0] = 5u | (dir_write ? (1u << 6) : 0) | ((has_data ? 1u : 0) << 16);
@@ -95,10 +126,21 @@ static int port_cmd(u32 idx, u8 cmd, u64 lba, u32 count, int has_data, int dir_w
         prd[3] = (bytes - 1) | (1u << 31);
     }
 
-    wr(pr, P_IS, 0xFFFFFFFFu);
-    wr(pr, P_SERR, 0xFFFFFFFFu);
+    s_done = s_failed = false; s_waiter = task_current_idx();
     __asm__ volatile("" ::: "memory");
     wr(pr, P_CI, 1);
+    for (u32 slow = 0; s_irq && tasks_running() && !s_failed; ) {
+        if (task_wait_irq(&s_done, 200)) {                   /* an interrupt may also come before the command is over */
+            s_done = false;
+            if (s_failed || (rd(pr, P_CI) & 1)) continue;
+            s_waiter = -1; p->clean = true;
+            return 0;
+        }
+        if (!(rd(pr, P_CI) & 1)) { if (++s_missed > 3) s_irq = false; break; }     /* done, and nobody told us */
+        if (++slow > 100) break;
+    }
+    s_waiter = -1;
+    if (s_failed) return -11;
     for (u32 i = 0; i < SPIN; i++) {
         if (!(rd(pr, P_CI) & 1)) break;
         if (rd(pr, P_IS) & (1u << 30)) return -11;           /* task file error */
@@ -191,7 +233,18 @@ void ahci_init(void) {
         pci_device_t *d = pci_device_get(i);
         if (d->class_code == 0x01 && d->subclass == 0x06 && d->prog_if == 0x01) {
             blk_log("[ahci] controller found\n");
+            u32 had = nports;
             ahci_probe_hba(d);
+            if (nports > had && !s_line && d->irq >= 3 && d->irq < 16) {       /* the first controller's */
+                s_line = d->irq;
+                register_interrupt_handler((u8)(IRQ0 + s_line), ahci_irq);
+                for (u32 k = had; k < nports; k++) { wr(preg(&ports[k]), P_IS, 0xFFFFFFFFu); wr(preg(&ports[k]), P_IE, P_IE_WANT); }
+                wr(ports[had].hba, HBA_IS, 0xFFFFFFFFu);
+                wr(ports[had].hba, HBA_GHC, GHC_AE | GHC_IE);
+                pic_unmask(s_line, true); if (s_line >= 8) pic_unmask(2, true);
+                s_irq = true;
+                blk_log_u64("[ahci] interrupt line ", s_line);
+            }
             pci_claim(d, "AHCI storage");
         }
     }

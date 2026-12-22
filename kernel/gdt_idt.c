@@ -215,6 +215,10 @@ void pic_init(void) {
     outb(PIC2_DATA, 0xFF);
 }
 
+void pic_unmask(u8 irq, bool on) {
+    u16 port = irq < 8 ? PIC1_DATA : PIC2_DATA; u8 bit = (u8)(1u << (irq & 7));
+    outb(port, on ? (u8)(inb(port) & ~bit) : (u8)(inb(port) | bit));
+}
 void pic_send_eoi(u8 irq) {
     if (irq >= 8) outb(PIC2_CMD, PIC_EOI);
     outb(PIC1_CMD, PIC_EOI);

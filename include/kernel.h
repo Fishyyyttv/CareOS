@@ -359,6 +359,10 @@ int  task_create_user(const char *name, u64 entry, pde_t *page_dir, int session)
 void task_yield(void);
 void task_block_unless(volatile bool *flag);  /* sleep until task_wake unless *flag */
 void task_wake(int idx);                      /* idx as returned by task_create */
+bool tasks_running(void);                     /* is the scheduler up? */
+bool task_wait_irq(volatile bool *flag, u32 ms);   /* sleep until a device's interrupt set *flag, ms at most; false: it did not */
+void task_wake_irq(registers_t *r, int idx);  /* from an interrupt handler, at its end: idx goes on now */
+void pic_unmask(u8 irq, bool on);
 bool sched_other_ready(void);
 void task_set_timeslice(int idx, u32 ticks);
 /* Between the two the current task has something others need (the disk, a half

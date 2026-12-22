@@ -1,0 +1,9 @@
+# ahci
+# Firefox opens and shows a page
+# mem 4096
+start /usr/lib/firefox-esr/firefox-esr about:support
+windows 1 30000
+wait 6000
+shot ff
+busy 100
+windows 1

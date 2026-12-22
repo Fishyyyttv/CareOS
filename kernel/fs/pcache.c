@@ -46,6 +46,13 @@ static bool all_zero(const u8 *page) {
     return true;
 }
 
+bool pc_has(u64 key, u64 index) {
+    u64 f = irq_save();
+    u32 fr = find_locked(hash(key, index), key, index);
+    if (fr != PC_FAIL) page_ref_put(fr);
+    irq_restore(f);
+    return fr != PC_FAIL;
+}
 u32 pc_get(u64 key, u64 index, pc_fill_fn fill, void *obj) {
     u32 b = hash(key, index);
     u64 f = irq_save();

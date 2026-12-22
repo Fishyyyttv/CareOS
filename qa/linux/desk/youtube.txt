@@ -1,0 +1,15 @@
+# mem 4096
+# record
+start /usr/lib/firefox-esr/firefox-esr https://www.youtube.com/watch?v=aqz-KE-bpKQ
+windows 1 30000
+wait 22000
+click 440 450
+wait 9000
+fps 1
+busy 100
+fps 1
+busy 100
+shot yt1
+lag 1000
+threads
+wait 500

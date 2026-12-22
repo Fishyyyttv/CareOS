@@ -26,16 +26,17 @@ static u32 g_size;
 typedef struct { u64 off; u32 len; u8 *d; } wr_t;
 static wr_t g_wr[8192]; static u32 g_nwr;
 static int g_fuse = -1;                        /* writes until the power goes */
-static bool g_dead;
+static bool g_dead; static u32 g_calls;
 static int d_read(void *c, u64 off, u32 len, void *b) { (void)c; if (g_dead || off + len > g_size) return -EXT2V_EIO; memcpy(b, g_cur + off, len); return 0; }
 static int d_write(void *c, u64 off, u32 len, const void *b) {
     (void)c;
-    if (g_fuse >= 0 && g_fuse-- == 0) g_dead = true;
+    bool now = g_fuse >= 0 && g_fuse-- == 0;
     if (g_dead || off + len > g_size) return -EXT2V_EIO;
+    g_dead = now; g_calls++;                   /* the one the power goes in may arrive in part */
     memcpy(g_cur + off, b, len);
     if (g_nwr == 8192) { printf("FAIL too many writes without a flush\n"); exit(1); }
     g_wr[g_nwr++] = (wr_t){ off, len, memcpy(malloc(len), b, len) };
-    return 0;
+    return now ? -EXT2V_EIO : 0;
 }
 static int d_flush(void *c) {
     (void)c;
@@ -390,6 +391,17 @@ static void test_listing(void) {                 /* names come and go while a fo
         ext2w_close(W);
     }
 }
+static void test_cost(void) {                    /* the journal lies in one piece: it is written in a few goes, not block by block */
+    new_disk(); if (!open_disk()) return;
+    ext2v_inode_t root, a; u64 p;
+    CHECK(!ext2v_inode(ext2w_volume(W), 2, &root)); CHECK(!ext2w_new_inode(W, &root, 0100600, 0, 0, 5, &a)); CHECK(!ext2w_dir_add(W, &root, "far", 3, a.ino, DT_REG)); a.links = 1;
+    for (u32 i = 0; i < 40; i++) CHECK(!ext2w_block(W, &a, 2000 + i * 1024, &p, 0));
+    CHECK(!ext2w_put_inode(W, &a));
+    u32 n = ext2w_pending(W); g_calls = 0;
+    CHECK(!ext2w_commit(W, 0, 0)); CHECK(n > 40); CHECK(g_calls <= n + n / 8 + 4 || (printf("%u blocks, %u writes\n", n, g_calls), 0));
+    ext2w_close(W); CHECK(open_disk()); CHECK(!ext2v_inode(ext2w_volume(W), a.ino, &a)); u64 q; CHECK(!ext2v_bmap(ext2w_volume(W), &a, 2000 + 39 * 1024, &q)); CHECK(q == p);
+    ext2w_close(W);
+}
 static void test_big(void) {                     /* a file past 2 GiB says so in the superblock */
     new_disk(); if (!open_disk()) return;
     ext2v_inode_t root, a; u64 p;
@@ -412,7 +424,7 @@ int main(void) {
     g_blank = malloc(g_size); g_cur = malloc(g_size); g_dur = malloc(g_size);
     if (fread(g_blank, 1, g_size, f) != g_size) return 1;
     fclose(f);
-    test_full(); test_held(); test_no_journal(); test_rest(); test_indexed(); test_listing(); test_big();
+    test_full(); test_held(); test_no_journal(); test_rest(); test_indexed(); test_listing(); test_big(); test_cost();
     /* the random rounds start from a disk without "many" */
     new_disk();
     if (open_disk()) {

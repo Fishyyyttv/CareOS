@@ -17,6 +17,7 @@
 /* Fill one 4 KiB page of obj (zeroes past EOF); 0 or -errno. */
 typedef int (*pc_fill_fn)(void *obj, u64 index, u8 *page);
 u32  pc_get(u64 key, u64 index, pc_fill_fn fill, void *obj);
+bool pc_has(u64 key, u64 index);       /* is it there already? */
 u32  pc_zero_frame(void);              /* the shared zero frame, with a reference for the caller */
 /* Below PC_RESERVE_FRAMES free frames (the Linux layer's reserve) pages are
  * read uncached; below PC_FLOOR_FRAMES not at all. */

@@ -185,7 +185,9 @@ void signal_send(u32 task_id, u32 sig) {
 
 static sched_row_t s_row;
 static bool light(const tcb_t *t) { return t->use.first && t->personality == TASK_PERS_LINUX; }
-static void scheduler_run(registers_t *r, bool hardware_tick) {
+enum { RUN_YIELD, RUN_TICK, RUN_WOKEN };            /* why now: the task gives way, the timer, or a device's interrupt woke someone */
+static void scheduler_run(registers_t *r, int why) {
+    const bool hardware_tick = why == RUN_TICK;
     (void)r;
     if (!sched_ready || task_count == 0) return;
 
@@ -221,6 +223,10 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
                        (tasks[i].high || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u));
 
     bool over = true;
+    if (why == RUN_WOKEN && cur->state == TASK_RUNNING) {
+        over = false;
+        if (!sched_preempts(view, task_count, current_task)) return;
+    }
     if (hardware_tick && cur->state == TASK_RUNNING) {
         if (cur->ticks_remaining) cur->ticks_remaining--;            /* this tick was its own, whoever is next */
         over = !cur->ticks_remaining;
@@ -258,12 +264,12 @@ void scheduler_tick(registers_t *r) {
     timer_tick_advance();
     hang_irq(r);
     careshell_irq(r);
-    scheduler_run(r, true);
+    scheduler_run(r, RUN_TICK);
 }
 
 /* A voluntary yield schedules immediately without manufacturing elapsed time. */
 static void scheduler_yield(registers_t *r) {
-    scheduler_run(r, false);
+    scheduler_run(r, RUN_YIELD);
 }
 
 static void __attribute__((noinline)) task_trampoline(void) {
@@ -491,6 +497,27 @@ void task_wake(int idx) {
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     if (tasks[idx].state == TASK_BLOCKED) { tasks[idx].state = TASK_READY; tasks[idx].wake_at = 0; sched_use_woke(&tasks[idx].use, timer_ms()); }
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+}
+
+bool tasks_running(void) { return sched_ready; }
+bool task_wait_irq(volatile bool *flag, u32 ms) {
+    if (!sched_ready) return false;
+    u64 f;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    for (u32 end = timer_ms() + ms; !*flag && (i32)(end - timer_ms()) > 0;) {
+        tasks[current_task].wake_at = end ? end : 1u;
+        tasks[current_task].state = TASK_BLOCKED;
+        task_yield();
+    }
+    tasks[current_task].wake_at = 0;
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    return *flag;
+}
+void task_wake_irq(registers_t *r, int idx) {
+    if (idx < 0 || (u32)idx >= task_count) return;
+    task_wake(idx);
+    if (!tasks[idx].use.first) tasks[idx].use.first = 1;      /* it holds what others wait for */
+    scheduler_run(r, RUN_WOKEN);
 }
 
 /* The caller's next timed block ends in a mere look around, if nobody wakes it before. */

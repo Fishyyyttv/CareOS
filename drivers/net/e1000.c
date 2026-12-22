@@ -79,7 +79,7 @@ extern void virtio_net_send(const u8 *frame, u32 len);
 #define E1000_RXD_STAT_EOP 0x02  /* end of packet */
 
 /* ── Descriptor structures ──────────────────────────────────────────────────── */
-#define TX_DESC_COUNT 16
+#define TX_DESC_COUNT 64
 #define RX_DESC_COUNT 256   /* deep enough to absorb a full TLS flight burst
                             * between poll cycles (faster hypervisors such as
                             * VirtualBox deliver the server handshake as one
@@ -116,7 +116,8 @@ static tx_desc_t tx_descs[TX_DESC_COUNT] __attribute__((aligned(128)));
 static rx_desc_t rx_descs[RX_DESC_COUNT] __attribute__((aligned(128)));
 static u8        tx_bufs[TX_DESC_COUNT][2048] __attribute__((aligned(16)));
 static u8        rx_bufs[RX_DESC_COUNT][RX_BUF_SIZE] __attribute__((aligned(16)));
-static u32       tx_tail = 0;
+static u32       tx_tail = 0, tx_untold;     /* frames the card has not been told of */
+static int       tx_hold;
 static u32       rx_tail = 0;
 
 /* MAC that was read from device */
@@ -198,7 +199,13 @@ void net_send_frame(const u8 *frame, u32 len) {
     d->status = 0;
 
     tx_tail = (tx_tail + 1) % TX_DESC_COUNT;
-    e1000_wr(E1000_TDT, tx_tail);
+    if (++tx_untold >= TX_DESC_COUNT / 4 || !tx_hold) { tx_untold = 0; e1000_wr(E1000_TDT, tx_tail); }
+}
+/* Between on and off several frames may go out: the card is told of them
+ * together (each time it is, a virtual machine stops for a while). */
+void net_send_hold(bool on) {
+    tx_hold += on ? 1 : -1;
+    if (!tx_hold && tx_untold) { tx_untold = 0; e1000_wr(E1000_TDT, tx_tail); }
 }
 
 /* ── Public: poll for received frames ───────────────────────────────────────── */
@@ -213,6 +220,8 @@ void e1000_poll(void) {
      * recomputed the index from a rx_tail it was mutating AND added the loop
      * counter, so it skipped descriptors -- early frames got through, later
      * ones (e.g. TCP SYN-ACKs) landed on skipped slots and were never seen. */
+    u32 given = 0;
+    net_send_hold(true);
     for (u32 processed = 0; processed < RX_DESC_COUNT; processed++) {
         u32 idx = (rx_tail + 1) % RX_DESC_COUNT;
         rx_desc_t *d = &rx_descs[idx];
@@ -221,8 +230,10 @@ void e1000_poll(void) {
             net_handle_frame(rx_bufs[idx], d->length);
         d->status = 0;
         rx_tail   = idx;
-        e1000_wr(E1000_RDT, rx_tail);
+        if (++given == 32) { e1000_wr(E1000_RDT, rx_tail); given = 0; }     /* telling the card is slow in a virtual machine: not for each one */
     }
+    if (given) e1000_wr(E1000_RDT, rx_tail);
+    net_send_hold(false);
 }
 
 /* ── Public: get MAC ────────────────────────────────────────────────────────── */

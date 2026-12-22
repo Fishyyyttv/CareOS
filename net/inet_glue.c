@@ -62,10 +62,12 @@ static void send_or_hold(u32 dst, u8 proto, const u8 *seg, u32 n) {
     kmemcpy(s_hold[s_held].b, seg, n);
     s_held++;
 }
+void net_send_hold(bool on);                                             /* drivers/net/e1000.c */
 void inet_pump_wire(void) {
     static u8 seg[INET_SEG_MAX];
     if (s_sending) return;                                              /* the network lock is not held by everyone who polls */
     s_sending = true;
+    net_send_hold(true);
     held_out();
     for (u32 k = 0; k < 128; k++) {
         u32 src, dst; u8 proto;
@@ -76,6 +78,7 @@ void inet_pump_wire(void) {
         if (!n) break;
         if (src == ip) send_or_hold(dst, proto, seg, n);                     /* else: from an address we no longer have */
     }
+    net_send_hold(false);
     s_sending = false;
 }
 #ifdef CAREOS_LINUX_SELFTEST

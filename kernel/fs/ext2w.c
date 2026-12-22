@@ -458,6 +458,20 @@ int ext2w_dir_empty(ext2w_t *w, const ext2v_inode_t *dir) {
 static u64 sum(u64 h, const u8 *p, u32 n) { for (u32 i = 0; i + 8 <= n; i += 8) { h ^= g64(p + i); h *= 0x100000001B3ULL; h ^= h >> 29; } return h; }
 static u64 own_sum(u8 *h) { u64 keep = g64(h + 24); p64(h + 24, 0); u64 s = sum(0x5bd1e995, h, BS); p64(h + 24, keep); return s; }
 static int jput(ext2w_t *w, u32 i, const u8 *d) { return w->wr(w->ctx, (u64)w->jmap[i] * BS, BS, d); }
+/* The journal's blocks from 2 on, in order: those that lie next to each other go
+ * to the disk in one write. */
+#define JRUN 16u
+typedef struct { u8 *d; u32 at, n; } jrun_t;
+static int jrun_out(ext2w_t *w, jrun_t *r) {
+    int rc = r->n ? w->wr(w->ctx, (u64)w->jmap[r->at] * BS, r->n * BS, r->d) : 0;
+    r->at += r->n; r->n = 0;
+    return rc;
+}
+static int jrun_add(ext2w_t *w, jrun_t *r, const u8 *d) {
+    int rc = r->n == JRUN || (r->n && w->jmap[r->at + r->n] != w->jmap[r->at] + r->n) ? jrun_out(w, r) : 0;
+    V_COPY(r->d + r->n++ * BS, d, BS);
+    return rc;
+}
 static int jget(ext2w_t *w, u32 i, u8 *d) { return w->rd(w->ctx, (u64)w->jmap[i] * BS, BS, d); }
 
 int ext2w_commit(ext2w_t *w, const u32 *orphans, u32 n) {
@@ -466,16 +480,18 @@ int ext2w_commit(ext2w_t *w, const u32 *orphans, u32 n) {
     u32 lists = (w->ndirty + PPB - 1) / PPB;
     if (2 + lists + w->ndirty > w->njmap) return broken(w, -EXT2W_ENOSPC);
     if (n > EXT2W_ORPHANS) n = EXT2W_ORPHANS;
-    u8 *t = (u8 *)V_ALLOC(BS);
-    if (!t) return -EXT2V_ENOMEM;
-    int rc = 0; u64 h = w->seq + 1; u32 i = 0;
+    u8 *t = (u8 *)V_ALLOC(BS); jrun_t r = { (u8 *)V_ALLOC(JRUN * BS), 2, 0 };
+    if (!t || !r.d) { if (t) V_FREE(t); if (r.d) V_FREE(r.d); return -EXT2V_ENOMEM; }
+    int rc = 0; u64 h = w->seq + 1;
     buf_t *b = w->dirty;
     for (u32 l = 0; l < lists && !rc; l++) {
         V_ZERO(t, BS);
         for (u32 k = 0; k < PPB && b; k++, b = b->dnext) p32(t + k * 4, (u32)b->blk);
-        h = sum(h, t, BS); rc = jput(w, 2 + l, t);
+        h = sum(h, t, BS); rc = jrun_add(w, &r, t);
     }
-    for (b = w->dirty; b && !rc; b = b->dnext, i++) { h = sum(h, b->d, BS); rc = jput(w, 2 + lists + i, b->d); }
+    for (b = w->dirty; b && !rc; b = b->dnext) { h = sum(h, b->d, BS); rc = jrun_add(w, &r, b->d); }
+    if (!rc) rc = jrun_out(w, &r);
+    V_FREE(r.d);
     if (!rc) rc = w->fl(w->ctx);
     if (!rc) {
         V_ZERO(t, BS);

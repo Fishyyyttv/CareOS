@@ -190,6 +190,31 @@ static bool writable(void) { return ext2w_writable(s_w); }
 
 /* ── pages ────────────────────────────────────────────────────────────────── */
 /* Page i in memory (lock held): its frame with a reference for the caller, or ~0. mark: it is about to be written. */
+static u32 have(hnode_t *h, u64 i) { u64 f = irq_save(); u32 *s = lx_pg_slot(&h->pg, i, false), fr = s ? LX_PG_FRAME(*s) : 0; irq_restore(f); return fr; }
+/* Page i lies in block b. How many from it on to read together: more than one if
+ * the one before it is in memory (a file read from start to end). */
+static u32 run_of(hnode_t *h, u64 i, u64 b) {
+    u64 pages = (h->n.size + PAGE_SIZE - 1) / PAGE_SIZE, q; u32 n = 1;
+    if ((i && !have(h, i - 1)) || !lx_can_commit(64 * PAGE_SIZE)) return 1;
+    while (n < RUN && i + n < pages && !have(h, i + n) && !ext2v_bmap(ext2w_volume(s_w), &h->in, i + n, &q) && q == b + n) n++;
+    return n;
+}
+/* s_run holds n pages from i on; the first is the caller's business. */
+static void keep_run(hnode_t *h, u64 i, u32 n) {
+    for (u32 k = 1; k < n; k++) {
+        u32 fr = pmm_alloc_frame();
+        if (fr == ~0u) return;
+        page_ref_get(fr);
+        kmemcpy(mem(fr), s_run + k * PAGE_SIZE, PAGE_SIZE);
+        u64 end = h->n.size > (i + k) * PAGE_SIZE ? h->n.size - (i + k) * PAGE_SIZE : 0;
+        if (end < PAGE_SIZE) kmemset(mem(fr) + end, 0, (size_t)(PAGE_SIZE - end));
+        u64 f = irq_save();
+        u32 *s = lx_pg_slot(&h->pg, i + k, true);
+        if (s && !*s) { *s = fr; h->pg.pages++; fr = ~0u; }
+        irq_restore(f);
+        if (fr != ~0u) page_ref_put(fr);
+    }
+}
 static u32 page_in(hnode_t *h, u64 i, bool mark) {
     u64 f = irq_save();
     u32 *s = lx_pg_slot(&h->pg, i, false), fr = s ? LX_PG_FRAME(*s) : 0;
@@ -200,7 +225,9 @@ static u32 page_in(hnode_t *h, u64 i, bool mark) {
         page_ref_get(fr);
         u64 b = 0;
         int rc = i * PAGE_SIZE < h->in.size || h->in.blocks512 ? ext2v_bmap(ext2w_volume(s_w), &h->in, i, &b) : 0;
-        if (!rc && b) rc = lxdisk_read(b * PAGE_SIZE, PAGE_SIZE, mem(fr)); else kmemset(mem(fr), 0, PAGE_SIZE);
+        u32 n = !rc && b ? run_of(h, i, b) : 0;
+        if (n > 1) { rc = lxdisk_read(b * PAGE_SIZE, n * PAGE_SIZE, s_run); if (!rc) { kmemcpy(mem(fr), s_run, PAGE_SIZE); keep_run(h, i, n); } }
+        else if (n) rc = lxdisk_read(b * PAGE_SIZE, PAGE_SIZE, mem(fr)); else kmemset(mem(fr), 0, PAGE_SIZE);
         u64 end = h->n.size > i * PAGE_SIZE ? h->n.size - i * PAGE_SIZE : 0;
         if (end < PAGE_SIZE) kmemset(mem(fr) + end, 0, (size_t)(PAGE_SIZE - end));
         f = irq_save();
