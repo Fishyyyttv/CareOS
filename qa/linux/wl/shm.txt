@@ -1,0 +1,9 @@
+# run weston-simple-shm
+until 1
+windows 1
+title simple-shm
+sized 250 250
+wait 500
+shot wl_shm.png
+close
+clients 0

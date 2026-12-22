@@ -1,0 +1,6 @@
+# run weston-flower
+until 1
+windows 1
+wait 300
+shot wl_flower.png
+clients 1

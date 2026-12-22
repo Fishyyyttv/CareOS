@@ -1,0 +1,6 @@
+# run weston-simple-damage
+until 1
+windows 1
+wait 400
+shot wl_damage.png
+clients 1

@@ -1,0 +1,11 @@
+# run gtk3-widget-factory
+until 1
+windows 1
+title gtk3-widget-factory
+wait 500
+shot wl_widgets.png
+size 1400 750
+sized 1400 750
+shot wl_widgets_big.png
+close
+clients 0

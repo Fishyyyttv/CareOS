@@ -26,7 +26,8 @@ fi
 
 echo "  LXROOT download"
 debs=()
-while read -r name ver sha file; do
+tests=()
+while read -r name ver sha file only; do
   case $name in ''|\#*) continue ;; esac
   out=$CACHE/debs/$(basename "$file")
   if [ ! -f "$out" ] || [ "$(sha256sum "$out" | cut -d' ' -f1)" != "$sha" ]; then
@@ -34,7 +35,7 @@ while read -r name ver sha file; do
     [ "$(sha256sum "$out.part" | cut -d' ' -f1)" = "$sha" ] || { echo "linux-root: sha256 mismatch for $name" >&2; exit 1; }
     mv "$out.part" "$out"
   fi
-  debs+=("$out")
+  if [ -n "$only" ]; then tests+=("$out $only"); else debs+=("$out"); fi
 done < "$LOCK"
 
 echo "  LXROOT extract ${#debs[@]} packages"
@@ -72,6 +73,10 @@ ln -s ../careos-test/./../careos-test/hello.txt.but-this-target-is-longer-than-s
 ln -s /usr/share "$F/dirlink"
 truncate -s 5G "$F/big"
 printf FAR | dd of="$F/big" bs=1 seek=$((4 * 1024 * 1024 * 1024 + 4096)) conv=notrunc status=none
+for t in "${tests[@]}"; do                       # single programs for the tests
+  read -r deb only <<< "$t"
+  for f in ${only//,/ }; do dpkg-deb --fsys-tarfile "$deb" | tar -xO "./$f" > "$F/$(basename "$f")"; chmod 755 "$F/$(basename "$f")"; done
+done
 (cd "$F/many" && for i in $(seq -f %04g 0 2999); do : > "f$i"; done)
 
 # The certificates programs trust: what ca-certificates' postinst makes.
@@ -88,6 +93,21 @@ done < "$T/etc/ca-certificates.conf" > "$T/etc/ssl/certs/ca-certificates.crt"
 [ "$(grep -c BEGIN "$T/etc/ssl/certs/ca-certificates.crt")" -gt 100 ] || { echo "linux-root: the CA bundle is too small" >&2; exit 1; }
 
 ldconfig -r "$T"
+
+# What the packages' own scripts would generate: font links and cache,
+# settings schemas, picture loaders, file types, icon cache.
+L=/usr/lib/x86_64-linux-gnu
+mkdir -p "$T/etc/fonts/conf.d"
+[ -n "$(ls -A "$T/etc/fonts/conf.d")" ] || for c in 10-hinting-slight 10-yes-antialias 11-lcdfilter-default 20-unhint-small-dejavu-sans 30-metric-aliases 40-nonlatin 45-generic 45-latin 49-sansserif 50-user 51-local 57-dejavu-sans 57-dejavu-sans-mono 57-dejavu-serif 58-dejavu-lgc-sans 60-generic 60-latin 65-fonts-persian 65-nonlatin 69-unifont 80-delicious 90-synthetic; do
+  [ -f "$T/usr/share/fontconfig/conf.avail/$c.conf" ] && ln -s "/usr/share/fontconfig/conf.avail/$c.conf" "$T/etc/fonts/conf.d/$c.conf"
+done
+chroot "$T" /usr/bin/fc-cache -s
+chroot "$T" $L/glib-2.0/glib-compile-schemas /usr/share/glib-2.0/schemas
+chroot "$T" $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache
+chroot "$T" $L/libgtk-3-0t64/gtk-query-immodules-3.0 --update-cache
+chroot "$T" /usr/bin/update-mime-database /usr/share/mime >/dev/null
+for i in Adwaita hicolor; do chroot "$T" /usr/bin/gtk-update-icon-cache -q -f /usr/share/icons/$i; done
+rm -rf "$T/usr/share/doc" "$T/usr/share/man"
 
 echo "  LXROOT image $IMG_SIZE"
 rm -f "$WORK/careos-linux.img"

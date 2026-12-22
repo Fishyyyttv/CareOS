@@ -1,0 +1,7 @@
+# run gtk3-demo
+until 1
+windows 1
+wait 500
+shot wl_demo.png
+close
+clients 0

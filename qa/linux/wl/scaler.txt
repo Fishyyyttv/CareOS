@@ -1,0 +1,6 @@
+# run weston-scaler -b
+until 1
+windows 1
+wait 300
+shot wl_scaler.png
+clients 1

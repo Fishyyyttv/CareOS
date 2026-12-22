@@ -8,3 +8,23 @@ busybox
 libc-bin
 ca-certificates
 curl
+
+# Windows: GTK 3 with its example programs, one font family, icons.
+gtk-3-examples
+fonts-dejavu-core
+adwaita-icon-theme
+librsvg2-common
+
+# Services and accounts are CareOS's own business.
+-dbus
+-dbus-user-session
+-dconf-gsettings-backend
+-base-passwd
+-passwd
+-adduser
+-systemd
+-procps
+-mount
+
+# Small Wayland programs for the tests.
+~weston usr/bin/weston-simple-shm usr/bin/weston-simple-damage usr/bin/weston-flower usr/bin/weston-scaler

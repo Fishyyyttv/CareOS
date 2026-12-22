@@ -1,0 +1,34 @@
+# run gtk3-widget-factory
+until 1
+wait 300
+click 80 92
+cursor 3
+chord 4 30
+type Hello careos
+wait 200
+chord 4 30
+chord 4 46
+clipis Hello careos
+clip from CareOS
+chord 4 47
+chord 4 30
+chord 4 46
+clipis from CareOS
+shot wl_input1.png
+click 293 268
+popups 1
+shot wl_input2.png
+click 700 640
+popups 0
+click 293 268
+popups 1
+key 108
+key 28
+popups 0
+shot wl_input3.png
+move 970 460
+wheel 3
+click 611 41
+shot wl_input4.png
+close
+clients 0
