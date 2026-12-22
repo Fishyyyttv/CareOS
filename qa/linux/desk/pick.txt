@@ -1,0 +1,54 @@
+# mem 4096
+# "Choose file" on a page opens CareOS's own window; so does "save page".
+# want picked: /careos/home/.*/Pictures/Screenshot
+snap
+wait 1100
+snap
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/pick
+windows 1 30000
+wait 5000
+title Pick - Mozilla Firefox
+click 60 180
+picker 1
+wait 900
+shot pick1
+pick #0
+tap
+pick ok
+tap
+picker 0
+wait 1500
+title picked 1 image/png 1920 - Moz
+click 60 180
+picker 1
+wait 500
+pick #0
+tap
+keydown 1D
+pick #1
+tap
+keyup 1D
+shot pick2
+pick ok
+tap
+wait 1500
+title picked 2 image/png 1920 image/p
+click 60 180
+picker 1
+key 01
+picker 0
+title cancelled - Mozilla Firefox
+wait 500
+keydown 1D
+key 1F
+keyup 1D
+picker 1
+wait 500
+pick Documents
+tap
+type saved
+shot pick4
+pick ok
+tap
+picker 0
+there Documents/saved.html 100

@@ -46,7 +46,8 @@ static void o_pops(void) { s_pops++; }
 static void o_give(void *fd) { s_give++; o_drop(fd); }
 static void *o_take(void) { s_take++; return mem(1); }
 static int s_late = -1; static bool o_late(void) { return s_late >= 0 && s_late-- <= 0 ? (s_late = 0, true) : false; }   /* after so many questions; -1 never */
-static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops, o_late };
+static char s_said[256]; static void o_say(void *fd, const char *s, u32 n) { snprintf(s_said, sizeof s_said, "%.*s", (int)n, s); o_drop(fd); }
+static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops, o_late, o_say };
 
 /* ── a client ── */
 typedef struct { wl_client_t *c; con_t *io; u32 reg, comp, shm, wm, seat, sub, vp, ddm, deco, out, next; } cl_t;
@@ -313,6 +314,25 @@ static void t_clip(void) {
     wl_clip_changed(true); wl_client_flush(K.c); CHECK(find(&K, src, EV_wl_data_source_cancelled)); wl_clip_changed(false); wl_client_flush(K.c); CHECK(find(&K, dd, 5)->w[0] == 0);
     msg(&K, off, 2, ""); CHECK(!wl_client_dead(K.c)); stop(&K); CHECK(s_live == live);
 }
+static void t_drag(void) {
+    static const char F[] = "file:///careos/home/a/b.png\r\n";
+    reset(); int live = s_live; start(&K, &s_con);
+    u32 p = pool(&K, 40000), b = buffer(&K, p, 0, 100, 100, 1); window(&K, b); u32 dm = bind(&K, "wl_data_device_manager", 3), dd = K.next++; msg(&K, dm, 1, "uu", dd, K.seat);
+    for (int round = 0; round < 4; round++) {                                                                              /* 0 it wants it, then dropped; 1 dropped first; 2 dropped, never wanted; 3 called off */
+        clear(&K); s_said[0] = 0; wl_drag_begin(true, F, sizeof F - 1); wl_drag_move(s_top, 10, 20, 5); wl_client_flush(K.c);
+        ev_t *e = find(&K, dd, EV_wl_data_device_enter), *o = find(&K, dd, EV_wl_data_device_data_offer); CHECK(e && o && (i32)e->w[2] == 10 * 256 && (i32)e->w[3] == 20 * 256 && e->w[4] == o->w[0]); if (!e || !o) break;
+        u32 off = o->w[0], ser = e->w[0]; o = find(&K, off, EV_wl_data_offer_offer); CHECK(o && !strcmp((char *)&o->w[1], "text/uri-list")); CHECK(!wl_drag_wanted());
+        wl_drag_move(s_top, 11, 20, 6); wl_client_flush(K.c); CHECK(find(&K, dd, EV_wl_data_device_motion));
+        if (round == 1 || round == 2) { wl_drag_end(true); wl_client_flush(K.c); CHECK(wl_drag_landing() && !find(&K, dd, EV_wl_data_device_drop)); }
+        if (round != 2) { msg(&K, off, REQ_wl_data_offer_accept, "us", ser, "text/uri-list"); msg(&K, off, REQ_wl_data_offer_set_actions, "uu", 3, 1); wl_client_flush(K.c); o = find(&K, off, EV_wl_data_offer_action); CHECK(o && o->w[0] == 1); }
+        if (round == 0) { CHECK(wl_drag_wanted()); wl_drag_end(true); }
+        if (round >= 2) wl_drag_end(false);
+        wl_client_flush(K.c); CHECK(!wl_drag_landing() && !!find(&K, dd, EV_wl_data_device_drop) == (round < 2) && !!find(&K, dd, EV_wl_data_device_leave) == (round >= 2));
+        if (round < 2) { u8 buf[64]; u32 m[2 + 1 + 4] = { off, 28u << 16 | REQ_wl_data_offer_receive, 14 }; memcpy(m + 3, "text/uri-list\0\0", 16); memcpy(buf, m, 28); void *f = mem(1); wl_client_input(K.c, buf, 28, &f, 1); CHECK(!strcmp(s_said, F)); msg(&K, off, REQ_wl_data_offer_finish, ""); }
+        msg(&K, off, REQ_wl_data_offer_destroy, ""); CHECK(!wl_client_dead(K.c));
+    }
+    wl_drag_begin(true, F, sizeof F - 1); wl_drag_move(s_top, 1, 1, 7); stop(&K); wl_drag_move(0, 0, 0, 8); wl_drag_end(true); CHECK(s_live == live && !wl_drag_landing());   /* the program ends under it */
+}
 static void t_late(void) {
     reset(); start(&K, &s_con); clear(&K); u32 m[300]; for (u32 i = 0; i < 100; i++) { m[i * 3] = 1; m[i * 3 + 1] = 12u << 16; m[i * 3 + 2] = K.next; }
     s_late = 10; wl_client_input(K.c, (u8 *)m, sizeof m, 0, 0); wl_client_flush(K.c); CHECK(wl_client_behind(K.c) && K.io->n == 22);   /* the first and ten more, a callback and an id each */
@@ -354,9 +374,9 @@ static void t_fuzz(void) {
         if (rnd() % 16 == 0) { f[0] = mem(rnd() % 5000); nf = 1; }
         m[0] = id; m[1] = (k * 4) << 16 | op; if (rnd() % 400 == 0) m[1] = rnd();
         u32 before = K.next; s_late = rnd() % 4 ? -1 : 0; wl_client_input(K.c, (u8 *)m, k * 4, nf ? f : 0, nf); s_late = -1; wl_client_run(K.c); for (u32 a = 2; a < k; a++) if (m[a] == before && !wl_client_dead(K.c)) { K.next++; break; }
-        if (rnd() % 8 == 0) { wl_top_t *t = rnd() % 3 ? s_top : s_top2; wl_view_t v; switch (rnd() % 9) {
+        if (rnd() % 8 == 0) { wl_top_t *t = rnd() % 3 ? s_top : s_top2; wl_view_t v; switch (rnd() % 12) {
             case 0: wl_pointer_move(t, (i32)(rnd() % 80) - 10, (i32)(rnd() % 80) - 10, i); break; case 1: wl_pointer_button(0x110, rnd() & 1, i); break; case 2: wl_kbd_focus(t); break; case 3: wl_key(rnd() % 100, rnd() & 1, i); break;
-            case 4: if (t) wl_top_configure(t, (i32)(rnd() % 500), (i32)(rnd() % 500), rnd() % 16); break; case 5: if (t) wl_top_frame(t, i); break; case 6: wl_popup_dismiss(); break; case 7: wl_clip_changed(rnd() & 1); break;
+            case 4: if (t) wl_top_configure(t, (i32)(rnd() % 500), (i32)(rnd() % 500), rnd() % 16); break; case 5: if (t) wl_top_frame(t, i); break; case 6: wl_popup_dismiss(); break; case 7: wl_clip_changed(rnd() & 1); break; case 8: wl_drag_begin(rnd() & 1, "file:///a\r\n", 11); break; case 9: wl_drag_move(t, (i32)(rnd() % 80), (i32)(rnd() % 80), i); break; case 10: wl_drag_end(rnd() & 1); break;
             default: if (t) wl_top_view(t, &v); for (u32 q = 0; q < wl_popup_count(); q++) { wl_rect_t r; wl_popup_get(q, &r, &v); } { i32 x, y; u32 s; wl_cursor(&v, &x, &y, &s); } } }
         wl_client_flush(K.c); if (K.io->n > 3000) clear(&K);
     }
@@ -365,7 +385,7 @@ static void t_fuzz(void) {
 }
 int main(void) {
     wl_init(&OPS, 1280, 720);
-    t_registry(); t_wire(); t_shm(); t_picture(); t_dot(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_late(); t_limits(); t_fuzz();
+    t_registry(); t_wire(); t_shm(); t_picture(); t_dot(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_drag(); t_late(); t_limits(); t_fuzz();
     printf(fails ? "test_wl_core: %d failed\n" : "test_wl_core: ok\n", fails);
     return fails != 0;
 }

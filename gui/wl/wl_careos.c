@@ -10,6 +10,8 @@
 #include "damage.h"
 #include "latecursor.h"
 #include "../../drivers/keyraw.h"
+#include "dnd.h"
+#include "../../kernel/linux/portal.h"
 #include "../../kernel/linux/lx_kio.h"
 #include "../../kernel/linux/lx_vfs.h"
 
@@ -371,6 +373,32 @@ static void asked(wl_top_t *t, u32 ch) {
     gui_damage_full(); s_redraw = true;
 }
 
+/* ── dragging from CareOS into a program (gui/dnd.c) ──────────────────────── */
+static bool s_dragging;
+void wl_win_drag_begin(const dnd_payload_t *p) {
+    s_dragging = s_up && p->data && (p->type == DND_FILE || p->type == DND_TEXT || p->type == DND_URL);
+    if (!s_dragging) return;
+    if (p->type != DND_FILE) { wl_drag_begin(false, p->data, p->len); return; }
+    const char *all = p->more ? p->more : p->data; u32 cap = (u32)kstrlen(all) * 3 + 32 * 64, n = 0;
+    char *u = (char *)kmalloc(cap), full[FS_PATH_MAX + 8];
+    for (const char *q = all; u && *q;) {
+        u32 k = 0; while (q[k] && q[k] != '\n') k++;
+        if (k && k < FS_PATH_MAX) { kstrcpy(full, "/careos"); kmemcpy(full + 7, q, k); u32 l = po_uri(full, k + 7, u + n, cap - n - 2); if (l) { n += l; u[n++] = '\r'; u[n++] = '\n'; } }
+        q += k; if (*q) q++;
+    }
+    if (u) { wl_drag_begin(true, u, n); kfree(u); } else s_dragging = false;
+}
+bool wl_win_drag(window_t *w, i32 wx, i32 wy) {
+    if (!s_dragging) return false;
+    i32 x = 0, y = 0;
+    bool in = w && w->app == APP_LINUX && w->wl && menu_seen(w) && rect_contains(wm_client_rect(w), wx, wy);
+    if (in) inside(w, wx, wy, &x, &y);
+    wl_drag_move(in ? w->wl : 0, x, y, timer_ms());
+    return in && wl_drag_wanted();
+}
+static u32 s_let_go;
+void wl_win_drag_end(bool drop) { if (s_dragging) wl_drag_end(drop); s_dragging = false; s_let_go = timer_ms(); }
+
 /* ── keyboard ─────────────────────────────────────────────────────────────── */
 void wl_win_key(window_t *w) {
     (void)w;
@@ -416,14 +444,15 @@ static void *o_clip_take(void) {
     return box(w);
 }
 static void give_end(u32 i) { o_fd_drop(s_give[i].fd); if (s_give[i].s) kfree(s_give[i].s); s_give[i].fd = 0; s_give[i].s = 0; }
-static void o_clip_give(void *fd) {
-    u32 n = 0, i = 0; const char *t = clip_kind() == CLIP_TEXT ? clip_text(&n) : 0;
+static void o_fd_say(void *fd, const char *t, u32 n) {
+    u32 i = 0;
     while (i < GIVES && s_give[i].fd) i++;
-    char *copy = t && n && i < GIVES ? (char *)kmalloc(n) : 0;     /* the clipboard may change while the program reads */
+    char *copy = t && n && i < GIVES ? (char *)kmalloc(n) : 0;     /* it may change while the program reads */
     if (!copy) { o_fd_drop(fd); return; }
     kmemcpy(copy, t, n);
     s_give[i].fd = (lx_fd_t *)fd; s_give[i].s = copy; s_give[i].n = n; s_give[i].at = 0; s_give[i].ms = timer_ms();
 }
+static void o_clip_give(void *fd) { u32 n = 0; const char *t = clip_kind() == CLIP_TEXT ? clip_text(&n) : 0; o_fd_say(fd, t, n); }
 static void clip_pump(u32 now) {
     for (int k = 0; s_taking && k < 8; k++) {
         u8 b[4096]; i64 r = lxk_pipe_read(&s_take, b, sizeof b);
@@ -447,7 +476,7 @@ static void clip_pump(u32 now) {
 }
 
 /* ── the desktop's loop ───────────────────────────────────────────────────── */
-static const wl_ops_t OPS = { o_send, o_fd_drop, o_fd_size, o_fd_read, o_fd_text, o_clip_take, o_clip_give, o_top_new, o_top_gone, o_top_changed, o_bounds, o_popups, o_late };
+static const wl_ops_t OPS = { o_send, o_fd_drop, o_fd_size, o_fd_read, o_fd_text, o_clip_take, o_clip_give, o_top_new, o_top_gone, o_top_changed, o_bounds, o_popups, o_late, o_fd_say };
 static rect_t s_menus[32]; static u32 s_nmenus;             /* where menus were drawn */
 
 static void menus_moved(void) {                             /* what they covered, and what they cover now */
@@ -465,6 +494,7 @@ bool wl_win_pump(void) {
     u32 now = timer_ms();
     if (s_ow != (i32)SCREEN_W || s_oh != (i32)SCREEN_H) { s_ow = (i32)SCREEN_W; s_oh = (i32)SCREEN_H; wl_output_size(s_ow, s_oh); }
     let_in();
+    if (wl_drag_landing() && now - s_let_go > 3000) wl_drag_end(false);
     for (u32 n = 0; n < CONS && timer_ms() - now < PUMP_MS; n++) {
         con_t *k = &s_con[s_turn++ % CONS];
         if (!k->s) continue;
@@ -505,6 +535,7 @@ void wl_win_pause(void) { s_cur.kind = 0; if (s_up) { wl_kbd_focus(0); wl_popup_
 void wl_win_session_end(void) {
     s_cur.kind = 0;
     webopen_session_end();
+    wl_portal_stop();
     linux_kill_all();
     for (u32 i = 0; i < CONS; i++) if (s_con[i].s) con_end(&s_con[i]);
     if (s_listen) { lxk_unlisten(s_listen, s_path); s_listen = 0; }
@@ -531,10 +562,12 @@ static void bus_start(u32 uid) {
     s_bus = 0;
     if (linux_start(av[0], 5, av, 0, &s_bus)) return;
     for (u32 t0 = timer_ms(); timer_ms() - t0 < 1000 && !there(path) && linux_session_alive(s_bus);) task_sleep_until(timer_ms() + 5);
+    wl_portal_start(path, uid);
 }
 const char *const *wl_win_env(void) {
     static const char *const ENV[] = { "WAYLAND_DISPLAY=wayland-0", "XDG_SESSION_TYPE=wayland", "GDK_BACKEND=wayland", "QT_QPA_PLATFORM=wayland",
                                        "NO_AT_BRIDGE=1", s_bus_env,
+                                       "GTK_USE_PORTAL=1",                      /* "choose a file" is CareOS's: wl_portal.c */
                                        /* Firefox: no Linux sandbox (it needs namespaces and seccomp), no crash reporter */
                                        "MOZ_ENABLE_WAYLAND=1", "MOZ_CRASHREPORTER_DISABLE=1", "MOZ_DISABLE_CONTENT_SANDBOX=1", "MOZ_DISABLE_GMP_SANDBOX=1",
                                        "MOZ_DISABLE_RDD_SANDBOX=1", "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1", "MOZ_DISABLE_UTILITY_SANDBOX=1", 0 };

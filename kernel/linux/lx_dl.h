@@ -10,8 +10,12 @@
 #include "kernel.h"
 
 enum { LX_DL_FILE, LX_DL_BIG };                           /* a file to take in; one too large for CareOS */
+/* A program is about to save a file as `name` into the CareOS folder dir: it is
+ * told to write to `path` (at least 128 bytes), and what it wrote is put there. */
+bool lx_dl_save(u32 uid, const char *dir, const char *name, char *path, u32 cap);
 typedef struct { u32 kind, uid, size; bool old;           /* from before this start: that it does not fit was said then */
-                 const u8 *data; char name[256]; } lx_dl_t;
+                 const u8 *data; char name[256];
+                 char to[FS_PATH_MAX]; } lx_dl_t;     /* the CareOS folder it was saved into; empty: Downloads */
 const lx_dl_t *lx_dl_waiting(void);                       /* NULL: nothing now */
 /* as: the name it has in CareOS now, NULL when it could not be taken in.
  * lasts: it is on CareOS's disk, so the Linux one may go. */

@@ -59,6 +59,7 @@ typedef struct {
     void (*bounds)(wl_top_t *, wl_rect_t *r);                /* where its popups may be, in its coordinates */
     void (*popups_changed)(void);
     bool (*late)(void);                                      /* the time for this client is up; may be NULL */
+    void (*fd_say)(void *fd, const char *s, u32 n);          /* write s into fd, then drop it */
 } wl_ops_t;
 
 void wl_init(const wl_ops_t *ops, i32 out_w, i32 out_h);
@@ -104,4 +105,10 @@ void wl_mods(u32 held, u32 locked);                             /* 1 shift 2 loc
 void wl_set_keymap(u32 layout);                                 /* KBD layout number, see wl_keymap.c */
 const char *wl_keymap_text(u32 layout, u32 *len);               /* len with the final 0 */
 void wl_clip_changed(bool has_text);                            /* CareOS's clipboard has other text now */
+/* Something dragged by CareOS's own hand: files (their addresses, one to a line, each ended by \r\n) or text. */
+void wl_drag_begin(bool files, const char *s, u32 n);
+void wl_drag_move(wl_top_t *t, i32 x, i32 y, u32 ms);           /* t NULL: over none of them */
+bool wl_drag_wanted(void);                                      /* the program under it would take it */
+void wl_drag_end(bool drop);                                    /* let go here, or called off */
+bool wl_drag_landing(void);                                     /* let go, and the program has not answered yet: call it off some time */
 #endif

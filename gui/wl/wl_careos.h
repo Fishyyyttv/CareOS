@@ -17,6 +17,15 @@ void wl_win_flush(void);                      /* before the desktop sleeps */
 void wl_win_popups_draw(void);
 void wl_win_pause(void);                      /* the lock screen is coming up */
 void wl_win_session_end(void);                /* the user logged out: every Linux program ends */
+/* gui/dnd.c: something of CareOS's is dragged over w (NULL: over none); true: its program would take it */
+struct dnd_payload;
+void wl_win_drag_begin(const struct dnd_payload *p);
+bool wl_win_drag(window_t *w, i32 wx, i32 wy);
+void wl_win_drag_end(bool drop);
+/* gui/wl/wl_portal.c: "choose a file" in a program */
+void wl_portal_start(const char *bus, u32 uid);
+void wl_portal_stop(void);
+void wl_portal_tick(void);
 void wl_downloads_tick(void);   /* what Linux programs downloaded goes into CareOS's Downloads */
 void wl_win_qa(void);                         /* QA builds only: gui/wl/wl_qa.c */
 

@@ -1,6 +1,6 @@
 /* CareOS gui/screenshot.c -- screenshot utility.
  *
- *   full screen / region (drag) / window (click) captures, saved as 24-bit BMP
+ *   full screen / region (drag) / window (click) captures, saved as PNG
  *   in <home>/Pictures, plus a simple "recording": a numbered frame sequence of
  *   quarter-size BMPs in <home>/Pictures/Recording-<stamp>/ (4 fps, 30 frames max
  *   because a VFS directory holds 32 entries).
@@ -13,6 +13,7 @@
 #include "ui.h"
 #include "shellext.h"
 #include "audio_mixer.h"
+#include "png_write.h"
 
 #define REC_MAX_FRAMES  30
 #define REC_PERIOD_MS   250
@@ -109,9 +110,9 @@ bool screenshot_save_rect(const rect_t *rect, char *path_out, u32 cap) {
      * encode + save (a full-screen BMP took 1-2 s). */
     if (wm_pref_ui_sounds()) audio_sound(SND_SCREENSHOT);
     u32 size = 0;
-    u8 *bmp = bmp_encode(px, r.w, r.h, 1, &size);
+    u8 *file = png_write(px, (u32)r.w, (u32)r.h, &size);
     kfree(px);
-    if (!bmp) return false;
+    if (!file) return false;
 
     char dirpath[128];
     fs_node_t *pics = pictures_dir(dirpath, sizeof dirpath);
@@ -119,13 +120,13 @@ bool screenshot_save_rect(const rect_t *rect, char *path_out, u32 cap) {
     char name[48], ts[24];
     stamp(ts);
     for (u32 n = 0; pics && n < 100 && !ok; n++) {
-        if (n) ksprintf(name, "Screenshot-%s-%u.bmp", ts, n);
-        else   ksprintf(name, "Screenshot-%s.bmp", ts);
+        if (n) ksprintf(name, "Screenshot-%s-%u.png", ts, n);
+        else   ksprintf(name, "Screenshot-%s.png", ts);
         if (vfs_find(pics, name)) continue;
-        ok = save_into(pics, name, bmp, size);
+        ok = save_into(pics, name, file, size);
         if (!ok) break;                                  /* directory full or disk error */
     }
-    kfree(bmp);
+    kfree(file);
     if (ok && path_out && cap) ksprintf(path_out, "%s/%s", dirpath, name);
     return ok;
 }

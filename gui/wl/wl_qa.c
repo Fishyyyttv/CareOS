@@ -6,6 +6,9 @@
  *   at X Y (screen) | move X Y | down [B] | up [B] | click X Y [B] | wheel N      (X Y in the front window's content; B 1 right 2 middle)
  *   key HEX.. | keydown HEX | keyup HEX | type TEXT        (set 1 codes, 1xx: E0 keys)
  *   pix X Y RRGGBB | popups N | cursor KIND | do max|min|close|full|snap|restore|logout | drag X Y DX DY
+ *   picker 0|1 (is CareOS's file window open) | pick NAME|#N|ok|cancel (the pointer goes there) | tap (a click where it is)
+ *   snap (a screenshot into Pictures) | files DIR (Files at a folder of the person's) | filesat N (the pointer on its nth file)
+ *   carry X Y (what the pointer is on is dragged to there) | there PATH [MIN] (a file of the person's, at least so large)
  *   fps MIN | scrollfps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
 #include "wl_careos.h"
 #include "wl_apps.h"
@@ -14,6 +17,9 @@ void wl_win_qa(void) {}
 #else
 #include "wl_core.h"
 #include "clipboard.h"
+#include "pickfile.h"
+#include "shellext.h"
+#include "session/session.h"
 #include "canvas.h"
 #include "usb.h"
 #include "webopen.h"
@@ -147,6 +153,42 @@ static bool step(u32 now) {                                 /* true: on to the n
         fs_node_t *f = vfs_resolve_path(p);
         if (!f) { char d[256]; kstrncpy(d, p, sizeof d - 1); d[255] = 0; char *s = kstrrchr(d, '/'); *s = 0; fs_node_t *dir = vfs_resolve_path(d); f = dir ? vfs_mkfile(dir, s + 1) : 0; static const char T[] = "<!doctype html><title>From Files</title>hello"; if (f) vfs_write(f, T, sizeof T - 1); }
         bool ok = fassoc_open(p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", 0); return true;
+    }
+    if (word(&p, "picker")) { rect_t r; bool on = pickfile_qa("", &r); return settled(on == (num(&p) != 0), now, 8000, on ? "open" : "closed"); }
+    if (word(&p, "pick")) { rect_t r; if (!pickfile_qa(p, &r)) { s_failed++; say("FAIL: ", "not in it"); return true; } mouse_to(r.x + r.w / 2, r.y + r.h / 2, 0); return true; }
+    if (word(&p, "tap")) {
+        if (now - s_since < 80) return false;
+        if (!s_btn) { s_btn = 1; mouse_to(s_x, s_y, 0); return false; }
+        if (now - s_since < 160) return false;
+        s_btn = 0; mouse_to(s_x, s_y, 0); return true;
+    }
+    if (word(&p, "snap")) { rect_t r = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H); static char at[FS_PATH_MAX]; bool ok = screenshot_save_rect(&r, at, sizeof at); if (!ok) s_failed++; ksprintf(got, "%s, %u ms", ok ? at : "nothing", timer_ms() - now); say(ok ? "ok: " : "FAIL: ", got); return true; }
+    if (word(&p, "files")) {
+        extern bool app_files_open_dir(window_t *w, const char *path); char full[FS_PATH_MAX]; ksprintf(full, "/home/%s/%s", user_current_name(), p);
+        window_t *o = wm_find_app(APP_FILES); if (!o) { shell_launch(APP_FILES, "Files"); o = wm_find_app(APP_FILES); }
+        if (!o || !app_files_open_dir(o, full)) { s_failed++; say("FAIL: ", "no such folder"); } else { wm_focus(o); gui_damage_all_qa(); }
+        return true;
+    }
+    if (word(&p, "filesat")) {
+        extern bool app_files_qa_at(window_t *w, u32 nth, rect_t *r); window_t *o = wm_find_app(APP_FILES); rect_t r;
+        if (!o || !app_files_qa_at(o, (u32)num(&p), &r)) { s_failed++; say("FAIL: ", "not shown"); return true; }
+        r = canvas_rect(r); mouse_to(r.x + r.w / 2, r.y + r.h / 2, 0); return true;
+    }
+    if (word(&p, "carry")) {
+        static u32 n; static i32 fx, fy; i32 x = num(&p), y = num(&p);
+        if (now - s_since < n * 60) return false;
+        window_t *t = w; for (int i = 0; i < MAX_WINDOWS && !(t && t->app == APP_LINUX); i++) t = wm_get_window(i);
+        if (!t) return true;
+        rect_t r = wl_win_qa_rect(t, x, y);
+        if (!n) { fx = s_x; fy = s_y; s_btn = 1; mouse_to(fx, fy, 0); }
+        else if (n < 18) { i32 k = n > 10 ? 10 : (i32)n; mouse_to(fx + (r.x - fx) * k / 10 + (n > 10 ? (i32)n % 2 : 0), fy + (r.y - fy) * k / 10, 0); }
+        else { s_btn = 0; mouse_to(r.x, r.y, 0); n = 0; return true; }
+        n++; return false;
+    }
+    if (word(&p, "there")) {
+        char full[FS_PATH_MAX], name[128]; u32 n = 0; while (*p && *p != ' ' && n < sizeof name - 1) name[n++] = *p++; name[n] = 0;
+        ksprintf(full, "/home/%s/%s", user_current_name(), name); fs_node_t *f = vfs_resolve_path(full); u32 min = (u32)num(&p);
+        ksprintf(got, f ? "%u bytes" : "it is not", f ? (u32)f->size : 0); return settled(f && f->type == FS_FILE && f->size >= min, now, 12000, got);
     }
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
     if (word(&p, "over")) { bool on = linux_session_alive(s_ses); return settled(!on, now, (u32)num(&p), on ? "still going" : "ended"); }   /* the last one started, within MS */

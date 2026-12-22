@@ -1593,9 +1593,11 @@ static bool click_item(window_t *w, fstate_t *s, u32 idx, mouse_t *m, i32 x, i32
     else w->fm_sel = idx;
     /* Arm a drag of this item (starts once the pointer moves). */
     if (m && m->left_clicked && idx < w->fm_dir->child_count) {
-        char dp[FS_PATH_MAX];
-        vfs_get_path(w->fm_dir->children[idx], dp, sizeof dp);
-        dnd_arm_file(w, dp, x, y);
+        fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC), at = 0;     /* the item is one of them */
+        char *all = (char *)kmalloc((size_t)FO_MAXSRC * FS_PATH_MAX);
+        for (u32 i = 0; all && i < n; i++) { if (at) all[at++] = '\n'; vfs_get_path(src[i], all + at, FS_PATH_MAX); at += (u32)kstrlen(all + at); }
+        if (all && n) dnd_arm_files(w, all, n, x, y);
+        if (all) kfree(all);
     }
     return true;
 }
@@ -1883,8 +1885,18 @@ bool app_files_drop(window_t *w, const dnd_payload_t *p, i32 x, i32 y) {
         if (!src) return false;
         if (src == dest) return false;
         if (src->parent == dest) { notify_push("Files", "Already in that folder", g_theme->muted); return true; }
-        fs_node_t *one[1] = { src };
-        return fjob_start(keyboard_ctrl_held() ? FO_COPY : FO_MOVE, one, 1, dest);
+        fs_node_t *all[FO_MAXSRC] = { src }; u32 n = 1;
+        if (p->more) {
+            n = 0;
+            for (const char *q = p->more; *q && n < FO_MAXSRC;) {
+                char path[FS_PATH_MAX]; u32 k = 0;
+                while (q[k] && q[k] != '\n') { if (k < sizeof path - 1) path[k] = q[k]; k++; }
+                path[k < sizeof path - 1 ? k : sizeof path - 1] = 0; q += k; if (*q) q++;
+                fs_node_t *f = vfs_resolve_path(path);
+                if (f && f != dest) all[n++] = f;
+            }
+        }
+        return n && fjob_start(keyboard_ctrl_held() ? FO_COPY : FO_MOVE, all, n, dest);
     }
     if (p->type == DND_TEXT && p->data) {
         char nm[40]; kstrcpy(nm, "Dropped text.txt");
@@ -1911,3 +1923,11 @@ window_t *app_files_open_path(const char *path) {
     if (w) app_files_open_dir(w, path);
     return w;
 }
+#ifdef CAREOS_QA_WL
+bool app_files_qa_at(window_t *w, u32 nth, rect_t *r) {      /* where the nth file of what it shows was drawn */
+    fstate_t *s = fst(w); u32 k = 0;
+    for (u32 i = 0; s && w->fm_dir && i < s->nhits; i++)
+        if (s->hits[i].act == FA_ITEM && w->fm_dir->children[s->hits[i].arg]->type == FS_FILE && k++ == nth) { *r = s->hits[i].r; return true; }
+    return false;
+}
+#endif

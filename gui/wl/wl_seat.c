@@ -3,7 +3,7 @@
 
 typedef struct wl_in { wl_obj_t h; struct wl_in *next; } wl_in_t;          /* a wl_pointer, wl_keyboard or wl_data_device */
 typedef struct wl_src { wl_obj_t h; u32 n; char mime[16][64]; } wl_src_t;
-typedef struct wl_offer { wl_obj_t h; struct wl_offer *next; wl_src_t *src; } wl_offer_t;
+typedef struct wl_offer { wl_obj_t h; struct wl_offer *next; wl_src_t *src; u32 drag; } wl_offer_t;    /* drag: of which one; 0: the clipboard's */
 static wl_in_t *s_ptrs, *s_kbds, *s_dds;
 static wl_offer_t *s_offers;
 
@@ -165,6 +165,72 @@ void wl_clip_changed(bool has) {
     s_text = has;
     if (s_kf) send_selection(s_kf->h.c);
 }
+
+/* ── dragging in ──────────────────────────────────────────────────────────── */
+static struct { char *s; u32 n, id; bool files, on, accepted, landing; u32 action, ver; wl_surf_t *over; } s_drag;   /* s stays after the drop, until the program read it */
+static const char *const FILES[] = { "text/uri-list" };
+void wl_drag_begin(bool files, const char *s, u32 n) {
+    wl_drag_end(false);
+    if (s_drag.s) kfree(s_drag.s);
+    s_drag.s = (char *)kmalloc(n + 1); s_drag.n = n; s_drag.files = files;
+    if (!++s_drag.id) s_drag.id = 1;
+    if (!s_drag.s) return;
+    kmemcpy(s_drag.s, s, n); s_drag.s[n] = 0;
+    s_drag.on = true; s_drag.landing = false;
+}
+static bool drag_wanted(void) { return s_drag.on && s_drag.over && s_drag.accepted && (s_drag.ver < 3 || s_drag.action); }
+bool wl_drag_wanted(void) { return drag_wanted(); }
+static void drag_leave(void) {
+    if (s_drag.over) EACH(d, s_dds, s_drag.over->h.c) wl_ev(&d->h, EV_wl_data_device_leave, "");
+    s_drag.over = 0; s_drag.accepted = false; s_drag.action = 0;
+}
+void wl_drag_move(wl_top_t *top, i32 x, i32 y, u32 ms) {
+    i32 lx = 0, ly = 0;
+    if (!s_drag.on) return;
+    wl_surf_t *s = top ? wl_xdg_hit(TL_OF(top), x, y, &lx, &ly) : 0;
+    if (s == s_drag.over) { if (s) EACH(d, s_dds, s->h.c) wl_ev(&d->h, EV_wl_data_device_motion, "uuu", ms, fx(lx), fx(ly)); return; }
+    drag_leave();
+    if (!s) return;
+    s_drag.over = s; wl_serial++;
+    EACH(d, s_dds, s->h.c) {
+        wl_offer_t *o = (wl_offer_t *)wl_make(d->h.c, 0, WLI_wl_data_offer, d->h.ver, sizeof *o);
+        if (!o) return;
+        o->drag = s_drag.id; o->next = s_offers; s_offers = o; s_drag.ver = d->h.ver;
+        wl_ev(&d->h, EV_wl_data_device_data_offer, "u", o->h.id);
+        for (u32 i = 0; i < (s_drag.files ? 1u : 3u); i++) wl_ev(&o->h, EV_wl_data_offer_offer, "s", s_drag.files ? FILES[i] : TEXT[i]);
+        if (d->h.ver >= 3) wl_ev(&o->h, EV_wl_data_offer_source_actions, "u", 1u);     /* a copy, never a move */
+        wl_ev(&d->h, EV_wl_data_device_enter, "uuuuu", wl_serial, s->h.id, fx(lx), fx(ly), o->h.id);
+    }
+}
+/* Let go before the program has said whether it wants it: it may still say so
+ * (Firefox asks the page first). The next drag, or CareOS after a while, calls it off. */
+static void drag_land(void) {
+    if (!s_drag.landing || !drag_wanted()) return;
+    EACH(d, s_dds, s_drag.over->h.c) wl_ev(&d->h, EV_wl_data_device_drop, "");
+    s_drag.over = 0; s_drag.accepted = s_drag.on = s_drag.landing = false; s_drag.action = 0;
+}
+bool wl_drag_landing(void) { return s_drag.landing; }
+void wl_drag_end(bool drop) {
+    if (!s_drag.on) return;
+    s_drag.landing = drop && s_drag.over;
+    drag_land();
+    if (s_drag.landing) return;
+    drag_leave();
+    s_drag.on = false;
+}
+static void drag_offer_req(wl_offer_t *f, u32 op, wl_arg_t *a) {
+    bool now = f->drag == s_drag.id;
+    if (op == REQ_wl_data_offer_accept) { if (now && s_drag.on) { s_drag.accepted = a[1].s != 0; drag_land(); } }
+    else if (op == REQ_wl_data_offer_set_actions) {
+        if (!now || !s_drag.on) return;
+        u32 want = a[0].u & 1;
+        if (want != s_drag.action || !want) { s_drag.action = want; wl_ev(&f->h, EV_wl_data_offer_action, "u", want); }
+        drag_land();
+    } else if (op == REQ_wl_data_offer_receive) {
+        if (now && s_drag.s && (s_drag.files ? same(a[0].s, FILES[0]) : text_type(a[0].s) != 0)) wl_ops->fd_say(a[1].fd, s_drag.s, s_drag.n);
+        else wl_ops->fd_drop(a[1].fd);
+    }
+}
 static void set_selection(wl_obj_t *dd, wl_src_t *s) {
     if (s && s->h.iface != WLI_wl_data_source) { wl_err(dd, 0, "not a source"); return; }
     if (!s_kf || s_kf->h.c != dd->c) { if (s) wl_ev(&s->h, EV_wl_data_source_cancelled, ""); return; }   /* only who has the keyboard */
@@ -245,6 +311,7 @@ void wl_seat_req(wl_obj_t *o, u32 op, wl_arg_t *a) {
     case WLI_wl_data_offer: {
         wl_offer_t *f = (wl_offer_t *)o;
         if (op == REQ_wl_data_offer_destroy) { wl_destroy(o); break; }
+        if (f->drag) { drag_offer_req(f, op, a); break; }
         if (op != REQ_wl_data_offer_receive) break;
         if (f->src && !f->src->h.c->dead) wl_ev(&f->src->h, EV_wl_data_source_send, "sh", a[0].s, a[1].fd);
         else if (s_text && text_type(a[0].s)) wl_ops->clip_give(a[1].fd);
@@ -266,6 +333,7 @@ void wl_seat_end(wl_obj_t *o) {
 void wl_seat_forget(wl_surf_t *s) {
     if (s_pf == s) { s_pf = 0; s_sent = 0; kmemset(&s_cur, 0, sizeof s_cur); }
     if (s_cur.s == s) { s_cur.s = 0; if (s_cur.kind == 2) s_cur.kind = 1; }
+    if (s_drag.over == s) { s_drag.over = 0; s_drag.accepted = false; s_drag.action = 0; if (s_drag.landing) s_drag.on = s_drag.landing = false; }
     if (s_kf == s) { s_kf = 0; kmemset(s_keys, 0, sizeof s_keys); }
 }
 void wl_seat_top_gone(wl_tl_t *t) {

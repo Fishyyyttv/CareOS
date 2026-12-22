@@ -16,6 +16,7 @@
       "datareporting.policy.dataSubmissionEnabled": { "Value": false, "Status": "default" },
       "gfx.webrender.software": { "Value": true, "Status": "default" },
       "media.gmp-manager.updateEnabled": { "Value": false, "Status": "default" },
+      "widget.use-xdg-desktop-portal.file-picker": { "Value": 1, "Status": "default" },
       "toolkit.cosmeticAnimations.enabled": { "Value": false, "Status": "default" }
     }
   }

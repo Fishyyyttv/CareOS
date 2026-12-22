@@ -754,6 +754,7 @@ void gui_run(void) {
             { extern void browser_cookies_tick(void); browser_cookies_tick(); }
             if (wl_win_pump()) { partial_req = true; g_redraw_why |= 1u << 28; }      /* Linux programs' windows */
             wl_downloads_tick();
+            wl_portal_tick();
             webopen_tick();
             wl_win_qa();
             if (g_session_action != SESSION_ACT_NONE) {

@@ -50,6 +50,23 @@ void wl_downloads_tick(void) {
     name_as(as, d->name, 0);
     if (!user_session_active() || user_current_uid() != d->uid) { lx_dl_done(0, false); return; }
     fs_node_t *dir = 0, *f = 0;
+    if (d->to[0]) {                                        /* the person chose the folder and the name */
+        kstrncpy(as, d->name, sizeof as - 1); as[sizeof as - 1] = 0;
+        bool ok = false;
+        if (d->kind == LX_DL_BIG) ksprintf(msg, "%s is larger than 16 MB, so only Linux programs have it: it is in %s.", as, d->to);
+        else {
+            dir = vfs_resolve_path(d->to);
+            if (dir) vfs_find(dir, "");
+            f = dir && dir->type == FS_DIR ? vfs_find(dir, as) : 0;
+            if (!f && dir && dir->type == FS_DIR && dir->child_count < FOLDER_MAX) f = vfs_mkfile(dir, as);
+            ok = f && f->type == FS_FILE && vfs_write(f, (const char *)d->data, d->size) == (int)d->size;
+            if (ok) ksprintf(msg, "%s is in %s.", as, kstrlen(d->to) < 100 ? d->to : "its folder"); else ksprintf(msg, "%s could not be saved there.", as);
+        }
+        notify_push_ex(APP_NONE, ok ? "Saved" : "Not saved", msg, 0, 0, 0);
+        serial_write("[linux] save: "); serial_write(msg); serial_write("\n");
+        lx_dl_done(ok ? as : 0, ok && f->inode_num != 0);
+        return;
+    }
     if (d->kind == LX_DL_BIG) why = "is larger than 16 MB";
     else if (!(dir = folder()) || dir->child_count >= FOLDER_MAX) why = "does not fit in Downloads, which is full";
     else {

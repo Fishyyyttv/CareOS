@@ -17,11 +17,15 @@ typedef int8_t   i8;  typedef int16_t  i16; typedef int32_t  i32; typedef int64_
 #define kstrlen  strlen
 #define kstrncpy strncpy
 #define kstrncmp strncmp
+#define kstrcmp  strcmp
+#define kmemmove memmove
 #define ksprintf sprintf
 #define kmalloc  malloc
 #define kfree    free
 static inline void serial_write(const char *s) { (void)s; }
 #else
 #include "kernel.h"
+void *memmove(void *to, const void *from, size_t n);
+#define kmemmove memmove
 #endif
 #endif

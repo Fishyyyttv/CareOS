@@ -1,0 +1,31 @@
+# mem 4096
+# Pictures carried from Files onto a page: one, then two at once, then one let go where nothing takes it.
+snap
+wait 1100
+snap
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/pick
+windows 1 30000
+wait 5000
+title Pick - Mozilla Firefox
+do snap
+wait 800
+files Pictures
+wait 800
+shot drop1
+filesat 0
+carry 60 290
+wait 1500
+title dropped 1 image/png 1920 - Mo
+files Pictures
+wait 600
+filesat 0
+tap
+keydown 1D
+filesat 1
+tap
+keyup 1D
+filesat 0
+shot drop2
+carry 60 290
+wait 1500
+title dropped 2 image/png 1920 image/

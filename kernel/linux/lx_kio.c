@@ -18,6 +18,20 @@ struct lx_sock *lxk_listen(const char *path, u32 uid, u32 gid) {
     if (rc) { lx_sock_release(s); return 0; }
     return s;
 }
+struct lx_sock *lxk_connect(const char *path, u32 uid, u32 gid) {
+    u8 a[2 + 108] = { LX_AF_UNIX, 0 }; u32 len = (u32)kstrlen(path) + 1;
+    if (len > 108) return 0;
+    kmemcpy(a + 2, path, len);
+    lx_sock_t *s = lx_sock_new(LX_AF_UNIX, LX_SOCK_STREAM, 0, &lx_unix_ops);
+    if (!s) return 0;
+    u64 f = lx_irq_save();
+    s->kernel = true; s->users = 1;
+    int rc = s->ops->connect(s, a, 2 + len, true);
+    if (!rc) s->peer->peercred = (lx_ucred_t){ 1, uid, gid };       /* nobody has accepted it yet */
+    lx_irq_restore(f);
+    if (rc) { lx_sock_release(s); return 0; }
+    return s;
+}
 void lxk_unlisten(struct lx_sock *s, const char *path) { lx_vfs_unlink_path(path); lx_sock_release(s); }
 
 struct lx_sock *lxk_accept(struct lx_sock *s, u32 *session) {

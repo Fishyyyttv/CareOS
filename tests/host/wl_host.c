@@ -43,6 +43,7 @@ static bool o_read(void *fd, u64 off, void *to, u32 n) { return pread(FD(fd), to
 static void *o_text(const char *s, u32 n) { int f = memfd_create("text", 0); if (write(f, s, n) != (ssize_t)n) return 0; return PT(f); }
 static void *o_take(void) { int p[2]; if (pipe2(p, O_CLOEXEC)) return 0; if (s_take >= 0) close(s_take); s_take = p[0]; s_taken = 0; fcntl(p[0], F_SETFL, O_NONBLOCK); return PT(p[1]); }
 static void o_give(void *fd) { if (write(FD(fd), s_clip, strlen(s_clip)) < 0) perror("give"); close(FD(fd)); }
+static void o_say(void *fd, const char *s, u32 n) { if (write(FD(fd), s, n) < 0) perror("say"); close(FD(fd)); }
 static int win_of(const wl_top_t *t) { for (int i = 0; i < s_nwin; i++) if (s_win[i].t == t) return i; return -1; }
 static u32 states(int i) { return (i == s_nwin - 1 ? WL_ST_ACTIVE : 0) | (s_win[i].full ? WL_ST_MAX : 0); }
 static void place(int i) { wl_view_t v; wl_top_view(s_win[i].t, &v); s_win[i].x = s_win[i].full ? 0 : (W - v.w) / 2; s_win[i].y = s_win[i].full ? 0 : (H - v.h) / 2; }
@@ -58,7 +59,7 @@ static void o_changed(wl_top_t *t, u32 ch) {
 }
 static void o_bounds(wl_top_t *t, wl_rect_t *r) { int i = win_of(t); *r = (wl_rect_t){ i < 0 ? 0 : -s_win[i].x, i < 0 ? 0 : -s_win[i].y, W, H }; }
 static void o_pops(void) {}
-static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops, 0 };
+static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops, 0, o_say };
 
 static void blit(const wl_view_t *v, i32 x, i32 y) {
     for (i32 r = 0; r < v->h; r++) for (i32 c = 0; c < v->w; c++) {
@@ -163,6 +164,10 @@ int main(int argc, char **argv) {
         else if (IS("size")) { if (t) wl_top_configure(t, x, y, WL_ST_ACTIVE); run(ls, 400); }
         else if (IS("close")) { if (t) wl_top_close(t); run(ls, 500); }
         else if (IS("clip")) { snprintf(s_clip, sizeof s_clip, "%s", arg); wl_clip_changed(true); run(ls, 50); }
+        else if (IS("dragin")) { snprintf(s_clip, sizeof s_clip, "file://%s\r\n", arg); wl_drag_begin(true, s_clip, (u32)strlen(s_clip)); }     /* dragin PATH | dragto X Y | dragwant 0/1 | dropit 0/1 */
+        else if (IS("dragto")) { int k = -1; for (int i = 0; i < s_nwin; i++) { wl_view_t q; wl_top_view(s_win[i].t, &q); if (x >= s_win[i].x && y >= s_win[i].y && x < s_win[i].x + q.w && y < s_win[i].y + q.h) k = i; } wl_drag_move(k < 0 ? 0 : s_win[k].t, k < 0 ? 0 : x - s_win[k].x, k < 0 ? 0 : y - s_win[k].y, now()); run(ls, 150); }
+        else if (IS("dragwant")) check(wl_drag_wanted() == (x != 0), line);
+        else if (IS("dropit")) { wl_drag_end(x != 0); run(ls, 400); }
         else if (IS("shot")) { show(); png(arg); }
         else if (IS("clipis")) { check(!strcmp(s_got, arg), line); if (strcmp(s_got, arg)) printf("  it is \"%s\"\n", s_got); }
         else if (IS("windows")) check(s_nwin == x, line); else if (IS("popups")) check((int)wl_popup_count() == x, line);

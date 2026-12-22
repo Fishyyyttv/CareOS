@@ -7,6 +7,7 @@
 struct lx_sock;
 
 struct lx_sock *lxk_listen(const char *path, u32 uid, u32 gid);        /* NULL: could not */
+struct lx_sock *lxk_connect(const char *path, u32 uid, u32 gid);       /* to a guest's socket, as that person; NULL: nobody listens */
 void lxk_unlisten(struct lx_sock *s, const char *path);
 struct lx_sock *lxk_accept(struct lx_sock *s, u32 *session);           /* NULL: nobody; session of who connected (0: none) */
 i64  lxk_send(struct lx_sock *s, const u8 *b, u32 n, const lx_fd_t *fds, u32 nfds);   /* bytes; 0: full; < 0: gone. fds are copied */

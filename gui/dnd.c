@@ -3,6 +3,7 @@
  * ============================================================================= */
 #include "canvas.h"
 #include "dnd.h"
+#include "wl/wl_careos.h"
 
 #define DND_THRESHOLD 6
 #define DND_DATA_MAX  1024u
@@ -30,6 +31,7 @@ static void ensure_wired(void) {
 
 static void payload_free(void) {
     if (s_pl.data) kfree(s_pl.data);
+    if (s_pl.more) kfree(s_pl.more);
     if (s_pl.px) kfree(s_pl.px);
     kmemset(&s_pl, 0, sizeof s_pl);
 }
@@ -67,6 +69,15 @@ bool dnd_arm_file(window_t *src, const char *path, i32 x, i32 y) {
     const char *b = path ? kstrrchr(path, '/') : NULL;
     return arm_str(DND_FILE, src, path, path ? (u32)kstrlen(path) : 0, b ? b + 1 : path, x, y);
 }
+bool dnd_arm_files(window_t *src, const char *paths, u32 n, i32 x, i32 y) {
+    char one[FS_PATH_MAX]; u32 k = 0;
+    while (paths[k] && paths[k] != '\n' && k < sizeof one - 1) { one[k] = paths[k]; k++; }
+    one[k] = 0;
+    if (!dnd_arm_file(src, one, x, y) || n < 2) return s_armed;
+    u32 len = (u32)kstrlen(paths);
+    if ((s_pl.more = (char *)kmalloc(len + 1))) { kmemcpy(s_pl.more, paths, len + 1); ksprintf(s_pl.label, "%u things", n); }
+    return true;
+}
 bool dnd_arm_image(window_t *src, const u32 *px, u32 w, u32 h, const char *label, i32 x, i32 y) {
     if (!px || !w || !h || (u64)w * h > DND_IMG_MAX || s_active) return false;
     payload_free();
@@ -82,6 +93,7 @@ bool dnd_arm_image(window_t *src, const u32 *px, u32 w, u32 h, const char *label
 bool dnd_active(void) { return s_active; }
 
 void dnd_cancel(void) {
+    wl_win_drag_end(false);
     s_armed = s_active = false;
     payload_free();
 }
@@ -96,9 +108,11 @@ window_t *dnd_window_at(i32 x, i32 y) {
     return best;
 }
 
+static bool s_wl;                                          /* the program under it would take it */
 static bool accepts(window_t *w) {
     if (!w || (u32)w->app >= 32) return false;
     ensure_wired();
+    if (w->app == APP_LINUX) return s_wl;                  /* its program says */
     return s_targets[w->app].fn && (s_targets[w->app].mask & s_pl.type);
 }
 
@@ -108,15 +122,17 @@ bool dnd_handle_mouse(mouse_t *m) {
     if (s_armed && !s_active) {
         if (!m->left) { dnd_cancel(); return false; }
         i32 dx = wx - s_ax, dy = wy - s_ay;
-        if (dx * dx + dy * dy >= DND_THRESHOLD * DND_THRESHOLD) s_active = true;
+        if (dx * dx + dy * dy >= DND_THRESHOLD * DND_THRESHOLD) { s_active = true; s_wl = false; wl_win_drag_begin(&s_pl); }
         else return false;
     }
     if (!s_active) return false;
 
     g_cursor_shape = CURSOR_MOVE;
+    window_t *t = taskbar_contains(m->x, m->y) ? NULL : dnd_window_at(wx, wy);
+    s_wl = wl_win_drag(t, wx, wy);
     if (!m->left) {                       /* drop */
-        window_t *t = taskbar_contains(m->x, m->y) ? NULL : dnd_window_at(wx, wy);
-        if (t && accepts(t)) {
+        if (t && t->app == APP_LINUX) { wm_focus(t); wl_win_drag_end(true); }     /* its program may still be thinking about it */
+        else if (t && accepts(t)) {
             wm_focus(t);
             if (!s_targets[t->app].fn(t, &s_pl, wx, wy))
                 notify_push("Drop", "That app couldn't use the dropped item", COL_YELLOW);

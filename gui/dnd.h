@@ -25,11 +25,12 @@
 #define DND_IMAGE  0x04u      /* px/w/h, 0x00RRGGBB */
 #define DND_URL    0x08u      /* data = URL text */
 
-typedef struct {
+typedef struct dnd_payload {
     u32       type;           /* exactly one DND_* bit */
     char      label[48];      /* shown on the drag ghost */
     char     *data;           /* text / path / url, NUL-terminated (owned by dnd) */
     u32       len;
+    char     *more;           /* DND_FILE: all of them, one to a line, when there are several; else NULL */
     u32      *px;             /* image pixels (owned by dnd) */
     u32       w, h;
     window_t *src;            /* source window (may be NULL) */
@@ -44,6 +45,7 @@ void dnd_wire_builtin_targets(void);                 /* gui/dnd_wire.c */
 bool dnd_arm_text (window_t *src, const char *text, u32 len, const char *label, i32 x, i32 y);
 bool dnd_arm_url  (window_t *src, const char *url, i32 x, i32 y);
 bool dnd_arm_file (window_t *src, const char *path, i32 x, i32 y);
+bool dnd_arm_files(window_t *src, const char *paths, u32 n, i32 x, i32 y);     /* n paths, one to a line */
 bool dnd_arm_image(window_t *src, const u32 *px, u32 w, u32 h, const char *label, i32 x, i32 y);
 
 bool dnd_active(void);                               /* a drag is in flight */
