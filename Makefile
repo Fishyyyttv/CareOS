@@ -862,7 +862,11 @@ HT_SRC_spectrum := kernel/spectrum.c
 $(HOST_TEST_DIR)/test_spectrum: HOST_LIBS := -lm
 $(HOST_TEST_DIR)/test_spectrum: kernel/spectrum.h
 HT_SRC_dhcp := net/dhcp.c
-HOST_TESTS    += inet
+HOST_TESTS    += inet wl_core
+WL_CORE := gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c
+HT_SRC_wl_core := $(WL_CORE)
+$(HOST_TEST_DIR)/test_wl_core: HOST_CFLAGS += -Igui/wl
+$(HOST_TEST_DIR)/test_wl_core: gui/wl/wl_core.h gui/wl/wl_int.h gui/wl/wl_proto.h
 HT_SRC_inet := net/inet.c
 $(HOST_TEST_DIR)/test_inet: HOST_CFLAGS += -Inet
 $(HOST_TEST_DIR)/test_inet: net/inet.h

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Names and numbers of KDE's server-decoration protocol, as GTK 3 speaks it. -->
+<protocol name="server_decoration">
+  <interface name="org_kde_kwin_server_decoration_manager" version="1">
+    <request name="create"><arg name="id" type="new_id" interface="org_kde_kwin_server_decoration"/><arg name="surface" type="object" interface="wl_surface"/></request>
+    <event name="default_mode"><arg name="mode" type="uint"/></event>
+  </interface>
+  <interface name="org_kde_kwin_server_decoration" version="1">
+    <request name="release" type="destructor"/>
+    <request name="request_mode"><arg name="mode" type="uint"/></request>
+    <event name="mode"><arg name="mode" type="uint"/></event>
+  </interface>
+</protocol>
