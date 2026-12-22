@@ -8,6 +8,8 @@
 #include "blit.h"
 #include "scale.h"
 #include "latecursor.h"
+#include "../include/cpustat.h"
+#include "../include/smp.h"
 
 static perf_clock_t s_clock = { .mhz = 1 };
 static bool s_clock_settled;
@@ -44,7 +46,7 @@ static void clock_settle(void) {
 static perf_ring_t s_frames;
 static u64 s_frame_t0;
 static u32 s_frames_this_sec, s_fps;
-static u64 s_idle_us, s_idle_t0, s_window_t0;
+static u64 s_idle_t0, s_window_t0;
 static u32 s_cpu_pct;
 static bool s_bench;
 static bool s_bench_closing, s_bench_pan;
@@ -112,7 +114,7 @@ static void why_roll(void) {
 u32 perf_last_damage_permille(void) { return s_damage.n ? s_damage.v[(s_damage.head + PERF_WIN - 1) % PERF_WIN] : 0; }
 
 void perf_idle_begin(void) { s_idle_t0 = perf_now_us(); }
-void perf_idle_end(void) { u64 d = perf_now_us() - s_idle_t0; s_idle_us += d; s_idle_total_us += d; }
+void perf_idle_end(void) { u64 d = perf_now_us() - s_idle_t0; s_idle_total_us += d; }
 u32 perf_cpu_busy_pct(void) { return s_cpu_pct; }
 
 static bool s_hud;
@@ -235,17 +237,28 @@ void perf_hud_draw(void) {
     gfx_hline(gx, gy + gh / 2, w - 16, COL_WHITE);       /* the 16.7 ms line */
 }
 
+/* All processors, each since the last look. The desktop's own waiting says nothing about the programs beside it. */
+static u32 busy_pct(void) {
+    static u64 busy0[SMP_MAX_CPUS], all0[SMP_MAX_CPUS];
+    u32 sum = 0, n = 0;
+    for (u32 c = 0; c < cpustat_cpus(); c++) {
+        u64 busy, all;
+        if (!cpustat_sample(c, &busy, &all)) continue;
+        if (all > all0[c]) { u64 b = (busy - busy0[c]) * 100u / (all - all0[c]); sum += b > 100u ? 100u : (u32)b; }
+        n++; busy0[c] = busy; all0[c] = all;
+    }
+    return n ? (sum + n / 2u) / n : 0;
+}
+
 void perf_tick(void) {
     u64 now = perf_now_us();
     if (!s_window_t0) { s_window_t0 = now; return; }
     u64 span = now - s_window_t0;
     if (span < 1000000u) return;
     clock_settle();
-    u64 idle = s_idle_us > span ? span : s_idle_us;
-    s_cpu_pct = (u32)(100u - idle * 100u / span);
+    s_cpu_pct = busy_pct();
     s_fps = s_frames_this_sec;
     s_frames_this_sec = 0;
-    s_idle_us = 0;
     s_window_t0 = now;
     if (s_hud) {
         char line[280];

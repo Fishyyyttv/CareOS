@@ -45,8 +45,15 @@ if f'"{VM}"' not in vb("list", "vms"):
     vb("storageattach", VM, "--storagectl", "SATA", "--port", "0", "--device", "0", "--type", "hdd", "--medium", D + r"\careos.vdi")
 if not off(): sys.exit(f"{VM} is running")
 subprocess.run(["wsl", "-d", "Ubuntu", "-u", "root", "--", "bash", "/mnt/d/careos_work/linux/qa/linux/vbox.sh", name], check=True)
-if not os.path.exists(D + r"\linux.vmdk"):
-    n = os.path.getsize(D + r"\linux.img") // 512                     # the image as it is, with a description beside it
+n = os.path.getsize(D + r"\linux.img") // 512; V = D + r"\linux.vmdk"
+if os.path.exists(V) and f"RW {n} FLAT" not in open(V).read():          # it describes an image of another size: the machine would see only a part
+    vb("storageattach", VM, "--storagectl", "SATA", "--port", "1", "--device", "0", "--type", "hdd", "--medium", "none", ok=False)
+    for l in vb("list", "hdds").splitlines():                          # what earlier machines wrote, all of it thrown away anyway
+        m = re.match(r"Location:\s+(.*)", l)
+        if m and m[1].startswith(D + "\\" + VM + "\\Snapshots\\"): vb("closemedium", "disk", m[1], "--delete", ok=False)
+    vb("closemedium", "disk", V, ok=False); os.remove(V)
+if not os.path.exists(V):
+    # the image as it is, with a description beside it
     open(D + r"\linux.vmdk", "w", newline="\n").write(f"""# Disk DescriptorFile
 version=1
 CID=6c696e75
@@ -90,9 +97,12 @@ try:
             m = re.match(r"\[wl-qa\] shot (\w+)", l)
             if m: time.sleep(0.3); vb("controlvm", VM, "screenshotpng", HERE + rf"\shots\vb_{m[1]}.png", ok=False)
             done |= "[wl-qa] done" in l
+    ran = seen.count(b"[wl-qa]")
+    if done and ran < 2: print("FAIL: the machine ran nothing of the script")
     if not done: print("never finished"); vb("controlvm", VM, "screenshotpng", HERE + r"\shots\vb_end.png", ok=False)
 finally:
     if hand: hand.stdin.close(); hand.wait(20)
     vb("controlvm", VM, "poweroff", ok=False); out.close()
     while not off(): time.sleep(0.2)
     time.sleep(1)
+sys.exit(0 if done and ran > 1 and b"[wl-qa] FAIL" not in seen else 1)

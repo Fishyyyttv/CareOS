@@ -1,5 +1,12 @@
 # mem 4096
 # linux apps2-linux.img
+# to its log-in page, and it stays
 start /usr/local/bin/spotify
+windows 1 60000
 wait 25000
 shot spotify2
+wait 35000
+shot spotify3
+windows 1
+lag 1000
+busy 100
