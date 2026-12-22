@@ -5,7 +5,9 @@
  * one wait in progress, so the waiter records live in a table indexed by task
  * slot, never on a kernel stack a killed thread would leave behind.
  * The "is *uaddr still val?" check and going to sleep happen with interrupts
- * off; user tasks run on one CPU, so no wake can slip in between. */
+ * off, on the one processor the kernel runs on, so no wake can slip in
+ * between. The programs' own threads may be running meanwhile (kernel/smp.c):
+ * what is changed in their memory is changed in one step (swap_user). */
 #include "lx.h"
 
 int copy_to_user(void *user_dst, const void *src, u32 len);
@@ -35,6 +37,14 @@ static fkey_t key_of(lx_vm_t *vm, u64 uaddr) {
     const lx_region_t *r = lx_vm_region(vm, uaddr);
     if (r && r->file && (r->flags & 1u)) return (fkey_t){ r->file, r->foff + (uaddr - r->start) };       /* MAP_SHARED */
     return (fkey_t){ vm, uaddr };
+}
+/* *uaddr from old to nv, if it is still old. 1: done, 0: it was not (*old is what it is), < 0: no such memory. Interrupts off. */
+static int swap_user(u64 uaddr, u32 *old, u32 nv) {
+    u32 was = *old; u8 ok;
+    if (lx_fault_in(uaddr, 4, true)) return -LX_EFAULT;
+    __asm__ volatile ("lock cmpxchgl %3, %1; sete %2" : "+a"(was), "+m"(*(volatile u32 *)(uintptr_t)uaddr), "=q"(ok) : "r"(nv) : "cc", "memory");
+    *old = was;
+    return ok;
 }
 static bool same(fkey_t a, fkey_t b) { return a.of == b.of && a.at == b.at; }
 
@@ -149,10 +159,11 @@ i64 lx_sys_futex(u64 uaddr, u64 op, u64 val, u64 utime, u64 uaddr2, u64 val3) {
         u64 f; IRQ_OFF(f);
         i32 old, nv;
         if (copy_from_user(&old, (const void *)(uintptr_t)uaddr2, 4)) { IRQ_ON(f); return -LX_EFAULT; }
+      again:
         switch (kind) { case 0: nv = oparg; break; case 1: nv = old + oparg; break; case 2: nv = old | oparg; break;
                         case 3: nv = old & ~oparg; break; case 4: nv = old ^ oparg; break;
                         default: IRQ_ON(f); return -LX_ENOSYS; }
-        if (copy_to_user((void *)(uintptr_t)uaddr2, &nv, 4)) { IRQ_ON(f); return -LX_EFAULT; }
+        { int s = swap_user(uaddr2, (u32 *)&old, (u32)nv); if (s < 0) { IRQ_ON(f); return -LX_EFAULT; } if (!s) goto again; }
         int r = wake(key_of(vm, uaddr), (u32)val, ~0u);
         if (op_cmp(cmp, old, cmparg)) r += wake(key_of(vm, uaddr2), (u32)utime, ~0u);
         IRQ_ON(f);
@@ -171,9 +182,14 @@ i64 lx_sys_futex(u64 uaddr, u64 op, u64 val, u64 utime, u64 uaddr2, u64 val3) {
 static void robust_one(lx_vm_t *vm, u64 uaddr, u32 tid) {
     u32 v;
     if (uaddr & 3 || copy_from_user(&v, (const void *)(uintptr_t)uaddr, 4)) return;
-    if ((v & FUTEX_TID_MASK) != tid) return;
-    u32 nv = (v & FUTEX_WAITERS) | FUTEX_OWNER_DIED;
-    if (copy_to_user((void *)(uintptr_t)uaddr, &nv, 4)) return;
+    for (;;) {
+        if ((v & FUTEX_TID_MASK) != tid) return;
+        u64 f; IRQ_OFF(f);
+        int s = swap_user(uaddr, &v, (v & FUTEX_WAITERS) | FUTEX_OWNER_DIED);
+        IRQ_ON(f);
+        if (s < 0) return;
+        if (s) break;
+    }
     if (v & FUTEX_WAITERS) lx_futex_wake(vm, uaddr, 1);
 }
 void lx_robust_exit(lx_thread_t *t, u32 tid) {

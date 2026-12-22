@@ -84,7 +84,8 @@ int main(int argc, char **argv) {
     struct utsname u; uname(&u);
     char rel[80]; snprintf(rel, sizeof rel, "%s\n", u.release);
     CHECK(!strcmp(text, rel));
-    CHECK(slurp("/sys/devices/system/cpu/online") == 2 && !strcmp(text, "0\n"));
+    { char want[16]; long n = sysconf(_SC_NPROCESSORS_ONLN); if (n > 1) sprintf(want, "0-%ld\n", n - 1); else strcpy(want, "0\n");
+      CHECK(slurp("/sys/devices/system/cpu/online") == (int)strlen(want) && !strcmp(text, want)); }
     CHECK(access("/proc/self/fd", F_OK) == 0 && access("/proc/1234567", F_OK) == -1);
 
     struct passwd *pw = getpwuid(getuid());

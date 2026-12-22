@@ -23,6 +23,14 @@ void cpustat_tick(const registers_t *r, u32 task_idx) {
     }
 }
 
+void cpustat_tick_idle(u32 task_idx) {
+    s_ticks++; s_idle++;
+    if (task_idx < MAX_TASKS) s_task_idle[task_idx]++;
+#ifdef CAREOS_QA_WL
+    if (cpustat_prof_n < 1000) cpustat_prof[cpustat_prof_n++] = 0;
+#endif
+}
+
 u32 cpustat_cpus(void) { u32 n = smp_cpu_count(); return n ? (n > SMP_MAX_CPUS ? SMP_MAX_CPUS : n) : 1; }
 
 bool cpustat_sample(u32 cpu, u64 *busy, u64 *total) {

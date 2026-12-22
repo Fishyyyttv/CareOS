@@ -102,10 +102,12 @@ static u64 skip(lx_vm_t *vm, u64 va) {
     return (va & ~(step - 1)) + step;
 }
 void lx_vm_unmap(lx_vm_t *vm, u64 va, u64 end) {
+    u64 irq = lx_irq_save(); u32 who = 0; bool still = false;       /* threads of it on other processors wait meanwhile */
     while (va < end) {
         u64 *pte = paging_pte(vm->dir, va);
         if (!pte) { va = skip(vm, va); continue; }
         if (*pte & PTE_PRESENT) {
+            if (!still) { still = true; who = smp_vm_stop((u64)vm->dir); }
             u32 fr = FRAME_OF(*pte);
             *pte = 0;
             __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
@@ -113,21 +115,27 @@ void lx_vm_unmap(lx_vm_t *vm, u64 va, u64 end) {
         }
         va += PG;
     }
+    smp_vm_go(who);
+    lx_irq_restore(irq);
 }
 
 /* PROT_NONE keeps the page readable (phase-1 ruling: contents survive a later
  * mprotect back; guard pages are not enforced). A COW page stays read-only. */
 void lx_vm_set_prot(lx_vm_t *vm, u64 va, u64 end, u32 prot) {
+    u64 irq = lx_irq_save(); u32 who = 0; bool still = false;
     while (va < end) {
         u64 *pte = paging_pte(vm->dir, va);
         if (!pte) { va = skip(vm, va); continue; }
         if (*pte & PTE_PRESENT) {
             bool rw = (prot & LX_PROT_W) && !(*pte & PTE_LX_COW);
+            if (!rw && (*pte & PTE_RW) && !still) { still = true; who = smp_vm_stop((u64)vm->dir); }
             *pte = rw ? (*pte | PTE_RW) : (*pte & ~(u64)PTE_RW);
             __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
         }
         va += PG;
     }
+    smp_vm_go(who);
+    lx_irq_restore(irq);
 }
 
 const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va) { return region_at(&vm->mm, va); }
@@ -176,8 +184,10 @@ static int resolve_locked(lx_vm_t *vm, u64 va, bool write, lx_node_t **node, u64
         u32 fr = new_frame();
         if (fr == (u32)~0u) return -LX_ENOMEM;
         kmemcpy((void *)((u64)fr * PAGE_SIZE), (void *)((u64)old * PAGE_SIZE), PAGE_SIZE);
+        u32 who = smp_vm_stop((u64)vm->dir);                /* others still read the old one */
         *pte = ((u64)fr * PAGE_SIZE) | (*pte & 0xFFFULL & ~(u64)PTE_LX_COW) | PTE_RW;
         __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
+        smp_vm_go(who);
         page_ref_put(old);
     } else {                                             /* last owner: just make it writable */
         *pte = (*pte & ~(u64)PTE_LX_COW) | PTE_RW;
@@ -270,6 +280,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
     lx_vm_t *c = lx_vm_new();
     if (!c) return 0;
     u64 irq = lx_irq_save();
+    u32 who = smp_vm_stop((u64)pv->dir);
     lx_mm_copy(&c->mm, &pv->mm);
     u64 *pml4 = (u64 *)pv->dir;
     for (u64 li = 1; li < 256; li++) {
@@ -292,6 +303,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
                     if (paging_map(c->dir, va, e & 0x000FFFFFFFFFF000ULL, (u32)(e & 0xFFFu)) != 0) {
                         page_ref_put(FRAME_OF(e));
                         paging_switch_dir((pde_t *)task_current_cr3());
+                        smp_vm_go(who);
                         lx_irq_restore(irq);
                         lx_vm_put(c);
                         return 0;
@@ -301,6 +313,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
         }
     }
     paging_switch_dir((pde_t *)task_current_cr3());     /* the parent's PTEs lost RW: flush */
+    smp_vm_go(who);
     lx_irq_restore(irq);
     return c;
 }

@@ -127,7 +127,9 @@ static lx_node_t *dev_node(u32 i) {
 static void cpuid(u32 leaf, u32 sub, u32 r[4]) {
     __asm__ volatile ("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
 }
-static void gen_cpuinfo(tb_t *t) {
+/* The processors programs run on: the others, or the only one. */
+static u32 cpus(void) { u32 n = smp_user_cpus(); return n ? n : 1; }
+static void gen_cpu(tb_t *t, u32 no) {
     u32 r[4], v[4], ext[4] = {0}, l7[4] = {0};
     cpuid(0, 0, v);
     char vendor[13]; kmemcpy(vendor, &v[1], 4); kmemcpy(vendor + 4, &v[3], 4); kmemcpy(vendor + 8, &v[2], 4); vendor[12] = 0;
@@ -141,13 +143,14 @@ static void gen_cpuinfo(tb_t *t) {
     u32 fam = (r[0] >> 8) & 15, model = (r[0] >> 4) & 15, step = r[0] & 15;
     if (fam == 15) fam += (r[0] >> 20) & 0xff;
     if (fam == 6 || fam >= 15) model |= ((r[0] >> 16) & 15) << 4;
-    tb_s(t, "processor\t: 0\nvendor_id\t: "); tb_s(t, vendor);
+    tb_s(t, "processor\t: "); tb_u(t, no); tb_s(t, "\nvendor_id\t: "); tb_s(t, vendor);
     tb_s(t, "\ncpu family\t: "); tb_u(t, fam);
     tb_s(t, "\nmodel\t\t: "); tb_u(t, model);
     tb_s(t, "\nmodel name\t: "); { const char *b = brand; while (*b == ' ') b++; tb_s(t, *b ? b : "x86-64 CPU"); }
     tb_s(t, "\nstepping\t: "); tb_u(t, step);
-    tb_s(t, "\ncpu MHz\t\t: 2000.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\n"
-            "apicid\t\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: ");
+    tb_s(t, "\ncpu MHz\t\t: 2000.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: "); tb_u(t, cpus());
+    tb_s(t, "\ncore id\t\t: "); tb_u(t, no); tb_s(t, "\ncpu cores\t: "); tb_u(t, cpus()); tb_s(t, "\napicid\t\t: "); tb_u(t, no);
+    tb_s(t, "\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: ");
     tb_u(t, v[0]);
     tb_s(t, "\nwp\t\t: yes\nflags\t\t:");
     static const struct { u8 reg, bit; const char *name; } fl[] = {
@@ -168,6 +171,7 @@ static void gen_cpuinfo(tb_t *t) {
     }
     tb_s(t, "\nbogomips\t: 4000.00\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 48 bits physical, 48 bits virtual\npower management:\n\n");
 }
+static void gen_cpuinfo(tb_t *t) { for (u32 i = 0; i < cpus(); i++) gen_cpu(t, i); }
 static void gen_meminfo(tb_t *t) {
     u64 total = (u64)pmm_ram_mib() * 1024, free = (u64)pmm_free_count() * 4, cached = 0;
     pc_stats(&cached, 0, 0);
@@ -183,7 +187,8 @@ static void gen_meminfo(tb_t *t) {
 static void gen_stat(tb_t *t) {
     u64 up = timer_ms() / 10;                          /* USER_HZ ticks */
     u32 pids[64]; u32 np = lx_proc_pids(pids, 64);
-    tb_s(t, "cpu  0 0 0 "); tb_u(t, up); tb_s(t, " 0 0 0 0 0 0\ncpu0 0 0 0 "); tb_u(t, up);
+    tb_s(t, "cpu  0 0 0 "); tb_u(t, up * cpus());
+    for (u32 i = 0; i < cpus(); i++) { tb_s(t, " 0 0 0 0 0 0\ncpu"); tb_u(t, i); tb_s(t, " 0 0 0 "); tb_u(t, up); }
     tb_s(t, " 0 0 0 0 0 0\nintr 0\nctxt 0\nbtime "); tb_u(t, lx_realtime_ms() / 1000 - timer_ms() / 1000);
     tb_s(t, "\nprocesses "); tb_u(t, np);
     tb_s(t, "\nprocs_running 1\nprocs_blocked 0\nsoftirq 0\n");
@@ -401,7 +406,8 @@ u32 lx_netif_proc(const char *what, char *b);               /* lx_netif.c */
 bool lx_netif_sys(u32 index, const char *what, char b[64]);
 static const fent_t sysdev_ents[] = { {"system",LX_NT_DIR} };
 static const fent_t syssys_ents[] = { {"cpu",LX_NT_DIR} };
-static const fent_t syscpu_ents[] = { {"online",LX_NT_REG},{"possible",LX_NT_REG},{"present",LX_NT_REG},{"cpu0",LX_NT_DIR} };
+static const fent_t syscpu_ents[] = { {"online",LX_NT_REG},{"possible",LX_NT_REG},{"present",LX_NT_REG},{"cpu0",LX_NT_DIR},
+    {"cpu1",LX_NT_DIR},{"cpu2",LX_NT_DIR},{"cpu3",LX_NT_DIR},{"cpu4",LX_NT_DIR},{"cpu5",LX_NT_DIR},{"cpu6",LX_NT_DIR},{"cpu7",LX_NT_DIR} };
 static const fent_t etc_ents[] = { {"passwd",LX_NT_REG},{"group",LX_NT_REG},{"hostname",LX_NT_REG},{"hosts",LX_NT_REG},
     {"resolv.conf",LX_NT_REG},{"machine-id",LX_NT_REG} };
 #define N(a) (sizeof a / sizeof a[0])
@@ -422,7 +428,7 @@ static const fent_t *table(u8 kind, u32 *n) {
     case K_SYSROOT:  *n = N(sys_ents); return sys_ents;
     case K_SYSDEVICES: *n = N(sysdev_ents); return sysdev_ents;
     case K_SYSSYSTEM:  *n = N(syssys_ents); return syssys_ents;
-    case K_SYSCPU:   *n = N(syscpu_ents); return syscpu_ents;
+    case K_SYSCPU:   *n = 3 + cpus(); return syscpu_ents;
     case K_ETC:      *n = N(etc_ents); return etc_ents;
     }
     *n = 0; return 0;
@@ -497,8 +503,8 @@ static int make_entry(snode_t *d, u32 i, lx_node_t **out) {
     case K_SYSDEVICES: *out = dir(K_SYSSYSTEM, 0, dev, ino, 0555); break;
     case K_SYSSYSTEM: *out = dir(K_SYSCPU, 0, dev, ino, 0555); break;
     case K_SYSCPU:
-        if (i == 3) *out = dir(K_EMPTY, 0, dev, ino, 0555);
-        else { tb_s(&t, "0\n"); *out = from_text(LX_NT_REG, dev, ino, &t); }
+        if (i >= 3) *out = dir(K_EMPTY, 0, dev, ino, 0555);
+        else { tb_s(&t, "0"); if (cpus() > 1) { tb_c(&t, '-'); tb_u(&t, cpus() - 1); } tb_c(&t, '\n'); *out = from_text(LX_NT_REG, dev, ino, &t); }
         break;
     case K_ETC:
         if (i == 0) gen_passwd(&t);

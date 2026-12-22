@@ -22,7 +22,8 @@ i64 lx_sys_set_robust_list(u64 head, u64 len, u64 c, u64 d, u64 e, u64 f) {
 i64 lx_sys_sched_getaffinity(u64 pid, u64 len, u64 umask, u64 d, u64 e, u64 f) {
     (void)pid; (void)d; (void)e; (void)f;
     if (len < 8 || (len & 7)) return -LX_EINVAL;
-    u64 m = 1;                                       /* user threads run on the BSP only */
+    u32 n = smp_user_cpus();                         /* kernel/smp.c: programs run on the others, or on the only one */
+    u64 m = n ? (1ULL << n) - 1 : 1;
     return copy_to_user((void *)(uintptr_t)umask, &m, 8) ? -LX_EFAULT : 8;
 }
 i64 lx_sys_sched_yield(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {

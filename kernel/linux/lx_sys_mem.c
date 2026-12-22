@@ -261,7 +261,7 @@ i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
                         : lx_mm_insert(&vm->mm, addr + olen, addr + nlen, g.prot, g.flags);
             if (!rc) rc = (i64)addr;
         } else if (!(flags & 1) || too_big(nlen) || (r->flags & LX_REGION_BRK)) rc = -LX_ENOMEM;
-        else rc = move(vm, *r, addr, olen, nlen);
+        else { lx_region_t g = *r; u32 who = smp_vm_stop((u64)vm->dir); rc = move(vm, g, addr, olen, nlen); smp_vm_go(who); }
     }
     lx_irq_restore(irq);
     return rc;

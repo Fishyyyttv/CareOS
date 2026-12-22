@@ -109,6 +109,15 @@ static u64 deliverable(lx_thread_t *t) {
     return (t->pending | t->proc->pending) & ~(t->sigmask & ~UNBLOCKABLE);
 }
 
+/* Its thread is in its own code: should it come out of there? */
+bool lx_wants_kernel(void *lx) { lx_thread_t *t = (lx_thread_t *)lx; return t && (t->doomed || deliverable(t)); }
+/* On its way there (interrupts off). */
+void lx_last_look(registers_t *r) {
+    lx_thread_t *t = lx_thread_current();
+    if (t->doomed && !t->frame) lx_doomed_exit();
+    if (deliverable(t)) lx_signal_deliver(r);
+}
+
 /* Is something waiting that would run a handler or end the program? */
 bool lx_signal_pending_interrupts(void) {
     lx_thread_t *t = lx_thread_current();

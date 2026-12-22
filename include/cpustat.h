@@ -12,6 +12,7 @@
 #include "kernel.h"
 
 void cpustat_tick(const registers_t *r, u32 task_idx);   /* scheduler, every timer tick */
+void cpustat_tick_idle(u32 task_idx);                    /* the same, where it is known to idle */
 u32  cpustat_cpus(void);
 /* Monotonic busy and total counters for a CPU (ticks for CPU 0, TSC cycles
  * for the others); compare two samples. False if the CPU is not there. */

@@ -160,14 +160,19 @@ static const char *exception_msgs[] = {
     "Coprocessor Fault", "Alignment Check", "Machine Check", "Reserved"
 };
 
+static void handle(registers_t *r);
 void isr_handler(registers_t *r) {
+    handle(r);
+    if ((r->cs & 3) == 3) { extern void task_to_user(registers_t *r); task_to_user(r); }
+}
+static void handle(registers_t *r) {
+    u64 cr2; __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));      /* now: another task's fault may come in between */
     if (r->int_no < 20) {
         klog_fault_regs(r);   /* register dump into the persistent log ring */
         /* Linux programs: demand paging and copy-on-write (kernel/linux/lx_vm.c). */
         /* Also a kernel copy into a Linux program's memory (CR0.WP): fill or copy the page, retry. */
         if (r->int_no == 14 && task_personality() == TASK_PERS_LINUX) {
             extern bool lx_fault(registers_t *r, u64 addr, u64 err);
-            u64 cr2; __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
             if (lx_fault(r, cr2, r->err_code)) return;
         }
         if ((r->cs & 3) == 3 && task_personality() == TASK_PERS_LINUX) {   /* to the program's handler */
@@ -175,7 +180,7 @@ void isr_handler(registers_t *r) {
             static const u8 sig_of[20] = { 8, 5, 11, 5, 11, 11, 4, 8, 11, 11, 11, 11, 7, 11, 11, 11, 8, 7, 11, 8 };
             int sig = sig_of[r->int_no];
             i32 code = 0x80; u64 addr = 0;                                   /* SI_KERNEL */
-            if (r->int_no == 14) { __asm__ volatile ("mov %%cr2, %0" : "=r"(addr)); code = (r->err_code & 1) ? 2 : 1; }
+            if (r->int_no == 14) { addr = cr2; code = (r->err_code & 1) ? 2 : 1; }
             else if (r->int_no == 0) { code = 1; addr = r->rip; }            /* FPE_INTDIV */
             else if (r->int_no == 6) { code = 2; addr = r->rip; }            /* ILL_ILLOPN */
             if (lx_signal_fault(r, sig, code, addr)) return;

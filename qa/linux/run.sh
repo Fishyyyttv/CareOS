@@ -17,7 +17,7 @@ t0=$(date +%s)
 # make does not rebuild when only -D flags change: drop the objects of files
 # that test QA/selftest defines whenever the extra make variables differ.
 if [ "$(cat .qa-vars 2>/dev/null)" != "flags: $*" ]; then
-  grep -rl --include='*.c' -E 'CAREOS_(QA_|LINUX_SELFTEST|HEAPCHECK)' . | sed 's/\.c$/.o/' | xargs rm -f
+  grep -rl --include='*.c' -E 'CAREOS_(QA_|SMP|LINUX_SELFTEST|HEAPCHECK)' . | sed 's/\.c$/.o/' | xargs rm -f
   echo "flags: $*" > .qa-vars
 fi
 mkdir -p tests/linux/bin
@@ -50,7 +50,7 @@ if [ -f "$LXIMG" ] && [ -z "$NO_LXDISK" ]; then
   fi
 fi
 rm -f serial.log /tmp/lxqa-times
-qemu-system-x86_64 -m 4096M -smp 2 -accel kvm -cpu host -cdrom careos.iso -no-reboot \
+qemu-system-x86_64 -m 4096M -smp ${CPUS:-6} -accel kvm -cpu host -cdrom careos.iso -no-reboot \
   -serial file:serial.log -vga std -display none -machine pc,usb=off \
   "${MAINDRV[@]}" "${LXDRV[@]}" \
   -netdev user,id=net0 -device e1000,netdev=net0 \

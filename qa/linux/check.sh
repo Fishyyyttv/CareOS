@@ -22,6 +22,9 @@ done < "$D/expect.txt"
 if curl -sS -m 10 -o /dev/null https://example.com 2>/dev/null; then
   grep -aA1 "^\[linux-test\] curl-dns: exit 0" "$L" | grep -q "  200" || { echo "MISMATCH curl-dns"; grep -aA2 "^\[linux-test\] curl-dns" "$L"; bad=1; }
 else echo "check: this machine is offline, curl-dns not judged"; fi
+# Programs get every processor but the first, which is the kernel's, and the last (kernel/smp.c).
+n=${CPUS:-6}; [ $n -gt 2 ] && n=$((n - 2)) || n=1
+grep -aq "^\[linux-test\]   $n processors" "$L" || { echo "MISMATCH processors: want $n"; grep -a " processors; the work" "$L"; bad=1; }
 grep -a "^\[linux-test\]   FAIL\|unimplemented syscall" "$L" && bad=1
 lk=$(grep -a "^\[linux-test\] leak: " "$L" | tail -1 | tr -d '\r')
 set -- $lk; if [ -z "${3:-}" ] || [ $(( $3 > $4 ? $3 - $4 : $4 - $3 )) -gt 16 ]; then echo "LEAK? '$lk'"; bad=1; fi

@@ -22,11 +22,11 @@ QA_LAYOUT    ?= 0
 QA_SLOWJS    ?= 0
 # opt-in switches from merged patches (all default OFF)
 # BLK_SELFTEST=1: write/readback self-test of every block device at boot
-# SMP=1: start application processors (experimental, see docs/SMP.md)
+# SMP=0: one processor only (kernel/smp.c)
 # USB_TEST=1: USB boot self-test + HID tracing, 2 = shutdown after USB init, 3 = reboot after USB init
 # FS_SELFTEST=1: run tests/fs_selftest.c at boot
 BLK_SELFTEST ?= 0
-SMP          ?= 0
+SMP          ?= 1
 USB_TEST     ?= 0
 FS_SELFTEST  ?= 0
 QA_SCRIPTAPP ?= 0

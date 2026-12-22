@@ -19,4 +19,27 @@ void smp_wait_all(void);             /* spin until every submitted job finished 
 void smp_parallel_for(u32 n, void (*fn)(void *arg, u32 i), void *arg);
 u32  smp_jobs_run_on(u32 cpu);       /* statistics: jobs executed by cpu */
 void smp_selftest(void);             /* CAREOS_BLK_SELFTEST */
+
+/* Threads of Linux programs on the other processors (only their own code: see
+ * kernel/smp.c). For the scheduler, on the BSP, interrupts off. */
+#define SMP_VEC_BSP 0xF1
+#define SMP_PULLED  0xF0             /* int_no of a frame that was only brought back */
+u32  smp_user_cpus(void);            /* how many of them; they are 1 .. n. 0: programs run on the BSP */
+#ifdef CAREOS_SMP
+enum { SMP_BSP_LOOKS, SMP_BSP_ASLEEP, SMP_BSP_BUSY };   /* LOOKS: it notices by itself, or soon */
+extern volatile u32 smp_bsp_mode;
+extern u64 smp_spin;
+void smp_user_run(u32 cpu, registers_t *frame, void *sse, u64 cr3, u64 fs, u64 gs);
+bool smp_user_back(u32 cpu);         /* what it was given has come back (or it has nothing) */
+bool smp_user_awake(u32 cpu);
+u64  smp_user_cr2(u32 cpu);
+void smp_user_pull(u32 cpu);         /* bring it back soon */
+void smp_self_kick(void);
+void smp_bsp_eoi(void);
+u32  smp_vm_stop(u64 cr3);           /* around every change that takes something away from a program's pages */
+void smp_vm_go(u32 who);
+#else
+static inline u32  smp_vm_stop(u64 cr3) { (void)cr3; return 0; }
+static inline void smp_vm_go(u32 who) { (void)who; }
+#endif
 #endif

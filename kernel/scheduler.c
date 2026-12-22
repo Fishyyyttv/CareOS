@@ -7,6 +7,7 @@
 #include "crash.h"
 #include "cpustat.h"
 #include "sched_pick.h"
+#include "smp.h"
 static inline void wrmsr_fs_base(u64 v);
 static inline void wrmsr_gs_base(u64 v);
 
@@ -104,6 +105,13 @@ typedef struct tcb {
 
     u32   held, held_since, held_ms;     /* task_hold */
 
+    /* Linux threads where there are other processors ("programs elsewhere" below) */
+    bool  at_user;                       /* it is in its own code: its registers are at the top of its kernel stack */
+    bool  burst;                         /* back from there with a wish, which is usually a short one */
+    u32   turn;                          /* ticks left of its turn there, its wishes included */
+    u8    away, last;                    /* the processor it runs on now (0: none), and the one before */
+    u64   away_since, cr2;
+
     u8   sse_state[512] __attribute__((aligned(16)));
 } tcb_t;
 
@@ -185,18 +193,126 @@ void signal_send(u32 task_id, u32 sig) {
 }
 
 static sched_row_t s_row;
+static u64 s_far[MAX_TASKS], s_far_low;             /* the same as below for time on the other processors: a reckoning of its own */
 static u64 s_used[MAX_TASKS], s_low, s_since, s_ticklen = 1000000;      /* processor time, in TSC cycles */
 static inline u64 tsc(void) { u32 lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
 static void charge(const registers_t *r, bool tick) {                /* the time since the last look to who had it, unless it idled */
     static u64 last; u64 now = tsc();
     if (tick) { u64 d = now - last; if (last && d < s_ticklen * 64) s_ticklen = s_ticklen - s_ticklen / 16 + d / 16; last = now; }
     bool idled = r && !(r->cs & 3) && r->rip > 0x1000 && *(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4;
-    if (!idled && now > s_since) s_used[current_task] += now - s_since;
+    if (!idled && now > s_since) { s_used[current_task] += now - s_since; if (tasks[current_task].burst) s_far[current_task] += now - s_since; }      /* its processor there is kept for it */
     s_since = now;
 }
-static void woke(u32 i) { sched_use_woke(&tasks[i].use, timer_ms()); s_used[i] = sched_placed(s_used[i], s_low, s_ticklen); }
-static bool light(const tcb_t *t) { return t->use.first && t->personality == TASK_PERS_LINUX; }
-enum { RUN_YIELD, RUN_TICK, RUN_WOKEN };            /* why now: the task gives way, the timer, or a device's interrupt woke someone */
+static void placed(u32 i) { s_used[i] = sched_placed(s_used[i], s_low, s_ticklen); s_far[i] = sched_placed(s_far[i], s_far_low, s_ticklen); }
+static void woke(u32 i) { sched_use_woke(&tasks[i].use, timer_ms()); placed(i); }
+static bool light(const tcb_t *t) { return (t->use.first || t->burst) && t->personality == TASK_PERS_LINUX; }
+enum { RUN_YIELD, RUN_TICK, RUN_WOKEN, RUN_LEAVE };            /* why now: the task gives way, the timer, or a device's interrupt woke someone; LEAVE: it goes on elsewhere */
+
+/* ── Programs elsewhere ───────────────────────────────────────────────────────
+ * Where there are more processors, threads of Linux programs run on those and
+ * only there; this one keeps the kernel, the desktop and CareOS's own tasks.
+ * A thread that wants something comes back: it is then a task like any other,
+ * which first deals with that wish (away_back) and then leaves again. All of
+ * this runs with interrupts off. */
+#define NOBODY 0xFFFFFFFFu
+static u32 s_idle = NOBODY;                         /* runs when nobody else does; only where threads run elsewhere */
+#ifdef CAREOS_SMP
+static u32 s_on[SMP_MAX_CPUS];                      /* who runs there, index + 1 */
+static u32 s_kept[SMP_MAX_CPUS], s_kept_at[SMP_MAX_CPUS];     /* kept free for the thread that left it for the kernel, index + 1; since when */
+static u64 s_event;                                 /* when a thread last came or went */
+bool lx_wants_kernel(void *lx);                     /* lx_signal.c: a signal waits for it, or its end */
+void away_back_stub(void);
+__asm__(".global away_back_stub\naway_back_stub:\n  mov %rsp, %rdi\n  call away_back\n");
+static registers_t *user_frame(const tcb_t *t) { return (registers_t *)(uintptr_t)(KSTACK_TOP(t) - sizeof(registers_t)); }
+/* It is to begin in the kernel, with what brought it there. Nobody stands on its stack. */
+static void to_kernel(tcb_t *t) {
+    u64 *sp = (u64 *)user_frame(t);
+    *--sp = (u64)away_back_stub;
+    *--sp = 0x002;                                  /* interrupts off */
+    for (int i = 0; i < 15; i++) *--sp = 0;
+    t->rsp = (u64)sp;
+    t->at_user = false; t->burst = true;
+}
+static void collect_one(u32 c) {
+    u32 i = s_on[c] - 1; tcb_t *t = &tasks[i];
+    s_on[c] = 0; t->away = 0; t->state = TASK_READY;
+    t->cr2 = smp_user_cr2(c);
+    s_event = tsc();
+    s_far[i] += s_event - t->away_since;
+    if (user_frame(t)->int_no != SMP_PULLED) { to_kernel(t); s_kept[c] = i + 1; s_kept_at[c] = timer_ms(); }
+}
+/* A system call is no reason to lose one's place; sleeping, giving way or taking long is. */
+static bool kept(u32 c) {
+    if (!s_kept[c]) return false;
+    const tcb_t *t = &tasks[s_kept[c] - 1];
+    if ((t->state == TASK_READY || t->state == TASK_RUNNING) && t->burst && t->last == c && timer_ms() - s_kept_at[c] <= 4) return true;
+    s_kept[c] = 0;
+    return false;
+}
+static void collect(void) { for (u32 c = 1; c <= smp_user_cpus(); c++) if (s_on[c] && smp_user_back(c)) collect_one(c); }
+static bool any_back(void) { for (u32 c = 1; c <= smp_user_cpus(); c++) if (s_on[c] && smp_user_back(c)) return true; return false; }
+/* Bring it back now, wherever it is: it is about to end. */
+static void bring(u32 i) {
+    u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    u32 c = tasks[i].away;
+    if (c) { smp_user_pull(c); while (!smp_user_back(c)) __asm__ volatile ("pause"); collect_one(c); }
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+}
+static bool waits(u32 i) { return tasks[i].at_user && tasks[i].state == TASK_READY; }
+static u32 next_user(void) {
+    u32 best = NOBODY;
+    for (u32 i = 1; i < task_count; i++)
+        if (waits(i) && (best == NOBODY || light(&tasks[i]) > light(&tasks[best]) || (light(&tasks[i]) == light(&tasks[best]) && s_far[i] < s_far[best]))) best = i;
+    return best;
+}
+static void put(u32 i, u32 c, bool goes_on) {
+    tcb_t *t = &tasks[i];
+    if (!goes_on && !light(t) && s_far[i] > s_far_low) s_far_low = s_far[i];       /* it was the one who had least */
+    if (!goes_on) { t->turn = t->timeslice; t->use.first = t->use.first ? 1 : 0; }
+    t->state = TASK_RUNNING; t->away = t->last = (u8)c;
+    s_on[c] = i + 1; s_kept[c] = 0;
+    s_event = t->away_since = tsc();
+    smp_user_run(c, user_frame(t), t->sse_state, t->cr3, t->fs_base, t->gs_base);
+}
+/* Free processors get the threads that wait for one. leaves: the current one is just back from its wish. */
+static void place(bool leaves) {
+    u32 n = smp_user_cpus(), lazy = 0, open = 0;
+    if (leaves) {
+        tcb_t *t = &tasks[current_task]; u32 c = t->last;
+        if (c && s_kept[c] == current_task + 1) {
+            s_kept[c] = 0;
+            u32 i = t->turn ? current_task : next_user();
+            if (i == current_task) put(i, c, t->turn != 0);
+        }
+    }
+    for (u32 c = 1; c <= n; c++) if (!s_on[c] && !kept(c)) { open++; if (!smp_user_awake(c)) lazy |= 1u << c; }
+    while (open) {
+        u32 i = next_user();
+        if (i == NOBODY) return;
+        tcb_t *t = &tasks[i];
+        if (lx_wants_kernel(t->lx) && i != current_task) { user_frame(t)->int_no = SMP_PULLED; to_kernel(t); continue; }
+        u32 to = t->last && !s_on[t->last] && !s_kept[t->last] ? t->last : 0;
+        if (!to || (lazy >> to & 1)) for (u32 c = 1; c <= n; c++) if (!s_on[c] && !s_kept[c] && (!to || !(lazy >> c & 1))) { to = c; if (!(lazy >> c & 1)) break; }
+        put(i, to, false); open--;
+    }
+}
+/* Every tick: their time counts, signals reach them, and who had its turn makes room. */
+static void away_tick(void) {
+    u32 i = next_user(); bool hurry = i != NOBODY && light(&tasks[i]);
+    for (u32 c = 1; c <= smp_user_cpus(); c++) {
+        if (!s_on[c]) { if (kept(c) && tasks[s_kept[c] - 1].turn) tasks[s_kept[c] - 1].turn--; continue; }
+        tcb_t *t = &tasks[s_on[c] - 1];
+        t->total_ticks++; sched_use_tick(&t->use, timer_ms());
+        if (t->turn) t->turn--;
+        if (lx_wants_kernel(t->lx)) smp_user_pull(c);
+        else if (i != NOBODY && (!t->turn || hurry)) { smp_user_pull(c); if (hurry) { hurry = false; i = NOBODY; } }
+    }
+}
+bool sched_apart(void) { return s_idle != NOBODY; }
+#else
+static void bring(u32 i) { (void)i; }
+static bool sched_apart(void) { return false; }
+#endif
 static void scheduler_run(registers_t *r, int why) {
     const bool hardware_tick = why == RUN_TICK;
     (void)r;
@@ -204,7 +320,14 @@ static void scheduler_run(registers_t *r, int why) {
 
     tcb_t *cur = &tasks[current_task];
     charge(r, hardware_tick);
-    if (hardware_tick) { cur->total_ticks++; sched_row_tick(&s_row, light(cur)); sched_use_tick(&cur->use, timer_ms()); cur->beat = sched_beat_tick(cur->beat); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
+#ifdef CAREOS_SMP
+    const bool apart = sched_apart(), idling = apart && current_task == s_idle;
+    if (apart) { collect(); if (hardware_tick) away_tick(); }
+#else
+    const bool apart = false, idling = false;
+#endif
+    if (hardware_tick && idling) cpustat_tick_idle(current_task);
+    else if (hardware_tick) { cur->total_ticks++; sched_row_tick(&s_row, light(cur)); sched_use_tick(&cur->use, timer_ms()); cur->beat = sched_beat_tick(cur->beat); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
 
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
      * and wake timed sleepers whose deadline has passed. Task 0 is the desktop:
@@ -212,6 +335,7 @@ static void scheduler_run(registers_t *r, int why) {
     for (u32 i = 0; i < task_count; i++) {
         tcb_t *t = &tasks[i];
         if (i && t->state != TASK_DEAD && !t->held && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
+            bring(i);
             t->task_killed     = true;
             t->pending_signals = 0;
             ipc_task_exit((int)i);
@@ -220,7 +344,7 @@ static void scheduler_run(registers_t *r, int why) {
         if (t->state == TASK_BLOCKED && t->wake_at && (i32)(timer_ms() - t->wake_at) >= 0) {
             t->wake_at = 0;
             t->state   = TASK_READY;
-            if (!t->glance) woke(i); else s_used[i] = sched_placed(s_used[i], s_low, s_ticklen);
+            if (!t->glance) woke(i); else placed(i);
         }
     }
     if (cur->pending_signals & (1u << SIGINT)) {
@@ -229,18 +353,24 @@ static void scheduler_run(registers_t *r, int why) {
     }
 
     if (why == RUN_YIELD && cur->state == TASK_RUNNING) cur->beat = 0;       /* it gives way */
+#ifdef CAREOS_SMP
+    if (apart) {
+        if (why == RUN_YIELD && cur->state == TASK_RUNNING && cur->last && s_kept[cur->last] == current_task + 1) { s_kept[cur->last] = 0; cur->use.first = 0; }      /* sched_yield */
+        place(why == RUN_LEAVE);
+    }
+#endif
     u8 view[MAX_TASKS];
     bool favour = sched_row_ok(&s_row);
     for (u32 i = 0; i < task_count; i++)
-        view[i] = (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
+        view[i] = tasks[i].at_user || i == s_idle ? 0u : (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
                        (tasks[i].high || tasks[i].beat || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u));
 
     bool over = true;
-    if (why == RUN_WOKEN && cur->state == TASK_RUNNING) {
+    if (why == RUN_WOKEN && cur->state == TASK_RUNNING && !idling) {
         over = false;
         if (!sched_preempts(view, task_count, current_task)) return;
     }
-    if (hardware_tick && cur->state == TASK_RUNNING) {
+    if (hardware_tick && cur->state == TASK_RUNNING && !idling) {
         if (cur->ticks_remaining) cur->ticks_remaining--;            /* this tick was its own, whoever is next */
         over = !cur->ticks_remaining;
         if (!over && !sched_preempts(view, task_count, current_task)) return;
@@ -249,6 +379,7 @@ static void scheduler_run(registers_t *r, int why) {
     if (why == RUN_YIELD) view[current_task] &= (u8)~SCHED_RUNNABLE;          /* others, if there are any */
     u32 back = s_resume;
     u32 next = sched_pick(view, s_used, &s_low, task_count, current_task, &s_resume, over);
+    if (apart && !(view[next] & SCHED_RUNNABLE)) next = why == RUN_YIELD && cur->state == TASK_RUNNING ? current_task : s_idle;       /* nobody else */
 
     sched_row_next(&s_row, light(&tasks[next]));
     if (next == current_task) {
@@ -256,7 +387,14 @@ static void scheduler_run(registers_t *r, int why) {
         return;
     }
 
-    if (cur->state == TASK_RUNNING) cur->state = TASK_READY;
+#ifdef CAREOS_SMP
+    if (apart) {                                                      /* who comes back from now on: has it to ring? */
+        smp_bsp_mode = next == s_idle || tasks[next].personality == TASK_PERS_LINUX ? SMP_BSP_LOOKS : SMP_BSP_BUSY;
+        __sync_synchronize();
+        if (smp_bsp_mode == SMP_BSP_BUSY && any_back()) smp_self_kick();
+    }
+#endif
+    if (cur->state == TASK_RUNNING && why != RUN_LEAVE) cur->state = idling ? TASK_BLOCKED : TASK_READY;
     if (cur->kstack_size && *(u64 *)cur->kstack != KSTACK_CANARY)
         kernel_panic(0x5C0F, "kernel stack overflow in a Linux thread");
     tcb_t *nxt = &tasks[next];
@@ -269,8 +407,74 @@ static void scheduler_run(registers_t *r, int why) {
     if (!nxt->cr3) paging_switch_kernel();
     wrmsr_fs_base(nxt->fs_base);
     wrmsr_gs_base(nxt->gs_base);
-    switch_context(&cur->rsp, nxt->rsp, nxt->cr3, cur->sse_state, nxt->sse_state);
+    static u64 no_rsp; static u8 no_sse[512] __attribute__((aligned(16)));      /* of a stack that is left for good */
+    bool gone = why == RUN_LEAVE;
+    switch_context(gone ? &no_rsp : &cur->rsp, nxt->rsp, nxt->cr3, gone ? no_sse : cur->sse_state, nxt->sse_state);
 }
+
+#ifdef CAREOS_SMP
+/* The end of every way through the kernel (gdt_idt.c): a program's thread goes
+ * on in its own code, on another processor. Returns if that is not how it is. */
+void task_to_user(registers_t *r) {
+    if (!sched_apart()) return;
+    __asm__ volatile ("cli" ::: "memory");
+    tcb_t *t = &tasks[current_task];
+    if (t->personality != TASK_PERS_LINUX || (r->cs & 3) != 3) return;
+    extern void lx_last_look(registers_t *r);
+    lx_last_look(r);                                                  /* signals; it may end here */
+    __asm__ volatile ("cli" ::: "memory");
+    if (r != user_frame(t)) { registers_t c = *r; *user_frame(t) = c; }
+    user_frame(t)->int_no = 0;
+    __asm__ volatile ("fxsave %0" : "=m"(t->sse_state));
+    t->burst = false; t->at_user = true; t->state = TASK_READY; t->beat = 0;
+    scheduler_run(r, RUN_LEAVE);
+    kernel_panic(0x5C2F, "a thread that left goes on");
+}
+/* A thread came back and has the processor. */
+void isr_handler(registers_t *r);
+void away_back(registers_t *r) {
+    tcb_t *t = &tasks[current_task];
+    if (r->int_no == 14) __asm__ volatile ("mov %0, %%cr2" :: "r"(t->cr2));
+    if (r->int_no != SMP_PULLED) isr_handler(r);
+    task_to_user(r);
+    for (;;) {}
+}
+static void bsp_idle(void) {
+    for (;;) {
+        __asm__ volatile ("sti");
+        while (!any_back()) {
+            bool any = false;
+            for (u32 c = 1; c <= smp_user_cpus(); c++) any |= s_on[c] != 0;
+            if (any && tsc() - s_event < smp_spin * 4) { __asm__ volatile ("pause"); continue; }
+            __asm__ volatile ("cli");
+            smp_bsp_mode = SMP_BSP_ASLEEP;
+            __sync_synchronize();
+            if (!any_back()) __asm__ volatile ("sti; hlt; cli" ::: "memory");
+            smp_bsp_mode = SMP_BSP_LOOKS;
+            __asm__ volatile ("sti");
+        }
+        __asm__ volatile ("int $0x30");
+    }
+}
+static void bsp_ipi(registers_t *r) { smp_bsp_eoi(); scheduler_run(r, RUN_WOKEN); }
+void smp_bsp_stub(void);
+__asm__(".global smp_bsp_stub\nsmp_bsp_stub:\n  pushq $0\n  pushq $0xF1\n  jmp isr_common_stub\n");
+/* From now on programs run on the other processors, if there are any. */
+void sched_go_apart(void) {
+    if (!smp_user_cpus()) return;
+    int i = task_create("processor idle", bsp_idle);
+    if (i < 0) return;
+    tasks[i].state = TASK_BLOCKED;                                   /* picked when nobody is runnable, never otherwise */
+    idt_set_gate(SMP_VEC_BSP, (u32)(uintptr_t)smp_bsp_stub, GDT_CODE_SEG, 0x8E);
+    register_interrupt_handler(SMP_VEC_BSP, (isr_handler_t)bsp_ipi);
+    smp_spin = s_ticklen / 20;                                       /* 0.2 ms */
+    __asm__ volatile ("" ::: "memory");
+    s_idle = (u32)i;
+}
+#else
+void task_to_user(registers_t *r) { (void)r; }
+void sched_go_apart(void) {}
+#endif
 
 void hang_irq(registers_t *r);          /* gui/hang.c: interrupts an app call that stopped answering */
 void careshell_irq(registers_t *r);     /* gui/careshell.c: the same for the desktop's own UI */
@@ -404,7 +608,7 @@ int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) 
     t->rsp = (u64)sp;
     __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
 
-    s_used[slot] = s_low;
+    s_used[slot] = s_low; s_far[slot] = s_far_low;
     if (slot == task_count) task_count++;
     return (int)slot;
 }
@@ -545,7 +749,7 @@ void task_glance(bool on) { tasks[current_task].glance = on; }
  * instead of halting when one is, so background work gets the idle time. */
 bool sched_other_ready(void) {
     for (u32 i = 0; i < task_count; i++)
-        if (i != current_task && tasks[i].state == TASK_READY) return true;
+        if (i != current_task && (tasks[i].state == TASK_READY || tasks[i].away)) return true;
     return false;
 }
 
@@ -713,6 +917,7 @@ bool task_has_exited(int tid) {
 
 void task_kill(int tid) {
     if (tid < 0 || (u32)tid >= task_count) return;
+    bring((u32)tid);
     ipc_task_exit(tid);
     if (tasks[tid].state != TASK_DEAD && !tasks[tid].exit_signal) {
         tasks[tid].exit_signal  = SIGKILL;
@@ -791,6 +996,14 @@ void task_set_linux(int idx, u64 user_rsp, void *lx) {
     tasks[idx].user_rsp = user_rsp;
     tasks[idx].lx = lx;
     tasks[idx].fs_base = tasks[idx].gs_base = 0;
+#ifdef CAREOS_SMP
+    if (sched_apart()) {                                  /* it begins in its own code, elsewhere */
+        registers_t *r = user_frame(&tasks[idx]);
+        kmemset(r, 0, sizeof *r);
+        r->rip = tasks[idx].entry; r->rsp = user_rsp; r->cs = 0x1B; r->ss = 0x23; r->rflags = 0x202;
+        tasks[idx].at_user = true;
+    }
+#endif
 }
 void *task_lx(void) { return tasks[current_task].lx; }
 void task_set_fs_base(u64 base) { tasks[current_task].fs_base = base; wrmsr_fs_base(base); }
@@ -843,7 +1056,8 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     for (int i = 0; i < 15; i++) *--sp = 0;
     t->rsp = (u64)sp;
     __asm__ volatile ("fxsaveq %0" : "=m"(t->sse_state));       /* the child inherits the FPU state */
-    s_used[slot] = s_low;
+    s_used[slot] = s_low; s_far[slot] = s_far_low;
+    t->at_user = sched_apart();                                 /* its registers are where they have to be */
     t->state = TASK_READY;
     if (slot == task_count) task_count++;
     if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");
