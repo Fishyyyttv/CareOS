@@ -7,7 +7,7 @@
 #include "../apps/apps_common.h"
 #include "../apps/settings_index.h"
 
-void shell_launch(app_id_t app, const char *name);       /* gui/taskbar.c */
+#include "webopen.h"
 const char *shell_app_name(app_id_t app);                /* gui/taskbar.c */
 void app_home_path(char *out);
 
@@ -176,6 +176,7 @@ static void pick_app(void *ctx, u16 id) {
     (void)ctx;
     if (!id || id > NPICK) return;
     app_id_t app = PICK[id - 1].app;
+    if (app == APP_BROWSER && webopen_is_firefox()) { webopen(""); return; }     /* it brings its own size */
     rect_t r = s_open_world;
     window_t *w = wm_open_new(app, shell_app_name(app), r.x, r.y, r.w, r.h);
     if (!w) return;

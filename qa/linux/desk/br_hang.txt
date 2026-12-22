@@ -1,0 +1,24 @@
+# Firefox that starts and never shows a window: not for ever. All that waited goes to CareOS's own browser, with one notice
+# want Firefox did not start: no window after
+fox /usr/bin/bash -c "sleep 1000"
+foxlimit 4000
+clean
+browser http://10.0.2.100/one
+browser http://10.0.2.100/two
+wait 1000
+starting 1
+native 1 8000
+wait 1500
+starting 0
+shot br_hang
+clean
+foxlimit 90000
+browser http://10.0.2.100/one
+wait 1000
+starting 1
+ownbrowser 1
+native 0
+browser http://10.0.2.100/three
+native 1 4000
+starting 0
+ownbrowser 0

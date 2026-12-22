@@ -12,6 +12,7 @@ void webopen(const char *text);               /* an address or words to search f
 bool webopen_file(const char *path);          /* a page in Files; false: only Firefox opens those, and it is not the one */
 void webopen_new_window(void);                /* of Firefox, whatever the default is */
 bool webopen_starting(void);                  /* Firefox is on its way, without a window yet */
+extern u32 webopen_limit;                     /* ms Firefox has for its first window */
 void webopen_tick(void);                      /* the desktop's loop */
 void webopen_session_end(void);               /* log-out: nothing that waits opens for the next user */
 void webopen_register(void);                  /* Universal Search: CareOS's own, while Firefox is the default */

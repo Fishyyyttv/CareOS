@@ -529,6 +529,7 @@ static void care_use(void) { keyboard_super_use(); s_care_used = true; }
    and re-entry after Lock / Log Out / Switch User. Only opens a fresh
    Terminal if one isn't already open (Lock returns to an existing session). */
 static void enter_desktop(mouse_t *mouse) {
+    webopen_session_end();            /* what the user before still wished for */
     rc_care_run_startup();
     store_restore();                  /* this user's installed packages come back */
     carehub_cfg_load();               /* keyboard layout */

@@ -132,6 +132,16 @@ static bool step(u32 now) {                                 /* true: on to the n
     }
     if (word(&p, "out")) { say("", 0); return true; }        /* the runner does it: out click | out type T | out keys HEX.. | out wheel N | out roll N MS */
     if (word(&p, "isfox")) { ksprintf(got, "%d", webopen_is_firefox()); return settled(webopen_is_firefox() == (num(&p) != 0), now, 3000, got); }
+    if (word(&p, "starting")) { ksprintf(got, "%d", webopen_starting()); return settled(webopen_starting() == (num(&p) != 0), now, 3000, got); }
+    if (word(&p, "own")) {                                   /* own open | own front | own shelf: CareOS's browser, whatever the default */
+        window_t *o = wm_find_app(APP_BROWSER); rect_t r; bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out);
+        if (word(&p, "open")) { shell_launch_own(APP_BROWSER, "Browser"); return true; }
+        if (word(&p, "front")) return settled(o && o->focused, now, 3000, "it is not");
+        if (taskbar_slot_rect(APP_BROWSER, 0, &r)) mouse_to(r.x + r.w / 2, r.y + r.h / 2, 0); else { s_failed++; say("FAIL: ", "no place"); }
+        return true;
+    }
+    if (word(&p, "pip")) { extern void pip_run_qa(const char *); pip_run_qa(p); return true; }
+    if (word(&p, "foxlimit")) { webopen_limit = (u32)num(&p); return true; }
     if (word(&p, "openfile")) {                              /* a page of that name in the user's folder, made first */
         char full[256]; ksprintf(full, "/home/%s/%s", user_current_name(), p); p = full;
         fs_node_t *f = vfs_resolve_path(p);

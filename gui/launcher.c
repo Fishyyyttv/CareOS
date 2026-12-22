@@ -932,7 +932,7 @@ static void home_act(u32 kind, u32 arg) {
     case H_WINDOW: {
         window_t *w = wm_find_instance(arg);
         home_close();
-        if (w) shell_launch(w->app, w->title);
+        if (w) shell_show(w, w->title);
         return;
     }
     case H_APP:    home_open_app(arg); return;

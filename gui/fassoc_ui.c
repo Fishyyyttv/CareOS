@@ -22,6 +22,7 @@ static bool  s_always = false;
 
 bool fassoc_ui_visible(void) { return s_mode != UI_NONE; }
 
+static const char *app_name(app_id_t a) { return a == APP_BROWSER ? wl_prog_name(webopen_firefox()) : fassoc_app_name(a); }     /* only Firefox opens files */
 static const char *ext_in(const char *name) {
     const char *d = kstrrchr(name, '.');
     return (d && d[1]) ? d + 1 : NULL;
@@ -161,7 +162,7 @@ void fassoc_ui_draw(const mouse_t *m) {
             if (ff) wl_prog_icon(webopen_firefox(), r.x + 8, r.y + (r.h - 32) / 2, 32);
             else ui_app_icon(ui_icon_for_app(s_cand[i]), r.x + 8, r.y + (r.h - 32) / 2, 32);
             text_at(r.x + 52, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
-                    ff ? wl_prog_name(webopen_firefox()) : fassoc_app_name(s_cand[i]), COL_TEXT, 1, FONT_W_REGULAR);
+                    app_name(s_cand[i]), COL_TEXT, 1, FONT_W_REGULAR);
             if (s_cand[i] == def) {
                 i32 tw = gfx_str_role_width("Default", FONT_ROLE_UI, 0, FONT_W_BOLD);
                 text_at(r.x + r.w - tw - 14, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 0, FONT_W_REGULAR),
@@ -186,9 +187,9 @@ void fassoc_ui_draw(const mouse_t *m) {
             i32 ty = gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR);
             text_at(r.x + 12, ty, e, COL_TEXT, 1, FONT_W_BOLD);
             gfx_str_role_fit(r.x + 90, ty, r.w - 90 - 150, label, COL_DIM, FONT_ROLE_UI, 1, FONT_W_REGULAR);
-            i32 aw = gfx_str_role_width(fassoc_app_name(def), FONT_ROLE_UI, 1, FONT_W_BOLD);
+            i32 aw = gfx_str_role_width(app_name(def), FONT_ROLE_UI, 1, FONT_W_BOLD);
             gfx_rect_rounded(r.x + r.w - aw - 28, r.y + 4, aw + 20, r.h - 8, TK_R(8), COL_SURFACE3);
-            text_at(r.x + r.w - aw - 18, ty, fassoc_app_name(def), COL_ACCENT, 1, FONT_W_BOLD);
+            text_at(r.x + r.w - aw - 18, ty, app_name(def), COL_ACCENT, 1, FONT_W_BOLD);
         }
     }
 }

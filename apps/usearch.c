@@ -505,6 +505,8 @@ void us_note_command(const char *line) {
 
 void us_note_url(const char *url, const char *title) {
     if (!url || !*url) return;
+    u32 len = 0; while (url[len]) len++;
+    if (len >= US_PAYLOAD_MAX) return;                  /* half an address opens another page */
     u32 at = s_url_n;
     for (u32 i = 0; i < s_url_n; i++) if (s_eq(s_url[i], url)) { at = i; break; }
     if (at == s_url_n) { if (s_url_n < URL_N) s_url_n++; at = s_url_n - 1; }

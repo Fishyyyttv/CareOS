@@ -171,6 +171,7 @@ int main(void) {
     us_note_command("ls /home");                  /* dedup -> moves to front */
     us_note_url("https://example.org/", "Example Domain");
     us_note_url("https://careos.dev/docs", "");
+    { char big[200]; memset(big, 'x', 199); big[199] = 0; memcpy(big, "https://", 8); us_note_url(big, "Cut"); }     /* half an address opens another page: not kept */
     us_note_url("https://example.org/", "Example Domain");
     us_register_provider(&(us_provider_t){ "cmd", US_K_COMMAND, 0, cmd_search, fake_act, NULL });
     us_register_provider(&(us_provider_t){ "hist", US_K_HISTORY, 0, hist_search, fake_act, NULL });
@@ -180,6 +181,7 @@ int main(void) {
     assert(n == 2 && strcmp(res[0].title, "ls /home") == 0);
     n = us_search("careos", res, 8, NULL);
     assert(n == 1 && res[0].kind == US_K_HISTORY && strcmp(res[0].subtitle, "https://careos.dev/docs") == 0);
+    assert(us_search("cut", res, 8, NULL) == 0);
     n = us_search("example", res, 8, NULL);
     assert(n == 1 && strcmp(res[0].title, "Example Domain") == 0);
     n = us_search("browser history", res, 8, NULL);

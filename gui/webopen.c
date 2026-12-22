@@ -14,6 +14,7 @@ typedef struct { u8 kind; char s[TEXT]; } wish_t;
 static wish_t s_q[WISHES], s_now;             /* those that wait; the one Firefox was started with */
 static u32 s_nq, s_ses, s_t0, s_closing;      /* s_ses: the Firefox that opened the first window */
 static bool s_starting;
+u32 webopen_limit = 90000;                    /* slow computers take their time */
 #ifdef CAREOS_QA_WL
 char webopen_qa_prog[64];                     /* started in Firefox's place */
 #endif
@@ -53,30 +54,41 @@ static void own(const wish_t *w) {
     window_t *b = w->s[0] ? wm_find_app(APP_BROWSER) : 0;
     if (b) app_browser_open_url(b, w->s);
 }
+/* The first of those that wait becomes s_now. */
+static bool next(void) {
+    u64 f = lx_irq_save(); bool any = s_nq != 0;
+    if (any) { s_now = s_q[0]; s_nq--; for (u32 i = 0; i < s_nq; i++) s_q[i] = s_q[i + 1]; }
+    lx_irq_restore(f);
+    return any;
+}
+/* w did not open in Firefox: neither will what waits behind it. */
 static void fell(const wish_t *w, const char *why) {
     serial_write("[browser] Firefox did not start: "); serial_write(why); serial_write("\n");
     notify_push_ex(APP_BROWSER, "Firefox did not start", w->kind == W_FILE ? "Pick another app for the page." : "CareOS's own browser is open instead.", 0, 0, 0);
     own(w);
+    while (next()) own(&s_now);
 }
 void webopen_tick(void) {
     char why[64]; u32 now = timer_ms();
     if (!s_starting && !s_nq) return;
     window_t *w = window();
     if (s_starting) {
-        if (!w && linux_session_alive(s_ses)) return;
+        bool runs = linux_session_alive(s_ses), late = now - s_t0 > webopen_limit;
+        if (!w && runs && !late && webopen_is_firefox()) return;
         s_starting = false;
-        if (!w) { ksprintf(why, "it ended after %u ms", now - s_t0); s_ses = 0; fell(&s_now, why); return; }
+        if (!w && (!runs || late)) {
+            ksprintf(why, late ? "no window after %u ms" : "it ended after %u ms", now - s_t0);
+            if (runs) linux_session_kill(s_ses);
+            s_ses = 0; fell(&s_now, why); return;
+        }
     }
     if (!s_nq) return;
-    if (!w && s_ses && linux_session_alive(s_ses)) {      /* its last window is gone, it is still tidying up */
+    if (!w && s_ses && linux_session_alive(s_ses) && webopen_is_firefox()) {      /* its last window is gone, it is still tidying up */
         if (!s_closing) s_closing = now ? now : 1;
         if (now - s_closing < 10000) return;
     }
     s_closing = 0;
-    u64 f = lx_irq_save();
-    s_now = s_q[0]; s_nq--;
-    for (u32 i = 0; i < s_nq; i++) s_q[i] = s_q[i + 1];
-    lx_irq_restore(f);
+    if (!next()) return;
 
     if (s_now.kind != W_WINDOW && !webopen_is_firefox()) { own(&s_now); return; }
     if (s_now.kind == W_OPEN && !s_now.s[0] && w) { shell_show(w, "Firefox"); return; }

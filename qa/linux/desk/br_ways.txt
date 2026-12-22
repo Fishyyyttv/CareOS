@@ -1,0 +1,46 @@
+# CareOS's own browser beside a default Firefox, and the lesser ways to open a browser (a stand-in for Firefox never shows a window)
+fox /usr/bin/bash -c "sleep 1000"
+clean
+own open
+own front
+home
+wait 700
+at 725 524
+down 0
+wait 60
+up 0
+wait 900
+starting 0
+own front
+own shelf
+down 1
+wait 60
+up 1
+wait 600
+shelf
+shot br_ways
+pip browser
+starting 1
+native 1
+clean
+do logout
+wait 4000
+clean
+fox /usr/bin/bash -c "sleep 1000"
+at 600 300
+down 1
+wait 100
+at 800 500
+wait 100
+at 1000 700
+wait 100
+up 1
+wait 600
+shot br_box
+key 150
+key 150
+key 150
+key 150
+key 1c
+starting 1
+native 0

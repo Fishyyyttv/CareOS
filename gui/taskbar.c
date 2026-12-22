@@ -822,6 +822,9 @@ static void pip_run(const char *text) {
     kstrcpy(s_pip_reply, "I can't do that yet. Try an app, \"tile\" or \"dark\".");
 }
 
+#ifdef CAREOS_QA_WL
+void pip_run_qa(const char *s) { pip_run(s); }
+#endif
 static void pippop_draw(void) {
     pippop_t P;
     pippop_layout(&P);
@@ -1413,6 +1416,7 @@ static void do_pin_app(u32 d, u32 a) {
     const char *flow = wm_desktop_name(d);
     if (app == APP_LINUX) { notify_push("Shelf", "Linux programs open from Home and cannot be pinned yet.", g_theme->ac); return; }
     if (app == APP_SCRIPT) { notify_push("Shelf", "Installed apps open from Home and cannot be pinned yet.", g_theme->ac); return; }
+    if (app == APP_NONE) { notify_push("Shelf", "The browser pinned here is Firefox. Settings > Default apps changes that.", g_theme->ac); return; }
     int r = pins_toggle(d, app);
     if (r < 0) ksprintf(msg, "%s already has %u pinned apps. Unpin one first.", flow, (u32)SP_PIN_MAX);
     else if (r) ksprintf(msg, "%s is pinned to %s.", shell_app_name(app), flow);
@@ -1458,7 +1462,7 @@ bool shelf_handle_mouse(mouse_t *m) {
         for (int i = 0; i < L.n; i++) {
             if (!over(L.slots[i].rect)) continue;
             app_id_t app = L.slots[i].app;
-            if (is_browser(app, L.slots[i].prog) && webopen_is_firefox()) app = APP_BROWSER;
+            if (webopen_is_firefox()) app = is_browser(app, L.slots[i].prog) ? APP_BROWSER : app == APP_BROWSER ? APP_NONE : app;   /* the pin is Firefox's */
             careshell_post(do_pin_app, g_current_desktop, app);
             return true;
         }
@@ -1563,7 +1567,7 @@ bool taskbar_animate(const mouse_t *m) {
 
 /* Where an app's Shelf icon is right now: the point its window travels to when
  * it is minimized and comes back from. */
-u32 taskbar_slots(void) { shelf_t L; shelf_layout(&L); u32 n = 0; for (int i = 0; i < L.n; i++) n += L.slots[i].app == APP_LINUX; return n; }   /* QA */
+u32 taskbar_slots(void) { shelf_t L; shelf_layout(&L); u32 n = 0; for (int i = 0; i < L.n; i++) n += L.slots[i].app == APP_LINUX && L.slots[i].win; return n; }   /* QA */
 bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out) {
     if (shelf_hidden()) return false;
     shelf_t L;

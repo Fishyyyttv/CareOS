@@ -27,6 +27,7 @@ bool usearch_open = false;
 
 extern app_id_t launcher_entry_app(const app_entry_t *e);       /* gui/launcher.c   */
 #include "webopen.h"
+#include "fassoc.h"
 void search_glue_register(void);                                    /* gui/search_glue.c */
 void search_glue_tick(void);
 
@@ -77,6 +78,7 @@ static bool apps_activate(const us_result_t *r, u32 act, void *ctx) {
     const app_entry_t *e = appdb_find(r->payload);
     if (!e) return false;
     app_id_t a = launcher_entry_app(e);
+    if (a == APP_BROWSER) { shell_launch(a, e->name); return true; }
     if (a != APP_NONE) {
         i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
         app_default_size(a, sw, sh, &ww, &wh);
@@ -150,6 +152,7 @@ static bool files_activate(const us_result_t *r, u32 act, void *ctx) {
     u32 copy_act = is_dir ? 1u : 2u;
     if (act == copy_act) { to_clipboard(r->payload); return true; }
     if (is_dir || act == 1 || us_ext_class(n->name) == US_X_IMAGE) { reveal_in_files(n); return true; }
+    if (fassoc_default_app(n->name) == APP_BROWSER) return fassoc_open(r->payload);
     window_t *ew = open_or_focus(APP_EDITOR, "Editor");
     if (!ew) return false;
     kstrncpy(ew->editor_path, r->payload, FS_PATH_MAX - 1);

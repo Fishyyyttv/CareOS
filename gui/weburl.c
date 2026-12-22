@@ -16,8 +16,9 @@ static bool starts(const char *s, u32 n, const char *w) {
     for (; w[i]; i++) if (i >= n || (s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]) != w[i]) return false;
     return true;
 }
-/* host[:port], then nothing or "/...", "?..." or "#...". *local: it is this machine's own name. */
-static bool is_host(const char *s, u32 n, bool *local) {
+/* host[:port], then nothing or "/...", "?..." or "#...". *scheme: what it needs in front: this machine
+ * has no https, and before a port "careos.org" could pass for a scheme itself. */
+static bool is_host(const char *s, u32 n, const char **scheme) {
     u32 h = 0, dots = 0;
     for (; h < n && (alnum(s[h]) || s[h] == '-' || s[h] == '.' || (u8)s[h] >= 0x80); h++) {
         if (s[h] != '.') continue;
@@ -25,11 +26,12 @@ static bool is_host(const char *s, u32 n, bool *local) {
         dots++;
     }
     if (!h || s[0] == '-' || s[h - 1] == '.') return false;
-    *local = h == 9 && starts(s, n, "localhost");
+    bool local = h == 9 && starts(s, n, "localhost");
     u32 e = h;
-    if (e < n && s[e] == ':') { u32 p = ++e; while (e < n && s[e] >= '0' && s[e] <= '9') e++; if (e == p) return false; }
+    if (e < n && s[e] == ':') { u32 p = ++e; while (e < n && s[e] >= '0' && s[e] <= '9') e++; if (e == p) return false; *scheme = e == p + 3 && starts(s + p, 3, "443") ? "https://" : "http://"; }
+    else if (local) *scheme = "http://";
     if (e < n && s[e] != '/' && s[e] != '?' && s[e] != '#') return false;
-    return dots || (*local && n > h);
+    return dots || (local && n > h);
 }
 bool weburl_from_text(const char *in, char *out, u32 cap) {
     to_t t = { out, 0, cap, false };
@@ -37,12 +39,12 @@ bool weburl_from_text(const char *in, char *out, u32 cap) {
     u32 n = 0; while (in[n]) n++;
     while (n && blank(in[n - 1])) n--;
     if (!n) return false;
-    bool spaces = false, local = false;
+    bool spaces = false; const char *front = "";
     for (u32 i = 0; i < n; i++) spaces |= blank(in[i]);
     u32 scheme = starts(in, n, "https://") ? 8 : starts(in, n, "http://") ? 7 : 0;
     if (scheme == n) return false;
-    if (scheme || (!spaces && is_host(in, n, &local))) {
-        if (local) puts_(&t, "http://");
+    if (scheme || (!spaces && is_host(in, n, &front))) {
+        puts_(&t, scheme ? "" : front);
         for (u32 i = 0; i < n; i++) if ((u8)in[i] <= 32 || in[i] == 127 || in[i] == '"') hex(&t, in[i]); else put(&t, in[i]);
         return done(&t);
     }

@@ -179,12 +179,15 @@ const char *fassoc_label_for(const char *filename) {
     ftype_t *t = type_of(filename);
     return t ? t->label : "File";
 }
-app_id_t fassoc_default_app(const char *filename) {
-    ftype_t *t = type_of(filename);
-    if (!t || !t->nh) return APP_NONE;
+static app_id_t opener(const ftype_t *t) {
+    if (!t->nh) return APP_NONE;
     app_id_t a = t->user != APP_NONE ? t->user : t->h[0];
     if (a == APP_BROWSER && !webopen_is_firefox()) a = t->nh > 1 ? t->h[1] : APP_NONE;     /* CareOS's own shows no files */
     return a;
+}
+app_id_t fassoc_default_app(const char *filename) {
+    ftype_t *t = type_of(filename);
+    return t ? opener(t) : APP_NONE;
 }
 u32 fassoc_handlers(const char *filename, app_id_t *out, u32 max) {
     ftype_t *t = type_of(filename);
@@ -210,7 +213,7 @@ bool fassoc_type_at(u32 i, const char **ext, const char **mime, const char **lab
     if (ext) *ext = t->ext;
     if (mime) *mime = t->mime;
     if (label) *label = t->label;
-    if (def) *def = t->user != APP_NONE ? t->user : (t->nh ? t->h[0] : APP_NONE);
+    if (def) *def = opener(t);
     return true;
 }
 
