@@ -28,15 +28,21 @@ bool wl_xs_view(wl_xs_t *x, wl_view_t *v) {
         i32 px = (s->sx >> 8) + g.x, py = (s->sy >> 8) + g.y;
         if (px + g.w <= s->pw && py + g.h <= s->ph) { v->px = s->px + (u64)(u32)py * (u32)s->pw + (u32)px; v->stride = (u32)s->pw; v->opaque = !s->alpha; return true; }
     }
-    if (x->cw != g.w || x->ch != g.h || !x->comp) {
+    bool fresh = x->cw != g.w || x->ch != g.h || !x->comp;
+    if (fresh) {
         wl_pixels_free(x->h.c, x->comp, x->cw, x->ch); x->cw = x->ch = 0;
         if (!(x->comp = wl_pixels(x->h.c, g.w, g.h))) return false;
         x->cw = g.w; x->ch = g.h; x->dirty = true;
     }
     if (x->dirty) {
-        kmemset(x->comp, 0, (size_t)(u32)g.w * (u32)g.h * 4);
-        wl_surf_draw(s, x->comp, g.w, g.h, -g.x, -g.y);
-        x->dirty = false;
+        wl_rect_t all = { 0, 0, g.w, g.h }, in = { 0, 0, 0, 0 };
+        u64 laid = wl_surf_laid(s, -g.x, -g.y, 1);
+        wl_surf_fresh(s, -g.x, -g.y, &in);
+        if (fresh || laid != x->laid) in = all;             /* else only what changed */
+        i32 x0 = maxi(in.x, 0), x1 = mini(in.x + in.w, g.w), y1 = mini(in.y + in.h, g.h);
+        for (i32 y = maxi(in.y, 0); y < y1 && x0 < x1; y++) kmemset(x->comp + (u64)(u32)y * (u32)g.w + (u32)x0, 0, (size_t)(x1 - x0) * 4);
+        if (in.w) wl_surf_draw(s, x->comp, g.w, g.h, -g.x, -g.y, &in);
+        x->laid = laid; x->dirty = false;
     }
     v->px = x->comp; v->stride = (u32)x->cw; v->opaque = !s->alpha;
     return true;

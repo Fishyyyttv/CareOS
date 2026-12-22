@@ -56,11 +56,7 @@ void lx_vm_put(lx_vm_t *vm) {
     kfree(vm);
 }
 
-static const lx_region_t *region_at(const lx_mm_t *mm, u64 va) {
-    for (u32 i = 0; i < mm->n; i++)
-        if (mm->r[i].start <= va && va < mm->r[i].end) return &mm->r[i];
-    return 0;
-}
+#define region_at lx_mm_at
 
 /* Not again and again when there is nothing left to give. */
 bool lx_reclaim(u64 frames) {

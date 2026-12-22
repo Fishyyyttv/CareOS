@@ -12,14 +12,23 @@ void lx_mm_reset(lx_mm_t *mm) {
     mm->brk_start = mm->brk_cur = 0;
 }
 
+/* The first region that ends behind va (n: none). They are in order and apart;
+ * a browser has thousands, and every page fault asks. */
+static u32 first(const lx_mm_t *mm, u64 va) {
+    u32 lo = 0, hi = mm->n;
+    while (lo < hi) { u32 m = (lo + hi) / 2; if (mm->r[m].end > va) hi = m; else lo = m + 1; }
+    return lo;
+}
 static bool overlaps(const lx_mm_t *mm, u64 s, u64 e, u64 *lowest) {
-    bool any = false;
-    for (u32 i = 0; i < mm->n; i++)
-        if (mm->r[i].start < e && s < mm->r[i].end) {
-            if (!any || mm->r[i].start < *lowest) *lowest = mm->r[i].start;
-            any = true;
-        }
-    return any;
+    u32 i = first(mm, s);
+    if (i >= mm->n || mm->r[i].start >= e) return false;
+    *lowest = mm->r[i].start;
+    return true;
+}
+
+const lx_region_t *lx_mm_at(const lx_mm_t *mm, u64 va) {
+    u32 i = first(mm, va);
+    return i < mm->n && mm->r[i].start <= va ? &mm->r[i] : 0;
 }
 
 u64 lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed) {
@@ -76,15 +85,15 @@ static void ins_at(lx_mm_t *mm, u32 i, lx_region_t r) {   /* a new region pointi
 
 /* Would cutting [s,e) split a region in two? */
 static bool cut_splits(const lx_mm_t *mm, u64 s, u64 e) {
-    for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < s && mm->r[i].end > e) return true;
-    return false;
+    u32 i = first(mm, s);
+    return i < mm->n && mm->r[i].start < s && mm->r[i].end > e;
 }
 
 /* Remove [s,e) from every region; the caller checked there is room for a split. */
 static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap)(void *, u64, u64), void *ctx) {
-    for (u32 i = 0; i < mm->n; i++) {
+    for (u32 i = first(mm, s); i < mm->n; i++) {
         lx_region_t *r = &mm->r[i];
-        if (!(r->start < e && s < r->end)) continue;
+        if (r->start >= e) return;
         if (r->start < s && r->end > e) {
             lx_region_t tail = *r; tail.start = e;
             if (tail.file) tail.foff += e - r->start;
@@ -111,12 +120,11 @@ int lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags) {
 int lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void *file, u64 foff) {
     if (start >= end) return -LX_EINVAL;
     u32 removed = 0;
-    for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start >= start && mm->r[i].end <= end) removed++;
+    for (u32 i = first(mm, start); i < mm->n && mm->r[i].end <= end; i++) if (mm->r[i].start >= start) removed++;
     u32 need = mm->n - removed + (cut_splits(mm, start, end) ? 1 : 0) + 1;
     if (need > LX_MM_MAX) return -LX_ENOMEM;
     cut(mm, start, end, 0, 0);
-    u32 i = 0;
-    while (i < mm->n && mm->r[i].start < start) i++;
+    u32 i = first(mm, start);
     lx_region_t nr = {start, end, prot, flags, file, file ? foff : 0};
     ins_at(mm, i, nr);
     /* Merge with matching neighbours so brk growth and adjacent mmaps do not fill the table. */
@@ -139,7 +147,7 @@ int lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap)(void *ctx, u64 s
 int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
     if (start >= end) return -LX_EINVAL;
     u64 at = start; u32 splits = 0;
-    for (u32 i = 0; i < mm->n && at < end; i++) {          /* [start,end) must be fully mapped */
+    for (u32 i = first(mm, start); i < mm->n && at < end; i++) {          /* [start,end) must be fully mapped */
         if (mm->r[i].end <= at) continue;
         if (mm->r[i].start > at) return -LX_ENOMEM;
         if ((prot & LX_PROT_W) && mm->r[i].file && (mm->r[i].flags & 1u) && !(mm->r[i].flags & LX_REGION_MAYWRITE))
@@ -150,9 +158,10 @@ int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
     }
     if (at < end) return -LX_ENOMEM;
     if (mm->n + splits > LX_MM_MAX) return -LX_ENOMEM;
-    for (u32 i = 0; i < mm->n; i++) {
+    for (u32 i = first(mm, start); i < mm->n; i++) {
         lx_region_t *r = &mm->r[i];
-        if (!(r->start < end && start < r->end)) continue;
+        if (r->start >= end) break;
+        if (r->end <= start) continue;
         if (r->start < start) {                              /* split off the head */
             lx_region_t head = *r; head.end = start;
             if (r->file) r->foff += start - r->start;

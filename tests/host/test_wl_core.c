@@ -383,9 +383,52 @@ static void t_fuzz(void) {
     stop(&K); CHECK(s_live == live && deaths > 100); if (s_live != live) printf("  fds left: %d\n", s_live - live);
     wl_kbd_focus(0); wl_pointer_move(0, 0, 0, 0);
 }
+/* Only what changed is drawn again, and the picture is the one drawing everything gives. */
+static u32 pick(u32 n) { static u32 s = 12345; s = s * 1103515245u + 12345u; return (s >> 8) % n; }
+extern u64 wl_drawn;
+static void t_damage(void) {
+    enum { W = 200, H = 150, SW = 60, SH = 40 };
+    reset(); start(&K, &s_con); wl_view_t v; u32 p = pool(&K, 400000), big = buffer(&K, p, 0, W, H, 1), sb[3], ss[3], su[3], sv[3];
+    fill(0, W * H, 0xff102030);
+    win_t w = window(&K, big);
+    for (u32 i = 0; i < 3; i++) {
+        sb[i] = buffer(&K, p, 200000 + i * 20000, SW, SH, i == 0); fill(200000 + i * 20000, SW * SH, 0x80400000u + i * 777);
+        ss[i] = surface(&K); su[i] = K.next++; sv[i] = K.next++;
+        msg(&K, K.sub, 1, "uuu", su[i], ss[i], w.s); msg(&K, su[i], 1, "uu", 10 + 45 * i, 20 + 30 * i); msg(&K, su[i], 5, ""); msg(&K, K.vp, 1, "uu", sv[i], ss[i]); show(&K, ss[i], sb[i]);
+    }
+    msg(&K, w.s, 6, ""); CHECK(wl_top_view(s_top, &v));
+    u32 dot = 0xffffffff; memcpy(s_pool->b + 200000 + (5 * SW + 7) * 4, &dot, 4);
+    msg(&K, ss[0], 1, "uuu", sb[0], 0, 0); msg(&K, ss[0], 9, "uuuu", 7, 5, 1, 1); msg(&K, ss[0], 6, "");
+    u64 was = wl_drawn; wl_top_view(s_top, &v); CHECK(v.px[25 * v.stride + 17] == dot && wl_drawn > was && wl_drawn - was < 100);
+    was = wl_drawn; msg(&K, w.s, 6, ""); wl_top_view(s_top, &v); CHECK(wl_drawn == was);         /* nothing new at all */
+    static u32 seen[W * H]; int bad = 0;
+    for (u32 n = 0; n < 1500 && !bad; n++) {
+        for (u32 k = pick(4); k-- > 0;) {
+            u32 i = pick(4), bw = i == 3 ? W : SW, bh = i == 3 ? H : SH, off = i == 3 ? 0 : 200000 + i * 20000, sf = i == 3 ? w.s : ss[i];
+            u32 x = pick(bw), y = pick(bh), rw = 1 + pick(bw - x), rh = 1 + pick(bh - y), a = pick(3) * 127, c = (i == 3 ? 255 : a) << 24 | (a ? pick(a + 1) * 0x010101 : 0);
+            for (u32 r = y; r < y + rh; r++) fill(off + (r * bw + x) * 4, rw, c);
+            msg(&K, sf, 1, "uuu", i == 3 ? big : sb[i], 0, 0);
+            if (pick(2)) msg(&K, sf, 9, "uuuu", x, y, rw, rh); else msg(&K, sf, 2, "uuuu", 0, 0, 9999, 9999);
+            if (i < 3 && !pick(6)) msg(&K, su[i], 1, "uu", pick(W), pick(H));
+            if (i < 3 && !pick(6)) { if (pick(3)) msg(&K, sv[i], 2, "uu", 1 + pick(150), 1 + pick(120)); else msg(&K, sv[i], 2, "uu", -1, -1); }
+            if (i < 3 && !pick(6)) { if (pick(3)) msg(&K, sv[i], 1, "uuuu", pick(20) * 256, pick(20) * 256, (1 + pick(40)) * 256, (1 + pick(20)) * 256); else msg(&K, sv[i], 1, "uuuu", -256, -256, -256, -256); if (pick(2)) msg(&K, sv[i], 2, "uu", 77, 33); }
+            msg(&K, sf, 6, "");
+            if (!pick(5)) msg(&K, w.s, 6, "");
+        }
+        if (wl_client_dead(K.c)) { bad = 2; break; }
+        wl_top_view(s_top, &v);
+        for (u32 y = 0; y < H; y++) memcpy(seen + y * W, v.px + y * v.stride, W * 4);
+        msg(&K, w.s, 6, ""); if (wl_top_view(s_top, &v)) for (u32 y = 0; y < H; y++) memcpy(seen + y * W, v.px + y * v.stride, W * 4);
+        msg(&K, w.xs, 3, "uuuu", 0, 0, W - 1, H); msg(&K, w.s, 6, ""); wl_top_view(s_top, &v);
+        msg(&K, w.xs, 3, "uuuu", 0, 0, W, H); msg(&K, w.s, 6, ""); wl_top_view(s_top, &v);     /* another size: all of it is drawn */
+        for (u32 y = 0; y < H; y++) if (memcmp(seen + y * W, v.px + y * v.stride, W * 4)) bad = 1;
+    }
+    CHECK(!bad); if (bad == 2) { ev_t *e = find(&K, 1, 0); printf("died: %s\n", e ? (char *)&e->w[3] : "?"); }
+    stop(&K);
+}
 int main(void) {
     wl_init(&OPS, 1280, 720);
-    t_registry(); t_wire(); t_shm(); t_picture(); t_dot(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_drag(); t_late(); t_limits(); t_fuzz();
+    t_registry(); t_wire(); t_shm(); t_picture(); t_dot(); t_settled(); t_configure(); t_sub(); t_damage(); t_popup(); t_pointer(); t_keys(); t_clip(); t_drag(); t_late(); t_limits(); t_fuzz();
     printf(fails ? "test_wl_core: %d failed\n" : "test_wl_core: ok\n", fails);
     return fails != 0;
 }

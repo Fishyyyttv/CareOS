@@ -37,21 +37,23 @@ void wl_surface_init(wl_surf_t *s) { s->pend.scale = s->cache.scale = 1; no_dama
 
 /* ── our copy ─────────────────────────────────────────────────────────────── */
 static void unshow(wl_surf_t *s) { wl_pixels_free(s->h.c, s->px, s->pw, s->ph); s->px = 0; s->pw = s->ph = s->w = s->h_ = 0; }
-static bool load(wl_surf_t *s, wl_st_t *t) {
+static bool load(wl_surf_t *s, wl_st_t *t, wl_rect_t *got) {
     wl_bufd_t *d = t->buf;
     i32 x0 = 0, y0 = 0, x1 = d->w, y1 = d->h;
+    *got = (wl_rect_t){ 0, 0, 0, 0 };
     if (s->px && s->pw == d->w && s->ph == d->h && s->alpha == d->alpha) {
         if (!t->vp_src && !t->vp_dst) {                     /* only what it says changed */
             x0 = mini(t->bx0, sat((i64)t->sx0 * t->scale)); y0 = mini(t->by0, sat((i64)t->sy0 * t->scale));
             x1 = maxi(t->bx1, sat((i64)t->sx1 * t->scale)); y1 = maxi(t->by1, sat((i64)t->sy1 * t->scale));
-        } else if (t->bx0 >= t->bx1 && t->sx0 >= t->sx1) x1 = 0;
+        } else if (t->sx0 >= t->sx1) { x0 = t->bx0; y0 = t->by0; x1 = t->bx1; y1 = t->by1; }
         x0 = maxi(x0, 0); y0 = maxi(y0, 0); x1 = mini(x1, d->w); y1 = mini(y1, d->h);
     } else {
         unshow(s);
         if (!(s->px = wl_pixels(s->h.c, d->w, d->h))) return false;
         s->pw = d->w; s->ph = d->h; s->alpha = d->alpha;
     }
-    if (x0 >= x1) return true;
+    if (x0 >= x1 || y0 >= y1) return true;
+    *got = (wl_rect_t){ x0, y0, x1 - x0, y1 - y0 };
     for (i32 y = y0; y < y1; y++) {
         u32 *row = s->px + (u64)y * (u32)s->pw + x0, n = (u32)(x1 - x0);
         if (!wl_ops->fd_read(d->pool->fd, (u64)d->off + (u64)y * d->stride + (u32)x0 * 4, row, n * 4)) kmemset(row, 0, n * 4);
@@ -76,13 +78,26 @@ static bool list_add(wl_surf_t ***l, u32 *n, u32 *cap, wl_surf_t *s) {
 static void list_del(wl_surf_t **l, u32 *n, const wl_surf_t *s) {
     for (u32 i = 0; i < *n; i++) if (l[i] == s) { for (; i + 1 < *n; i++) l[i] = l[i + 1]; (*n)--; return; }
 }
+static void unite(wl_rect_t *u, i64 x0, i64 y0, i64 x1, i64 y1) {
+    if (x0 >= x1 || y0 >= y1) return;
+    if (u->w) { if (u->x < x0) x0 = u->x; if (u->y < y0) y0 = u->y; if ((i64)u->x + u->w > x1) x1 = (i64)u->x + u->w; if ((i64)u->y + u->h > y1) y1 = (i64)u->y + u->h; }
+    *u = (wl_rect_t){ sat(x0), sat(y0), sat(x1 - sat(x0)), sat(y1 - sat(y0)) };
+}
+/* Pixels g of its picture changed: which of what is shown do they touch? */
+static void freshen(wl_surf_t *s, wl_rect_t g) {
+    i64 x0 = (i64)g.x * 256 - s->sx, y0 = (i64)g.y * 256 - s->sy, x1 = x0 + (i64)g.w * 256, y1 = y0 + (i64)g.h * 256;
+    if (s->scaled) { x0 = x0 * s->w / s->sw - 2; x1 = x1 * s->w / s->sw + 2; y0 = y0 * s->h_ / s->sh - 2; y1 = y1 * s->h_ / s->sh + 2; }
+    else { x0 >>= 8; y0 >>= 8; x1 >>= 8; y1 >>= 8; }
+    unite(&s->fresh, x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > s->w ? s->w : x1, y1 > s->h_ ? s->h_ : y1);
+}
 static void apply(wl_surf_t *s) {
     wl_st_t *t = &s->cache;
+    wl_rect_t got = { 0, 0, 0, 0 };
     s->cached = false;
     if (t->has_input) { rgn_free(s->h.c, s->input); s->input = t->input; t->input = 0; t->has_input = false; }
     if (t->has_buf) {
         if (!t->buf) unshow(s);
-        else { load(s, t); release(t->buf); t->buf = 0; }
+        else { load(s, t, &got); release(t->buf); t->buf = 0; }
         t->has_buf = false;
     }
     no_damage(t);
@@ -97,6 +112,7 @@ static void apply(wl_surf_t *s) {
         s->w = t->vp_dst ? t->dw : maxi(1, s->sw / 256); s->h_ = t->vp_dst ? t->dh : maxi(1, s->sh / 256);
         s->sx *= t->scale; s->sy *= t->scale; s->sw *= t->scale; s->sh *= t->scale;      /* in pixels of the buffer */
         s->scaled = s->sw != s->w * 256 || s->sh != s->h_ * 256 || ((s->sx | s->sy) & 255);
+        if (got.w) freshen(s, got);
     }
     wl_cb_t **e = &s->cbs; while (*e) e = &(*e)->next;
     *e = t->cbs; t->cbs = 0;
@@ -146,35 +162,70 @@ void wl_surf_frame(wl_surf_t *s, u32 ms) {
     for (u32 i = 0; i < s->nk; i++) if (s->kids[i]) wl_surf_frame(s->kids[i], ms);
 }
 
+#ifdef HOST_TEST
+u64 wl_drawn;                               /* pixels looked at */
+#endif
 #define HALVES (1u << 23 | 1u << 7)         /* one half in both channels, for rounding */
 static inline u32 over(u32 d, u32 s) {
     u32 a = 255 - (s >> 24);
     if (!a) return s;
     u32 rb = (d & 0xff00ff) * a + HALVES, ag = (d >> 8 & 0xff00ff) * a + HALVES;
     rb = (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff; ag = (ag + (ag >> 8 & 0xff00ff)) & 0xff00ff00;
+    rb += s & 0xff00ff; ag = (ag >> 8) + (s >> 8 & 0xff00ff);
     /* a program may send colours above their alpha: no carry into the neighbour */
-    u32 o = 0;
-    for (u32 sh = 0; sh < 32; sh += 8) { u32 v = (s >> sh & 255) + ((rb | ag) >> sh & 255); o |= (v > 255 ? 255 : v) << sh; }
-    return o;
+    u32 c = rb & 0x1000100, e = ag & 0x1000100;
+    if (c | e) { rb |= c - (c >> 8); ag |= e - (e >> 8); }
+    return (rb & 0xff00ff) | (ag & 0xff00ff) << 8;
 }
-static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y) {
-    i32 x0 = maxi(x, 0), y0 = maxi(y, 0), x1 = mini(sat((i64)x + s->w), w), y1 = mini(sat((i64)y + s->h_), h);
+static inline void put(u32 *d, u32 p) { if (p >= 0xff000000u) *d = p; else if (p) *d = over(*d, p); }
+static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in) {
+    i32 x0 = maxi(maxi(x, 0), in->x), y0 = maxi(maxi(y, 0), in->y), x1 = mini(mini(sat((i64)x + s->w), w), sat((i64)in->x + in->w)), y1 = mini(mini(sat((i64)y + s->h_), h), sat((i64)in->y + in->h));
+    if (!s->scaled) { i64 e = (i64)x + s->pw - (s->sx >> 8); if (e < x1) x1 = sat(e); }     /* no further than its picture */
+    if (x0 >= x1) return;
+    const i64 den = 2 * (i64)s->w, first = ((i64)(x0 - x) * 2 + 1) * s->sw, dq = 2 * (i64)s->sw / den, dr = 2 * (i64)s->sw % den;
+#ifdef HOST_TEST
+    if (x1 > x0 && y1 > y0) wl_drawn += (u64)(x1 - x0) * (u64)(y1 - y0);
+#endif
     for (i32 r = y0; r < y1; r++) {
         i64 v = !s->scaled ? (s->sy >> 8) + (r - y) : (s->sy + ((i64)(r - y) * 2 + 1) * s->sh / (2 * (i64)s->h_)) >> 8;
         if (v < 0 || v >= s->ph) continue;
         const u32 *src = s->px + v * s->pw; u32 *d = to + (i64)r * w;
+        if (!s->scaled) {
+            src += (s->sx >> 8) - x;
+            if (!s->alpha) kmemcpy(d + x0, src + x0, (size_t)(x1 - x0) * 4);
+            else for (i32 c = x0; c < x1; c++) put(&d[c], src[c]);
+            continue;
+        }
+        i64 q = first / den, m = first % den;               /* (2 (c - x) + 1) sw / 2 w, a step at a time */
         for (i32 c = x0; c < x1; c++) {
-            i64 u = !s->scaled ? (s->sx >> 8) + (c - x) : (s->sx + ((i64)(c - x) * 2 + 1) * s->sw / (2 * (i64)s->w)) >> 8;
-            if (u >= 0 && u < s->pw) d[c] = over(d[c], src[u]);
+            i64 u = (s->sx + q) >> 8;
+            if (u >= 0 && u < s->pw) put(&d[c], src[u]);
+            q += dq; m += dr;
+            if (m >= den) { m -= den; q++; }
         }
     }
 }
-void wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y) {
+void wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in) {
     for (u32 i = 0; i < (s->nk ? s->nk : 1); i++) {
         wl_surf_t *k = s->nk ? s->kids[i] : 0;
-        if (k) { if (k->sub) wl_surf_draw(k, to, w, h, sat((i64)x + k->sub->x), sat((i64)y + k->sub->y)); }
-        else if (s->px) draw_one(s, to, w, h, x, y);
+        if (k) { if (k->sub) wl_surf_draw(k, to, w, h, sat((i64)x + k->sub->x), sat((i64)y + k->sub->y), in); }
+        else if (s->px) draw_one(s, to, w, h, x, y, in);
     }
+}
+u64 wl_surf_laid(const wl_surf_t *s, i32 x, i32 y, u64 h) {
+    for (u32 i = 0; i < (s->nk ? s->nk : 1); i++) {
+        const wl_surf_t *k = s->nk ? s->kids[i] : 0;
+        if (k) { if (k->sub) h = wl_surf_laid(k, sat((i64)x + k->sub->x), sat((i64)y + k->sub->y), h); continue; }
+        if (!s->px) continue;
+        const u64 v[] = { (u64)(uintptr_t)s, (u32)x, (u32)y, (u32)s->w, (u32)s->h_, (u32)s->sx, (u32)s->sy, (u32)s->sw, (u32)s->sh, (u32)s->pw, (u32)s->ph, s->alpha };
+        for (u32 n = 0; n < sizeof v / sizeof *v; n++) { h = (h ^ v[n]) * 0x9E3779B97F4A7C15ULL; h ^= h >> 32; }
+    }
+    return h;
+}
+void wl_surf_fresh(wl_surf_t *s, i32 x, i32 y, wl_rect_t *u) {
+    wl_rect_t f = s->fresh; s->fresh.w = 0;
+    if (f.w && s->px) unite(u, (i64)x + f.x, (i64)y + f.y, (i64)x + f.x + f.w, (i64)y + f.y + f.h);
+    for (u32 i = 0; i < s->nk; i++) if (s->kids[i] && s->kids[i]->sub) wl_surf_fresh(s->kids[i], sat((i64)x + s->kids[i]->sub->x), sat((i64)y + s->kids[i]->sub->y), u);
 }
 
 /* ── requests ─────────────────────────────────────────────────────────────── */

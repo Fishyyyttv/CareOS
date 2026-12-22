@@ -122,6 +122,7 @@ void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack (keeps
 int  lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src);   /* fork: dst becomes src, file references taken */
 void lx_mm_release(lx_mm_t *mm);                     /* every region goes (no pages are touched) */
 u64  lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed);
+const lx_region_t *lx_mm_at(const lx_mm_t *mm, u64 va);              /* the region va lies in, or NULL */
 /* One CPU runs user tasks, so interrupts off is the lock for an address space:
  * region-table changes, page faults (lx_vm.c resolve) and the fork walk. */
 static inline u64 lx_irq_save(void) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); return f; }

@@ -55,6 +55,7 @@ typedef struct wl_surf {
     u32 *px; i32 pw, ph; bool alpha;   /* our copy of its picture */
     i32 w, h_;                         /* logical size, 0 without a picture (h is the object) */
     i32 sx, sy, sw, sh; bool scaled;   /* the part of px shown, 24.8 fixed; scaled: not 1:1 */
+    wl_rect_t fresh;                   /* what of it changed since its window was put together (w 0: nothing) */
     wl_cb_t *cbs; wl_rgnd_t *input;
     struct wl_surf *parent; struct wl_subs *sub;      /* as a subsurface */
     struct wl_surf **kids, **pkids; u32 nk, npk, ck, cpk;   /* bottom first, itself (NULL) among them; pkids: pending */
@@ -70,6 +71,7 @@ typedef struct wl_xs {
     bool configured, acked, geo_set, pgeo_set; u32 last, ack;
     wl_rect_t geo, pgeo;
     u32 *comp; i32 cw, ch; bool dirty, comp_opaque;
+    u64 laid;                          /* wl_surf_laid when comp was drawn */
 } wl_xs_t;
 typedef struct wl_tl {
     wl_obj_t h; wl_top_t t; wl_xs_t *xs; struct wl_tl *next;
@@ -107,7 +109,9 @@ void  wl_buf_unref(wl_bufd_t *d);
 void  wl_pool_unref(wl_poold_t *d);
 wl_surf_t *wl_surf_root(wl_surf_t *s, i32 *ox, i32 *oy);   /* offset of s in it */
 wl_surf_t *wl_surf_hit(wl_surf_t *s, i32 x, i32 y, i32 *lx, i32 *ly);
-void  wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y);
+void  wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in);   /* only what lies in *in */
+u64   wl_surf_laid(const wl_surf_t *s, i32 x, i32 y, u64 h);   /* a number for which surfaces it shows, where and how */
+void  wl_surf_fresh(wl_surf_t *s, i32 x, i32 y, wl_rect_t *u); /* *u grows by what changed, which is forgotten */
 void  wl_surf_frame(wl_surf_t *s, u32 ms);
 bool  wl_role(wl_surf_t *s, u8 role, wl_obj_t *err, u32 code);
 /* wl_xdg.c */

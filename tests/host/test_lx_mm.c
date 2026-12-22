@@ -139,7 +139,28 @@ static void shared_write_needs_maywrite(void) {
     lx_mm_release(&m);
 }
 
+/* Against a plain list of pages, whatever is done to it. */
+static void against_model(void) {
+    enum { N = 400 }; static u8 want[N], was[N]; static lx_mm_t m; fresh(&m); memset(want, 0, sizeof want);
+    const u64 A = 0x620000000000ULL; u32 s = 7;
+#define R(n) (s = s * 1103515245u + 12345u, (s >> 8) % (n))
+    for (u32 k = 0; k < 60000; k++) {
+        u32 a = R(N), b = a + 1 + R(R(4) ? 6 : N - a), op = R(4); if (b > N) b = N;
+        memcpy(was, want, sizeof was);
+        if (op < 2) { u32 pr = 1 + R(3); CHECK(!lx_mm_insert(&m, A + a * 0x1000ULL, A + b * 0x1000ULL, pr, 0)); memset(want + a, (int)pr, b - a); }
+        else if (op == 2) { CHECK(!lx_mm_remove(&m, A + a * 0x1000ULL, A + b * 0x1000ULL, 0, 0)); memset(want + a, 0, b - a); }
+        else { bool all = true; for (u32 i = a; i < b; i++) all = all && want[i]; CHECK((lx_mm_protect(&m, A + a * 0x1000ULL, A + b * 0x1000ULL, 2) == 0) == all); if (all) memset(want + a, 2, b - a); }
+        for (u32 i = 0; i < N; i++) { const lx_region_t *r = lx_mm_at(&m, A + i * 0x1000ULL + R(4096)); if ((r ? r->prot : 0) != want[i]) { CHECK(!"the table differs"); return; } }
+        for (u32 i = 1; i < m.n; i++) if (m.r[i].start < m.r[i - 1].end) { CHECK(!"out of order"); return; }
+        u64 at = lx_mm_pick(&m, A + a * 0x1000ULL, (b - a) * 0x1000ULL, false); bool freeto = true; for (u32 i = a; i < b; i++) freeto = freeto && !want[i];
+        CHECK((at == A + a * 0x1000ULL) == freeto);
+    }
+    CHECK(!lx_mm_at(&m, A - 1) && !lx_mm_at(&m, 0) && !lx_mm_at(&m, A + N * 0x1000ULL));
+#undef R
+}
+
 int main(void) {
+    against_model();
     shared_write_needs_maywrite();
     pick_topdown(); fixed_replaces(); remove_splits(); protect_ranges(); len_zero_and_huge(); table_full();
     file_offsets(); file_refs();
