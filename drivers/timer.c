@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "usb.h"
 void audio_pump(void);   /* kernel/audio.c */
+void lx_vdso_tick(u64 tsc, u64 us, u32 per_us, u32 tick_us);   /* kernel/linux/lx_vdso.c: programs read the same clock */
 
 static volatile u32 ticks = 0;
 
@@ -40,6 +41,7 @@ u32 timer_ms_up(void) { return (u32)((timer_us() + 999) / 1000); }
 void timer_tick_advance(void) {
     ticks++;
     tick_mark();
+    lx_vdso_tick(s_tsc, (u64)ticks * TICK_US, s_per_us, TICK_US);
     usb_poll_irq();     /* the scheduler replaces timer_irq, so poll from the tick itself */
     audio_pump();       /* likewise: from timer_irq alone the mixer stopped once the scheduler ran */
 }

@@ -440,6 +440,7 @@ LX_SYS(lx_sys_zero); LX_SYS(lx_sys_nosys_quiet); LX_SYS(lx_sys_arch_prctl); LX_S
 LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX_SYS(lx_sys_uname);
 LX_SYS(lx_sys_getresuid); LX_SYS(lx_sys_getresgid); LX_SYS(lx_sys_clock_getres); LX_SYS(lx_sys_getrusage);
 LX_SYS(lx_sys_sched_getparam); LX_SYS(lx_sys_sched_prio_max); LX_SYS(lx_sys_sched_prio_min);
+void lx_vdso_init(void); u64 lx_vdso_map(lx_vm_t *vm); const char *lx_vdso_name(lx_vm_t *vm, u64 va);
 LX_SYS(lx_sys_clock_gettime); LX_SYS(lx_sys_gettimeofday); LX_SYS(lx_sys_time);
 LX_SYS(lx_sys_rt_sigaction); LX_SYS(lx_sys_rt_sigprocmask); LX_SYS(lx_sys_sigaltstack);
 LX_SYS(lx_sys_read); LX_SYS(lx_sys_writev); LX_SYS(lx_sys_ioctl); LX_SYS(lx_sys_poll);

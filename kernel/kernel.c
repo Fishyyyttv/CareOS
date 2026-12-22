@@ -449,6 +449,9 @@ void kernel_main(u64 magic, u64 mbi_addr){
     net_init();          slog_ok("Networking");
     { extern void linux_selftest(void); linux_selftest(); }      /* its tests use the network */
     smp_init();          /* no-op unless built with SMP=1 */
+#if defined CAREOS_SMP && defined CAREOS_QA_WL
+    { extern void smp_probe(void); smp_probe(); }
+#endif
 #ifdef CAREOS_BLK_SELFTEST
     { extern void net_selftest(void); net_selftest(); }
     smp_selftest();

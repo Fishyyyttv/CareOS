@@ -11,12 +11,33 @@
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/timerfd.h>
+#include <sys/auxv.h>
+#include <sys/wait.h>
+#include <string.h>
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s (errno %d)\n", __LINE__, #c, errno); fails++; } } while (0)
 static long long at(clockid_t c) { struct timespec t; clock_gettime(c, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
 static long long now(void) { return at(CLOCK_MONOTONIC); }
 static void burn(int us) { long long e = now() + us * 1000LL; while (now() < e) ; }
+static long long asked(clockid_t c) { struct timespec t; syscall(SYS_clock_gettime, c, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
+/* The time without a call into the kernel (the vDSO): the same time, and quick. */
+static void vdso(const char *who) {
+    static const clockid_t clk[] = { CLOCK_MONOTONIC, CLOCK_REALTIME, CLOCK_BOOTTIME, CLOCK_MONOTONIC_COARSE };
+    for (int k = 0; k < 4; k++) {
+        long long far = 0;
+        for (int i = 0; i < 20000; i++) {
+            long long a = asked(clk[k]), b = at(clk[k]), c = asked(clk[k]);
+            if (a > b || b > c) { printf("FAIL %s clock %d: %lld is not from %lld to %lld\n", who, clk[k], b, a, c); fails++; break; }
+            if (c - a > far) far = c - a;
+        }
+    }
+    long long a = now(), n = 1000000; for (int i = 0; i < n; i++) (void)now();
+    a = now() - a; printf("%s: %lld ns to ask the time\n", who, a / n); CHECK(a / n < 150);
+}
 int main(void) {
+    const char *lib = (const char *)getauxval(AT_SYSINFO_EHDR); CHECK(lib && !memcmp(lib, "\177ELF", 4));
+    vdso("a program");
+    fflush(stdout); if (!fork()) { fails = 0; vdso("its child"); fflush(stdout); _exit(fails); } int st = -1; wait(&st); CHECK(st == 0);
     long long t0 = now(), was = t0, big = 0; int steps = 0;
     while (was - t0 < 300000000) { long long n = now(); if (n < was) { printf("FAIL back by %lld\n", was - n); fails++; break; } if (n - was > big) big = n - was; steps += n != was; was = n; }
     printf("%d steps, the largest %lld us\n", steps, big / 1000); CHECK(steps > 3000);

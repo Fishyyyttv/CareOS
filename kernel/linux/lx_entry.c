@@ -127,6 +127,7 @@ void lx_init(void) {
     wrmsr(MSR_FMASK, 0x47700);                     /* clear IF TF DF AC NT on entry */
     register_interrupt_handler(0x81, lx_syscall_handler);
     if (!page_ref_init()) serial_write("[linux] no memory for frame reference counts\n");
+    else lx_vdso_init();
 }
 
 /* ── The table ────────────────────────────────────────────────────────────── */

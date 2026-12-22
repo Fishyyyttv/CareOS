@@ -284,7 +284,7 @@ static void gen_maps(tb_t *t, lx_proc_t *p) {
         const lx_node_t *f = (const lx_node_t *)r->file;
         if (f) { tb_x(t, (f->dev >> 8) & 0xfff, 2); tb_c(t, ':'); tb_x(t, f->dev & 0xff, 2); tb_c(t, ' '); tb_u(t, f->ino); }
         else tb_s(t, "00:00 0");
-        const char *name = f ? f->name : (r->flags & LX_REGION_BRK) ? "[heap]" : r->end == LX_STACK_TOP ? "[stack]" : 0;
+        const char *name = f ? f->name : (r->flags & LX_REGION_BRK) ? "[heap]" : r->end == LX_STACK_TOP ? "[stack]" : lx_vdso_name(vm, r->start);
         if (name) { while (t->n - at < 73 && !t->oom) tb_c(t, ' '); tb_s(t, name); }
         tb_c(t, '\n');
     }

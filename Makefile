@@ -246,7 +246,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/native.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
-             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/linux/lx_netif.c kernel/linux/lx_crash.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_pgtree.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_home.c kernel/linux/lx_fs_apps.c kernel/linux/lx_dl.c kernel/linux/lx_sound.c kernel/linux/pulse.c kernel/linux/portal.c kernel/linux/lx_fs_synth.c \
+             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/linux/lx_netif.c kernel/linux/lx_crash.c kernel/linux/lx_vdso.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_pgtree.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_home.c kernel/linux/lx_fs_apps.c kernel/linux/lx_dl.c kernel/linux/lx_sound.c kernel/linux/pulse.c kernel/linux/portal.c kernel/linux/lx_fs_synth.c \
              kernel/fs/ext2v.c kernel/fs/ext2w.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
@@ -538,7 +538,7 @@ web/third_party/ffmpeg_shim.o: CFLAGS += -fno-builtin
 web/engine/js.o: web/engine/js_prelude.h
 web/engine/js_prelude.h: web/engine/prelude.js web/host/gen_prelude.sh
 	bash web/host/gen_prelude.sh
-ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(FF_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o $(WIDGET_BUNDLE).o $(SOUND_OBJ)
+ALL_OBJ   := $(ASM_OBJ) $(C_OBJ) $(WEB_OBJ) $(FF_OBJ) $(WEB_FONT_OBJ) $(DOOM_OBJ) tests/ring3_exit.bin.o tests/ring3_isolate_a.bin.o tests/ring3_isolate_b.bin.o DOOM1.WAD.bin.o $(ICON_ARCHIVE).o $(STORE_BUNDLE).o $(WIDGET_BUNDLE).o $(SOUND_OBJ) kernel/linux/vdso/vdso.so.o
 
 .PHONY: all run run-1080p run-kvm run-whpx run-nowindow debug clean clean-all help disk reset-disk test-elfs format-disk host-test
 
@@ -562,6 +562,14 @@ kernel/libc_shim.o: kernel/libc_shim.c
 	@echo "  CC    $< (SHIM)"
 	$(CC) $(DOOM_CFLAGS) -c -o $@ $<
 
+# The library every Linux program finds in its memory (the vDSO): user code, a file in the kernel.
+kernel/linux/vdso/vdso.so: kernel/linux/vdso/vdso.c kernel/linux/vdso/vdso.lds kernel/linux/lx_vdso.h
+	@echo "  VDSO  $@"
+	@gcc -m64 -O2 -fPIC -ffreestanding -fno-stack-protector -fno-builtin -fcf-protection=none -Wall -Wextra -nostdlib -shared -Wl,-T,kernel/linux/vdso/vdso.lds \
+	  -Wl,-soname=linux-vdso.so.1 -Wl,--hash-style=both -Wl,--build-id=sha1 -Wl,-Bsymbolic -Wl,-z,max-page-size=4096 -Wl,--no-undefined -Wl,--eh-frame-hdr -o $@ $<
+kernel/linux/vdso/vdso.so.o: kernel/linux/vdso/vdso.so
+	@objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
+	  --redefine-sym _binary_kernel_linux_vdso_vdso_so_start=lx_vdso_start --redefine-sym _binary_kernel_linux_vdso_vdso_so_end=lx_vdso_end $< $@
 web/font_sans.o: fonts/IBMPlexSans-Regular.ttf
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents \
 	  --redefine-sym _binary_fonts_IBMPlexSans_Regular_ttf_start=web_font_sans_start \

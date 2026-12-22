@@ -36,6 +36,8 @@ void smp_selftest(void) {}
 #define L_SVR   0x0F0
 #define L_ICRL  0x300
 #define L_ICRH  0x310
+#define L_LINT0 0x350
+#define L_LINT1 0x360
 
 extern void cpu_load_tables(void);
 
@@ -285,12 +287,21 @@ void smp_init(void) {
     if (!madt) { serial_write("[smp] no MADT, staying single-core\n"); return; }
     parse_madt(madt);
     smp_log("[smp] MADT: %u CPU(s)\n", n_madt_cpus);
+    /* VirtualBox runs a machine's clocks on its last processor: busy there, time
+     * stands still. It does not always say that it is one, so the last processor
+     * is left alone wherever there are more than two. */
+    if (n_madt_cpus > 2) n_madt_cpus--;
     if (n_madt_cpus < 2) return;
 
     paging_map_mmio(LAPIC_BASE, 0x1000);
     lapic = (volatile u8 *)(uintptr_t)LAPIC_BASE;
     bsp_lapic_id = (lrd(L_ID) >> 24) & 0xFF;
+    smp_log("[smp] as the firmware left it: svr %x lint0 %x lint1 %x\n", lrd(L_SVR), lrd(L_LINT0), lrd(L_LINT1));
+    /* The old interrupt controller keeps reaching this processor, through its
+     * local one ("virtual wire"): not every firmware sets that up. */
     lwr(L_SVR, lrd(L_SVR) | 0x1FF);
+    lwr(L_LINT0, 0x700);                              /* ExtINT */
+    lwr(L_LINT1, 0x400);                              /* NMI */
     bsp_pat = rdmsr64(0x277);
 
     for (u32 i = 0; i < n_madt_cpus; i++) lapic_to_cpu[cpu_lapic_id[i]] = (u8)i;
@@ -328,6 +339,62 @@ void smp_init(void) {
     }
     smp_log("[smp] %u CPU(s) online\n", n_online);
 }
+
+#ifdef CAREOS_QA_WL
+/* What handing work to another processor costs on this machine (QA). */
+static volatile u64 pr_hit, pr_back; static volatile u32 pr_go, pr_mode;
+u64 smp_probe_eoi;
+static inline u64 rdtsc64(void) { u32 l, h; __asm__ volatile("rdtsc" : "=a"(l), "=d"(h)); return ((u64)h << 32) | l; }
+void smp_probe_wake(void); void smp_probe_bsp(void);
+__asm__(".global smp_probe_wake\nsmp_probe_wake:\n push %rax; push %rdx\n rdtsc\n shl $32,%rdx\n or %rdx,%rax\n mov %rax,pr_hit(%rip)\n movabs $0xFEE000B0,%rax\n movl $0,(%rax)\n pop %rdx; pop %rax\n iretq\n"
+        ".global smp_probe_bsp\nsmp_probe_bsp:\n push %rax; push %rdx\n rdtsc\n shl $32,%rdx\n or %rdx,%rax\n mov %rax,pr_back(%rip)\n movabs $0xFEE000B0,%rax\n movl $0,(%rax)\n pop %rdx; pop %rax\n iretq\n");
+static void probe_ap(void *arg) {
+    (void)arg;
+    for (u32 seen = 0;;) {
+        while (pr_go == seen) { if (pr_mode == 1) __asm__ volatile("sti; hlt; cli"); else __asm__ volatile("pause"); }
+        seen = pr_go;
+        if (pr_mode == 9) return;
+        if (pr_mode == 0) pr_hit = rdtsc64();
+        if (pr_mode == 2) icr_send(bsp_lapic_id, 0x40F1);
+    }
+}
+static void probe_say(const char *what, u64 *v, u32 n, u64 mhz) {
+    for (u32 i = 1; i < n; i++) for (u32 k = i; k && v[k - 1] > v[k]; k--) { u64 x = v[k]; v[k] = v[k - 1]; v[k - 1] = x; }
+    smp_log("[smp-probe] %s: %u.%u us half the time, %u us nine in ten, %u us at worst\n", what, (u32)(v[n / 2] / mhz), (u32)(v[n / 2] * 10 / mhz % 10), (u32)(v[n * 9 / 10] / mhz), (u32)(v[n - 1] / mhz));
+}
+void smp_probe(void) {
+    if (n_online < 2) { smp_log("[smp-probe] one processor\n"); return; }
+    static u64 a[200], b[200];
+    idt_set_gate(0xF0, (u32)(uintptr_t)smp_probe_wake, 0x08, 0x8E); idt_set_gate(0xF1, (u32)(uintptr_t)smp_probe_bsp, 0x08, 0x8E);
+    u64 t0 = rdtsc64(); u32 m0 = timer_ms(); while (timer_ms() - m0 < 200) __asm__ volatile("pause");
+    u64 mhz = (rdtsc64() - t0) / 200000; if (!mhz) mhz = 1;
+    smp_submit(probe_ap, 0);
+    u32 ap = 0; while (r_head != r_tail) __asm__ volatile("pause");
+    (void)ap;
+    { u64 s = rdtsc64(); for (u32 i = 0; i < 10000; i++) (void)rdtsc64(); s = rdtsc64() - s; smp_log("[smp-probe] reading the counter: %u ns, %u MHz\n", (u32)(s / 10 / mhz), (u32)mhz); }
+    { i64 lo = -(1LL << 60), hi = 1LL << 60;                /* the other core's counter lies within [hi, lo] of this one */
+      for (u32 i = 0; i < 20000; i++) { pr_mode = 0; pr_hit = 0; u64 s = rdtsc64(); pr_go++; while (!pr_hit) __asm__ volatile("pause"); u64 e = rdtsc64(), h = pr_hit; if ((i64)(h - e) > lo) lo = (i64)(h - e); if ((i64)(h - s) < hi) hi = (i64)(h - s); }
+      smp_log("[smp-probe] the other core's counter is off by %d to %d cycles\n", (int)lo, (int)hi); }
+    for (u32 mode = 0; mode < 3; mode++) {
+        pr_mode = mode; u32 n = 0;
+        for (u32 i = 0; i < 200; i++) {
+            u32 w = timer_ms(); while (timer_ms() - w < 4) __asm__ volatile("pause");       /* it is asleep by now */
+            pr_hit = pr_back = 0; u64 s = rdtsc64();
+            pr_go++;
+            if (mode == 1) { lwr(L_ICRL, 0xC40F0); a[n] = rdtsc64() - s; }                   /* to all but this one */
+            volatile u64 *f = mode == 2 ? &pr_back : &pr_hit;
+            for (u32 e = timer_ms(); !*f && timer_ms() - e < 100;) __asm__ volatile("pause");
+            if (!*f) { smp_log("[smp-probe] mode %u: no answer\n", mode); break; }
+            b[n++] = *f > s ? *f - s : 0;
+        }
+        if (n < 10) continue;
+        probe_say(mode == 0 ? "a core that spins sees a word" : mode == 1 ? "a core asleep is woken" : "the main core is interrupted", b, n, mhz);
+        if (mode == 1) probe_say("sending that costs", a, n, mhz);
+        if (mode == 1) { pr_mode = 2; lwr(L_ICRL, 0xC40F0); }
+    }
+    pr_mode = 9; pr_go++; lwr(L_ICRL, 0xC40F0);
+}
+#endif
 
 #ifdef CAREOS_BLK_SELFTEST
 static u64 st_part[64];

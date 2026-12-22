@@ -153,6 +153,7 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
         if (!rc) rc = lx_elf_plan_base(idata, ilen, in->size, ibase, ip);
         if (!rc) rc = load_plan(vm, ip, in);
     }
+    u64 vdso = rc ? 0 : lx_vdso_map(vm);
     u64 ientry = in ? ip->entry : 0;
     kfree(fdata);
     if (idata) kfree(idata);
@@ -164,7 +165,7 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
     lx_auxv_t aux[] = {
         {3, plan.phdr_vaddr}, {4, plan.phentsize}, {5, plan.phnum}, {6, PAGE_SIZE},
         {7, ibase}, {8, 0}, {9, plan.entry}, {11, uid}, {12, uid}, {13, gid}, {14, gid},
-        {15, 0}, {16, cpuid1_edx()}, {17, 100}, {23, 0}, {26, 0},
+        {15, 0}, {16, cpuid1_edx()}, {17, 100}, {23, 0}, {26, 0}, {33, vdso},
     };
     u8 rnd[16]; net_random(rnd, sizeof rnd);
     u8 *img = (u8 *)kmalloc(LX_STACK_IMG);
