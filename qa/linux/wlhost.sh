@@ -6,7 +6,7 @@
 set -u
 cd "$(dirname "$0")/../.."; HERE=$PWD; T=${LXROOT_TREE:-/root/cs/linux-root/tree}; OUT=${OUT:-$HERE/shots}; mkdir -p "$OUT" /tmp/wlh
 if [ -z "${WLH_BUILT:-}" ]; then
-  gcc -g -O1 -fsanitize=address,undefined -DHOST_TEST -Iinclude -Igui/wl -Wall -Wextra -o /tmp/wlh/wl_host tests/host/wl_host.c gui/wl/wl_*.c || exit 1
+  gcc -g -O1 -fsanitize=address,undefined -DHOST_TEST -Iinclude -Igui/wl -Wall -Wextra -o /tmp/wlh/wl_host tests/host/wl_host.c gui/wl/wl_{core,surface,xdg,seat,keymap}.c || exit 1
 fi
 if [ $# = 0 ]; then
   export WLH_BUILT=1; pids=()
