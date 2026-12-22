@@ -1,0 +1,7 @@
+# mem 4096
+# linux apps2-linux.img
+start /usr/local/bin/claude-desktop --enable-logging=stderr
+wait 25000
+shot claude1
+wait 25000
+shot claude2

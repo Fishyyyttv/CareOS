@@ -1,0 +1,23 @@
+# mem 4096
+# linux apps-linux.img
+snap
+start /usr/local/bin/discord --remote-debugging-port=9222 --remote-allow-origins=*
+wait 15000
+start /usr/bin/python3 /opt/careos-test/dtf.py 60
+wait 25000
+picker 1
+shot dcf1
+pick #0
+tap
+pick ok
+tap
+picker 0
+wait 9000
+do snap
+files Pictures
+wait 800
+filesat 0
+shot dcf2
+carry 300 300
+wait 9000
+shot dcf3

@@ -1,0 +1,5 @@
+# mem 4096
+# linux apps2-linux.img
+start /usr/local/bin/spotify
+wait 25000
+shot spotify2

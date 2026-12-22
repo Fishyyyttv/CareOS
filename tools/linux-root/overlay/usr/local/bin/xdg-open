@@ -1,3 +1,14 @@
 #!/bin/bash
-# What programs start to open an address or a file: the browser.
+# What programs start to open an address or a file: the browser, or for an app's own addresses (claude://...) the app.
+kind=${1%%:*}
+if [[ $1 == *:* && $kind =~ ^[A-Za-z][A-Za-z0-9+.-]*$ && ! $kind =~ ^(https?|file|about|data)$ ]]; then
+    apps=/usr/local/share/applications
+    id=$(grep -m1 "^x-scheme-handler/$kind=" $apps/mimeinfo.cache 2>/dev/null); id=${id#*=}; id=${id%%;*}
+    for d in $apps /usr/share/applications; do
+        [[ -n $id && -f $d/$id ]] || continue
+        read -ra run < <(sed -n 's/^Exec=//p' "$d/$id")
+        prog=(); for w in "${run[@]}"; do [[ $w == %? ]] || { w=${w#\"}; prog+=("${w%\"}"); }; done
+        [[ ${#prog[@]} -gt 0 ]] && exec "${prog[@]}" "$1"
+    done
+fi
 exec /usr/lib/firefox-esr/firefox-esr "$@"

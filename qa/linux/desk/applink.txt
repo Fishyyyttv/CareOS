@@ -1,0 +1,16 @@
+# mem 4096
+# linux apps2-linux.img
+# An app's own address (a sign-in in the browser ends with one) opens the app: from a program, and from Firefox, which asks first.
+start /usr/bin/bash -c "xdg-open 'claude://claude.ai/new'"
+windows 1 40000
+wait 4000
+shot applink1
+do close
+wait 4000
+start /usr/lib/firefox-esr/firefox-esr claude://claude.ai/new
+wait 15000
+shot applink2
+click 800 267
+windows 2 40000
+wait 5000
+shot applink3

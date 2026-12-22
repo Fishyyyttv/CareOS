@@ -434,8 +434,8 @@ def launchers(p):
     """Programs made with Chromium start with what they need here: CareOS's windows, and no sandbox of their own."""
     if not (any(f.endswith("/" + c) for f in p["files"] for c in CHROMIUM) or p["name"] == "discord"):
         return []
-    made = []
-    for f in [f for f in p["files"] if f.startswith("/usr/share/applications/") and f.endswith(".desktop")]:
+    made, desks = [], [f for f in p["files"] if f.startswith("/usr/share/") and f.endswith(".desktop") and f.count("/") == 4]
+    for f in [f for f in desks if f.startswith("/usr/share/applications/")] or desks:       # Spotify has its own beside the program
         try:
             with open(f, encoding="utf-8", errors="replace") as g:
                 text = g.read()
@@ -449,6 +449,11 @@ def launchers(p):
         os.makedirs(APPS + "/usr/local/bin", exist_ok=True)
         write(APPS + at, f'#!/bin/bash\nexec "{prog}" --no-sandbox --ozone-platform=wayland --disable-gpu "$@"\n')
         os.chmod(APPS + at, 0o755)
+        m = re.search(r"^Icon=([^/\n]+)$", text, re.M)
+        if m and not any(f"/{m.group(1)}." in g and g.startswith(("/usr/share/icons/", "/usr/share/pixmaps/")) for g in p["files"]):
+            pics = [(int(k.group(1)), g) for g in p["files"] if (k := re.search(r"(\d+)\.png$", g)) and "/icons/" in g and int(k.group(1)) <= 256]
+            if pics:
+                text = text.replace(m.group(0), "Icon=" + max(pics)[1])
         desk = "/usr/local/share/applications/" + os.path.basename(f)
         os.makedirs(os.path.dirname(APPS + desk), exist_ok=True)
         write(APPS + desk, re.sub(r"^(Exec=)(\"[^\"]+\"|\S+)", lambda k: k.group(1) + at if shutil.which(k.group(2).strip('"')) == prog else k.group(0), text, flags=re.M))
@@ -456,9 +461,27 @@ def launchers(p):
     return made
 
 
+def opens():
+    """Which program opens what: how a sign-in in the browser finds its way back to the app (claude://...)."""
+    kinds = {}
+    for d in ("/usr/local/share/applications", "/usr/share/applications"):
+        for n in sorted(os.listdir(d) if os.path.isdir(d) else []):
+            try:
+                with open(f"{d}/{n}", encoding="utf-8", errors="replace") as f:
+                    m = n.endswith(".desktop") and re.search(r"^MimeType=(.*)$", f.read(), re.M)
+            except OSError:
+                continue
+            for k in filter(None, m.group(1).strip().split(";")) if m else ():
+                if n not in kinds.setdefault(k, []):
+                    kinds[k].append(n)
+    os.makedirs(APPS + "/usr/local/share/applications", exist_ok=True)
+    write(APPS + "/usr/local/share/applications/mimeinfo.cache", "[MIME Cache]\n" + "".join(f"{k}={';'.join(v)};\n" for k, v in sorted(kinds.items())))
+
+
 def settle(files):
     """Lists and caches that depend on what is there."""
     print("Finishing...", end="", flush=True)
+    opens()
     os.makedirs(APPS + "/etc", exist_ok=True)
     run("ldconfig", "-X", "-C", APPS + "/etc/ld.so.cache")
     if any(f.startswith("/usr/share/glib-2.0/schemas/") for f in files):
@@ -649,7 +672,7 @@ class Plan:
         for n in todo:
             if not self.new[n]["auto"]:
                 files = self.s.pkgs[n]["files"]
-                shown = [f for f in files if f.startswith("/usr/share/applications/")]
+                shown = [f for f in files if f.startswith(("/usr/share/applications/", "/usr/local/share/applications/"))]
                 cmds = sorted({f.rpartition("/")[2] for f in files if re.fullmatch(r"/usr/(?:(?:local/|s)?bin|games)/[^/]+", f)})
                 say(f"{n} {self.s.pkgs[n]['version']} is installed." + (" You find it in Home." if shown else f" Type {' or '.join(cmds[:3])} to use it." if cmds else ""))
         bad = [(k, f) for k, f in odd if re.match(r"/usr/s?bin/|/opt/", f)]
