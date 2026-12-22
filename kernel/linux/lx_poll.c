@@ -47,14 +47,17 @@ void lx_block_slice(u32 deadline) {
 static bool past(u32 deadline) { return deadline && (i32)(timer_ms() - deadline) >= 0; }
 
 /* ── readiness of one fd ──────────────────────────────────────────────────── */
+enum { POLL_LOOK, POLL_JOIN, POLL_LEAVE };
+static bool epoll_ready(lx_fd_t *x, u32 how, u32 deep);
 u32 lx_fd_poll(lx_fd_t *x, bool subscribe) {
     switch (x->kind) {
     case LX_FD_STDIO: { const lx_console_t *c = lx_proc_current()->con; return x->std ? LX_POLLOUT : !c || !c->live || c->eof || c->nline ? LX_POLLIN : 0; }
     case LX_FD_FILE: case LX_FD_DIR: return LX_POLLIN | LX_POLLOUT;
-    case LX_FD_EPOLL: return 0;
+    case LX_FD_EPOLL: return epoll_ready(x, subscribe ? POLL_JOIN : POLL_LOOK, 0) ? LX_POLLIN : 0;
     default: return lx_obj_poll(x, subscribe);
     }
 }
+static void fd_leave(lx_fd_t *x) { if (x->kind == LX_FD_EPOLL) epoll_ready(x, POLL_LEAVE, 0); else lx_obj_unsubscribe(x); }
 
 /* ── poll core: n entries, timeout_ms < 0 = forever ───────────────────────── */
 typedef struct { i32 fd; i16 events, revents; } kpollfd_t;
@@ -82,7 +85,7 @@ static i64 poll_core(kpollfd_t *pf, u32 n, i64 timeout_ms) {
         if (sub)                                         /* leave every queue joined above */
             for (u32 i = 0; i < n; i++) {
                 lx_fd_t *x = pf[i].fd >= 0 ? lx_fd_get((u64)(i64)pf[i].fd) : 0;
-                if (x) lx_obj_unsubscribe(x);
+                if (x) fd_leave(x);
             }
         IRQ_ON(f);
         if (stop) return rc;
@@ -182,8 +185,8 @@ i64 lx_sys_pselect6(u64 nfds, u64 r, u64 w, u64 x, u64 uts, u64 sig) {
 /* An interest list of fd numbers, looked up at each wait: an fd that was closed
  * since, or is another object now, leaves the list then. An edge-triggered
  * entry is reported when its object changed after its last report;
- * EPOLLONESHOT entries go quiet after one. An epoll fd inside another is never
- * reported ready. */
+ * EPOLLONESHOT entries go quiet after one. An epoll fd inside another is
+ * readable while something in it is ready; edges of it are not told apart. */
 #define EPOLL_CTL_ADD 1
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
@@ -191,14 +194,30 @@ i64 lx_sys_pselect6(u64 nfds, u64 r, u64 w, u64 x, u64 uts, u64 sig) {
 #define EPOLLET      (1u << 31)
 typedef struct __attribute__((packed)) { u32 events; u64 data; } lx_epoll_event_t;
 typedef struct { i32 fd; u32 events; u64 data; u64 id; u32 in, out; bool fresh; } epitem_t;   /* fresh: not reported since it was set */
-typedef struct lx_epoll { u32 refs, n, cap, turn; epitem_t *it; } lx_epoll_t;                 /* turn: where a wait starts looking */
+typedef struct lx_epoll { u32 refs, n, cap, turn; epitem_t *it; u64 id; } lx_epoll_t;                 /* turn: where a wait starts looking */
 
-static u64 fd_id(lx_fd_t *x) { lx_waitq_t *q = lx_obj_waitq(x); return q ? q->id : 0; }
+static u64 fd_id(lx_fd_t *x) { if (x->kind == LX_FD_EPOLL) return ((lx_epoll_t *)x->obj)->id; lx_waitq_t *q = lx_obj_waitq(x); return q ? q->id : 0; }
 static bool edge_passed(const epitem_t *it, const lx_waitq_t *q) {
     if (it->fresh || !q) return it->fresh;
     return ((it->events & (LX_POLLIN | 0x2000)) && q->in != it->in) || ((it->events & LX_POLLOUT) && q->out != it->out) || (q->in != it->in && q->out != it->out);
 }
 
+/* Is anything in the set x ready? Nothing is taken. Sets in sets: five deep, as on Linux. */
+static bool epoll_ready(lx_fd_t *x, u32 how, u32 deep) {
+    lx_epoll_t *ep = (lx_epoll_t *)x->obj;
+    bool any = false;
+    for (u32 i = 0; i < ep->n && deep < 5; i++) {
+        epitem_t *it = &ep->it[i];
+        lx_fd_t *y = lx_fd_get((u64)(i64)it->fd);
+        if (!y || fd_id(y) != it->id) continue;
+        if (y->kind == LX_FD_EPOLL) { any = (epoll_ready(y, how, deep + 1) && (it->events & LX_POLLIN)) || any; continue; }
+        if (how == POLL_LEAVE) { lx_obj_unsubscribe(y); continue; }
+        if (any && how == POLL_LOOK) return true;
+        u32 ev = lx_fd_poll(y, how == POLL_JOIN) & ((it->events & 0xFFFF) | LX_POLLERR | LX_POLLHUP);
+        if (ev && (it->events & 0xFFFF) && (!(it->events & EPOLLET) || edge_passed(it, lx_obj_waitq(y)))) any = true;
+    }
+    return any;
+}
 void lx_epoll_ref(void *o, int d) {
     lx_epoll_t *ep = (lx_epoll_t *)o;
     u64 f; IRQ_OFF(f);
@@ -213,6 +232,7 @@ i64 lx_sys_epoll_create1(u64 flags, u64 b, u64 c, u64 d, u64 e, u64 f) {
     lx_epoll_t *ep = (lx_epoll_t *)kmalloc(sizeof *ep);
     if (!ep) return -LX_ENOMEM;
     kmemset(ep, 0, sizeof *ep);
+    static u64 s_id; u64 fl; IRQ_OFF(fl); ep->id = ++s_id | 1ULL << 63; IRQ_ON(fl);
     i64 r = lx_fd_install(LX_FD_EPOLL, ep, (u32)flags);
     if (r < 0) kfree(ep);
     return r;
@@ -314,7 +334,7 @@ static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
             lx_fd_t *x = lx_fd_get((u64)(i64)it->fd);
             lx_waitq_t *q = lx_obj_waitq(x);
             u32 ev = lx_fd_poll(x, sub) & ((it->events & 0xFFFF) | LX_POLLERR | LX_POLLHUP);
-            if (!ev || !(it->events & 0xFFFF) || ((it->events & EPOLLET) && !edge_passed(it, q))) continue;
+            if (!ev || !(it->events & 0xFFFF) || ((it->events & EPOLLET) && x->kind != LX_FD_EPOLL && !edge_passed(it, q))) continue;
             out[got].events = ev; out[got].data = it->data; got++;
             it->fresh = false;
             if (q) { it->in = q->in; it->out = q->out; }
@@ -328,7 +348,7 @@ static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
         if (sub)
             for (u32 i = 0; i < ep->n; i++) {
                 lx_fd_t *x = lx_fd_get((u64)(i64)ep->it[i].fd);
-                if (x) lx_obj_unsubscribe(x);
+                if (x) fd_leave(x);
             }
         IRQ_ON(f);
         if (stop) break;

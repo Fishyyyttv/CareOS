@@ -153,6 +153,32 @@ i64 lx_sys_clock_gettime(u64 clk, u64 tsp, u64 c, u64 d, u64 e, u64 f) {
     i64 ts[2] = { (i64)(us / 1000000), (i64)((us % 1000000) * 1000) };
     return copy_to_user((void *)(uintptr_t)tsp, ts, sizeof ts) ? -LX_EFAULT : 0;
 }
+/* Capabilities: root has them all and cannot give them up here, everybody else has none. */
+static i64 cap_head(u64 hp, u32 *words) {
+    u32 h[2], v3 = 0x20080522u;
+    if (copy_from_user(h, (const void *)(uintptr_t)hp, sizeof h)) return -LX_EFAULT;
+    *words = h[0] == 0x19980330u ? 1 : h[0] == v3 || h[0] == 0x20071026u ? 2 : 0;
+    if (*words) return 0;
+    return copy_to_user((void *)(uintptr_t)hp, &v3, 4) ? -LX_EFAULT : -LX_EINVAL;
+}
+static u32 cap_word(u32 i) { cred_t *c = cred_of_current(); return (c ? c->euid : user_current_uid()) ? 0u : i ? 0x1FFu : ~0u; }
+i64 lx_sys_capget(u64 hp, u64 dp, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    u32 n; i64 rc = cap_head(hp, &n);
+    if (!dp) return rc == -LX_EINVAL ? 0 : rc;          /* asks which version there is */
+    if (rc) return rc;
+    u32 v[6] = { 0 };
+    for (u32 i = 0; i < n; i++) v[3 * i] = v[3 * i + 1] = cap_word(i);
+    return copy_to_user((void *)(uintptr_t)dp, v, n * 12) ? -LX_EFAULT : 0;
+}
+i64 lx_sys_capset(u64 hp, u64 dp, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    u32 n, v[6]; i64 rc = cap_head(hp, &n);
+    if (rc) return rc;
+    if (copy_from_user(v, (const void *)(uintptr_t)dp, n * 12)) return -LX_EFAULT;
+    for (u32 i = 0; i < n; i++) if (v[3 * i] != cap_word(i) || v[3 * i + 1] != cap_word(i) || (v[3 * i + 2] & ~cap_word(i))) return -LX_EPERM;
+    return 0;
+}
 i64 lx_sys_clock_getres(u64 clk, u64 tsp, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
     if (clk > 9) return -LX_EINVAL;

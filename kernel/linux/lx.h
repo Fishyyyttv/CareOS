@@ -454,7 +454,7 @@ LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);
 LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill);
 LX_SYS(lx_sys_clone); LX_SYS(lx_sys_fork); LX_SYS(lx_sys_vfork); LX_SYS(lx_sys_execve); LX_SYS(lx_sys_wait4);
-LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_creat);
+LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_creat); LX_SYS(lx_sys_capget); LX_SYS(lx_sys_capset);
 LX_SYS(lx_sys_futex); LX_SYS(lx_sys_exit_group); LX_SYS(lx_sys_set_robust_list); LX_SYS(lx_sys_sched_getaffinity);
 LX_SYS(lx_sys_sched_yield);
 lx_fd_t *lx_fd_get(u64 fd);

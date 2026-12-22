@@ -110,6 +110,12 @@ int main(int argc, char **argv) {
         int how = -1; waitpid(c, &how, 0); CHECK(how == 0);
         int f = creat("/tmp/creat.txt", 0600); CHECK(f >= 0 && write(f, "x", 1) == 1); close(f); unlink("/tmp/creat.txt");
         CHECK(syscall(SYS_creat, "/tmp/creat.txt", 0600) >= 0); unlink("/tmp/creat.txt");
+        unsigned h[2] = { 0x20080522, 0 }, v[6] = { 1, 1, 1, 1, 1, 1 };
+        CHECK(!syscall(SYS_capget, h, v));
+        if (geteuid()) {                                         /* no special rights: none to see, none to get, giving up none is fine */
+            CHECK(!(v[0] | v[1] | v[3] | v[4]) && !syscall(SYS_capset, h, v));
+            v[0] = v[1] = 1; CHECK(syscall(SYS_capset, h, v) == -1 && errno == EPERM);
+        }
         CHECK(slurp("/proc/sys/fs/inotify/max_user_watches") > 0);
     }
     printf("synth_test: %d failures\n", fails);

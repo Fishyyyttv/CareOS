@@ -177,6 +177,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [12]  = lx_sys_brk,
     [28]  = lx_sys_madvise,
     [0]   = lx_sys_read,
+    [125] = lx_sys_capget,        [126] = lx_sys_capset,
     [2]   = lx_sys_open,          [85]  = lx_sys_creat,
     [3]   = lx_sys_close,
     [4]   = lx_sys_stat,

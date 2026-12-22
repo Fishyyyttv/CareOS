@@ -447,7 +447,7 @@ def launchers(p):
             continue
         at = "/usr/local/bin/" + os.path.basename(prog)
         os.makedirs(APPS + "/usr/local/bin", exist_ok=True)
-        write(APPS + at, f'#!/bin/bash\nexec "{prog}" --no-sandbox --ozone-platform=wayland "$@"\n')
+        write(APPS + at, f'#!/bin/bash\nexec "{prog}" --no-sandbox --ozone-platform=wayland --disable-gpu "$@"\n')
         os.chmod(APPS + at, 0o755)
         desk = "/usr/local/share/applications/" + os.path.basename(f)
         os.makedirs(os.path.dirname(APPS + desk), exist_ok=True)

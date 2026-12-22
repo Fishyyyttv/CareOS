@@ -2,9 +2,11 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -78,11 +80,29 @@ static void blocked(void) {
     CHECK(epoll_wait(ep, ev, 4, 2000) == 1 && (ev[0].events & EPOLLIN));
     pthread_join(t, 0); close(s[0]); close(s[1]);
 }
+/* An epoll set inside another, as Electron and libuv have it: ready when something in it is. */
+static void inside(void) {
+    int s[2], in2 = epoll_create1(0); pair(s); char b;
+    struct epoll_event e = { EPOLLIN, { .u64 = 7 } }, got;
+    CHECK(epoll_ctl(in2, EPOLL_CTL_ADD, s[0], &e) == 0 && add(in2, EPOLLIN) == 0 && now() == 0);
+    struct pollfd p = { in2, POLLIN, 0 }; CHECK(poll(&p, 1, 0) == 0);
+    write(s[1], "x", 1);
+    CHECK(now() == 1 && ev[0].events == EPOLLIN && now() == 1 && poll(&p, 1, 0) == 1 && p.revents == POLLIN);      /* looking takes nothing away */
+    CHECK(epoll_wait(in2, &got, 1, 0) == 1 && got.data.u64 == 7 && read(s[0], &b, 1) == 1 && now() == 0);
+    pthread_t t; pthread_create(&t, 0, waker, &s[1]);
+    struct timespec a, z; clock_gettime(CLOCK_MONOTONIC, &a);
+    CHECK(epoll_wait(ep, ev, 4, 2000) == 1); clock_gettime(CLOCK_MONOTONIC, &z);
+    CHECK((z.tv_sec - a.tv_sec) * 1000 + (z.tv_nsec - a.tv_nsec) / 1000000 < 500); pthread_join(t, 0);
+    e.events = EPOLLIN | EPOLLET; CHECK(epoll_ctl(in2, EPOLL_CTL_MOD, s[0], &e) == 0 && now() == 1);
+    CHECK(epoll_wait(in2, &got, 1, 0) == 1 && now() == 0); write(s[1], "y", 1); CHECK(now() == 1);                 /* an edge in there counts once */
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, ep, &e) == -1 && errno == EINVAL);
+    close(in2); CHECK(now() == 0); close(s[0]); close(s[1]);
+}
 int main(void) {
     struct rlimit r = { 1024, 1024 }; setrlimit(RLIMIT_NOFILE, &r);
     ep = epoll_create1(0); CHECK(ep >= 0);
 #define RUN(f) do { in = #f; f(); CHECK(now() == 0); } while (0)
-    RUN(level); RUN(edge); RUN(oneshot_rearm); RUN(epoll_fd_reuse); RUN(rdhup); RUN(many); RUN(blocked);
+    RUN(level); RUN(edge); RUN(oneshot_rearm); RUN(epoll_fd_reuse); RUN(rdhup); RUN(many); RUN(blocked); RUN(inside);
     printf(fails ? "epoll_test: %d failed\n" : "epoll_test: ok\n", fails);
     return fails != 0;
 }
