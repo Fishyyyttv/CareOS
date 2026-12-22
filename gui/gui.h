@@ -343,6 +343,7 @@ typedef struct window {
     i32       wl_vw, wl_vh;    /* a size of its own the window took over */
     u32       wl_ms;           /* when it was asked */
     bool      wl_close;        /* it was asked to close */
+    u32       wl_close_at;     /* when (timer_ms) */
     u16       prog;            /* APP_LINUX: which program (gui/wl/wl_apps.h) */
 
     struct fs_node *fm_dir;

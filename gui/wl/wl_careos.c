@@ -236,7 +236,7 @@ bool app_linux_close_query(window_t *w) {
     wl_client_t *c = w->wl->client;
     if (w->wl_close && wl_client_silent(c, now) > 3000) { put_out(c); return false; }     /* its windows go with it */
     wl_top_close(w->wl); wl_client_ping(c, now);
-    w->wl_close = true;
+    w->wl_close = true; w->wl_close_at = now;
     return false;
 }
 void app_linux_close(window_t *w) {                          /* log-out, or the picture went before the window */

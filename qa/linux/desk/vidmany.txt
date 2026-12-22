@@ -1,0 +1,12 @@
+# mem 4096
+# bench
+# a 720p60 video and five tabs that work: more threads than processors
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.2:18090/v?h=720 http://10.0.2.2:18090/work http://10.0.2.2:18090/work http://10.0.2.2:18090/work http://10.0.2.2:18090/work http://10.0.2.2:18090/work
+windows 1 30000
+wait 25000
+lag 1000
+busy 100
+lag 1000
+busy 100
+shot vidmany
+wait 300

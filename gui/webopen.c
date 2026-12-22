@@ -43,6 +43,7 @@ static window_t *window(void) {
     for (int i = 0; ff && i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
         if (!w || !w->active || w->app != APP_LINUX || w->prog != ff || w->anim_kind == WM_ANIM_CLOSE) continue;
+        if (w->wl_close && timer_ms() - w->wl_close_at < 5000) continue;              /* about to go: what it is given now would go with it. Later: it asked something and stayed */
         int v = w->focused ? 4 : wm_on_current_desktop(w) ? w->minimized ? 2 : 3 : 1;
         if (v > most) { most = v; best = w; }
     }
