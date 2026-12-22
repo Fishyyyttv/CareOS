@@ -399,6 +399,7 @@ int lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls) 
     lx_thread_t *th = lx_thread_current();
     lx_proc_t *p = th->proc;
     if (newsp >= LX_USER_MAX) return -LX_EINVAL;
+    if (!task_slots_spare(16)) lx_reap_dead();                  /* threads that ended hold their places until somebody looks */
     /* Linux's arch_prctl rule: the switch-time wrmsr would #GP in ring 0 on a non-canonical base. */
     if ((flags & CLONE_SETTLS) && tls >= LX_USER_MAX) return -LX_EPERM;
     if (flags & CLONE_THREAD) {                                 /* a thread: everything shared */
@@ -615,7 +616,11 @@ i64 lx_sys_gettid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     return task_current()->id;
 }
-/* getpgid / getpgrp / getsid / setsid: every process is its own group and session. */
+/* getpgid(pid) / getsid(pid), getpgrp() / setsid(): every process is its own group and session. */
+i64 lx_sys_own_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return lx_proc_current()->pid;
+}
 i64 lx_sys_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
     if ((i32)a > 0 && (u32)a != lx_proc_current()->pid) {

@@ -47,6 +47,9 @@ int main(void) {
       ms += 600; sched_use_woke(&u, ms); assert(u.first);                                              /* rested */
       first = 0; for (u32 i = 0; i < 1000; i++) { ms += 4; if (i % 25) continue; sched_use_woke(&u, ms); first += u.first != 0; sched_use_tick(&u, ms); }
       assert(first == 40); }                      /* a tick every 100 ms: always */
+    /* All light ones together: a few ticks in a row, then somebody else has a turn. */
+    { sched_row_t r = { 0 }; for (u32 i = 0; i < SCHED_FIRST_ROW; i++) { assert(sched_row_ok(&r)); sched_row_tick(&r, true); sched_row_next(&r, true); }
+      assert(!sched_row_ok(&r)); sched_row_next(&r, true); assert(!sched_row_ok(&r)); sched_row_next(&r, false); assert(sched_row_ok(&r)); }
     puts("sched_pick: ok");
     return 0;
 }

@@ -111,9 +111,13 @@ static bool user_range_ok(const void *ptr, u64 len, bool for_write) {
     /* cr3 == 0 marks a kernel task, which has no user address space and has no
      * business passing user pointers into these helpers. */
     if (cr3 == 0) return false;
-    if (task_personality() == TASK_PERS_LINUX) {      /* fill or un-share the pages first */
+    if (task_personality() == TASK_PERS_LINUX) {      /* fill or un-share the pages first; another thread's fork may share them again meanwhile */
         extern int lx_fault_in(u64 addr, u64 len, bool write);
-        if (lx_fault_in((u64)ptr, len, for_write) != 0) return false;
+        for (u32 tries = 0; tries < 32; tries++) {
+            if (lx_fault_in((u64)ptr, len, for_write) != 0) return false;
+            if (paging_user_range_ok((pde_t *)cr3, (u64)ptr, len, for_write)) return true;
+        }
+        return false;
     }
     return paging_user_range_ok((pde_t *)cr3, (u64)ptr, len, for_write);
 }

@@ -12,7 +12,7 @@ one() {
   n=$1; at=; f=${n%%@*}; log=$Q/$n.log;                    # NAME@1 NAME@2: the same script twice
   rm -f "$log" "$Q/$n.sock"; tr -d '\r' < "qa/linux/desk/$f.txt" > "$Q/$n.txt"
   mem=$(sed -n 's/^# mem //p' "$Q/$n.txt")
-  li=$(sed -n 's/^# linux //p' "$Q/$n.txt"); lin=(-drive file=$B/${li:-careos-linux.img},format=raw,if=virtio,snapshot=on); grep -q '^# nolinux' "$Q/$n.txt" && lin=()      # a machine without the Linux disk
+  li=$(sed -n 's/^# linux //p' "$Q/$n.txt"); lin=(-drive file=$B/${li:-careos-linux.img},format=raw,if=virtio,snapshot=$(grep -q '^# keep' "$Q/$n.txt" && echo off || echo on)); grep -q '^# nolinux' "$Q/$n.txt" && lin=()      # a machine without the Linux disk
   cad=$B/careos.img; if grep -q '^# ext2' "$Q/$n.txt"; then cad=$Q/$n.ext2; rm -f $cad; truncate -s 160M $cad; mkfs.ext2 -q -F -O ^resize_inode -b 1024 -I 128 -L CareOS $cad 159000; fi   # CareOS's own disk as `make` makes it
   snd=(); grep -qE '^# (tone |record)' "$Q/$n.txt" && { rm -f $Q/$n.wav; snd=(-audiodev wav,id=snd,path=$Q/$n.wav -device AC97,audiodev=snd); }      # what the speakers would play
   qemu-system-x86_64 -m ${mem:-2048}M -smp 2 -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \

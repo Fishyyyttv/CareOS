@@ -183,12 +183,14 @@ void signal_send(u32 task_id, u32 sig) {
     }
 }
 
+static sched_row_t s_row;
+static bool light(const tcb_t *t) { return t->use.first && t->personality == TASK_PERS_LINUX; }
 static void scheduler_run(registers_t *r, bool hardware_tick) {
     (void)r;
     if (!sched_ready || task_count == 0) return;
 
     tcb_t *cur = &tasks[current_task];
-    if (hardware_tick) { cur->total_ticks++; sched_use_tick(&cur->use, timer_ms()); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
+    if (hardware_tick) { cur->total_ticks++; sched_row_tick(&s_row, light(cur)); sched_use_tick(&cur->use, timer_ms()); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
 
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
      * and wake timed sleepers whose deadline has passed. Task 0 is the desktop:
@@ -213,9 +215,10 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     }
 
     u8 view[MAX_TASKS];
+    bool favour = sched_row_ok(&s_row);
     for (u32 i = 0; i < task_count; i++)
         view[i] = (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
-                       (tasks[i].high || (tasks[i].use.first && tasks[i].personality == TASK_PERS_LINUX) ? SCHED_HIGH : 0u));
+                       (tasks[i].high || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u));
 
     bool over = true;
     if (hardware_tick && cur->state == TASK_RUNNING) {
@@ -227,6 +230,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     u32 back = s_resume;
     u32 next = sched_pick(view, task_count, current_task, &s_resume, over);
 
+    sched_row_next(&s_row, light(&tasks[next]));
     if (next == current_task) {
         cur->ticks_remaining = cur->timeslice;
         return;
@@ -340,6 +344,13 @@ static bool slot_free(u32 s) { return tasks[s].state == TASK_DEAD && !tasks[s].k
 void task_slot_hold(u32 slot, bool on) {
     if (slot >= MAX_TASKS) return;
     if (on) s_held[slot >> 6] |= 1ULL << (slot & 63); else s_held[slot >> 6] &= ~(1ULL << (slot & 63));
+}
+
+/* Are at least n places free for new tasks? */
+bool task_slots_spare(u32 n) {
+    u32 have = MAX_TASKS - task_count;
+    for (u32 i = 1; i < task_count && have < n; i++) have += slot_free(i);
+    return have >= n;
 }
 
 int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) {

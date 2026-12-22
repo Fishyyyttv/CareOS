@@ -3,12 +3,14 @@
 # Discord (installed on the disk already) is started from the Terminal.
 tty
 wait 1000
-type cowsay hi
-key 1C
-wait 2500
 type discord
 key 1C
-wait 22000
+wait 20000
+shot dc1
+wait 20000
+shot dc2
+wait 30000
 shot dc3
-wait 22000
+wait 30000
 shot dc4
+threads

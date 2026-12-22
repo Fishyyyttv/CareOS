@@ -11,6 +11,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -46,6 +47,18 @@ static int pp[2];
 static void *reader(void *a) {
     (void)a; char b[64];
     while (!stop) { read(pp[0], b, sizeof b); read(pp[0] + 2, b, sizeof b); }
+    return 0;
+}
+
+static void *asker(void *a) {
+    (void)a; static __thread char big[64 * 4096];
+    int z = open("/dev/zero", O_RDONLY);
+    while (!stop && !fails) {
+        struct timespec ts;
+        if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts)) BAD("clock_gettime errno %d\n", errno);
+        if (read(z, big, sizeof big) <= 0) BAD("read errno %d\n", errno);
+    }
+    close(z);
     return 0;
 }
 
@@ -91,6 +104,15 @@ int main(void) {
         write(q[1], "x", 1);
         pp[0] = q[0]; pp[1] = q[1];
         if (!(i & 15)) sched_yield();
+    }
+    stop = 1; pthread_join(t[0], 0); pthread_join(t[1], 0);
+
+    stop = 0;                                    /* 5. the kernel writes for a program while another thread forks */
+    pthread_create(&t[0], 0, asker, 0); pthread_create(&t[1], 0, asker, 0);
+    for (int k = 0; k < 150 && !fails; k++) {
+        pid_t c = fork();
+        if (c == 0) _exit(0);
+        waitpid(c, 0, 0);
     }
     stop = 1; pthread_join(t[0], 0); pthread_join(t[1], 0);
 

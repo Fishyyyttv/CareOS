@@ -273,6 +273,10 @@ i64 lx_sys_open(u64 path, u64 flags, u64 mode, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0; UNUSED6;
     return do_open(AT_FDCWD, path, flags, mode);
 }
+i64 lx_sys_creat(u64 path, u64 mode, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    return do_open(AT_FDCWD, path, O_CREAT | O_TRUNC | 1, mode);
+}
 i64 lx_sys_openat(u64 dirfd, u64 path, u64 flags, u64 mode, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
     return do_open((i64)(i32)dirfd, path, flags, mode);

@@ -17,7 +17,7 @@
 
 enum {                              /* what a node is */
     K_FILE = 1, K_LINK, K_DEVNULL, K_DEVZERO, K_DEVFULL, K_DEVRAND, K_DEVTTY,
-    K_DEVROOT, K_PROCROOT, K_PID, K_PIDFD, K_PIDTASK, K_PSYS, K_PSYSK, K_PSYSVM,
+    K_DEVROOT, K_PROCROOT, K_PID, K_PIDFD, K_PIDTASK, K_PSYS, K_PSYSK, K_PSYSVM, K_PSYSFS, K_PSYSINO,
     K_SYSROOT, K_SYSDEVICES, K_SYSSYSTEM, K_SYSCPU, K_EMPTY, K_ETC,
 };
 
@@ -386,9 +386,11 @@ static const fent_t proc_root[] = { {"self",LX_NT_LNK},{"thread-self",LX_NT_LNK}
     {"stat",LX_NT_REG},{"uptime",LX_NT_REG},{"version",LX_NT_REG},{"filesystems",LX_NT_REG},{"mounts",LX_NT_LNK},{"sys",LX_NT_DIR} };
 static const fent_t pid_ents[] = { {"exe",LX_NT_LNK},{"cwd",LX_NT_LNK},{"fd",LX_NT_DIR},{"maps",LX_NT_REG},{"status",LX_NT_REG},
     {"stat",LX_NT_REG},{"cmdline",LX_NT_REG},{"environ",LX_NT_REG},{"comm",LX_NT_REG},{"task",LX_NT_DIR},{"mounts",LX_NT_REG} };
-static const fent_t psys_ents[] = { {"kernel",LX_NT_DIR},{"vm",LX_NT_DIR} };
+static const fent_t psys_ents[] = { {"kernel",LX_NT_DIR},{"vm",LX_NT_DIR},{"fs",LX_NT_DIR} };
 static const fent_t psysk_ents[] = { {"osrelease",LX_NT_REG},{"ostype",LX_NT_REG},{"hostname",LX_NT_REG},{"pid_max",LX_NT_REG} };
 static const fent_t psysvm_ents[] = { {"overcommit_memory",LX_NT_REG} };
+static const fent_t psysfs_ents[] = { {"inotify",LX_NT_DIR} };
+static const fent_t psysino_ents[] = { {"max_user_watches",LX_NT_REG},{"max_user_instances",LX_NT_REG},{"max_queued_events",LX_NT_REG} };
 static const fent_t sys_ents[] = { {"devices",LX_NT_DIR} };
 static const fent_t sysdev_ents[] = { {"system",LX_NT_DIR} };
 static const fent_t syssys_ents[] = { {"cpu",LX_NT_DIR} };
@@ -404,6 +406,8 @@ static const fent_t *table(u8 kind, u32 *n) {
     case K_PSYS:     *n = N(psys_ents); return psys_ents;
     case K_PSYSK:    *n = N(psysk_ents); return psysk_ents;
     case K_PSYSVM:   *n = N(psysvm_ents); return psysvm_ents;
+    case K_PSYSFS:   *n = N(psysfs_ents); return psysfs_ents;
+    case K_PSYSINO:  *n = N(psysino_ents); return psysino_ents;
     case K_SYSROOT:  *n = N(sys_ents); return sys_ents;
     case K_SYSDEVICES: *n = N(sysdev_ents); return sysdev_ents;
     case K_SYSSYSTEM:  *n = N(syssys_ents); return syssys_ents;
@@ -453,7 +457,7 @@ static int make_entry(snode_t *d, u32 i, lx_node_t **out) {
         if (!kstrcmp(name, "exe")) *out = link_to(dev, ino, p->exe);
         else if (!kstrcmp(name, "cwd")) *out = link_to(dev, ino, p->cwd);
         else if (!kstrcmp(name, "fd")) *out = dir(K_PIDFD, p->pid, dev, ino, 0555);
-        else if (!kstrcmp(name, "task")) *out = dir(K_PIDTASK, p->pid, dev, ino, 0555);
+        else if (!kstrcmp(name, "task")) { *out = dir(K_PIDTASK, p->pid, dev, ino, 0555); if (*out) (*out)->nlink = 2 + p->nthreads; }     /* Chromium counts its threads this way */
         else {
             if (!kstrcmp(name, "maps")) gen_maps(&t, p);
             else if (!kstrcmp(name, "status")) gen_status(&t, p);
@@ -464,11 +468,13 @@ static int make_entry(snode_t *d, u32 i, lx_node_t **out) {
             *out = from_text(LX_NT_REG, dev, ino, &t);
         }
         break;
-    case K_PSYS: *out = dir(i ? K_PSYSVM : K_PSYSK, 0, dev, ino, 0555); break;
+    case K_PSYS: *out = dir(i == 2 ? K_PSYSFS : i ? K_PSYSVM : K_PSYSK, 0, dev, ino, 0555); break;
     case K_PSYSK:
         tb_s(&t, i == 0 ? LX_OSRELEASE "\n" : i == 1 ? "Linux\n" : i == 2 ? "careos\n" : "4194304\n");
         *out = from_text(LX_NT_REG, dev, ino, &t);
         break;
+    case K_PSYSFS: *out = dir(K_PSYSINO, 0, dev, ino, 0555); break;
+    case K_PSYSINO: tb_s(&t, i == 0 ? "65536\n" : i == 1 ? "128\n" : "16384\n"); *out = from_text(LX_NT_REG, dev, ino, &t); break;
     case K_PSYSVM: tb_s(&t, "0\n"); *out = from_text(LX_NT_REG, dev, ino, &t); break;
     case K_SYSROOT: *out = dir(K_SYSDEVICES, 0, dev, ino, 0555); break;
     case K_SYSDEVICES: *out = dir(K_SYSSYSTEM, 0, dev, ino, 0555); break;

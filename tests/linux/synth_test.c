@@ -9,13 +9,18 @@
 #include <unistd.h>
 #include <pwd.h>
 #include <dirent.h>
+#include <pthread.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/sysmacros.h>
 #include <sys/utsname.h>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s (errno %d)\n", __LINE__, #c, errno); fflush(stdout); fails++; } } while (0)
 
+static int hold[2];
+static void *waits(void *a) { char c; if (read(hold[0], &c, 1) < 0) return a; return 0; }
 static char text[65536];
 static long slurp(const char *path) {
     int fd = open(path, O_RDONLY);
@@ -92,6 +97,20 @@ int main(int argc, char **argv) {
         while (d && (e = readdir(d))) { n++; npass += !strcmp(e->d_name, "passwd"); osrel += !strcmp(e->d_name, "os-release"); mid += !strcmp(e->d_name, "machine-id"); }
         CHECK(errno == 0 && n > 10 && npass == 1 && osrel == 1 && mid == 1);
         if (d) closedir(d);
+    }
+    {   /* what Chromium's own checks look at */
+        struct stat st; pthread_t t;
+        CHECK(!stat("/proc/self/task/", &st) && st.st_nlink == 3);
+        CHECK(!pipe(hold) && !pthread_create(&t, 0, waits, 0));
+        CHECK(!stat("/proc/self/task/", &st) && st.st_nlink == 4);
+        close(hold[1]); pthread_join(t, 0);
+        CHECK(syscall(SYS_getpgrp, 99999) == getpid());         /* these two take no argument: whatever is there is not one */
+        pid_t c = fork();
+        if (!c) _exit(syscall(SYS_setsid, 99999) != getpid());
+        int how = -1; waitpid(c, &how, 0); CHECK(how == 0);
+        int f = creat("/tmp/creat.txt", 0600); CHECK(f >= 0 && write(f, "x", 1) == 1); close(f); unlink("/tmp/creat.txt");
+        CHECK(syscall(SYS_creat, "/tmp/creat.txt", 0600) >= 0); unlink("/tmp/creat.txt");
+        CHECK(slurp("/proc/sys/fs/inotify/max_user_watches") > 0);
     }
     printf("synth_test: %d failures\n", fails);
     return fails ? 1 : 0;

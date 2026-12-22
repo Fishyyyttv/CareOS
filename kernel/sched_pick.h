@@ -55,5 +55,12 @@ static inline void sched_use_roll(sched_use_t *u, u32 ms) {
     u->was = w == u->win + 1 ? u->now : 0; u->now = 0; u->win = w;
 }
 static inline void sched_use_tick(sched_use_t *u, u32 ms) { sched_use_roll(u, ms); if (u->now < 255) u->now++; if (u->first) u->first--; }
+/* All of them together stay first for so many ticks in a row at most; then those
+ * who take turns get one. (Threads that end and start all the time each look light.) */
+#define SCHED_FIRST_ROW 4u
+typedef struct { u8 row; } sched_row_t;
+static inline bool sched_row_ok(const sched_row_t *r) { return r->row < SCHED_FIRST_ROW; }
+static inline void sched_row_tick(sched_row_t *r, bool light) { if (light && r->row < 255) r->row++; }
+static inline void sched_row_next(sched_row_t *r, bool light) { if (!light) r->row = 0; }
 static inline void sched_use_woke(sched_use_t *u, u32 ms) { sched_use_roll(u, ms); u->first = u->now + u->was <= SCHED_LIGHT ? SCHED_FIRST : 0; }
 #endif
