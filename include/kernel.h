@@ -372,6 +372,7 @@ void task_set_high(int idx, bool on);
 bool task_restart(int idx, task_func_t fn);   /* a dead kernel task, from the top */
 u64  task_stack_top(int idx);
 void task_set_high_priority(int idx);   /* runs the moment it is ready; must sleep most of the time */
+void task_glance(bool on);
 void task_sleep_until(u32 ms);          /* block until timer_ms() reaches ms */
 bool net_trylock(void);
 void net_count_tx(u32 len);

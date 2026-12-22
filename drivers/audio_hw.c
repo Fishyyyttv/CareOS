@@ -263,8 +263,12 @@ static bool ac97_init(pci_device_t *d, i16 *ring) {
 }
 static u32 ac97_pos(void) {
     u32 per_frames = AUDIO_RING_FRAMES / 32;
-    u32 civ = inb(nabm + NABM_PO + 0x04) & 31;
-    u32 picb = inw(nabm + NABM_PO + 0x08);
+    u32 civ, picb;
+    for (u32 i = 0;; i++) {                       /* both from the same moment: the card may go on to the next piece in between */
+        civ = inb(nabm + NABM_PO + 0x04) & 31;
+        picb = inw(nabm + NABM_PO + 0x08);
+        if ((inb(nabm + NABM_PO + 0x04) & 31) == civ || i == 3) break;
+    }
     if (picb > per_frames * 2) picb = per_frames * 2;
     u32 pos = civ * per_frames + (per_frames * 2 - picb) / 2;
     /* keep LVI trailing the cursor; write it only when CIV moves (every

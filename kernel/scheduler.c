@@ -83,6 +83,8 @@ typedef struct tcb {
     bool task_killed;
     bool high;              /* runs before everyone else (sched_pick.h) */
     u32  wake_at;           /* timed block: timer_ms() deadline, 0 = none */
+    sched_use_t use;        /* Linux threads: light sleepers go first */
+    bool glance;            /* this timed wake only looks around: no hurry */
 
     /* crash isolation: why/how the task ended and who launched it */
     int  exit_signal;      /* 0 = normal exit */
@@ -186,7 +188,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     if (!sched_ready || task_count == 0) return;
 
     tcb_t *cur = &tasks[current_task];
-    if (hardware_tick) { cur->total_ticks++; cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
+    if (hardware_tick) { cur->total_ticks++; sched_use_tick(&cur->use, timer_ms()); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
 
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
      * and wake timed sleepers whose deadline has passed. Task 0 is the desktop:
@@ -202,6 +204,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
         if (t->state == TASK_BLOCKED && t->wake_at && (i32)(timer_ms() - t->wake_at) >= 0) {
             t->wake_at = 0;
             t->state   = TASK_READY;
+            if (!t->glance) sched_use_woke(&t->use, timer_ms());
         }
     }
     if (cur->pending_signals & (1u << SIGINT)) {
@@ -212,7 +215,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     u8 view[MAX_TASKS];
     for (u32 i = 0; i < task_count; i++)
         view[i] = (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
-                       (tasks[i].high ? SCHED_HIGH : 0u));
+                       (tasks[i].high || (tasks[i].use.first && tasks[i].personality == TASK_PERS_LINUX) ? SCHED_HIGH : 0u));
 
     bool over = true;
     if (hardware_tick && cur->state == TASK_RUNNING) {
@@ -475,9 +478,12 @@ void task_wake(int idx) {
     if (idx < 0 || (u32)idx >= task_count) return;
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    if (tasks[idx].state == TASK_BLOCKED) { tasks[idx].state = TASK_READY; tasks[idx].wake_at = 0; }
+    if (tasks[idx].state == TASK_BLOCKED) { tasks[idx].state = TASK_READY; tasks[idx].wake_at = 0; sched_use_woke(&tasks[idx].use, timer_ms()); }
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
+
+/* The caller's next timed block ends in a mere look around, if nobody wakes it before. */
+void task_glance(bool on) { tasks[current_task].glance = on; }
 
 /* Is any task other than the caller ready to run? The GUI loop yields
  * instead of halting when one is, so background work gets the idle time. */

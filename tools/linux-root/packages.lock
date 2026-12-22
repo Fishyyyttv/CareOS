@@ -30,6 +30,7 @@ libacl1 2.3.2-2+b1 08074f01e384bc07c0c2d79a58cf4a6523f71cf75d1808101c79617656c9a
 libapparmor1 4.1.0-1 4158976c77038b93021967f425b4cc505df18c4f5e3f444732399e7ed4af4419 pool/main/a/apparmor/libapparmor1_4.1.0-1_amd64.deb
 libasound2-data 1.2.14-1+deb13u1 04688afdff3769c0f685541daed7b2f6f0cb946799ddf1d5847ddf11fe245559 pool/main/a/alsa-lib/libasound2-data_1.2.14-1+deb13u1_all.deb
 libasound2t64 1.2.14-1+deb13u1 5495496142d57e5ad6d581ac5456ec3c87f872c109a2bfb815d154b673eebc67 pool/main/a/alsa-lib/libasound2t64_1.2.14-1+deb13u1_amd64.deb
+libasyncns0 0.8-6+b5 e7958777b0e3586349c57ac759a95b68f80d28e5bd1c4225705198b39b436115 pool/main/liba/libasyncns/libasyncns0_0.8-6+b5_amd64.deb
 libatk-bridge2.0-0t64 2.56.2-1+deb13u2 c0fe87ea1bdca2f938eaa8286af5ad38ecd15cf18c6cfb5961d7d46ac3192325 pool/main/a/at-spi2-core/libatk-bridge2.0-0t64_2.56.2-1+deb13u2_amd64.deb
 libatk1.0-0t64 2.56.2-1+deb13u2 24786bc90e3ff80c4d1d8bdb5ec18bb5f06df9081a5233eb080f3202fcf6a1c3 pool/main/a/at-spi2-core/libatk1.0-0t64_2.56.2-1+deb13u2_amd64.deb
 libatomic1 14.2.0-19 212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05 pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb
@@ -63,6 +64,7 @@ libepoxy0 1.5.10-2 4c4c8024f2175086de65bca9fdc3fbb967f2863ebf249d489c66d0c8103dd
 libevent-2.1-7t64 2.1.13-stable-1~deb13u1 9a2a9a6c4ceaafe280f8f39ffa217bb50719c5e79feb75f412755c4036a76ca0 pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1~deb13u1_amd64.deb
 libexpat1 2.9.0-1~deb13u1 feff874772cae904ae4d24e917b35664952bec4b4ae9100a4edda5a7fa746832 pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_amd64.deb
 libffi8 3.4.8-2 0ebdc340de33333639c3c63874cd4b15ac2e83dfa1ef3053b7eefaf4919f4f68 pool/main/libf/libffi/libffi8_3.4.8-2_amd64.deb
+libflac14 1.5.0+ds-2 658b9f77d35638caf75dfaea4f6d5cde196104d5662f0776e23d7cc450bd4cb5 pool/main/f/flac/libflac14_1.5.0+ds-2_amd64.deb
 libfontconfig1 2.15.0-2.3 7ae91ec59857cc8e375eb2bdd371a4a69daea38f7787d06d474a847867d852b1 pool/main/f/fontconfig/libfontconfig1_2.15.0-2.3_amd64.deb
 libfreetype6 2.13.3+dfsg-1+deb13u2 b57a449c874f2cc126a48149daa27b8d1a8935fbf1609ccfe28ca1610d00ee29 pool/main/f/freetype/libfreetype6_2.13.3+dfsg-1+deb13u2_amd64.deb
 libfribidi0 1.0.16-1 f8c35ec8606d0843bd3cf020c6cfa39ddfe717ec58ed826b5855ba9927eb0d55 pool/main/f/fribidi/libfribidi0_1.0.16-1_amd64.deb
@@ -88,15 +90,20 @@ libkrb5support0 1.21.3-5+deb13u1 3a0acd8b37955c0e102c756b52c97df2a31f67b96453c35
 liblcms2-2 2.16-2+deb13u2 32e53c2002ccea8c60c02779bea0ba49ac132fef702988a30d64af79b6617806 pool/main/l/lcms2/liblcms2-2_2.16-2+deb13u2_amd64.deb
 libldap2 2.6.10+dfsg-1 60069e4a550ca890113fa89d3001417781b18e146ec5d637d31e368dec9909bd pool/main/o/openldap/libldap2_2.6.10+dfsg-1_amd64.deb
 liblerc4 4.0.0+ds-5 2e0c13c0ddbde12968c2c713c2e0474a5b78e90d5216031256a725e8c76aa31c pool/main/l/lerc/liblerc4_4.0.0+ds-5_amd64.deb
+liblz4-1 1.10.0-4 c31ec4c7c82755a38b2f3fe066fc0c5518cc91a601a268fbcd19bdacb1f22e1e pool/main/l/lz4/liblz4-1_1.10.0-4_amd64.deb
 liblzma5 5.8.1-1+deb13u2 b38acab30f295bf1066a6632e31cbd0a1980f2924b38040cda131d5dea5384ec pool/main/x/xz-utils/liblzma5_5.8.1-1+deb13u2_amd64.deb
 libmd0 1.1.0-2+b1 7244ec3839b61fac0c1884fe08aaa040f26e8f1f35f1f5d3482eacefd30d1b44 pool/main/libm/libmd/libmd0_1.1.0-2+b1_amd64.deb
 libmount1 2.41.5-0+deb13u1 6d00f45f2e80e078e906e3eedecd3ba6913e39fef49bff361ee583f17f00ec05 pool/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb
+libmp3lame0 3.100-6+b3 3867319c9fbbc8cc25f2d1dc1d75d13548c84c37fa709c1ac9ca02ac051b63ab pool/main/l/lame/libmp3lame0_3.100-6+b3_amd64.deb
 libmpfr6 4.2.2-1 75dddce11dabc7fc543712c33dc27b7f2ee66a111763eb5eac654d010b42cd92 pool/main/m/mpfr4/libmpfr6_4.2.2-1_amd64.deb
+libmpg123-0t64 1.32.10-1+deb13u1 31fa6ef638f1fdbe198faee0b6fe50d9dd468077f8247cc3dbf6b2250abb6101 pool/main/m/mpg123/libmpg123-0t64_1.32.10-1+deb13u1_amd64.deb
 libncursesw6 6.5+20250216-2 47baa2e11579583654583a066b69bd5a5d2f22423081f707ed6c0c3ba6d538b7 pool/main/n/ncurses/libncursesw6_6.5+20250216-2_amd64.deb
 libnettle8t64 3.10.1-1 1b03d4a9cd9c8143ba50fe6396f36937e901a317d492d179f4596862c1731cfe pool/main/n/nettle/libnettle8t64_3.10.1-1_amd64.deb
 libnghttp2-14 1.64.0-1.1+deb13u2 a5c10b427f9dc625754a9f323b07f2a76932a10161888e6e040c8f9448c13f05 pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u2_amd64.deb
 libnghttp3-9 1.8.0-1 388e4c33b72829cbf0d098afdc8539fa5ba7458eddb077f5538fdb4d5538716b pool/main/n/nghttp3/libnghttp3-9_1.8.0-1_amd64.deb
 libnspr4 2:4.36-1 87fc2039ee89cff2b8010fa9535706b1def40031acfc52bf12197dcb3cb7b064 pool/main/n/nspr/libnspr4_4.36-1_amd64.deb
+libogg0 1.3.5-3+b2 911aec914f5bda0788164ff8068b682537378bf8d407b1d6c1b377522f96b83b pool/main/libo/libogg/libogg0_1.3.5-3+b2_amd64.deb
+libopus0 1.5.2-2 794056db33d71b2ac4bd8b5a4eb23b627bcb8a49d123c33b6e841a996253a067 pool/main/o/opus/libopus0_1.5.2-2_amd64.deb
 libp11-kit0 0.25.5-3 784bf2063e166c8bc851a32623b74ebd85c499043a9d57c5bbd64fa63447f45a pool/main/p/p11-kit/libp11-kit0_0.25.5-3_amd64.deb
 libpango-1.0-0 1.56.3-1 4fa38472696d2ddb10bfc9a4692a9446e8478fdb1f48c769a609fc9fec3adfc5 pool/main/p/pango1.0/libpango-1.0-0_1.56.3-1_amd64.deb
 libpangocairo-1.0-0 1.56.3-1 6994729c5b7a9649661ec078cf039991f22eff44600543aa917894f83c89cd05 pool/main/p/pango1.0/libpangocairo-1.0-0_1.56.3-1_amd64.deb
@@ -105,6 +112,7 @@ libpcre2-8-0 10.46-1~deb13u3 e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692f
 libpixman-1-0 0.44.0-3 3862c87596f6b4b60fc916395fd69aa10af28a875a8e5c081a8cf30ddd120bd6 pool/main/p/pixman/libpixman-1-0_0.44.0-3_amd64.deb
 libpng16-16t64 1.6.48-1+deb13u6 0f8034d1c2547760430c81e8d87e5d6acd533a3493c80cf76dbecd0343b6773c pool/main/libp/libpng1.6/libpng16-16t64_1.6.48-1+deb13u6_amd64.deb
 libpsl5t64 0.21.2-1.1+b1 59d42bb1f9ebc0d1776fe616efb08a7a8568b05982e00f70b03c63863db768ab pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1+b1_amd64.deb
+libpulse0 17.0+dfsg1-2+b1 786aca79119cb249562708fd24dcdf817604cfe75bbfcb8cda3464042e17f40e pool/main/p/pulseaudio/libpulse0_17.0+dfsg1-2+b1_amd64.deb
 libpython3-stdlib 3.13.5-1 7e142ed64a81ccdd39714f213467bd365736ef341adb2be11be981f638b9175f pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_amd64.deb
 libpython3.13 3.13.5-2+deb13u5 aa4cdb7e15f5f445ab268160d428518a4daf2a086ee3e6ea30f6082785236dea pool/main/p/python3.13/libpython3.13_3.13.5-2+deb13u5_amd64.deb
 libpython3.13-minimal 3.13.5-2+deb13u5 a4aa6a9a8c77f87bfe545e1d14ec42c001d189ace90e3aa75deec882b39dee49 pool/main/p/python3.13/libpython3.13-minimal_3.13.5-2+deb13u5_amd64.deb
@@ -118,6 +126,7 @@ libsasl2-modules-db 2.1.28+dfsg1-9 a5c38659fbd62c33c6d9bfa2be43e75a572d1818531aa
 libselinux1 3.8.1-1 68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb
 libsharpyuv0 1.5.0-0.1 51934833d909588f7761fd84362114e90d8d2d38af57edf5df5c4a705e037547 pool/main/libw/libwebp/libsharpyuv0_1.5.0-0.1_amd64.deb
 libsigsegv2 2.14-1+b2 bac603b965f303ea88dc39cd723b3d88cd86e3be9c948783f0d5e0d00e971302 pool/main/libs/libsigsegv/libsigsegv2_2.14-1+b2_amd64.deb
+libsndfile1 1.2.2-2+deb13u1 d92263a045554e6f39c6b1c2ee4cca44a3248d9b9339301ff195969bf84b75eb pool/main/libs/libsndfile/libsndfile1_1.2.2-2+deb13u1_amd64.deb
 libsqlite3-0 3.46.1-7+deb13u2 0a459adaffd901109f7811ab65f58e7a957b4907d05539cf3d1184efdcde0468 pool/main/s/sqlite3/libsqlite3-0_3.46.1-7+deb13u2_amd64.deb
 libssh2-1t64 1.11.1-1+deb13u2 dbb1024c192d4d292b7cfa902b96076cfe81b56a5eed4fb28da36e8bf543e49a pool/main/libs/libssh2/libssh2-1t64_1.11.1-1+deb13u2_amd64.deb
 libssl3t64 3.5.9-1~deb13u1 ffefb9af363e0e4592251b2533eb06453c8e470f7772e40263c4b2129251a6d5 pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_amd64.deb
@@ -131,6 +140,8 @@ libtinfo6 6.5+20250216-2 8b9f6a7983e9418564e48a627518de4c03917b56efe68d7f3e93bd8
 libudev1 257.13-1~deb13u1 5d41c284f5a93b05bc7d648b61a02dd2bb9ff05b2261ad1a8b7d96044a0cfa88 pool/main/s/systemd/libudev1_257.13-1~deb13u1_amd64.deb
 libunistring5 1.3-2 6dd3490bef06ea1096f32d10766b7e016cf579bfae8451d1b7df15ce05b8aa46 pool/main/libu/libunistring/libunistring5_1.3-2_amd64.deb
 libuuid1 2.41.5-0+deb13u1 c1bf4c4c3ff48c57fabf93307dfb56996b60cfa33927afc4158b5db36fb2721e pool/main/u/util-linux/libuuid1_2.41.5-0+deb13u1_amd64.deb
+libvorbis0a 1.3.7-3 0465f7f602f7b00965e58e7273b5876060ab7946f0452a9f95d979046932cc42 pool/main/libv/libvorbis/libvorbis0a_1.3.7-3_amd64.deb
+libvorbisenc2 1.3.7-3 5fbbf06a5b196235aa2753cd12bbe7f843328571d368f15b1c337578e29f73a2 pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_amd64.deb
 libvpx9 1.15.0-2.1+deb13u1 5c2baac5c97a1fe01c4f0a2216743b901dc72437351e7451725a394c08037bcc pool/main/libv/libvpx/libvpx9_1.15.0-2.1+deb13u1_amd64.deb
 libwayland-client0 1.23.1-3 d1607e1db1a7c5378a2e5c6ae7b20f64dc6acf134f953d84a7f5204b74339f33 pool/main/w/wayland/libwayland-client0_1.23.1-3_amd64.deb
 libwayland-cursor0 1.23.1-3 26fccae2b1228744de0cad6c688550b8d13cd4e8d4ccf0cfdae015634ece673f pool/main/w/wayland/libwayland-cursor0_1.23.1-3_amd64.deb
@@ -155,11 +166,13 @@ libxkbcommon0 1.7.0-2 f75ee544f55acc6a271debfab3ea4ae0458afc89d81cfe1a71137e07d4
 libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3 e0c6b63ce4602a036a526f60fe5e6c1586710688058d98fc1001b9b3147b7efd pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb
 libxrandr2 2:1.5.4-1+b3 11e3490de93a8bbee3daba719cb8e1325a26fb3c125525c34bdcb7deb05eb9b2 pool/main/libx/libxrandr/libxrandr2_1.5.4-1+b3_amd64.deb
 libxrender1 1:0.9.12-1 9d042dfd5e613be1e02e6ddd0c5c4adef19c5eb08f6db838c2eba672c496dca4 pool/main/libx/libxrender/libxrender1_0.9.12-1_amd64.deb
+libxxhash0 0.8.3-2 81da7064d56fc044f5db4bb3c1e80ff50a4986dcbbf80d958eeca565b44c157f pool/main/x/xxhash/libxxhash0_0.8.3-2_amd64.deb
 libzstd1 1.5.7+dfsg-1 2f6a2aeacfc925eba8b00ac9139bc4bfccf8cacb09eb93de067074b26948eef9 pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_amd64.deb
 media-types 13.0.0 0788e4b0b72db1bcf74a19cb24c3511e7770ad0b341f0f30e361701c3072f53e pool/main/m/media-types/media-types_13.0.0_all.deb
 netbase 6.5 76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e pool/main/n/netbase/netbase_6.5_all.deb
 openssl 3.5.9-1~deb13u1 faf53a993766c81f94f35b6a31202f0dcd936e1529791790a393aa59f41c0993 pool/main/o/openssl/openssl_3.5.9-1~deb13u1_amd64.deb
 openssl-provider-legacy 3.5.9-1~deb13u1 67c70904c8d494b4631e136a6bdb692cbb44515757d63c55e7bd1d2016f9f09f pool/main/o/openssl/openssl-provider-legacy_3.5.9-1~deb13u1_amd64.deb
+pulseaudio-utils 17.0+dfsg1-2+b1 4894448f98ea126b112682a3212c199e2c404d7429209a570eeb1bf6b567bfd9 pool/main/p/pulseaudio/pulseaudio-utils_17.0+dfsg1-2+b1_amd64.deb usr/bin/pacat,usr/bin/pactl
 python3 3.13.5-1 c1388174dc7140e6c19a6dd39f8a0dcb38a835cd66c65644e0dded43d5223cb0 pool/main/p/python3-defaults/python3_3.13.5-1_amd64.deb
 python3-minimal 3.13.5-1 a5d2371bebf3689f676e3f3bae800371bcc4392a8a51269e23d528249b399615 pool/main/p/python3-defaults/python3-minimal_3.13.5-1_amd64.deb
 python3.13 3.13.5-2+deb13u5 460c1fd72845516ac3ce9d1686916f3ab2e4c86f8a9746e14d26243a47e2b98d pool/main/p/python3.13/python3.13_3.13.5-2+deb13u5_amd64.deb
@@ -171,3 +184,4 @@ tzdata 2026f-0+deb13u1 2c1c561091402883430d0d47c57a3c0aa00b44afc8a6239265065a872
 weston 14.0.2-1 cb2cddfc082a6f14d15e4682cdbb9778439f9b89123ed41356f108ccb3ebb48e pool/main/w/weston/weston_14.0.2-1_amd64.deb usr/bin/weston-simple-shm,usr/bin/weston-simple-damage,usr/bin/weston-flower,usr/bin/weston-scaler
 xkb-data 2.42-1 196ff18533382f64e057ea49df2bb486bd4275a4cc0917361edb560b8756dada pool/main/x/xkeyboard-config/xkb-data_2.42-1_all.deb
 zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb
+zstd 1.5.7+dfsg-1 6da09b6aad171ef9b50d6a2bb4c62f756b3561aac5e05b452b80516223e5e0f5 pool/main/libz/libzstd/zstd_1.5.7+dfsg-1_amd64.deb

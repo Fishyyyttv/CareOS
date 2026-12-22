@@ -14,7 +14,7 @@
 #include "kernel.h"
 
 #define AUDIO_RATE          48000
-#define AUDIO_MAX_STREAMS   8
+#define AUDIO_MAX_STREAMS   16
 #define AUDIO_NAME_MAX      16
 
 typedef enum { AUDIO_BACKEND_NONE = 0, AUDIO_BACKEND_HDA, AUDIO_BACKEND_AC97 } audio_backend_t;
@@ -65,6 +65,8 @@ int   audio_stream_write(u32 id, const void *pcm, u32 len);
 int   audio_stream_write_all(u32 id, const void *pcm, u32 len, u32 timeout_ms);
 u32   audio_stream_free_bytes(u32 id);  /* room in source-format bytes (approx) */
 bool  audio_stream_drained(u32 id);
+u32   audio_stream_queued_ms(u32 id);   /* waiting in the stream */
+u32   audio_lead_ms(void);              /* mixed already, not heard yet */
 int   audio_stream_close(u32 id, bool drain);   /* drain=true: free when finished playing */
 void  audio_stream_stop(u32 id);        /* drop queued audio */
 void  audio_release_task(int tid);      /* close all streams owned by a task */

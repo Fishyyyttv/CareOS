@@ -23,6 +23,13 @@ firefox-esr
 # One bus per login: a second start of Firefox finds the first through it.
 dbus-daemon
 
+# Sound: what programs load to find CareOS's sound server, and pacat for the tests.
+libpulse0
+
+# Packages in the zst format, for the installer.
+zstd
+~pulseaudio-utils usr/bin/pacat usr/bin/pactl
+
 # Services and accounts are CareOS's own business.
 -dbus
 -dbus-user-session

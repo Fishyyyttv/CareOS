@@ -41,4 +41,19 @@ static inline u32 sched_pick(const u8 *t, u32 n, u32 cur, u32 *resume, bool over
     }
     return cur;
 }
+
+/* Who sleeps most of the time and is needed at once when woken (a sound or an
+ * input thread) goes first for a moment. A task that used more than a twelfth
+ * of the last quarter to half second takes its turn like the rest. */
+#define SCHED_WIN_MS 256u
+#define SCHED_LIGHT  8u              /* ticks of 4 ms, in this window and the last */
+#define SCHED_FIRST  2u              /* so many ticks it may stay first */
+typedef struct { u32 win; u8 now, was, first; } sched_use_t;
+static inline void sched_use_roll(sched_use_t *u, u32 ms) {
+    u32 w = ms / SCHED_WIN_MS;
+    if (w == u->win) return;
+    u->was = w == u->win + 1 ? u->now : 0; u->now = 0; u->win = w;
+}
+static inline void sched_use_tick(sched_use_t *u, u32 ms) { sched_use_roll(u, ms); if (u->now < 255) u->now++; if (u->first) u->first--; }
+static inline void sched_use_woke(sched_use_t *u, u32 ms) { sched_use_roll(u, ms); u->first = u->now + u->was <= SCHED_LIGHT ? SCHED_FIRST : 0; }
 #endif

@@ -1,0 +1,11 @@
+# mem 4096
+# tone 440 4
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/tone
+windows 1 30000
+wait 3000
+title Tone - Mozilla Firefox
+wait 1500
+click 300 400
+wait 6000
+title over 1.0 - Mozilla Firefox
+wait 500

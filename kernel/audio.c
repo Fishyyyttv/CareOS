@@ -191,6 +191,9 @@ bool audio_stream_drained(u32 id) {
     return !s || (s->rd == s->wr && (!s->feed || s->feed_pos >= s->feed_len));
 }
 
+u32 audio_stream_queued_ms(u32 id) { stream_t *s = get(id); return s ? (s->wr - s->rd) / (AUDIO_RATE / 1000) : 0; }
+u32 audio_lead_ms(void) { i32 q = (i32)(g_wr_abs - g_play_abs); return g_ok && q > 0 ? (u32)q / (AUDIO_RATE / 1000) : 0; }
+
 static void stream_free(stream_t *s) {
     void *own = s->feed_owned;
     s->feed = NULL; s->feed_owned = NULL; s->used = false;
@@ -286,6 +289,9 @@ void audio_pump(void) {
 
     u32 pos = audio_hw_position() & HW_MASK;
     u32 played = (pos - g_last_pos) & HW_MASK;
+    /* A position a little behind the last one is the card's way of rounding,
+     * not a whole ring played: skipping that much would drop a third of a second. */
+    if (played > AUDIO_RING_FRAMES - 1024) { pos = g_last_pos; played = 0; }
     /* Silence what has just played: if the pump is ever late, the DMA engine
      * runs into zeros rather than replaying a stale piece of the last sound. */
     for (u32 i = 0; i < played; i++) {

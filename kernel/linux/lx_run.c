@@ -7,6 +7,7 @@
 #include "../../net/inet_glue.h"
 #include "lx.h"
 #include "lx_dl.h"
+#include "lx_sound.h"
 #include "blk.h"
 #include "pcache.h"
 #include "pageref.h"
@@ -183,6 +184,7 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
     ksprintf(run, "/run/user/%u", uid);
     lx_vfs_mkdir_owned(run, 0700, uid, gid);
     ksprintf(run_env, "XDG_RUNTIME_DIR=%s", run);
+    lx_sound_start(run, uid, gid);
     const char *envp[ENV_MAX + 1] = { home_env, run_env, "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
                                       "TERM=dumb", "LANG=C.UTF-8" };
     for (u32 n = 5; env && *env && n < ENV_MAX; ) envp[n++] = *env++;

@@ -1,0 +1,12 @@
+# tone 880 0.5
+# tone 440 2
+# tone 660 0.5
+start /usr/bin/bash -c "while :; do :; done"
+start /usr/bin/bash -c "while :; do :; done"
+start /usr/bin/bash -c "while :; do :; done"
+start /usr/bin/bash -c "while :; do :; done"
+start /usr/bin/bash -c "while :; do :; done"
+start /usr/bin/bash -c "while :; do :; done"
+start /usr/bin/bash -c "python3 -c 'import math as m,array,os;os.write(1,array.array(chr(104),[int(9e3*m.sin(i*m.pi*(880 if i<24e3 else 440 if i<12e4 else 660)/24e3)) for i in range(144000)]))' |/opt/careos-test/pacat --rate=48000 --channels=1"
+wait 24000
+# want session 8 ended, status 0

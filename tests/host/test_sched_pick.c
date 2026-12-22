@@ -39,6 +39,14 @@ int main(void) {
     assert(sched_preempts((u8[]){ R, R | H }, 2, 0));
     assert(!sched_preempts((u8[]){ R, H }, 2, 0));
     assert(!sched_preempts((u8[]){ R, R | H }, 2, 1));
+    /* Light sleepers go first when woken; who keeps the machine busy does not, however often it is woken. */
+    { sched_use_t u = { 0 }; u32 ms = 1000; sched_use_woke(&u, ms); assert(u.first == SCHED_FIRST);
+      sched_use_tick(&u, ms); assert(u.first); sched_use_tick(&u, ms); assert(!u.first);
+      u32 first = 0; for (u32 i = 0; i < 1000; i++) { ms += 4; sched_use_woke(&u, ms); if (u.first) first++; sched_use_tick(&u, ms); }
+      assert(first < 60);                         /* of 1000 ticks */
+      ms += 600; sched_use_woke(&u, ms); assert(u.first);                                              /* rested */
+      first = 0; for (u32 i = 0; i < 1000; i++) { ms += 4; if (i % 25) continue; sched_use_woke(&u, ms); first += u.first != 0; sched_use_tick(&u, ms); }
+      assert(first == 40); }                      /* a tick every 100 ms: always */
     puts("sched_pick: ok");
     return 0;
 }
