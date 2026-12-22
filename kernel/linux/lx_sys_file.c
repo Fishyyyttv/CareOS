@@ -669,10 +669,20 @@ i64 lx_sys_pwrite64(u64 fd, u64 buf, u64 n, u64 off, u64 e, u64 f) {
     lx_file_put(fl);
     return r;
 }
-i64 lx_sys_fsync(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {   /* fsync, fdatasync: memory and a read-only disk */
+i64 lx_sys_fsync(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {   /* fsync, fdatasync, syncfs */
     u64 a = 0; UNUSED6;
-    return lx_fd_get(fd) ? 0 : -LX_EBADF;
+    u64 irq = lx_irq_save();
+    lx_fd_t *x = lx_fd_get(fd); bool open = x != 0;
+    lx_file_t *fl = x && (x->kind == LX_FD_FILE || x->kind == LX_FD_DIR) ? (lx_file_t *)x->obj : 0;
+    if (fl) lx_file_hold(fl);
+    lx_irq_restore(irq);
+    if (!open) return -LX_EBADF;
+    if (!fl) return 0;
+    i64 rc = fl->node->ops && fl->node->ops->sync ? fl->node->ops->sync(fl->node) : 0;
+    lx_file_put(fl);
+    return rc;
 }
+i64 lx_sys_sync(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { UNUSED6; lx_home_sync(); return 0; }
 static i64 do_truncate(lx_node_t *n, i64 len) {
     if (len < 0) return -LX_EINVAL;
     if (n->type == LX_NT_DIR) return -LX_EISDIR;
@@ -733,7 +743,7 @@ i64 lx_sys_fallocate(u64 fd, u64 mode, u64 off, u64 len, u64 e, u64 f) {
     i64 rc = 0;
     if (mode & ~1ULL) rc = -LX_EOPNOTSUPP;               /* only "make it this long" (or not: KEEP_SIZE) */
     else if (off + len > (1ULL << 40)) rc = -LX_EFBIG;
-    else if (!lx_can_commit(len)) rc = -LX_ENOSPC;
+    else if (fl->node->dev == LX_DEV_HOME ? len / PAGE_SIZE >= lx_home_room() : !lx_can_commit(len)) rc = -LX_ENOSPC;
     else if (!mode && off + len > fl->node->size) rc = do_truncate(fl->node, (i64)(off + len));
     lx_file_put(fl);
     return rc;
@@ -1047,6 +1057,7 @@ static i64 put_statfs(u64 dev, u64 ubuf) {
     s.bsize = s.frsize = 4096; s.namelen = 255;
     u64 freep = pmm_free_count();
     if (dev == 0x0810) { s.type = 0xEF53; s.flags = 1; s.blocks = 1536u * 256u; }        /* ext2, read-only (ST_RDONLY) */
+    else if (dev == LX_DEV_HOME) { s.type = 0xEF53; s.blocks = 2560u * 256u; s.bfree = s.bavail = lx_home_room(); }     /* the same disk, writable */
     else if (dev == 0x0801) { s.type = 0xEF53; s.flags = 1; s.blocks = 16384; }          /* CareOS's files, read-only */
     else if (dev == 0x0016) s.type = 0x9fa0;                                             /* proc */
     else if (dev == 0x0017) { s.type = 0x62656572; s.flags = 1; }                        /* sysfs */

@@ -306,7 +306,7 @@ static int st_fill(void *obj, u64 index, u8 *page) {
     kmemset(page, 0, PAGE_SIZE);
     return ext2v_read(lxdisk_volume(), in, index * PAGE_SIZE, page, PAGE_SIZE) < 0 ? -LX_EIO : 0;
 }
-static int pcache_selftest(void) {
+static int pcache_selftest(void) {                         /* before any Linux program: nobody else is at the disk */
     ext2v_t *v = lxdisk_volume();
     ext2v_inode_t in;
     u32 ino = EXT2V_ROOT;

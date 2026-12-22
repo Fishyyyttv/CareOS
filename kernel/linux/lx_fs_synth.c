@@ -200,6 +200,7 @@ static void gen_mounts(tb_t *t) {
     for (u32 i = 0; lx_mount_at(i, p, LX_PATH_MAX, &dev); i++) {
         const char *src = "none", *type = "tmpfs", *opt = "rw";
         if (dev == 0x0810) { src = "/dev/sdb"; type = "ext2"; opt = "ro"; }
+        else if (dev == LX_DEV_HOME) { src = "/dev/sdb"; type = "ext2"; }
         else if (dev == 0x0801) { src = "careos"; type = "careosfs"; opt = "ro"; }
         else if (dev == SYNTH_DEV_DEV) { src = "udev"; type = "devtmpfs"; }
         else if (dev == SYNTH_DEV_PROC) { src = "proc"; type = "proc"; }

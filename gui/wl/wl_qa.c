@@ -185,6 +185,7 @@ static bool step(u32 now) {                                 /* true: on to the n
     if (word(&p, "heap")) { s_heap = pmm_free_count(); return true; }
     if (word(&p, "shot")) { if (s_since == now) { say("", 0); } return now - s_since >= 1700; }
     if (word(&p, "do")) {
+        if (word(&p, "poweroff")) { extern void power_shutdown(void); power_shutdown(); }
         if (word(&p, "logout")) { g_session_action = SESSION_ACT_LOGOUT; return true; }
         if (!w) return true;
         if (word(&p, "max")) wm_maximize(w); else if (word(&p, "min")) wm_minimize(w); else if (word(&p, "restore")) { if (w->minimized) wm_minimize(w); else wm_focus(w); } else if (word(&p, "close")) wm_close(w);

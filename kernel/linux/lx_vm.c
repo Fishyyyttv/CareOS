@@ -8,6 +8,8 @@
  * copies it (or, when it has a single owner left, simply makes it writable). */
 #include "lx.h"
 #include "pageref.h"
+#include "pcache.h"
+#include "lx_vfs.h"
 
 #define PG 0x1000ULL
 #define FRAME_OF(pte) ((u32)(((pte) & 0x000FFFFFFFFFF000ULL) / PAGE_SIZE))
@@ -58,6 +60,17 @@ static const lx_region_t *region_at(const lx_mm_t *mm, u64 va) {
     for (u32 i = 0; i < mm->n; i++)
         if (mm->r[i].start <= va && va < mm->r[i].end) return &mm->r[i];
     return 0;
+}
+
+/* Not again and again when there is nothing left to give. */
+bool lx_reclaim(u64 frames) {
+    static u32 s_dry; static bool dry;
+    if (frames > pmm_ram_mib() * 256ULL || (dry && timer_ms() - s_dry < 200)) return false;
+    u32 got = pc_shrink((u32)frames + 4096);
+    if (got < frames + 4096) got += lx_home_shrink();
+    if ((dry = got < 256)) s_dry = timer_ms();
+    u64 left = pmm_free_count();
+    return left > LX_RESERVE_FRAMES && frames <= left - LX_RESERVE_FRAMES;
 }
 
 static bool oom_logged;

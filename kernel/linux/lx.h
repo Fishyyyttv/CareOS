@@ -62,6 +62,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_ENOTTY  25
 #define LX_ESPIPE  29
 #define LX_EROFS   30
+#define LX_EMLINK  31
 #define LX_ERANGE  34
 #define LX_ENOSYS  38
 #define LX_ENODEV  19
@@ -200,9 +201,10 @@ i64  lx_pipe_kio(lx_pipe_t *p, u8 *b, u32 n, bool write);   /* one try with a ke
 /* Memory a guest may take: never so much that fewer than LX_RESERVE_FRAMES
  * stay free for the rest of CareOS (GUI surfaces, network, heap growth). */
 #define LX_RESERVE_FRAMES 65536u            /* 256 MiB */
+bool lx_reclaim(u64 frames);           /* give up what the disk also has; is there room now? */
 static inline bool lx_can_commit(u64 bytes) {
     u64 free = pmm_free_count(), want = (bytes + 0xFFFULL) >> 12;
-    return free > LX_RESERVE_FRAMES && want <= free - LX_RESERVE_FRAMES;
+    return (free > LX_RESERVE_FRAMES && want <= free - LX_RESERVE_FRAMES) || lx_reclaim(want);
 }
 
 /* Address spaces (lx_vm.c): regions + page directory, shared by threads and
@@ -422,7 +424,7 @@ LX_SYS(lx_sys_clock_nanosleep); LX_SYS(lx_sys_pause); LX_SYS(lx_sys_prctl);
 LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_dup); LX_SYS(lx_sys_dup2);
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
 LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_lstat); LX_SYS(lx_sys_fchdir);
-LX_SYS(lx_sys_pwrite64); LX_SYS(lx_sys_fsync); LX_SYS(lx_sys_truncate); LX_SYS(lx_sys_ftruncate);
+LX_SYS(lx_sys_pwrite64); LX_SYS(lx_sys_fsync); LX_SYS(lx_sys_sync); LX_SYS(lx_sys_msync); LX_SYS(lx_sys_truncate); LX_SYS(lx_sys_ftruncate);
 LX_SYS(lx_sys_rename); LX_SYS(lx_sys_renameat); LX_SYS(lx_sys_renameat2); LX_SYS(lx_sys_mkdir); LX_SYS(lx_sys_mkdirat);
 LX_SYS(lx_sys_rmdir); LX_SYS(lx_sys_unlink); LX_SYS(lx_sys_unlinkat); LX_SYS(lx_sys_symlink); LX_SYS(lx_sys_symlinkat);
 LX_SYS(lx_sys_chmod); LX_SYS(lx_sys_fchmod); LX_SYS(lx_sys_fchmodat); LX_SYS(lx_sys_utimensat); LX_SYS(lx_sys_umask);

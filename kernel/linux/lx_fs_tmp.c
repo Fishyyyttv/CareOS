@@ -4,6 +4,7 @@
  * Interrupts off is the lock (only the BSP runs Linux tasks). */
 #include "lx.h"
 #include "lx_vfs.h"
+#include "lx_pgtree.h"
 #include "pageref.h"
 
 typedef struct { char *name; lx_node_t *node; } tent_t;
@@ -11,7 +12,7 @@ typedef struct tnode {
     lx_node_t n;
     struct tnode *parent;              /* directories: the one holding it (no reference) */
     tent_t *ents; u32 nents, cap;      /* directories */
-    void *pages; u8 depth;             /* files: radix tree of frames (0 = a hole); depth 0 = one leaf */
+    lx_pgtree_t pg;                    /* files */
     char *target;                      /* symlinks */
 } tnode_t;
 
@@ -40,67 +41,9 @@ static tnode_t *tnew(u8 type, u32 mode, const cred_t *c, u32 dev) {
     return t;
 }
 
-/* A file's pages: a radix tree of 512-way nodes. Leaves hold frame numbers,
- * interior nodes pointers; the tree grows a level only when a page lands past
- * what it covers, so a sparse file costs nodes for the pages it has, not an
- * array sized by its highest offset. Depth 3 covers 2^36 pages. */
-#define RB 9u
-#define RN 512u
-static void *zalloc(u32 bytes) { void *p = kmalloc(bytes); if (p) kmemset(p, 0, bytes); return p; }
-
-/* The slot of page i, made with its path if make is set; NULL when none. Lock held. */
-static u32 *slot(tnode_t *t, u64 i, bool make) {
-    if (!t->pages) {
-        if (!make) return 0;
-        if (!(t->pages = zalloc(RN * sizeof(u32)))) return 0;
-        t->depth = 0;
-    }
-    while (i >> (RB * (t->depth + 1u))) {               /* past what the tree covers: a level on top */
-        if (!make || t->depth >= 3) return 0;
-        void **top = (void **)zalloc(RN * sizeof(void *));
-        if (!top) return 0;
-        top[0] = t->pages; t->pages = top; t->depth++;
-    }
-    void *node = t->pages;
-    for (u32 d = t->depth; d > 0; d--) {
-        void **in = (void **)node;
-        u32 k = (u32)(i >> (RB * d)) & (RN - 1);
-        if (!in[k]) {
-            if (!make) return 0;
-            if (!(in[k] = zalloc(d == 1 ? RN * sizeof(u32) : RN * sizeof(void *)))) return 0;
-        }
-        node = in[k];
-    }
-    return &((u32 *)node)[i & (RN - 1)];
-}
-
-/* Frames of pages >= keep under node (covering pages from base) go, and nodes wholly past keep. */
-static void drop(void *node, u32 d, u64 base, u64 keep) {
-    if (d == 0) {
-        u32 *l = (u32 *)node;
-        for (u32 k = 0; k < RN; k++) if (base + k >= keep && l[k]) { page_ref_put(l[k]); l[k] = 0; }
-        return;
-    }
-    void **in = (void **)node;
-    u64 span = 1ULL << (RB * d);
-    for (u32 k = 0; k < RN; k++) {
-        if (!in[k]) continue;
-        u64 b = base + (u64)k * span;
-        if (b + span <= keep) continue;
-        drop(in[k], d - 1, b, keep);
-        if (b >= keep) { kfree(in[k]); in[k] = 0; }
-    }
-}
-/* Frames past page `keep` go (truncate, release). Lock held. */
-static void drop_pages(tnode_t *t, u64 keep) {
-    if (!t->pages) return;
-    drop(t->pages, t->depth, 0, keep);
-    if (keep == 0) { kfree(t->pages); t->pages = 0; t->depth = 0; }
-}
-
 static void t_release(lx_node_t *n) {
     tnode_t *t = T(n);
-    drop_pages(t, 0);
+    lx_pg_drop(&t->pg, 0);
     for (u32 i = 0; i < t->nents; i++) { kfree(t->ents[i].name); lx_node_put(t->ents[i].node); }
     if (t->ents) kfree(t->ents);
     if (t->target) kfree(t->target);
@@ -111,14 +54,14 @@ static void t_release(lx_node_t *n) {
 /* The frame of page i, made (zeroed) if it is a hole and make is set; 0 when none. Lock held. */
 static u32 page_of(tnode_t *t, u64 i, bool make) {
     if (make && !lx_can_commit(2 * PAGE_SIZE)) return 0;   /* the page, and room for its tree nodes */
-    u32 *s = slot(t, i, make);
+    u32 *s = lx_pg_slot(&t->pg, i, make);
     if (!s) return 0;
     if (!*s && make) {
         u32 fr = pmm_alloc_frame();
         if (fr == ~0u) return 0;
         kmemset((void *)(uintptr_t)((u64)fr * PAGE_SIZE), 0, PAGE_SIZE);
         page_ref_get(fr);
-        *s = fr;
+        *s = fr; t->pg.pages++;
     }
     return *s;
 }
@@ -179,7 +122,7 @@ static int t_truncate(lx_node_t *n, u64 size) {
     if (((n->seals & LX_SEAL_SHRINK) && size < n->size) || ((n->seals & LX_SEAL_GROW) && size > n->size)) return -LX_EPERM;
     u64 f = irq_save();
     if (size < n->size) {
-        drop_pages(t, (size + PAGE_SIZE - 1) / PAGE_SIZE);
+        lx_pg_drop(&t->pg, (size + PAGE_SIZE - 1) / PAGE_SIZE);
         u32 fr = size % PAGE_SIZE ? page_of(t, size / PAGE_SIZE, false) : 0;   /* the cut page's tail reads as zeroes */
         if (fr) kmemset((u8 *)(uintptr_t)((u64)fr * PAGE_SIZE) + size % PAGE_SIZE, 0, PAGE_SIZE - size % PAGE_SIZE);
     }

@@ -113,6 +113,9 @@ find "$T/usr/share/doc" -mindepth 1 -type d -empty -delete
 rm -rf "$T/usr/share/man"
 
 echo "  LXROOT image $IMG_SIZE"
+# Where the kernel writes down a change before making it (kernel/fs/ext2w.c);
+# not zeroes, or mke2fs would give it no blocks.
+head -c 8M /dev/zero | tr '\0' '\377' > "$T/.careos-journal"; chmod 600 "$T/.careos-journal"
 rm -f "$WORK/careos-linux.img"
 mke2fs -q -t ext2 -b 4096 -i 8192 -L CareOS-Linux -d "$T" -E root_owner=0:0 "$WORK/careos-linux.img" "$IMG_SIZE"
 # mke2fs -d writes linear directories; -D indexes the big ones (htree), as a

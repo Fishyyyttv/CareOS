@@ -16,9 +16,9 @@ lx_node_t *lx_node_hold(lx_node_t *n) {
 void lx_node_put(lx_node_t *n) {
     if (!n) return;
     u64 f = irq_save();
-    u32 left = --n->refs;
-    irq_restore(f);
-    if (!left && !n->cached && n->ops && n->ops->release) n->ops->release(n);
+    void (*end)(lx_node_t *) = !--n->refs && !n->cached && n->ops ? n->ops->release : 0;
+    irq_restore(f);                                      /* a cached node may be gone from here on */
+    if (end) end(n);
 }
 
 u32 lx_node_stmode(const lx_node_t *n) {
@@ -266,7 +266,7 @@ done:
 }
 
 /* ── the namespace ────────────────────────────────────────────────────────── */
-/* Writable places are tmpfs (ruling P1): each mount its own, empty at boot. */
+/* Writable places are tmpfs, empty at boot, except the home folders: those are on the disk when it takes writes. */
 void lx_vfs_init(void) {
     if (s_nmnt) return;
     lx_node_t *root = lx_fs_disk_root();
@@ -275,8 +275,9 @@ void lx_vfs_init(void) {
     lx_mount("/tmp", lx_fs_tmp_new(01777, 0, 0));
     lx_mount("/run", lx_fs_tmp_new(0755, 0, 0));
     lx_mount("/dev/shm", lx_fs_tmp_new(01777, 0, 0));
-    lx_mount("/home", lx_fs_tmp_new(0755, 0, 0));
-    lx_mount("/root", lx_fs_tmp_new(0700, 0, 0));
+    lx_node_t *home = lx_fs_home_root("home"), *su = lx_fs_home_root("root");
+    lx_mount("/home", home ? home : lx_fs_tmp_new(0755, 0, 0));
+    lx_mount("/root", su ? su : lx_fs_tmp_new(0700, 0, 0));
     lx_mount("/dev", lx_fs_dev_new());
     lx_mount("/proc", lx_fs_proc_new());
     lx_mount("/sys", lx_fs_sys_new());

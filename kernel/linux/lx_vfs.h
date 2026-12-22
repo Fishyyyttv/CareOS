@@ -3,7 +3,8 @@
  * Refcounted nodes with per-filesystem operations, a mount table keyed by
  * canonical path, and a component-by-component path walk that follows
  * symlinks. One namespace for every Linux process (phase-3 ruling P2):
- *   /        the CareOS-Linux disk (read-only this phase), or an empty root
+ *   /        the CareOS-Linux disk (read-only), or an empty root
+ *   /home, /root   folders of that disk that take writes
  *   /careos  the CareOS VFS (read-only), where CareOS's own files appear
  * plus tmpfs and synthesized /dev /proc /sys /etc (later tasks). */
 #ifndef CAREOS_LX_VFS_H
@@ -59,12 +60,14 @@ typedef struct {
     int  (*mknod)(lx_node_t *dir, const char *name, u8 type, u32 mode, const cred_t *c, lx_node_t **out);   /* LX_NT_SOCK; out held */
     int  (*truncate)(lx_node_t *, u64 size);
     int  (*setattr)(lx_node_t *, const lx_attr_t *);
+    int  (*sync)(lx_node_t *);                     /* NULL: nothing that lasts */
 } lx_node_ops_t;
 
 struct lx_node {
     u32 refs;
     u8  type;                          /* LX_NT_* */
     bool cached;                       /* owned by a filesystem cache: never released */
+    bool shmap;                        /* some program has or had it mapped shared and writable */
     bool shared_ok;                    /* MAP_SHARED writes reach the file (getpage frames are the file) */
     u32 mode;                          /* permission bits (07777) */
     u32 uid, gid, nlink;
@@ -111,6 +114,11 @@ void lx_lock_drop(const void *owner, const lx_node_t *n);   /* a process or open
 
 /* Filesystems. */
 lx_node_t *lx_fs_disk_root(void);          /* NULL without the CareOS-Linux disk */
+#define LX_DEV_HOME 0x0811u
+lx_node_t *lx_fs_home_root(const char *name);   /* a writable folder of the disk; NULL when it takes no writes */
+int  lx_home_sync(void);                   /* all of it to the disk now */
+u32  lx_home_shrink(void);                 /* memory is short: pages the disk has go; how many */
+u64  lx_home_room(void);                   /* free blocks */
 lx_node_t *lx_fs_careos_root(void);        /* the CareOS VFS root */
 lx_node_t *lx_fs_empty_dir(void);          /* an empty directory (root without a disk) */
 bool lx_is_mountpoint(const char *canon);

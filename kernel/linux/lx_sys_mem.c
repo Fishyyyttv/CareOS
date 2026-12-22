@@ -93,6 +93,7 @@ static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot, u32 oflags) {
         if ((flags & MAP_SHARED) && (prot & LX_PROT_W) && acc != 2u) return -LX_EACCES;
         if ((flags & MAP_SHARED) && (prot & LX_PROT_W) && (file->seals & (LX_SEAL_WRITE | LX_SEAL_FUTURE))) return -LX_EPERM;
         if ((flags & MAP_SHARED) && acc == 2u && file->shared_ok && !(file->seals & (LX_SEAL_WRITE | LX_SEAL_FUTURE))) flags |= LX_REGION_MAYWRITE;
+        if ((flags & MAP_SHARED) && (flags & LX_REGION_MAYWRITE)) file->shmap = true;
         if ((flags & MAP_SHARED) && !file->shared_ok) {
             if (prot & LX_PROT_W) return -LX_EACCES;    /* no write-back to this file */
             flags &= ~(u64)MAP_SHARED;
@@ -145,6 +146,29 @@ i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
     int rc = lx_mm_protect(&vm->mm, addr, end, (u32)prot & 7u);
     if (!rc) for (u64 va = addr; va < end; va += PG) lx_vm_set_prot(vm, va, (u32)prot & 7u);
     lx_irq_restore(irq);
+    return rc;
+}
+
+i64 lx_sys_msync(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {
+    (void)d; (void)e; (void)f;
+    lx_vm_t *vm = lx_vm_current();
+    u64 end = addr + ((len + PG - 1) & ~(PG - 1)), at = addr;
+    if (!vm || (addr & (PG - 1)) || (flags & ~7ULL) || (flags & 5) == 5) return -LX_EINVAL;       /* ASYNC 1, INVALIDATE 2, SYNC 4 */
+    if (end < addr) return -LX_ENOMEM;
+    lx_node_t *n = 0;
+    u64 irq = lx_irq_save();
+    for (u32 i = 0; i < vm->mm.n && at < end; i++) {
+        const lx_region_t *r = &vm->mm.r[i];
+        if (r->end <= at) continue;
+        if (r->start > at) break;
+        at = r->end;
+        lx_node_t *file = (lx_node_t *)r->file;
+        if (!n && (r->flags & 1u) && file && file->ops && file->ops->sync) n = lx_node_hold(file);
+    }
+    lx_irq_restore(irq);
+    i64 rc = at < end ? -LX_ENOMEM : 0;
+    if (n && !rc && (flags & 4)) rc = n->ops->sync(n);       /* writes all that waits, so one file is enough */
+    if (n) lx_node_put(n);
     return rc;
 }
 

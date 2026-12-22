@@ -1,6 +1,6 @@
 /* CareOS kernel/linux/lx_fs_disk.c -- the CareOS-Linux disk as guest nodes.
- * Read-only this phase (ruling P1). One node per inode, kept in a cache for
- * good (ruling P3); file contents come through the page cache, so read() and
+ * Read-only, but for the folders lx_fs_home.c takes over. One node per inode,
+ * kept in a cache for good (ruling P3); file contents come through the page cache, so read() and
  * mmap share the same frames. */
 #include "lx.h"
 #include "lx_vfs.h"
@@ -40,7 +40,9 @@ static int node_get(u32 ino, lx_node_t **out) {
     dnode_t *d = (dnode_t *)kmalloc(sizeof *d);
     if (!d) return -LX_ENOMEM;
     kmemset(d, 0, sizeof *d);
+    lxdisk_lock();
     int rc = ext2v_inode(lxdisk_volume(), ino, &d->in);
+    lxdisk_unlock();
     if (rc) { kfree(d); return rc; }
     lx_node_t *n = &d->n;
     n->refs = 2;                                         /* the cache's and the caller's */
@@ -62,8 +64,18 @@ static int node_get(u32 ino, lx_node_t **out) {
 
 static int fill(void *obj, u64 index, u8 *page) {
     ext2v_inode_t *in = (ext2v_inode_t *)obj;
+    ext2v_t *v = lxdisk_volume();
+    u64 at = index * PAGE_SIZE, b = 0, end = in->size > at ? in->size - at : 0;
     kmemset(page, 0, PAGE_SIZE);
-    i64 r = ext2v_read(lxdisk_volume(), in, index * PAGE_SIZE, page, PAGE_SIZE);
+    if (!end) return 0;
+    lxdisk_lock();
+    bool whole = ext2v_block_size(v) == PAGE_SIZE;
+    i64 r = whole ? ext2v_bmap(v, in, index, &b) : ext2v_read(v, in, at, page, PAGE_SIZE);
+    lxdisk_unlock();                                     /* the contents never change: read without holding others up */
+    if (r >= 0 && whole && b) {
+        r = lxdisk_read(b * PAGE_SIZE, PAGE_SIZE, page);
+        if (end < PAGE_SIZE) kmemset(page + end, 0, (size_t)(PAGE_SIZE - end));
+    }
     return r < 0 ? (int)r : 0;
 }
 
@@ -93,20 +105,27 @@ static i64 d_read(lx_node_t *n, u64 off, void *kbuf, u64 len) {
 
 static int d_lookup(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) {
     u32 ino;
+    lxdisk_lock();
     int rc = ext2v_lookup(lxdisk_volume(), (ext2v_inode_t *)dir->priv, name, len, &ino);
+    lxdisk_unlock();
     return rc ? rc : node_get(ino, out);
 }
 
 static int d_readdir(lx_node_t *dir, u64 *cookie, char name[LX_NAME_MAX + 1], u64 *ino, u8 *dtype) {
     u32 i;
+    lxdisk_lock();
     int rc = ext2v_readdir(lxdisk_volume(), (ext2v_inode_t *)dir->priv, cookie, name, &i, dtype);
+    lxdisk_unlock();
     if (rc == 1) *ino = i;
     return rc;
 }
 
 static int d_readlink(lx_node_t *n, char *buf, u32 cap) {
     if (n->type != LX_NT_LNK) return -LX_EINVAL;
-    return ext2v_readlink(lxdisk_volume(), (ext2v_inode_t *)n->priv, buf, cap);
+    lxdisk_lock();
+    int rc = ext2v_readlink(lxdisk_volume(), (ext2v_inode_t *)n->priv, buf, cap);
+    lxdisk_unlock();
+    return rc;
 }
 
 static const lx_node_ops_t disk_ops = {

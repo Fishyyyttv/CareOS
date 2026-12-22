@@ -1,94 +1,66 @@
 /* CareOS kernel/fs/lxdisk.c -- the CareOS-Linux disk (careos-linux.img).
  *
- * Found at boot by its ext2 label on any registered block device, opened
- * read-only through ext2v. Small reads (inodes, directory records, indirect
- * block pointers) go through a direct-mapped cache of whole disk blocks, so a
- * directory scan costs one device read per block, not per record. Page-sized,
- * sector-aligned reads (page-cache fills) go straight to the device. The
- * volume is never written in phase 3, so cached blocks never go stale. */
+ * Found at boot by its ext2 label on any registered block device and opened
+ * through ext2w, which puts back in order what a power cut left and keeps the
+ * volume's own blocks (inodes, folders, block pointers) in memory. One caller
+ * at a time: every ext2v_ and ext2w_ call on it is made between lxdisk_lock
+ * and lxdisk_unlock. File contents go past it, straight to the device. */
 #include "pcache.h"
 #include "blk.h"
 
-#define BC_SLOTS 512u                       /* 2 MiB of 4 KiB blocks */
-
 static blk_dev_t *s_dev;
-static ext2v_t *s_vol;
-static u32 s_bs;
-typedef struct { u64 blk; u8 *data; } bc_slot_t;      /* data == 0: empty */
-static bc_slot_t s_bc[BC_SLOTS];
+static ext2w_t *s_w;
+static volatile int s_lock, s_waits = -1;
 
-static inline u64 irq_save(void) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); return f; }
-static inline void irq_restore(u64 f) { if (f & 0x200) __asm__ volatile ("sti" ::: "memory"); }
-
-static int dev_read(u64 off, u32 len, void *buf) {          /* sector-aligned */
-    return blk_read(s_dev, off / 512, len / 512, buf) ? -EXT2V_EIO : 0;
-}
-
-/* Copy [in_off, in_off+n) of disk block blk into dst, through the cache. */
-static int cached(u64 blk, u32 in_off, u32 n, u8 *dst) {
-    bc_slot_t *s = &s_bc[(blk * 0x9E3779B1u) % BC_SLOTS];
-    u64 f = irq_save();
-    if (s->data && s->blk == blk) { kmemcpy(dst, s->data + in_off, n); irq_restore(f); return 0; }
-    irq_restore(f);
-    u8 *b = (u8 *)kmalloc(s_bs);
-    if (!b) return -EXT2V_ENOMEM;
-    if (dev_read(blk * s_bs, s_bs, b)) { kfree(b); return -EXT2V_EIO; }
-    kmemcpy(dst, b + in_off, n);
-    f = irq_save();
-    u8 *old = s->data;
-    s->data = b; s->blk = blk;
-    irq_restore(f);
-    if (old) kfree(old);
-    return 0;
-}
-
-static int vol_read(void *ctx, u64 off, u32 len, void *buf) {
-    (void)ctx;
-    u8 *dst = (u8 *)buf;
-    if (!(off % 512) && !(len % 512) && len >= s_bs) return dev_read(off, len, buf);   /* bulk data */
-    while (len) {
-        u64 blk = off / s_bs; u32 in = (u32)(off % s_bs);
-        u32 n = s_bs - in < len ? s_bs - in : len;
-        int rc = cached(blk, in, n, dst);
-        if (rc) return rc;
-        off += n; dst += n; len -= n;
+/* As the block layer's: a page fault comes here with interrupts off. */
+static bool take(u32 tries_max) {
+    task_hold();
+    for (u32 tries = 0; __sync_lock_test_and_set(&s_lock, 1); tries++) {
+        if (tries_max && tries >= tries_max) { task_release(); return false; }
+        s_waits = task_current_idx();
+        if (tries < 16) task_yield();
+        else task_sleep_until(timer_ms() + 1);
     }
-    return 0;
+    return true;
+}
+void lxdisk_lock(void) { take(0); }
+bool lxdisk_lock_last(void) { return take(4000); }
+void lxdisk_unlock(void) {
+    int w = s_waits;
+    s_waits = -1;
+    __sync_lock_release(&s_lock);
+    task_release();
+    if (w >= 0 && w != task_current_idx()) { if (!task_slot_dead(w)) task_wake(w); task_yield(); }
 }
 
-/* Before the volume is open (s_bs unknown) reads are whole sectors. */
-static int probe_read(void *ctx, u64 off, u32 len, void *buf) {
+/* Offsets and lengths are whole sectors. */
+static int dev_read(void *ctx, u64 off, u32 len, void *buf) {
     blk_dev_t *d = (blk_dev_t *)ctx;
-    u64 first = off / 512, last = (off + len + 511) / 512;
-    u8 *tmp = (u8 *)kmalloc((u32)(last - first) * 512);
-    if (!tmp) return -EXT2V_ENOMEM;
-    int rc = blk_read(d, first, (u32)(last - first), tmp) ? -EXT2V_EIO : 0;
-    if (!rc) kmemcpy(buf, tmp + (off - first * 512), len);
-    kfree(tmp);
-    return rc;
+    return blk_read(d, off / 512, len / 512, buf) ? -EXT2V_EIO : 0;
 }
+static int dev_write(void *ctx, u64 off, u32 len, const void *buf) {
+    blk_dev_t *d = (blk_dev_t *)ctx;
+    return blk_write(d, off / 512, len / 512, buf) ? -EXT2V_EIO : 0;
+}
+static int dev_flush(void *ctx) { return blk_flush((blk_dev_t *)ctx) ? -EXT2V_EIO : 0; }
+int lxdisk_read(u64 off, u32 len, void *buf) { return dev_read(s_dev, off, len, buf); }
+int lxdisk_write(u64 off, u32 len, const void *buf) { return dev_write(s_dev, off, len, buf); }
 
 void lxdisk_init(void) {
     for (u32 i = 0; i < blk_count(); i++) {
         if (!blk_is_linux_disk(i)) continue;
         blk_dev_t *d = blk_get(i);
-        ext2v_t *v; char label[17];
-        int rc = ext2v_open(probe_read, d, &v, label);
-        if (rc) { serial_write("[lxdisk] "); serial_write(d->name); serial_write(": cannot open the CareOS-Linux volume\n"); continue; }
-        ext2v_close(v);                                  /* reopen with the cached reader */
-        s_dev = d;
-        s_bs = 4096;                                     /* any value >= 1024 works for the superblock read */
-        if (ext2v_open(vol_read, 0, &v, label)) { s_dev = 0; continue; }
-        s_bs = ext2v_block_size(v);
-        for (u32 k = 0; k < BC_SLOTS; k++) if (s_bc[k].data) { kfree(s_bc[k].data); s_bc[k].data = 0; }
-        s_vol = v;
-        char t[96];
-        ksprintf(t, "[lxdisk] %s on %s, %u-byte blocks\n", label, d->name, s_bs);
+        char label[17], t[128];
+        ext2w_t *w;
+        if (ext2w_open(dev_read, dev_write, dev_flush, d, 0, &w, label)) { ksprintf(t, "[lxdisk] %s: cannot open the CareOS-Linux volume\n", d->name); serial_write(t); continue; }
+        s_dev = d; s_w = w;
+        ksprintf(t, "[lxdisk] %s on %s, %u-byte blocks%s\n", label, d->name, ext2v_block_size(ext2w_volume(w)), ext2w_writable(w) ? "" : ", read-only");
         serial_write(t);
         return;
     }
     serial_write("[lxdisk] no CareOS-Linux disk: Linux programs use /careos only\n");
 }
 
-ext2v_t *lxdisk_volume(void) { return s_vol; }
+ext2v_t *lxdisk_volume(void) { return s_w ? ext2w_volume(s_w) : 0; }
+ext2w_t *lxdisk_writer(void) { return s_w; }
 const char *lxdisk_device(void) { return s_dev ? s_dev->name : ""; }

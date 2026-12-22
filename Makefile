@@ -246,8 +246,8 @@ C_SRC     := kernel/kernel.c       \
              kernel/native.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
-             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_synth.c \
-             kernel/fs/ext2v.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
+             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_pgtree.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_home.c kernel/linux/lx_fs_synth.c \
+             kernel/fs/ext2v.c kernel/fs/ext2w.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
              tests/ipc_smoke.c     \
@@ -929,9 +929,10 @@ $(HOST_TEST_DIR)/test_careflow: gui/careflow/careflow.h
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
-HOST_TESTS    += lx_elf lx_stack lx_mm pageref ext2v
+HOST_TESTS    += lx_elf lx_stack lx_mm pageref ext2v ext2w
 HT_SRC_ext2v := kernel/fs/ext2v.c
-$(HOST_TEST_DIR)/test_ext2v: include/ext2v.h
+HT_SRC_ext2w := kernel/fs/ext2w.c kernel/fs/ext2v.c
+$(HOST_TEST_DIR)/test_ext2v $(HOST_TEST_DIR)/test_ext2w: include/ext2v.h include/ext2v_priv.h include/ext2w.h
 HT_SRC_pageref := kernel/pageref.c
 $(HOST_TEST_DIR)/test_pageref: include/pageref.h
 HT_SRC_svga_cmd := drivers/svga_cmd.c drivers/svga_fifo.c

@@ -5,12 +5,13 @@
  * one more reference that belongs to the caller (map it, or page_ref_put it).
  * A miss fills the page with interrupts on (disk I/O); two tasks missing the
  * same page at once both fill, and the second one's frame is dropped.
- * Nothing is evicted yet (phase-3 ruling P3); all-zero pages (holes) are not
- * cached but share one zero frame, and below the reserve nothing new is cached. */
+ * When memory is short, pages only the cache has go (pc_shrink); all-zero pages
+ * (holes) are not cached but share one zero frame, and below the reserve
+ * nothing new is cached. */
 #ifndef CAREOS_PCACHE_H
 #define CAREOS_PCACHE_H
 #include "kernel.h"
-#include "ext2v.h"
+#include "ext2w.h"
 
 #define PC_FAIL (~0u)
 /* Fill one 4 KiB page of obj (zeroes past EOF); 0 or -errno. */
@@ -21,10 +22,19 @@ u32  pc_zero_frame(void);              /* the shared zero frame, with a referenc
  * read uncached; below PC_FLOOR_FRAMES not at all. */
 #define PC_RESERVE_FRAMES 65536u
 #define PC_FLOOR_FRAMES   4096u
+u32  pc_shrink(u32 frames);            /* let go of about so many pages nobody uses; how many went */
 void pc_stats(u64 *pages, u64 *hits, u64 *misses);
 
-/* The CareOS-Linux disk (careos-linux.img), found by its ext2 label at boot. */
+/* The CareOS-Linux disk (careos-linux.img), found by its ext2 label at boot.
+ * ext2v_ and ext2w_ calls on it are made between lock and unlock (the lock
+ * sleeps; it may be waited for with interrupts off, as in a page fault). */
 void     lxdisk_init(void);
+void     lxdisk_lock(void);
+void     lxdisk_unlock(void);
+bool     lxdisk_lock_last(void);       /* at shutdown: false when whoever has it does not let go */
+int      lxdisk_read(u64 off, u32 len, void *buf);          /* file contents, past the volume's own memory; whole sectors */
+int      lxdisk_write(u64 off, u32 len, const void *buf);
+ext2w_t *lxdisk_writer(void);          /* NULL when there is no Linux disk */
 ext2v_t *lxdisk_volume(void);          /* NULL when there is no Linux disk */
 const char *lxdisk_device(void);       /* "vblk0", "ahci1", ... */
 #define LXDISK_LABEL "CareOS-Linux"

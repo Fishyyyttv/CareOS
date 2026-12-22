@@ -17,9 +17,11 @@
 #include "audio_mixer.h"
 
 extern int klog_flush(void);
+extern void lx_home_stop(void);
 
 /* Common orderly-shutdown steps (log, filesystem clean flag, quiesce DMA). */
 static void power_prepare(void) {
+    lx_home_stop();      /* what Linux programs wrote */
     klog_flush();
     ext2_mark_clean();   /* orderly shutdown: set VALID_FS so next boot skips fsck */
     __asm__ volatile("cli");

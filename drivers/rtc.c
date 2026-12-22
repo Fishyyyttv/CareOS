@@ -40,8 +40,24 @@ static u8 bcd2bin(u8 bcd) {
 }
 
 /* ── Public API ─────────────────────────────────────────────────────────────── */
+static void read_chip(rtc_time_t *t);
+/* Asking the chip takes dozens of slow port accesses, and the desktop, TLS and
+ * every getrandom of a Linux program want the time: twice a second is enough. */
 void rtc_read(rtc_time_t *t) {
+    static rtc_time_t s_last; static u32 s_at; static volatile bool s_have;
     if (!t) return;
+    u32 now = timer_ms(); u64 f;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    bool good = s_have && now - s_at < 500;
+    if (good) *t = s_last;
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    if (good) return;
+    read_chip(t);
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    s_last = *t; s_at = now; s_have = now != 0;             /* before the timer runs: ask every time */
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+}
+static void read_chip(rtc_time_t *t) {
 
     /* Read twice to detect an update mid-read */
     rtc_time_t a, b;

@@ -87,6 +87,20 @@ u32 pc_get(u64 key, u64 index, pc_fill_fn fill, void *obj) {
     return fr;
 }
 
+u32 pc_shrink(u32 want) {
+    static u32 hand;
+    u32 n = 0;
+    for (u32 k = 0; k < PC_BUCKETS && n < want; k++) {
+        u64 f = irq_save();
+        for (pc_ent_t **p = &s_bucket[hand++ % PC_BUCKETS], *e; (e = *p);) {
+            if (page_ref_count(e->frame) != 1) { p = &e->next; continue; }
+            *p = e->next; page_ref_put(e->frame); kfree(e); s_pages--; n++;
+        }
+        irq_restore(f);
+    }
+    return n;
+}
+
 void pc_stats(u64 *pages, u64 *hits, u64 *misses) {
     if (pages) *pages = s_pages;
     if (hits) *hits = s_hits;
