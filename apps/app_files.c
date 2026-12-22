@@ -479,7 +479,7 @@ static void fm_open(window_t *w, u32 idx) {
 static void fm_run_node(fs_node_t *n) {
     char path[FS_PATH_MAX], cmd[FS_PATH_MAX + 8];
     vfs_get_path(n, path, sizeof path);
-    kstrcpy(cmd, "care "); kstrcat(cmd, path);
+    if (!fassoc_line(cmd, sizeof cmd, "care \"", path)) return;
     window_t *tw = wm_open(APP_TERMINAL, "Terminal", 120, 80, (i32)SCREEN_W * 55 / 100, (i32)SCREEN_H * 60 / 100);
     if (tw) app_terminal_run(tw, cmd);
 }

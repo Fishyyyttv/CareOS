@@ -51,3 +51,10 @@ type care
 key 1C
 saw 3 as administrator
 shot care3
+openfile my tool.care
+wait 1000
+tty
+wait 500
+type care 'my tool.care'
+key 1C
+saw 5 script error

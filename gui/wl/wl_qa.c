@@ -154,6 +154,7 @@ static bool step(u32 now) {                                 /* true: on to the n
         fs_node_t *f = vfs_resolve_path(p);
         if (!f) { char d[256]; kstrncpy(d, p, sizeof d - 1); d[255] = 0; char *s = kstrrchr(d, '/'); *s = 0; fs_node_t *dir = vfs_resolve_path(d); f = dir ? vfs_mkfile(dir, s + 1) : 0; static const char T[] = "<!doctype html><title>From Files</title>hello"; if (f) vfs_write(f, T, sizeof T - 1); }
         if (kstrlen(p) > 4 && !kstrcmp(p + kstrlen(p) - 4, ".deb")) { kstrcpy(s_later, p); return true; }
+        if (kstrlen(p) > 5 && !kstrcmp(p + kstrlen(p) - 5, ".care")) return true;     /* only made: its editor is an app of its own */
         bool ok = fassoc_open(p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", 0); return true;
     }
     if (word(&p, "picker")) { rect_t r; bool on = pickfile_qa("", &r); return settled(on == (num(&p) != 0), now, 8000, on ? "open" : "closed"); }

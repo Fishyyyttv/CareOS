@@ -1,0 +1,14 @@
+# mem 4096
+# A maker's app from the web: installed in the Terminal, found in Home, and it starts.
+tty
+wait 1500
+type care install spotify
+key 1C
+wait 900
+type CareOS123
+key 1C
+saw 200 You find it in Home
+start /usr/local/bin/spotify
+windows 1 40000
+wait 20000
+shot apps1

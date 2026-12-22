@@ -98,11 +98,23 @@ static void inside(void) {
     CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, ep, &e) == -1 && errno == EINVAL);
     close(in2); CHECK(now() == 0); close(s[0]); close(s[1]);
 }
+/* Sets that hold each other are refused, and many that could be looked through in endless ways cost little. */
+static void rings(void) {
+    static int s[5][25]; int a = epoll_create1(0), b = epoll_create1(0), d = dup(a); struct epoll_event e = { EPOLLIN, { .u64 = 1 } };
+    CHECK(epoll_ctl(a, EPOLL_CTL_ADD, b, &e) == 0 && epoll_ctl(b, EPOLL_CTL_ADD, a, &e) == -1 && errno == ELOOP);
+    CHECK(epoll_ctl(a, EPOLL_CTL_ADD, d, &e) == -1 && errno == EINVAL); close(a); close(b); close(d);
+    struct timespec t, z; clock_gettime(CLOCK_MONOTONIC, &t);
+    for (int l = 0; l < 5; l++) for (int i = 0; i < 25; i++) { s[l][i] = epoll_create1(0); if (l) for (int k = 0; k < 25; k++) epoll_ctl(s[l][i], EPOLL_CTL_ADD, s[l - 1][k], &e); }
+    for (int i = 0; i < 25; i++) add(s[4][i], EPOLLIN);
+    CHECK(now() == 0); clock_gettime(CLOCK_MONOTONIC, &z);
+    CHECK(z.tv_sec - t.tv_sec < 5);
+    for (int l = 5; l--; ) for (int i = 0; i < 25; i++) close(s[l][i]);
+}
 int main(void) {
     struct rlimit r = { 1024, 1024 }; setrlimit(RLIMIT_NOFILE, &r);
     ep = epoll_create1(0); CHECK(ep >= 0);
 #define RUN(f) do { in = #f; f(); CHECK(now() == 0); } while (0)
-    RUN(level); RUN(edge); RUN(oneshot_rearm); RUN(epoll_fd_reuse); RUN(rdhup); RUN(many); RUN(blocked); RUN(inside);
+    RUN(level); RUN(edge); RUN(oneshot_rearm); RUN(epoll_fd_reuse); RUN(rdhup); RUN(many); RUN(blocked); RUN(inside); RUN(rings);
     printf(fails ? "epoll_test: %d failed\n" : "epoll_test: ok\n", fails);
     return fails != 0;
 }

@@ -672,7 +672,7 @@ static bool term_care(window_t *w, const char *typed) {
     bool ch = term_word(av[0], change);
     if (ch || term_word(av[0], look)) {
         if (ch) {
-            char what[200]; kstrcpy(what, "care"); for (int i = 0; i < ac && kstrlen(what) + 40 < sizeof what; i++) { kstrcat(what, " "); u32 l = (u32)kstrlen(what); kstrncpy(what + l, av[i], 39); what[l + 39] = '\0'; }
+            char what[200]; kstrcpy(what, "care"); for (int i = 0; i < ac && kstrlen(what) + 40 < sizeof what; i++) { kstrcat(what, " "); u32 l = (u32)kstrlen(what), m = (u32)kstrlen(av[i]); if (m > 39) kstrcat(what, "..."); kstrcat(what, m > 39 ? av[i] + m - 36 : av[i]); (void)l; }       /* the end of a long one: that is its name */
             if (!admin_ask(what)) { term_out(w, "Not allowed: nothing was changed.\n"); return true; }
         }
         av[-1] = (char *)(uintptr_t)"/usr/lib/careos/care-apps"; av[-2] = (char *)(uintptr_t)"python3"; av[ac] = NULL;
@@ -1039,6 +1039,7 @@ static void term_exec(window_t *w,char *line){
         if(audio_term_cmd(argc,argv,term_cwd,aout,sizeof aout)&&aout[0]) term_out(w,aout);
     }
     else if(!kstrcmp(cmd,"care")){
+        argc=linux_split_args(whole, argv, 8);           /* a name in quotes may have spaces */
         if(argc<2){term_out(w,"usage: care <file.cl>\n");return;}
         struct fs_node *f=argv[1][0]=='/'?vfs_resolve_path(argv[1]):vfs_find(term_cwd,argv[1]);
         if(!f||f->type!=FS_FILE){ if(!term_suggest_path(w,"care",argv[1],false)) term_out(w,"care: file not found\n"); return;}

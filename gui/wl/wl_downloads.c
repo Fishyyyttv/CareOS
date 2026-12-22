@@ -62,7 +62,7 @@ void wl_downloads_tick(void) {
             ok = f && f->type == FS_FILE && vfs_write(f, (const char *)d->data, d->size) == (int)d->size;
             if (ok) ksprintf(msg, "%s is in %s.", as, kstrlen(d->to) < 100 ? d->to : "its folder"); else ksprintf(msg, "%s could not be saved there.", as);
         }
-        notify_push_ex(APP_NONE, ok ? "Saved" : "Not saved", msg, 0, 0, 0);
+        if (!ok || !d->again) notify_push_ex(APP_NONE, ok ? "Saved" : "Not saved", msg, 0, 0, 0);
         serial_write("[linux] save: "); serial_write(msg); serial_write("\n");
         lx_dl_done(ok ? as : 0, ok && f->inode_num != 0);
         return;

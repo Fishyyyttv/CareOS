@@ -49,6 +49,8 @@ static bool past(u32 deadline) { return deadline && (i32)(timer_ms() - deadline)
 /* ── readiness of one fd ──────────────────────────────────────────────────── */
 enum { POLL_LOOK, POLL_JOIN, POLL_LEAVE };
 static bool epoll_ready(lx_fd_t *x, u32 how, u32 deep);
+#define LOOKS 20000                                       /* so many things within sets one round looks at: interrupts are off */
+static u32 s_looks;
 u32 lx_fd_poll(lx_fd_t *x, bool subscribe) {
     switch (x->kind) {
     case LX_FD_STDIO: { const lx_console_t *c = lx_proc_current()->con; return x->std ? LX_POLLOUT : !c || !c->live || c->eof || c->nline ? LX_POLLIN : 0; }
@@ -67,7 +69,7 @@ static i64 poll_core(kpollfd_t *pf, u32 n, i64 timeout_ms) {
     if (timeout_ms > 0 && !deadline) deadline = 1;
     for (;;) {
         u64 f; IRQ_OFF(f);
-        i64 ready = 0;
+        i64 ready = 0; s_looks = LOOKS;
         bool sub = timeout_ms != 0;
         for (u32 i = 0; i < n; i++) {
             pf[i].revents = 0;
@@ -82,6 +84,7 @@ static i64 poll_core(kpollfd_t *pf, u32 n, i64 timeout_ms) {
         i64 rc = ready;
         if (!stop && lx_signal_pending_interrupts()) { stop = true; rc = -LX_EINTR; }
         if (!stop) lx_block_slice(deadline);
+        s_looks = LOOKS;
         if (sub)                                         /* leave every queue joined above */
             for (u32 i = 0; i < n; i++) {
                 lx_fd_t *x = pf[i].fd >= 0 ? lx_fd_get((u64)(i64)pf[i].fd) : 0;
@@ -206,7 +209,8 @@ static bool edge_passed(const epitem_t *it, const lx_waitq_t *q) {
 static bool epoll_ready(lx_fd_t *x, u32 how, u32 deep) {
     lx_epoll_t *ep = (lx_epoll_t *)x->obj;
     bool any = false;
-    for (u32 i = 0; i < ep->n && deep < 5; i++) {
+    for (u32 i = 0; i < ep->n && deep < 5 && s_looks; i++) {
+        s_looks--;
         epitem_t *it = &ep->it[i];
         lx_fd_t *y = lx_fd_get((u64)(i64)it->fd);
         if (!y || fd_id(y) != it->id) continue;
@@ -252,6 +256,20 @@ static lx_epoll_t *epoll_hold(u64 epfd, i64 *err) {
     *err = x ? -LX_EINVAL : -LX_EBADF;
     return ep;
 }
+/* How deep the sets within x go, 9 for too deep, too many, or back to ep. */
+static u32 epoll_depth(lx_fd_t *x, const lx_epoll_t *ep, u32 deep) {
+    const lx_epoll_t *in = (const lx_epoll_t *)x->obj; u32 most = deep;
+    if (in == ep || deep > 4) return 9;
+    for (u32 i = 0; i < in->n && most < 9; i++) {
+        lx_fd_t *y = lx_fd_get((u64)(i64)in->it[i].fd);
+        if (!s_looks) return 9;
+        s_looks--;
+        if (!y || y->kind != LX_FD_EPOLL || fd_id(y) != in->it[i].id) continue;
+        u32 d = epoll_depth(y, ep, deep + 1);
+        if (d > most) most = d;
+    }
+    return most;
+}
 /* Changes to the interest list run with interrupts off (epoll_wait walks and compacts it the same way). */
 static i64 epoll_ctl_locked(lx_epoll_t *ep, u64 op, u64 fd, const lx_epoll_event_t *ev, epitem_t **spare, u32 *spare_cap) {
     i32 at = -1;
@@ -262,6 +280,8 @@ static i64 epoll_ctl_locked(lx_epoll_t *ep, u64 op, u64 fd, const lx_epoll_event
     switch (op) {
     case EPOLL_CTL_ADD:
         if (at >= 0) return -LX_EEXIST;
+        s_looks = LOOKS;
+        if (x->kind == LX_FD_EPOLL && epoll_depth(x, ep, 1) == 9) return x->obj == (void *)ep ? -LX_EINVAL : -LX_ELOOP;
         if (ep->n == ep->cap) {
             if (!*spare || *spare_cap <= ep->cap) return 1;          /* caller allocates, retries */
             if (ep->n) kmemcpy(*spare, ep->it, ep->n * sizeof **spare);
@@ -322,7 +342,7 @@ static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
     i64 rc;
     for (;;) {
         u64 f; IRQ_OFF(f);
-        u32 got = 0;
+        u32 got = 0; s_looks = LOOKS;
         bool sub = timeout_ms != 0;
         for (u32 i = 0; i < ep->n; ) {
             lx_fd_t *x = lx_fd_get((u64)(i64)ep->it[i].fd);
@@ -345,6 +365,7 @@ static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
         rc = got;
         if (!stop && lx_signal_pending_interrupts()) { stop = true; rc = -LX_EINTR; }
         if (!stop) lx_block_slice(deadline);
+        s_looks = LOOKS;
         if (sub)
             for (u32 i = 0; i < ep->n; i++) {
                 lx_fd_t *x = lx_fd_get((u64)(i64)ep->it[i].fd);

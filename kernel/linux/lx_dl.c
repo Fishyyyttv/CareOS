@@ -43,9 +43,9 @@ static void take(lx_node_t *dir, lx_node_t *n, const char *name, const char *use
         say(n);
         ask(LX_DL_FILE, c->uid, name, data, size, mtime, into);
         /* Opened or changed meanwhile: it stays, CareOS has a copy. */
-        if (s_as[0] && s_lasts && n->refs == 1 && n->mtime == mtime && n->size == size) {
+        if (!*into && s_as[0] && s_lasts && n->refs == 1 && n->mtime == mtime && n->size == size) {
             char to[FS_PATH_MAX + FS_NAME_MAX + 16], tmp[] = ".careos-link";
-            if (*into) ksprintf(to, "/careos%s/%s", into, s_as); else ksprintf(to, "/careos/home/%s/Downloads/%s", user, s_as);
+            ksprintf(to, "/careos/home/%s/Downloads/%s", user, s_as);
             dir->ops->unlink(dir, tmp);
             if (!dir->ops->symlink(dir, tmp, to, c) && lx_home_swap(dir, tmp, name, n, mtime)) dir->ops->unlink(dir, tmp);     /* name is another file by now */
         }
@@ -54,14 +54,14 @@ static void take(lx_node_t *dir, lx_node_t *n, const char *name, const char *use
 }
 /* What programs were told to save, each in a folder of its own. */
 #define SAVES 16
-static struct { volatile bool on; u32 uid; char dir[80], name[256], into[FS_PATH_MAX]; } s_save[SAVES]; static u32 s_nsave;
+static struct { volatile bool on, told; u32 uid; char dir[80], name[256], into[FS_PATH_MAX]; } s_save[SAVES]; static u32 s_nsave;
 bool lx_dl_save(u32 uid, const char *dir, const char *name, char *path, u32 cap) {
     const user_t *u = user_get_by_uid(uid); char home[64], p[80];
     if (!u || kstrlen(dir) >= FS_PATH_MAX || kstrlen(name) >= 256) return false;
     lx_home_of(uid, home, sizeof home);
     ksprintf(p, "%s/.careos-saved", home); lx_vfs_mkdir_owned(p, 0700, uid, u->gid);
     u32 i = s_nsave++ % SAVES;                             /* the oldest is given up: nothing came in all that time */
-    s_save[i].on = false;
+    s_save[i].on = s_save[i].told = false;
     ksprintf(p + kstrlen(p), "/%lx", lx_realtime_ms());
     if (lx_vfs_mkdir_owned(p, 0700, uid, u->gid) || kstrlen(p) + kstrlen(name) + 2 > cap) return false;
     kstrcpy(s_save[i].dir, p); kstrcpy(s_save[i].name, name); kstrcpy(s_save[i].into, dir); s_save[i].uid = uid;
@@ -82,8 +82,11 @@ static void saved(u32 uid, const char *user, const cred_t *c) {
         kstrcpy(name, s_save[i].name); kstrcpy(into, s_save[i].into);
         if (dir->type == LX_NT_DIR && dir->dev == LX_DEV_HOME && !dir->ops->lookup(dir, name, (u32)kstrlen(name), &n)) {
             if (whole(n, uid)) {
-                if (n->size > FS_FILE_MAX_BYTES) { say(n); ask(LX_DL_BIG, uid, name, 0, 0, n->mtime, s_save[i].dir); s_save[i].on = false; }
-                else { take(dir, n, name, user, c, into); if (said(n)) s_save[i].on = false; }
+                /* It stays a file: the program may save into it again, and that is brought over as well. */
+                s_dl.again = s_save[i].told;
+                if (n->size > FS_FILE_MAX_BYTES) { say(n); ask(LX_DL_BIG, uid, name, 0, 0, n->mtime, s_save[i].dir); }
+                else take(dir, n, name, user, c, into);
+                if (said(n)) s_save[i].told = true;
             }
             lx_node_put(n);
         }

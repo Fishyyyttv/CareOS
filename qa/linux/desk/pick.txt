@@ -52,3 +52,6 @@ pick ok
 tap
 picker 0
 there Documents/saved.html 100
+wait 3000
+start /usr/bin/bash -c "head -c 60000 /usr/bin/bash | base64 >> $(ls -d ~/.careos-saved/*)/saved.html"
+there Documents/saved.html 60000

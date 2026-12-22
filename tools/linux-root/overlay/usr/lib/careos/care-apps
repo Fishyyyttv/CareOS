@@ -30,6 +30,7 @@ debconf debconf-2.0 default-dbus-session-bus default-dbus-system-bus default-log
 libpam-systemd libpam-runtime libpam-modules login login.defs mount passwd pipewire pipewire-bin polkitd policykit-1 procps sensible-utils systemd systemd-sysv
 systemd-standalone-sysusers systemd-sysusers systemd-tmpfiles ucf udev util-linux xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome xdg-desktop-portal-kde xdg-desktop-portal-backend
 xdg-utils dpkg gnome-keyring bubblewrap""".split())
+KEPT = {"/usr/bin/python3.13"}      # the disk's own, made for CareOS: Debian's could not start, and this program is written in it
 CLOSED = {"home", "root", "tmp", "proc", "dev", "run", "sys", "careos", "apps"}
 AGENT = "CareOS app installer"
 
@@ -352,9 +353,11 @@ def unpack(deb, was, log):
     with deb.tar("data") as t:
         for m in t:
             at = place(m.name, seen)
-            if at is None or not (m.isdir() or m.isfile() or m.issym() or m.islnk()):
+            if at is None or at in KEPT or not (m.isdir() or m.isfile() or m.issym() or m.islnk()):
                 continue
             to = APPS + at
+            if os.path.realpath(os.path.dirname(to)) != os.path.dirname(to):
+                continue                                       # a link the package made itself leads elsewhere: nothing is written through it
             if m.isdir():
                 if not os.path.isdir(at):
                     log(at + "/")
@@ -374,7 +377,7 @@ def unpack(deb, was, log):
                 os.symlink(m.linkname, new)
             elif m.islnk():
                 src = place(m.linkname, seen)
-                if src is None:
+                if src is None or os.path.realpath(os.path.dirname(APPS + src)) != os.path.dirname(APPS + src):
                     continue
                 os.link(APPS + src, new)
             else:
@@ -391,6 +394,8 @@ def unpack(deb, was, log):
                         odd.add(("fixed", at))
             os.replace(new, to)
             files.append(at)
+            if not m.isfile():
+                seen.clear()                                   # a link may stand where a folder was looked up
     drop([f for f in was if f not in set(files)])
     return files, odd
 
@@ -653,14 +658,15 @@ class Plan:
         for n in sorted(todo, key=lambda n: not self.new[n]["auto"]):
             p, deb = self.new[n], self.new[n]["deb"]
             old = self.s.pkgs.get(n, {})
-            now = {"name": n, "version": p["entry"][0], "provides": p["entry"][5], "needs": p["entry"][4], "words": p["entry"][6], "auto": p["auto"], "src": p["src"], "from": p["entry"][2], "files": old.get("files", []), "partial": True}
+            others = {f for q in self.s.pkgs.values() if q["name"] != n for f in q["files"]}      # a file may have moved to another package
+            now = {"name": n, "version": p["entry"][0], "provides": p["entry"][5], "needs": p["entry"][4], "words": p["entry"][6], "auto": p["auto"], "src": p["src"], "from": p["entry"][2], "files": [f for f in old.get("files", []) if f not in others], "partial": True, "had": bool(old)}
             print(f"\rUnpacking {n}...", end="", flush=True)
             note(now)                                          # cut short here, it is known to be unfinished
             with open(f"{STATE}/pkgs/{n}.files", "w") as l:
                 files, o = unpack(deb, now["files"], lambda f: (l.write(f + "\n"), l.flush()))
             now["files"] = files + alternatives(deb)
             now["files"] += launchers(now)
-            now["partial"] = False
+            now["partial"] = now["had"] = False
             note(now)
             os.unlink(f"{STATE}/pkgs/{n}.files")
             self.s.pkgs[n] = now
@@ -719,7 +725,7 @@ def clear(s, gone):
     out += [s.pkgs.pop(n) for n in more]
     keep = {f for p in s.pkgs.values() for f in p["files"]}
     for p in out:                                              # said first: cut short, the rest is taken out next time
-        p["partial"] = True; note(p)
+        p["partial"], p["had"] = True, False; note(p)
     drop([f for f in files if f not in keep])
     for p in out:
         os.unlink(f"{STATE}/pkgs/{p['name']}.json")
@@ -804,6 +810,7 @@ def main(a):
         if half:
             say("Tidying up something that was not finished...")
             clear_half(s, half)
+        put_back(s, rest if verb == "remove" else [])
     if verb == "install":
         if not rest:
             raise Stop("Which app? For example: care install discord")
@@ -842,7 +849,42 @@ def main(a):
         raise Stop("install, remove, update, search, list or info?")
 
 
+def lost():
+    try:
+        with open(STATE + "/again.json") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def put_back(s, gone):
+    """An update that was cut short took the old version with it: the package comes back."""
+    again = {n: p for n, p in lost().items() if n not in s.pkgs and n not in gone and p["src"].partition(":")[2] not in gone}
+    for n in list(again):
+        src = again[n]["src"]
+        try:
+            plan = Plan(s)
+            if src == "file":
+                say(f"{n} was being changed when it was cut short. Install its file again."); del again[n]
+                continue
+            if src:
+                plan.named(src[6:] if src.startswith("maker:") else src, True)
+            elif n in plan.debian:
+                plan.take(n, plan.debian[n], None, again[n]["auto"], "")
+            plan.carry_out(); del again[n]
+        except Stop as e:
+            say(f"{n} could not be put back yet: {e} care update tries again.")
+            s.__init__()
+    if again:
+        write(STATE + "/again.json", json.dumps(again))
+    elif os.path.exists(STATE + "/again.json"):
+        os.unlink(STATE + "/again.json")
+
+
 def clear_half(s, half):
+    again = lost() | {n: {"src": s.pkgs[n]["src"], "auto": s.pkgs[n]["auto"]} for n in half if s.pkgs[n].get("had")}
+    if again:
+        write(STATE + "/again.json", json.dumps(again))        # said first, should this be cut short as well
     keep = {f for n, p in s.pkgs.items() if n not in half for f in p["files"]}
     for n in half:
         p = s.pkgs.pop(n)

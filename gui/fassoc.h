@@ -38,6 +38,7 @@ bool fassoc_type_at(u32 i, const char **ext, const char **mime, const char **lab
 /* -- Opening --------------------------------------------------------------- */
 bool fassoc_open(const char *path);
 bool fassoc_open_with(const char *path, app_id_t app);
+bool fassoc_line(char *out, u32 cap, const char *before, const char *path);   /* BEFORE "PATH", as the Terminal reads it; false: does not fit */
 
 /* -- Overlays (driven from gui_run) ---------------------------------------- */
 void fassoc_chooser_open(const char *path);
