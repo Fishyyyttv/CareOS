@@ -1,0 +1,53 @@
+# mem 4096
+# The Terminal: a Linux program by its name, output as it comes, typing to it, Ctrl+C, care with a wrong and a right password.
+tty
+wait 1500
+type uname
+key 1C
+type env
+key 1C
+saw 5 WAYLAND_DISPLAY
+type id -u
+key 1C
+saw 5 1000
+type python3
+key 1C
+saw 8 >>>
+type 84/2
+key 1C
+saw 6 42.0
+keydown 1D
+key 20
+keyup 1D
+wait 500
+type sleep 50
+key 1C
+wait 800
+keydown 1D
+key 2E
+keyup 1D
+saw 3 ^C
+type care list
+key 1C
+saw 10 You have not installed any apps yet
+type care id -un
+key 1C
+wait 700
+shot care1
+type wrong
+key 1C
+wait 700
+shot care2
+type CareOS123
+key 1C
+saw 5 root
+type sudo id -un
+key 1C
+saw 5 root
+type care install figma
+key 1C
+saw 20 it works in Firefox
+type care
+key 1C
+saw 3 as administrator
+shot care3

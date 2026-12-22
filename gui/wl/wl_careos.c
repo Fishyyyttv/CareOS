@@ -569,7 +569,7 @@ const char *const *wl_win_env(void) {
                                        "NO_AT_BRIDGE=1", s_bus_env,
                                        "GTK_USE_PORTAL=1",                      /* "choose a file" is CareOS's: wl_portal.c */
                                        /* Firefox: no Linux sandbox (it needs namespaces and seccomp), no crash reporter */
-                                       "MOZ_ENABLE_WAYLAND=1", "MOZ_CRASHREPORTER_DISABLE=1", "MOZ_DISABLE_CONTENT_SANDBOX=1", "MOZ_DISABLE_GMP_SANDBOX=1",
+                                       "ELECTRON_DISABLE_SANDBOX=1", "ELECTRON_OZONE_PLATFORM_HINT=wayland", "MOZ_ENABLE_WAYLAND=1", "MOZ_CRASHREPORTER_DISABLE=1", "MOZ_DISABLE_CONTENT_SANDBOX=1", "MOZ_DISABLE_GMP_SANDBOX=1",
                                        "MOZ_DISABLE_RDD_SANDBOX=1", "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1", "MOZ_DISABLE_UTILITY_SANDBOX=1", 0 };
     u32 uid = user_current_uid();
     const user_t *u = user_get_by_uid(uid);

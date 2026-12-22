@@ -51,9 +51,6 @@ void wl_portal_stop(void) { hang_up(); s_path[0] = 0; }
 static bool over(void) {
     wl_win_pump();                                          /* programs go on meanwhile */
     pump();
-#ifdef CAREOS_QA_WL
-    wl_win_qa();
-#endif
     return !s_shown || !user_session_active();
 }
 static void show(const po_ask_t *a) {

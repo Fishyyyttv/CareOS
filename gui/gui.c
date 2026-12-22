@@ -764,6 +764,7 @@ void gui_run(void) {
                 shelf_close_popovers();
                 wm_session_save();                   /* before a lock or a log-out closes anything */
                 wl_win_pause();
+                { extern void admin_forget(void); admin_forget(); }
                 { extern void browser_cookies_save(void); browser_cookies_save(); }
                 if (act == SESSION_ACT_LOCK) {
                     /* Real lock screen: re-authenticate the current user only.
@@ -1027,6 +1028,7 @@ void gui_run(void) {
             usearch_tick();                         /* background file index, a few nodes a frame */
             if (wallpics_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }       /* a thumbnail for Settings > Appearance */
             if (looks_hover_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }   /* a Look tried on in Settings */
+            { extern bool app_terminal_tick(void); if (app_terminal_tick()) { wm_touch_app(APP_TERMINAL); wm_touch_app(APP_EDITOR); activity = true; g_redraw_why |= 1u << 12; } }   /* what a program there writes */
             { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }

@@ -1056,8 +1056,8 @@ static i64 put_statfs(u64 dev, u64 ubuf) {
     kmemset(&s, 0, sizeof s);
     s.bsize = s.frsize = 4096; s.namelen = 255;
     u64 freep = pmm_free_count();
-    if (dev == 0x0810) { s.type = 0xEF53; s.flags = 1; s.blocks = 1536u * 256u; }        /* ext2, read-only (ST_RDONLY) */
-    else if (dev == LX_DEV_HOME) { s.type = 0xEF53; s.blocks = 2560u * 256u; s.bfree = s.bavail = lx_home_room(); }     /* the same disk, writable */
+    if (dev == 0x0810) { s.type = 0xEF53; s.flags = 1; s.blocks = lx_home_size(); }        /* ext2, read-only (ST_RDONLY) */
+    else if (dev == LX_DEV_HOME) { s.type = 0xEF53; s.blocks = lx_home_size(); s.bfree = s.bavail = lx_home_room(); }     /* the same disk, writable */
     else if (dev == 0x0801) { s.type = 0xEF53; s.flags = 1; s.blocks = 16384; }          /* CareOS's files, read-only */
     else if (dev == 0x0016) s.type = 0x9fa0;                                             /* proc */
     else if (dev == 0x0017) { s.type = 0x62656572; s.flags = 1; }                        /* sysfs */

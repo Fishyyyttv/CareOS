@@ -31,6 +31,9 @@ void dlg_backdrop_begin(backdrop_t *b) {
 }
 void dlg_backdrop_draw(const backdrop_t *b) {
     wl_win_keys(false);                    /* what is typed here is not for the program behind */
+#ifdef CAREOS_QA_WL
+    wl_win_qa();
+#endif
     if (b->bg) gfx_blit_argb(0, 0, b->bg, b->w, b->h, 0, 0, b->w, b->h);
     else gfx_rect_blend(0, 0, b->w, b->h, theme_neutral(CD_VEIL), 120);
 }
@@ -182,7 +185,7 @@ int dialog_confirm(const char *title, const char *msg, const char *yes, const ch
 }
 
 /* ---- Input prompt ------------------------------------------------------------------ */
-bool dialog_prompt(const char *title, const char *msg, const char *initial, char *out, u32 cap) {
+static bool prompt(const char *title, const char *msg, const char *initial, const char *yes, bool secret, char *out, u32 cap) {
     if (!out || !cap) return false;
     if (!title) title = "CareOS";
     if (!msg) msg = "";
@@ -192,7 +195,7 @@ bool dialog_prompt(const char *title, const char *msg, const char *initial, char
     i32 th = gfx_role_line_h(FONT_ROLE_DISPLAY, 2), lh = gfx_role_line_h(FONT_ROLE_UI, 2) + 4;
     i32 ch = PAD + th + 12 + (i32)nl * lh + 12 + 48 + 24 + BTN_H + PAD;
     rect_t card = rect_make(((i32)SCREEN_W - cw) / 2, ((i32)SCREEN_H - ch) / 2, cw, ch);
-    static const char *const L[2] = { "Cancel", "OK" };
+    const char *const L[2] = { "Cancel", yes };
     rect_t br[2];
     dlg_buttons(card, L, 2, br);
     textinput_t ti;
@@ -232,7 +235,10 @@ bool dialog_prompt(const char *title, const char *msg, const char *initial, char
         y += th + 12;
         for (u32 i = 0; i < nl; i++, y += lh)
             gfx_str_role(card.x + PAD, y, lines[i], g_theme->ink2, FONT_ROLE_UI, 2, FONT_W_REGULAR);
-        ui_input(ti.rect, &ti, "", UI_GLYPH_NONE, true);
+        textinput_t shown = ti;
+        for (u32 i = 0; secret && i < shown.len; i++) shown.buf[i] = '*';
+        ui_input(ti.rect, &shown, "", UI_GLYPH_NONE, true);
+        kmemset(&shown, 0, sizeof shown);
         ui_button(br[0], L[0], UI_BTN_SECONDARY, ui_state_for(br[0], &m, false, false));
         ui_button(br[1], L[1], UI_BTN_PRIMARY, ui_state_for(br[1], &m, false, false));
         session_frame_end(&m);
@@ -245,6 +251,8 @@ bool dialog_prompt(const char *title, const char *msg, const char *initial, char
     }
     return ok;
 }
+bool dialog_prompt(const char *title, const char *msg, const char *initial, char *out, u32 cap) { return prompt(title, msg, initial, "OK", false, out, cap); }
+bool dialog_password(const char *title, const char *msg, const char *yes, char *out, u32 cap) { return prompt(title, msg, 0, yes, true, out, cap); }
 
 /* ---- Files: gui/pickfile.c ---- */
 bool dialog_file_open(const char *title, const char *start_dir, char *out, u32 cap) {

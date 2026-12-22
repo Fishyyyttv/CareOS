@@ -893,13 +893,10 @@ static int user_create_common(const char *name, const char *pass, bool require_r
     return user_add(uid, uid, name, pass, home, false);
 }
 
-int user_login(const char *name, const char *pass) {
-    user_rec_t *u = find_user_by_name(name);
-    if (!u) return -1;
-
+/* 0, -2 wrong, -3 too many wrong ones just now. */
+static int try_password(user_rec_t *u, const char *pass) {
     u32 now = timer_get_ticks();
     if (u->lock_until_tick > now) return -3;
-
     if (!user_verify_password(u, pass ? pass : "")) {
         if (u->failed_attempts < 255) u->failed_attempts++;
         if (u->failed_attempts >= 5) {
@@ -908,9 +905,35 @@ int user_login(const char *name, const char *pass) {
         }
         return -2;
     }
-
     u->failed_attempts = 0;
     u->lock_until_tick = 0;
+    return 0;
+}
+
+/* Whose password gives administrator rights: an administrator's own; where no
+ * administrator has ever set a password (root still has the one CareOS comes
+ * with, which anybody may replace), the person's who is signed in; else an administrator's. */
+static bool admin_set_up(const user_rec_t *u) { return u->active && u->is_root && !u->must_change_password; }
+bool user_admin_own_password(void) {
+    if (user_is_root()) return true;
+    for (u32 i = 0; i < user_count; i++) if (admin_set_up(&users[i])) return false;
+    return true;
+}
+int user_admin_check(const char *pass) {
+    if (!session.logged_in) return -1;
+    if (user_admin_own_password()) { user_rec_t *u = find_user_by_uid(current_uid); return u ? try_password(u, pass) : -1; }
+    int e = -1;
+    for (u32 i = 0; i < user_count; i++) if (admin_set_up(&users[i])) { int r = try_password(&users[i], pass); if (!r) return 0; if (e != -2) e = r; }
+    return e;
+}
+
+int user_login(const char *name, const char *pass) {
+    user_rec_t *u = find_user_by_name(name);
+    if (!u) return -1;
+
+    int e = try_password(u, pass);
+    if (e) return e;
+    u32 now = timer_get_ticks();
 
     session.logged_in = true;
     session.uid = u->uid;

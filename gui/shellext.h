@@ -41,6 +41,7 @@ int  dialog_choice(const char *title, const char *msg, const char *a, const char
 int  dialog_choice_warn(const char *title, const char *msg, const char *a, const char *b, u32 primary);
 bool dialog_prompt(const char *title, const char *msg, const char *initial,
                    char *out, u32 cap);                                  /* false = cancelled */
+bool dialog_password(const char *title, const char *msg, const char *yes, char *out, u32 cap);     /* shows stars */
 /* File picker. start_dir NULL = the user's home. Writes the chosen absolute path to
  * out. `save` shows a name field and returns the typed name inside the folder. */
 bool dialog_file_open(const char *title, const char *start_dir, char *out, u32 cap);

@@ -246,7 +246,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/native.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
-             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_pgtree.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_home.c kernel/linux/lx_dl.c kernel/linux/lx_sound.c kernel/linux/pulse.c kernel/linux/portal.c kernel/linux/lx_fs_synth.c \
+             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_pgtree.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_home.c kernel/linux/lx_fs_apps.c kernel/linux/lx_dl.c kernel/linux/lx_sound.c kernel/linux/pulse.c kernel/linux/portal.c kernel/linux/lx_fs_synth.c \
              kernel/fs/ext2v.c kernel/fs/ext2w.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
@@ -409,7 +409,7 @@ C_SRC     := kernel/kernel.c       \
              gui/mouse.c           \
              gui/wm.c              \
              gui/clipboard.c \
-             gui/ctxmenu.c gui/tedit.c gui/textglue.c gui/deskdrag.c gui/pickfile.c gui/png_write.c gui/cscale.c \
+             gui/ctxmenu.c gui/tedit.c gui/textglue.c gui/deskdrag.c gui/pickfile.c gui/admin.c gui/png_write.c gui/cscale.c \
              gui/clip_wire.c \
              gui/dnd.c \
              gui/dnd_wire.c \

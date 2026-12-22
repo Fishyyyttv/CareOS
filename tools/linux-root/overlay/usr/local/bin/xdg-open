@@ -1,0 +1,3 @@
+#!/bin/bash
+# What programs start to open an address or a file: the browser.
+exec /usr/lib/firefox-esr/firefox-esr "$@"

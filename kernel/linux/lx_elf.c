@@ -16,7 +16,6 @@ typedef struct {
     u16 ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
 } __attribute__((packed)) lx_ehdr_t;
 
-typedef struct { u32 type, flags; u64 offset, vaddr, paddr, filesz, memsz, align; } __attribute__((packed)) lx_phdr_t;
 
 static bool elf64_x86(const u8 *d, u64 size) {
     if (!d || size < sizeof(lx_ehdr_t)) return false;

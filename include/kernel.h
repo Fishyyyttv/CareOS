@@ -544,6 +544,8 @@ void users_selftest(void);
 void *user_get_by_uid(u32 uid);
 void        users_init(void);
 int         user_login(const char *name, const char *pass);
+bool        user_admin_own_password(void);       /* administrator rights take this person's own password */
+int         user_admin_check(const char *pass);  /* 0, -2 wrong, -3 too many wrong ones, -1 nobody to ask */
 void        user_logout(void);
 const char *user_current_name(void);
 u32         user_current_uid(void);

@@ -278,6 +278,14 @@ static bool step(u32 now) {                                 /* true: on to the n
         say(ok ? "ok: " : "FAIL: ", got); return true;
     }
     if (word(&p, "clipis")) { u32 n = 0; const char *t = clip_kind() == CLIP_TEXT ? clip_text(&n) : 0; return settled(t && n == kstrlen(p) && !kstrncmp(t, p, n), now, 3000, t ? t : "nothing"); }
+    if (word(&p, "tty")) { shell_launch_own(APP_TERMINAL, "Terminal"); return true; }
+    if (word(&p, "saw")) {                                   /* SECONDS TEXT: the Terminal shows it */
+        u32 s = (u32)num(&p); window_t *t = 0; while (*p == ' ') p++;
+        for (int i = 0; i < MAX_WINDOWS; i++) { window_t *x = wm_get_window(i); if (x->active && x->app == APP_TERMINAL) t = x; }
+        const char *tail = "no Terminal"; bool there = false; u32 l = (u32)kstrlen(p);
+        if (t && t->text_buf) { for (u32 i = 0; i + l <= t->text_len && !there; i++) there = !kstrncmp(t->text_buf + i, p, l); tail = t->text_buf + (t->text_len > 300 ? t->text_len - 300 : 0); }
+        return settled(there, now, s * 1000, tail);
+    }
     if (word(&p, "clip")) { clip_set_text(p, (u32)kstrlen(p), false); return true; }
     if (word(&p, "heapis")) { u32 is = pmm_free_count(); i32 lost = ((i32)s_heap - (i32)is) * 4; ksprintf(got, "%d KB gone", lost); return settled(lost <= num(&p), now, 6000, got); }
     if (word(&p, "heap")) { if (s_since == now) wl_win_env(); if (now - s_since < 1500) return false; s_heap = pmm_free_count(); return true; }
@@ -295,8 +303,8 @@ static bool step(u32 now) {                                 /* true: on to the n
     return true;
 }
 void wl_win_qa(void) {
-    static bool over, busy; u32 now = timer_ms();
-    if (over) return;
+    static bool over, busy, in; u32 now = timer_ms();
+    if (over || in) return;
     if (s_last && now - s_last > s_gap) s_gap = now - s_last;
     s_last = now;
     if (!s_at) { if (!s_wait) s_wait = now; if (now - s_wait < 800) return; script_load(); s_at = s_text; }
@@ -310,6 +318,7 @@ void wl_win_qa(void) {
         } while (!s_line[0] || s_line[0] == '#');
         busy = true; s_since = now;
     }
-    if (step(now)) { busy = false; s_wait = timer_ms(); }
+    in = true; bool next = step(now); in = false;
+    if (next) { busy = false; s_wait = timer_ms(); }
 }
 #endif

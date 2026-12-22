@@ -107,7 +107,12 @@ const term_comp_t TERM_COMPS[] = {
     { "volume",           "master volume" },
     { "audio",            "sound status and test" },
     { "usb",              "USB controller and drives" },
-    { "care",             "run a script" },
+    { "care install",     "download an app" },
+    { "care remove",      "take an app out" },
+    { "care search",      "look for apps" },
+    { "care list",        "installed apps" },
+    { "care update",      "newer versions of apps" },
+    { "care",             "as administrator, or run a script" },
     { "help",             "all commands" },
 };
 const u32 TERM_COMP_COUNT = sizeof(TERM_COMPS) / sizeof(TERM_COMPS[0]);

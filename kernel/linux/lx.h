@@ -92,6 +92,7 @@ typedef struct {
 
 /* data/size: the file's first bytes (program headers and PT_INTERP must lie in
  * them); segments are checked against file_size. */
+typedef struct { u32 type, flags; u64 offset, vaddr, paddr, filesz, memsz, align; } __attribute__((packed)) lx_phdr_t;
 int  lx_elf_plan(const u8 *data, u64 size, u64 file_size, lx_plan_t *out);              /* ET_DYN at LX_PIE_BASE */
 int  lx_elf_plan_base(const u8 *data, u64 size, u64 file_size, u64 base, lx_plan_t *out); /* ET_DYN at base */
 bool lx_is_linux_elf(const u8 *data, u64 size);
@@ -235,7 +236,8 @@ typedef struct { i32 code; u32 pid, uid; u64 addr; } lx_kinfo_t;          /* wha
 
 /* Where a run's stdio goes: the caller's input string and output buffer,
  * shared by every process of the run (fork keeps it, exec keeps it). */
-typedef struct lx_console { u32 refs; bool log; u32 logged; const char *in; u32 in_len, in_off; char *out; u32 cap, len; } lx_console_t;
+typedef struct lx_console { u32 refs; bool log; u32 logged; const char *in; u32 in_len, in_off; char *out; u32 cap, len;
+                             bool live, eof; char line[1024]; u32 nline; } lx_console_t;     /* live: a terminal takes the output as it comes and types the input */
 lx_console_t *lx_console_new(const char *in, u32 cap);      /* copies in; keeps up to cap - 1 bytes of output */
 void lx_console_put(lx_console_t *c);
 i64  lx_console_write(lx_console_t *c, u64 ubuf, u64 n);
@@ -390,6 +392,9 @@ const char *lx_sys_name(u64 nr);
 
 void lx_init(void);
 /* Loads with interrupts on; ready(tid, ctx) runs with them off, before the task can run. */
+#define LX_SCRIPT_DEEP 4
+#define LX_SCRIPT_MORE (LX_SCRIPT_DEEP * 2)
+int  lx_script(const cred_t *c, struct lx_node **f, char *path, const char **av, char **keep);
 int  lx_exec_vfs(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,
                  lx_console_t *con, void (*ready)(int tid, void *ctx), void *ctx);
 int  linux_run(const char *path, int argc, char **argv, const char *input, char *out, u32 cap);
@@ -400,6 +405,17 @@ bool linux_session_alive(u32 session);
 void linux_session_kill(u32 session);         /* returns at once; linuxd does it */
 void linux_kill_all(void);                    /* the user logs out: returns when all are gone */
 u32  linux_session_of(u32 pid);               /* 0: no such process */
+/* A program in the terminal: its output as it comes, what is typed goes to it. */
+typedef struct { u32 session; struct lx_console *con; struct lx_proc *root; } lx_job_t;
+int  linux_job_start(lx_job_t *j, fs_node_t *cwd, int argc, char **argv, bool admin);      /* 0 or a Linux error */
+u32  linux_job_read(lx_job_t *j, char *buf, u32 cap);
+bool linux_job_type(lx_job_t *j, const char *s, u32 n, bool eof);                          /* false: it has not read the last yet */
+bool linux_job_over(const lx_job_t *j, int *code);
+bool linux_job_window(const lx_job_t *j);                                                  /* it opened one: goes on by itself */
+void linux_job_drop(lx_job_t *j, bool stop);                                               /* the terminal is done with it */
+bool linux_job_waiting(const lx_job_t *j);                                                 /* output is there still */
+bool linux_program_there(const char *name);
+bool lxk_disk(void);                                                                      /* the Linux disk is there */
 void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
 void linux_selftest(void);
 const char *lx_exec_error(int code);

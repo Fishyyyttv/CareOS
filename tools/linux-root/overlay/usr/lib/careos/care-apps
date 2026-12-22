@@ -1,0 +1,845 @@
+#!/usr/bin/python3
+"""care install / remove / update / search / list / info: programs for CareOS.
+
+Programs come as Debian packages: from Debian's own collection, from the makers
+named in MAKERS, from an address, or from a .deb that was downloaded. They are
+unpacked into /apps, which CareOS shows over the Linux disk (the disk's own files
+stay as they are); what belongs to which package is written down in STATE.
+A package's own scripts are not run: what they usually do is done here (settle()).
+"""
+import difflib, fcntl, hashlib, http.client, io, json, lzma, marshal, os, re, shutil, ssl, struct, subprocess, sys, tarfile, threading, time, urllib.parse, zlib
+
+APPS = "/apps"
+STATE = APPS + "/var/lib/careos"
+CACHE = APPS + "/var/cache/careos"
+BASE = "/usr/share/careos/base"
+DEBIAN = [("https://deb.debian.org/debian", "trixie", "main"), ("https://security.debian.org/debian-security", "trixie-security", "main")]
+MAKERS = {  # name: (what it is, "deb" address | "repo" address suite part package)
+    "discord": ("Chat, voice and video with friends", "deb", "https://discord.com/api/download?platform=linux&format=deb"),
+    "spotify": ("Music", "repo", "https://repository.spotify.com", "stable", "non-free", "spotify-client"),
+    "claude": ("Claude, by Anthropic", "repo", "https://downloads.claude.ai/claude-desktop/apt/stable", "stable", "main", "claude-desktop"),
+    "vscode": ("Visual Studio Code", "deb", "https://update.code.visualstudio.com/latest/linux-deb-x64/stable"),
+    "chrome": ("Google Chrome", "deb", "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"),
+    "signal": ("Private messages", "repo", "https://updates.signal.org/desktop/apt", "xenial", "main", "signal-desktop"),
+}
+ALSO = {"spotify-client": "spotify", "claude-desktop": "claude", "code": "vscode", "google-chrome": "chrome", "google-chrome-stable": "chrome", "signal-desktop": "signal"}
+WEB = {"figma": "https://www.figma.com", "chatgpt": "https://chatgpt.com", "netflix": "https://www.netflix.com", "youtube": "https://www.youtube.com", "whatsapp": "https://web.whatsapp.com", "notion": "https://www.notion.so"}
+# CareOS does these itself, or no program on CareOS needs them.
+OURS = set("""adduser alsa-topology-conf alsa-ucm-conf apparmor apt at-spi2-core base-passwd dbus dbus-user-session dbus-x11 dconf-gsettings-backend dconf-service
+debconf debconf-2.0 default-dbus-session-bus default-dbus-system-bus default-logind dbus-session-bus dbus-system-bus logind init-system-helpers install-info
+libpam-systemd libpam-runtime libpam-modules login login.defs mount passwd pipewire pipewire-bin polkitd policykit-1 procps sensible-utils systemd systemd-sysv
+systemd-standalone-sysusers systemd-sysusers systemd-tmpfiles ucf udev util-linux xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-gnome xdg-desktop-portal-kde xdg-desktop-portal-backend
+xdg-utils dpkg gnome-keyring bubblewrap""".split())
+CLOSED = {"home", "root", "tmp", "proc", "dev", "run", "sys", "careos", "apps"}
+AGENT = "CareOS app installer"
+
+
+class Stop(Exception):
+    pass
+
+
+def say(s=""):
+    print(s, flush=True)
+
+
+def size(n):
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB" if n >= 1e5 else f"{max(1, n // 1000)} KB"
+
+
+# ── versions, as Debian orders them ──
+def _parts(s):
+    out = []
+    while s:
+        m = re.match(r"\D*", s); word = m.group(); s = s[m.end():]
+        m = re.match(r"\d*", s); num = m.group(); s = s[m.end():]
+        out.append(tuple(-1 if c == "~" else ord(c) if c.isalpha() else ord(c) + 256 for c in word) + (0,))
+        out.append(int(num or 0))
+    return out
+
+
+def _cmp(a, b):
+    a, b = _parts(a), _parts(b)
+    for i in range(max(len(a), len(b))):
+        empty = 0 if i % 2 else (0,)
+        x, y = a[i] if i < len(a) else empty, b[i] if i < len(b) else empty
+        if x != y:
+            return -1 if x < y else 1
+    return 0
+
+
+def vercmp(a, b):
+    def cut(v):
+        e, c, r = v.partition(":")
+        if not c:
+            e, r = "0", v
+        u, _, d = r.rpartition("-") if "-" in r else (r, "", "0")
+        return int(e or 0), u, d
+    (e, u, d), (f, w, g) = cut(a), cut(b)
+    return (e > f) - (e < f) or _cmp(u, w) or _cmp(d, g)
+
+
+def fits(ver, op, want):
+    if not op:
+        return True
+    c = vercmp(ver, want)
+    return {"<<": c < 0, "<=": c <= 0, "<": c <= 0, "=": c == 0, ">=": c >= 0, ">": c >= 0, ">>": c > 0}[op]
+
+
+DEP = re.compile(r"^\s*([a-z0-9][a-z0-9+.\-]*)(?::\w+)?\s*(?:\(\s*([<>=]+)\s*([^)\s]+)\s*\))?")
+
+
+def deps(field):
+    """[[(name, op, version), ...alternatives], ...]"""
+    out = []
+    for group in field.split(","):
+        alts = [m.groups() for m in (DEP.match(a) for a in group.split("|")) if m]
+        if alts:
+            out.append(alts)
+    return out
+
+
+# ── the network ──
+LINES, TLS = {}, None                                          # one connection to a server, for all that comes from it
+
+
+def ask(url, method="GET", head=()):
+    """The answer to a request, wherever the address sends it on to: (answer, address)"""
+    global TLS
+    TLS = TLS or ssl.create_default_context()
+    for _ in range(8):
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or not u.hostname:
+            raise Stop("Only https addresses are safe to install from.")
+        for old in (True, False):
+            c = LINES.pop(u.netloc, None) if old else None
+            if old and not c:
+                continue
+            c = c or http.client.HTTPSConnection(u.netloc, timeout=30, context=TLS)
+            try:
+                c.request(method, (u.path or "/") + ("?" + u.query if u.query else ""), headers={"User-Agent": AGENT, **dict(head)})
+                r = c.getresponse()
+                break
+            except (OSError, http.client.HTTPException):
+                c.close()
+                if not old:
+                    raise
+        if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            c.close()
+            url = urllib.parse.urljoin(url, r.headers["Location"])
+            continue
+        if r.status >= 400:
+            c.close()
+            raise Refused(r.status)
+        LINES[u.netloc] = c
+        return r, url
+    raise OSError("it is sent from one address to the next without end")
+
+
+class Refused(Exception):
+    pass
+
+
+def fetch(url, out, what, want=None, total=0):
+    """url into the file out, checked against the sha256 want; the address it came from in the end."""
+    part, h, got, shown = out + ".part", hashlib.sha256(), 0, 0
+    for tries in range(4):
+        try:
+            r, end = ask(url, head=[("Range", f"bytes={got}-")] if got else ())
+            with open(part, "ab" if got else "wb") as f:
+                if got and r.status != 206:
+                    f.truncate(0); h, got = hashlib.sha256(), 0
+                total = got + int(r.headers.get("Content-Length") or 0) or total
+                while b := r.read(1 << 18):
+                    f.write(b); h.update(b); got += len(b)
+                    if time.monotonic() - shown > 0.3:
+                        shown = time.monotonic()
+                        print(f"\rDownloading {what}  {got * 100 // total if total else 0}%  ({size(got)} of {size(total) if total else '?'})", end="", flush=True)
+            if total and got < total:
+                raise OSError("the connection ended early")
+            break
+        except Refused as e:
+            raise Stop(f"\r{what} could not be downloaded: the server answered {e}.")
+        except (OSError, http.client.HTTPException) as e:
+            LINES.clear()
+            if tries == 3:
+                raise Stop(f"\r{what} could not be downloaded: {e}.")
+            time.sleep(1 + tries)
+    if want and h.hexdigest() != want:
+        os.unlink(part)
+        raise Stop(f"\r{what} arrived damaged (its checksum is wrong), so it was not used.")
+    print(f"\rDownloaded {what} ({size(got)})", flush=True)
+    os.replace(part, out)
+    return end
+
+
+# ── what there is ──
+def stanzas(f):
+    fields, key = {}, None
+    for line in f:
+        if line[0] == "\n":
+            if fields:
+                yield fields
+            fields, key = {}, None
+        elif line[0] in " \t":
+            if key:
+                fields[key] += "\n" + line.strip()
+        else:
+            key, _, val = line.partition(":")
+            fields[key] = val.strip()
+    if fields:
+        yield fields
+
+
+def index(repos, name, fresh=86400):
+    """{package: (version, sha256, address, size, needs, provides, words)}, a day old at most."""
+    at = f"{CACHE}/{name}.idx"
+    try:
+        if time.time() - os.stat(at).st_mtime < fresh:
+            with open(at, "rb") as f:
+                return marshal.load(f)
+    except (OSError, ValueError, EOFError):
+        pass
+    if os.geteuid():
+        try:
+            with open(at, "rb") as f:
+                return marshal.load(f)
+        except (OSError, ValueError, EOFError):
+            pass
+    keep = CACHE if not os.geteuid() else "/tmp"
+    out = {}
+    for url, suite, part in repos:
+        base = f"{url}/dists/{suite}/{part}/binary-amd64/Packages"
+        tmp = f"{keep}/{name}-{os.getpid()}.tmp"
+        for ending, opened in ((".xz", lambda p: lzma.open(p, "rt", encoding="utf-8", errors="replace")), (".gz", lambda p: __import__("gzip").open(p, "rt", encoding="utf-8", errors="replace")), ("", lambda p: open(p, encoding="utf-8", errors="replace"))):
+            try:
+                fetch(base + ending, tmp, "the list of programs"); break
+            except Stop as e:
+                if ending or "answered" not in str(e):
+                    if "answered 40" in str(e):
+                        continue
+                raise
+        print("Reading it...", end="", flush=True)
+        with opened(tmp) as f:
+            for s in stanzas(f):
+                p = s.get("Package")
+                if not p or "Filename" not in s or s.get("Architecture") not in ("amd64", "all") or (p in out and vercmp(s["Version"], out[p][0]) <= 0):
+                    continue
+                need = ", ".join(x for x in (s.get("Pre-Depends"), s.get("Depends")) if x)
+                out[p] = (s["Version"], s.get("SHA256", ""), f"{url}/{s['Filename']}", int(s.get("Size", 0)), need, s.get("Provides", ""), s.get("Description", "").split("\n")[0])
+        print("\r", end="")
+        os.unlink(tmp)
+    if not os.geteuid():
+        with open(at + ".new", "wb") as f:
+            marshal.dump(out, f)
+        os.replace(at + ".new", at)
+    return out
+
+
+def words(p):
+    return MAKERS.get(ALSO.get(p, p), ("",))[0]
+
+
+class System:
+    """What is on the disk already, and what was installed over it."""
+    def __init__(self):
+        self.have, self.gives, self.pkgs = {}, {}, {}
+        self.base = set()
+        with open(BASE) as f:
+            for line in f:
+                name, ver, prov = (line.rstrip("\n").split("\t") + ["", ""])[:3]
+                self.add(name, ver, prov); self.base.add(name)
+        try:
+            names = os.listdir(STATE + "/pkgs")
+        except OSError:
+            names = []
+        for n in names:
+            if n.endswith(".json"):
+                try:
+                    with open(f"{STATE}/pkgs/{n}") as f:
+                        p = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                self.pkgs[p["name"]] = p
+                if not p.get("partial"):
+                    self.add(p["name"], p["version"], p["provides"])
+
+    def add(self, name, ver, prov):
+        self.have[name] = ver
+        for alts in deps(prov):
+            self.gives.setdefault(alts[0][0], []).append(alts[0][2])
+
+    def ok(self, d):
+        name, op, want = d
+        if name in OURS or name in self.have and fits(self.have[name], op, want):
+            return True
+        return any(not op or v and fits(v, op, want) for v in self.gives.get(name, []))
+
+
+def write(path, data):
+    with open(path + ".new", "w") as f:
+        f.write(data)
+    os.replace(path + ".new", path)
+
+
+def note(p):
+    write(f"{STATE}/pkgs/{p['name']}.json", json.dumps(p))
+
+
+# ── a package ──
+class Deb:
+    """An ar archive of control.tar.* and data.tar.*"""
+    def __init__(self, path):
+        self.path, self.parts = path, {}
+        with open(path, "rb") as f:
+            if f.read(8) != b"!<arch>\n":
+                raise Stop("That file is not a .deb package.")
+            while len(h := f.read(60)) == 60:
+                n = int(h[48:58])
+                self.parts[h[:16].decode("latin1").strip().rstrip("/").split(".")[0]] = (h[:16].decode("latin1").strip().rstrip("/"), f.tell(), n)
+                f.seek(n + n % 2, 1)
+        if "control" not in self.parts or "data" not in self.parts:
+            raise Stop("That .deb package is damaged.")
+        self.scripts = {}
+        with self.tar("control") as t:
+            for m in t:
+                if m.isfile():
+                    self.scripts[os.path.basename(m.name)] = t.extractfile(m).read().decode("utf-8", "replace")
+        self.control = next(stanzas(io.StringIO(self.scripts.get("control", ""))), {})
+        if not re.fullmatch(r"[a-z0-9][a-z0-9+.\-]*", self.control.get("Package", "")) or "Version" not in self.control:
+            raise Stop("That .deb package is damaged.")
+
+    def tar(self, part):
+        name, at, n = self.parts[part]
+        kind = name.rpartition(".")[2]
+
+        class Window(io.RawIOBase):
+            def __init__(s, path):
+                s.f = open(path, "rb"); s.f.seek(at); s.left = n
+            def readable(s):
+                return True
+            def readinto(s, b):
+                d = s.f.read(min(len(b), s.left)); s.left -= len(d); b[:len(d)] = d
+                return len(d)
+        f = io.BufferedReader(Window(self.path), 1 << 18)
+        if kind == "zst":
+            p = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+            def feed():
+                try:
+                    shutil.copyfileobj(f, p.stdin, 1 << 18); p.stdin.close()
+                except OSError:
+                    pass
+            threading.Thread(target=feed, daemon=True).start()
+            return tarfile.open(fileobj=p.stdout, mode="r|")
+        return tarfile.open(fileobj=f, mode={"tar": "r|", "xz": "r|xz", "gz": "r|gz", "bz2": "r|bz2"}.get(kind, "r|"))
+
+
+def place(name, seen):
+    """Where a package's file goes: links among the folders are followed as programs would, then /apps in front."""
+    name = os.path.normpath("/" + name).lstrip("/")
+    if name in ("", "."):
+        return None
+    folder, _, last = name.rpartition("/")
+    if folder not in seen:
+        real = os.path.realpath("/" + folder)
+        seen[folder] = None if real.split("/")[1] in CLOSED else real
+    return None if seen[folder] is None else os.path.join(seen[folder], last)
+
+
+def unpack(deb, was, log):
+    """The files into /apps. was: what the last version had. log is told of each before it is made. The list of what is there now, and what is odd about it."""
+    files, seen, odd = [], {}, set()
+    with deb.tar("data") as t:
+        for m in t:
+            at = place(m.name, seen)
+            if at is None or not (m.isdir() or m.isfile() or m.issym() or m.islnk()):
+                continue
+            to = APPS + at
+            if m.isdir():
+                if not os.path.isdir(at):
+                    log(at + "/")
+                    os.makedirs(to, exist_ok=True)
+                    files.append(at + "/")
+                continue
+            if os.path.isdir(at) and not os.path.islink(at):
+                continue                                       # the disk has a folder there
+            log(at)
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            new = to + ".care-new"
+            try:
+                os.unlink(new)
+            except OSError:
+                pass
+            if m.issym():
+                os.symlink(m.linkname, new)
+            elif m.islnk():
+                src = place(m.linkname, seen)
+                if src is None:
+                    continue
+                os.link(APPS + src, new)
+            else:
+                src = t.extractfile(m)
+                head = src.read(20)
+                with open(new, "wb") as f:
+                    f.write(head); shutil.copyfileobj(src, f, 1 << 18)
+                os.chmod(new, m.mode & 0o777)                  # never with the rights of its owner
+                os.utime(new, (m.mtime, m.mtime))
+                if head[:4] == b"\x7fELF" and m.mode & 0o111 and len(head) == 20:
+                    if head[4] == 1:
+                        odd.add(("32", at))
+                    elif struct.unpack("<H", head[16:18])[0] == 2:
+                        odd.add(("fixed", at))
+            os.replace(new, to)
+            files.append(at)
+    drop([f for f in was if f not in set(files)])
+    return files, odd
+
+
+def drop(files):
+    for f in sorted(files, reverse=True):
+        try:
+            if f.endswith("/"):
+                os.rmdir(APPS + f.rstrip("/"))
+            else:
+                os.unlink(APPS + f)
+        except OSError:
+            pass
+
+
+# ── what a package's own scripts would do ──
+def run(*a, **k):
+    return subprocess.run(a, stdin=subprocess.DEVNULL, stdout=k.pop("out", subprocess.DEVNULL), stderr=subprocess.DEVNULL, **k).returncode
+
+
+def alternatives(deb):
+    """update-alternatives --install LINK NAME PATH PRIORITY [--slave LINK NAME PATH]: the link, when nothing has the name."""
+    made = []
+    text = re.sub(r"\\\n", " ", deb.scripts.get("postinst", ""))
+    for m in re.finditer(r"--(?:install|slave)\s+(/\S+)\s+\S+\s+(/\S+)", text):
+        link, to = m.groups()
+        if "$" in link + to or os.path.lexists(link) or not os.path.exists(to):
+            continue
+        at = place(link, {})
+        if at:
+            os.makedirs(os.path.dirname(APPS + at), exist_ok=True)
+            os.symlink(to, APPS + at)
+            made.append(at)
+    return made
+
+
+CHROMIUM = ("icudtl.dat", "libcef.so", "chrome_crashpad_handler", "v8_context_snapshot.bin", "app.asar")
+
+
+def launchers(p):
+    """Programs made with Chromium start with what they need here: CareOS's windows, and no sandbox of their own."""
+    if not (any(f.endswith("/" + c) for f in p["files"] for c in CHROMIUM) or p["name"] == "discord"):
+        return []
+    made = []
+    for f in [f for f in p["files"] if f.startswith("/usr/share/applications/") and f.endswith(".desktop")]:
+        try:
+            with open(f, encoding="utf-8", errors="replace") as g:
+                text = g.read()
+        except OSError:
+            continue
+        m = re.search(r"^Exec=(\"[^\"]+\"|\S+)", text, re.M)
+        prog = m and shutil.which(m.group(1).strip('"'))
+        if not prog or prog.startswith("/usr/local/bin/"):
+            continue
+        at = "/usr/local/bin/" + os.path.basename(prog)
+        os.makedirs(APPS + "/usr/local/bin", exist_ok=True)
+        write(APPS + at, f'#!/bin/bash\nexec "{prog}" --no-sandbox --ozone-platform=wayland "$@"\n')
+        os.chmod(APPS + at, 0o755)
+        desk = "/usr/local/share/applications/" + os.path.basename(f)
+        os.makedirs(os.path.dirname(APPS + desk), exist_ok=True)
+        write(APPS + desk, re.sub(r"^(Exec=)(\"[^\"]+\"|\S+)", lambda k: k.group(1) + at if shutil.which(k.group(2).strip('"')) == prog else k.group(0), text, flags=re.M))
+        made += [at, desk]
+    return made
+
+
+def settle(files):
+    """Lists and caches that depend on what is there."""
+    print("Finishing...", end="", flush=True)
+    os.makedirs(APPS + "/etc", exist_ok=True)
+    run("ldconfig", "-X", "-C", APPS + "/etc/ld.so.cache")
+    if any(f.startswith("/usr/share/glib-2.0/schemas/") for f in files):
+        d = "/usr/share/glib-2.0/schemas"
+        os.makedirs(APPS + d, exist_ok=True)
+        run("/usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas", "--targetdir=" + APPS + d, d)
+    if any("/gdk-pixbuf-2.0/2.10.0/loaders/" in f for f in files):
+        d = "/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0"
+        os.makedirs(f"{APPS}{d}/2.10.0", exist_ok=True)
+        with open(f"{APPS}{d}/2.10.0/loaders.cache.new", "wb") as f:
+            ok = run(d + "/gdk-pixbuf-query-loaders", out=f) == 0
+        if ok:
+            os.replace(f"{APPS}{d}/2.10.0/loaders.cache.new", f"{APPS}{d}/2.10.0/loaders.cache")
+    for theme in {f.split("/")[4] for f in files if f.startswith("/usr/share/icons/") and f.count("/") > 4}:
+        try:
+            os.utime(f"{APPS}/usr/share/icons/{theme}")        # its cache is out of date: programs look themselves
+        except OSError:
+            pass
+    os.sync()
+    print("\r", end="")
+
+
+# ── what is asked for ──
+def near(name, names):
+    known = list(MAKERS) + list(ALSO)
+    return difflib.get_close_matches(name, known, 3, 0.7) or difflib.get_close_matches(name, names, 3, 0.8)
+
+
+def here(path):
+    """A file as the person names it: ~ is their CareOS home, / is CareOS or the Linux disk."""
+    if path.startswith("~"):
+        path = os.environ.get("CAREOS_HOME", "/careos") + path[1:]
+    for p in (path, "/careos" + path if path.startswith("/") else path):
+        if os.path.isfile(p):
+            return p
+    raise Stop(f"There is no file {path}.")
+
+
+class Plan:
+    def __init__(self, sys_):
+        self.s, self.new, self.order = sys_, {}, []
+        self.repos = {}
+        self._debian = self._gives = None
+
+    @property
+    def debian(self):
+        if self._debian is None:
+            self._debian = index(DEBIAN, "debian")
+        return self._debian
+
+    def gives(self, name):
+        if self._gives is None:
+            self._gives = {}
+            for p, e in self.debian.items():
+                for alts in deps(e[5]):
+                    self._gives.setdefault(alts[0][0], []).append((p, alts[0][2]))
+        return self._gives.get(name, [])
+
+    def find(self, d):
+        """A package that is d: (name, entry)"""
+        name, op, want = d
+        for repo in (*self.repos.values(), self.debian):
+            e = repo.get(name)
+            if e and fits(e[0], op, want):
+                return name, e
+        for p, v in self.gives(name):
+            if not op or v and fits(v, op, want):
+                return p, self.debian[p]
+        return None
+
+    def take(self, name, entry, deb, auto, src):
+        self.new[name] = {"entry": entry, "deb": deb, "auto": auto, "src": src}
+        todo = [(name, entry[4])]
+        self.s.add(name, entry[0], entry[5])
+        while todo:
+            who, need = todo.pop()
+            for alts in deps(need):
+                if any(self.s.ok(d) for d in alts):
+                    continue
+                got = next((g for g in map(self.find, alts) if g), None)
+                if not got:
+                    raise Stop(f"{who} needs {alts[0][0]}{' ' + alts[0][1] + ' ' + alts[0][2] if alts[0][1] else ''}, which could not be found.")
+                n, e = got
+                if n in ("libc6", "libc-bin") and n in self.s.base:
+                    raise Stop(f"{who} needs a newer Linux disk than this one ({n} {e[0]}).")
+                if n in self.new:
+                    continue
+                old = self.s.pkgs.get(n)
+                self.new[n] = {"entry": e, "deb": None, "auto": old["auto"] if old else True, "src": old["src"] if old else ""}
+                self.s.add(n, e[0], e[5])
+                todo.append((n, e[4]))
+
+    def named(self, word, renew=False):
+        """What the person typed."""
+        if word.endswith((".rpm", ".pkg.tar.zst", ".tar.gz", ".tar.xz", ".AppImage", ".flatpak", ".snap", ".exe", ".msi", ".dmg", ".pkg")):
+            raise Stop(f"{word.rpartition('/')[2]} is not for CareOS. Where a site offers several, take the .deb.")
+        if word.startswith("https://") or word.startswith("http://"):
+            return self.from_web(word, word, word.rpartition("/")[2] or word)
+        if word.endswith(".deb") or "/" in word or word.startswith("~"):
+            return self.from_file(here(word), "file")
+        w = word.lower()
+        w = ALSO.get(w, w)
+        if w in WEB and w not in self.debian:
+            raise Stop(f"{word} has no program for Linux, but it works in Firefox: {WEB[w]}")
+        if w in MAKERS:
+            how = MAKERS[w]
+            if how[1] == "deb":
+                return self.from_web(how[2], "maker:" + w, word)
+            self.repos[w] = index([how[2:5]], "maker-" + w, 0 if renew else 3600)
+            e = self.repos[w].get(how[5])
+            if not e:
+                raise Stop(f"{word} is not where its maker used to keep it.")
+            return self.take(how[5], e, None, False, "maker:" + w)
+        e = self.debian.get(w)
+        if not e:
+            like = near(w, self.debian)
+            raise Stop(f"There is no app called {word}." + (f" Did you mean {' or '.join(like)}?" if like else f" Try: care search {word}"))
+        if w in self.s.base and vercmp(e[0], self.s.have[w]) <= 0:
+            return say(f"{word} is part of CareOS already.")
+        self.take(w, e, None, False, "")
+
+    def from_web(self, url, src, what):
+        to = f"{CACHE}/download-{zlib.crc32(url.encode()):08x}.deb"
+        self.from_file(to, src, fetch(url, to, what))
+
+    def from_file(self, path, src, came=""):
+        d = Deb(path)
+        c = d.control
+        if c.get("Architecture") not in ("amd64", "all"):
+            raise Stop(f"This package is for another kind of computer ({c.get('Architecture')}). Take the amd64 or x64 one.")
+        need = ", ".join(x for x in (c.get("Pre-Depends"), c.get("Depends")) if x)
+        self.take(c["Package"], (c["Version"], "", came, 0, need, c.get("Provides", ""), c.get("Description", "").split("\n")[0]), d, False, src)
+
+    def carry_out(self):
+        todo = []
+        for n, p in self.new.items():
+            old = self.s.pkgs.get(n)
+            if old and not old.get("partial") and old["version"] == p["entry"][0] and not p["deb"]:
+                if not p["auto"] and old["auto"]:
+                    old["auto"] = False; note(old)
+                if not p["auto"]:
+                    say(f"{n} {old['version']} is installed already.")
+                continue
+            todo.append(n)
+        if not todo:
+            return
+        extra = [n for n in todo if self.new[n]["auto"]]
+        get = sum(self.new[n]["entry"][3] for n in todo if not self.new[n]["deb"])
+        if extra:
+            say(f"It needs {len(extra)} more part{'s' if len(extra) > 1 else ''}: " + ", ".join(sorted(extra)[:12]) + (" ..." if len(extra) > 12 else ""))
+        room = os.statvfs(APPS)
+        if get * 4 > room.f_bavail * room.f_bsize:
+            raise Stop(f"There is not enough room on the Linux disk: about {size(get * 4)} is needed, {size(room.f_bavail * room.f_bsize)} is free.")
+        for i, n in enumerate(todo):                           # everything is here before anything changes
+            p = self.new[n]
+            if p["deb"]:
+                continue
+            e = p["entry"]
+            if not e[1]:
+                raise Stop(f"{n} comes without a checksum, so it was not used.")
+            at = f"{CACHE}/{n}.deb"
+            fetch(e[2], at, n if len(todo) == 1 else f"{n} ({i + 1} of {len(todo)})", e[1], e[3])
+            p["deb"] = Deb(at)
+        every, odd = [], set()
+        for n in sorted(todo, key=lambda n: not self.new[n]["auto"]):
+            p, deb = self.new[n], self.new[n]["deb"]
+            old = self.s.pkgs.get(n, {})
+            now = {"name": n, "version": p["entry"][0], "provides": p["entry"][5], "needs": p["entry"][4], "words": p["entry"][6], "auto": p["auto"], "src": p["src"], "from": p["entry"][2], "files": old.get("files", []), "partial": True}
+            print(f"\rUnpacking {n}...", end="", flush=True)
+            note(now)                                          # cut short here, it is known to be unfinished
+            with open(f"{STATE}/pkgs/{n}.files", "w") as l:
+                files, o = unpack(deb, now["files"], lambda f: (l.write(f + "\n"), l.flush()))
+            now["files"] = files + alternatives(deb)
+            now["files"] += launchers(now)
+            now["partial"] = False
+            note(now)
+            os.unlink(f"{STATE}/pkgs/{n}.files")
+            self.s.pkgs[n] = now
+            every += now["files"]; odd |= o
+            if deb.path.startswith(CACHE):
+                os.unlink(deb.path)
+            print("\r", end="")
+        settle(every)
+        for n in todo:
+            if not self.new[n]["auto"]:
+                files = self.s.pkgs[n]["files"]
+                shown = [f for f in files if f.startswith("/usr/share/applications/")]
+                cmds = sorted({f.rpartition("/")[2] for f in files if re.fullmatch(r"/usr/(?:(?:local/|s)?bin|games)/[^/]+", f)})
+                say(f"{n} {self.s.pkgs[n]['version']} is installed." + (" You find it in Home." if shown else f" Type {' or '.join(cmds[:3])} to use it." if cmds else ""))
+        bad = [(k, f) for k, f in odd if re.match(r"/usr/s?bin/|/opt/", f)]
+        if bad:
+            say(f"Note: {bad[0][1].rpartition('/')[2]} is " + ("a 32-bit program" if bad[0][0] == "32" else "built in an old way (at a fixed address)") + ", which CareOS cannot start yet.")
+
+
+def orphans(s):
+    """Parts that came along with a program and that nothing needs any more."""
+    keep, todo = set(), [n for n, p in s.pkgs.items() if not p["auto"]]
+    while todo:
+        n = todo.pop()
+        if n in keep:
+            continue
+        keep.add(n)
+        for alts in deps(s.pkgs[n]["needs"]):
+            for d in alts:
+                todo += [m for m, p in s.pkgs.items() if m == d[0] or any(a[0][0] == d[0] for a in deps(p["provides"]))]
+    return [n for n in s.pkgs if n not in keep]
+
+
+def remove(s, names):
+    gone = []
+    for word in names:
+        w = ALSO.get(word.lower(), word.lower())
+        n = MAKERS[w][5] if w in MAKERS and MAKERS[w][1] == "repo" else next((p["name"] for p in s.pkgs.values() if p["src"] == "maker:" + w), w)
+        if n in s.pkgs:
+            users = [p["name"] for p in s.pkgs.values() if p["name"] != n and p["name"] not in names and any(len(a) == 1 and a[0][0] == n for a in deps(p["needs"]))]
+            if users:
+                raise Stop(f"{word} is needed by {', '.join(users[:3])}. Remove that first.")
+            gone.append(n)
+        elif n in s.base:
+            raise Stop(f"{word} is part of CareOS and stays.")
+        else:
+            raise Stop(f"{word} is not installed. care list shows what is.")
+    clear(s, gone)
+
+
+def clear(s, gone):
+    files = [f for n in gone for f in s.pkgs[n]["files"]]
+    out = [s.pkgs.pop(n) for n in gone]
+    more = orphans(s)
+    files += [f for n in more for f in s.pkgs[n]["files"]]
+    out += [s.pkgs.pop(n) for n in more]
+    keep = {f for p in s.pkgs.values() for f in p["files"]}
+    for p in out:                                              # said first: cut short, the rest is taken out next time
+        p["partial"] = True; note(p)
+    drop([f for f in files if f not in keep])
+    for p in out:
+        os.unlink(f"{STATE}/pkgs/{p['name']}.json")
+    settle(files)
+    for p in out:
+        if p["name"] in gone:
+            say(f"{p['name']} was removed." + (f" So were {len(more)} parts only it used." if more else ""))
+
+
+def update(s, names):
+    plan = Plan(s)
+    was = {n: p["version"] for n, p in s.pkgs.items()}
+    mine = [p for p in s.pkgs.values() if not names or p["name"] in names or p["src"].partition(":")[2] in names]
+    if not mine:
+        return say("Nothing is installed that could be newer.")
+    if any(not p["src"] for p in mine):
+        plan._debian = index(DEBIAN, "debian", 0)
+    for p in mine:
+        src = p["src"]
+        if src == "file":
+            continue
+        if src.startswith("maker:"):
+            m = MAKERS.get(src[6:])
+            if m and m[1] == "deb":
+                try:                                           # the same address in the end: the same version
+                    r, end = ask(m[2], "HEAD")
+                    r.read()
+                    if end == p["from"]:
+                        continue
+                except (OSError, http.client.HTTPException, Refused):
+                    continue
+            if m:
+                plan.named(src[6:], True)
+        elif not src:
+            e = plan.debian.get(p["name"])
+            if e and vercmp(e[0], p["version"]) > 0 and p["name"] not in plan.new:
+                plan.take(p["name"], e, None, p["auto"], "")
+    plan.new = {n: p for n, p in plan.new.items() if was.get(n) != p["entry"][0]}
+    if not plan.new:
+        return say("Everything is up to date.")
+    plan.carry_out()
+
+
+def search(s, terms):
+    terms = [t.lower() for t in terms]
+    hits = [(0, n, m[0]) for n, m in MAKERS.items() if all(t in n + " " + m[0].lower() for t in terms)]
+    for n, e in index(DEBIAN, "debian").items():
+        text = n + " " + e[6].lower()
+        if all(t in text for t in terms) and not n.endswith(("-dev", "-dbg", "-dbgsym", "-doc", "-common", "-data", "-l10n")) and not re.match(r"lib|golang-|node-|ruby-|r-cran|python3-|librust", n):
+            hits.append((1 if n in terms else 2 if any(t in n for t in terms) else 3, n, e[6]))
+    if not hits:
+        return say("Nothing was found.")
+    hits.sort()
+    for _, n, d in hits[:25]:
+        say(f"{n:<22} {d[:64]}" + ("  (installed)" if n in s.pkgs else ""))
+    if len(hits) > 25:
+        say(f"... and {len(hits) - 25} more. Add a word to find less.")
+
+
+def main(a):
+    a = [x for x in a if x not in ("-y", "--yes")]
+    verb, rest = a[0] if a else "", a[1:]
+    verb = {"add": "install", "-i": "install", "uninstall": "remove", "purge": "remove", "-r": "remove", "upgrade": "update", "show": "info"}.get(verb, verb)
+    if verb in ("install", "remove", "update", "autoremove"):
+        if os.geteuid():
+            raise Stop("That takes administrator rights: put care in front.")
+        if not os.path.isdir(APPS):
+            raise Stop("This Linux disk cannot be changed, so nothing can be installed on it.")
+        for d in (STATE + "/pkgs", CACHE):
+            os.makedirs(d, exist_ok=True)
+        lock = open(STATE + "/lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Stop("Something else is being installed right now. Try again when it is done.")
+        for f in os.listdir(CACHE):                            # left by one that was cut short
+            if not f.endswith(".idx"):
+                os.unlink(f"{CACHE}/{f}")
+    s = System()
+    if verb in ("install", "remove", "update", "autoremove"):
+        half = [n for n, p in s.pkgs.items() if p.get("partial")]
+        if half:
+            say("Tidying up something that was not finished...")
+            clear_half(s, half)
+    if verb == "install":
+        if not rest:
+            raise Stop("Which app? For example: care install discord")
+        plan = Plan(s)
+        for w in rest:
+            plan.named(w)
+        plan.carry_out()
+    elif verb == "remove":
+        if not rest:
+            raise Stop("Which app? care list shows what is installed.")
+        remove(s, rest)
+    elif verb == "autoremove":
+        clear(s, [])
+        say("Done.")
+    elif verb == "update":
+        update(s, [ALSO.get(x, x) for x in rest])
+    elif verb == "search":
+        if not rest:
+            raise Stop("Look for what? For example: care search paint")
+        search(s, rest)
+    elif verb == "list":
+        mine = sorted((p for p in s.pkgs.values() if not p["auto"]), key=lambda p: p["name"])
+        for p in mine:
+            say(f"{p['name']:<22} {p['version']:<22} {p['words'][:50]}")
+        if not mine:
+            say("You have not installed any apps yet. Try: care install discord")
+    elif verb == "info":
+        for w in rest:
+            w = ALSO.get(w.lower(), w.lower())
+            if w in MAKERS:
+                say(f"{w}: {MAKERS[w][0]}. From its maker, {urllib.parse.urlparse(MAKERS[w][2]).hostname}.")
+            else:
+                e = index(DEBIAN, "debian").get(w)
+                say(f"{w} {e[0]}: {e[6]}. From Debian, {size(e[3])} to download." if e else f"There is no app called {w}.")
+    else:
+        raise Stop("install, remove, update, search, list or info?")
+
+
+def clear_half(s, half):
+    keep = {f for n, p in s.pkgs.items() if n not in half for f in p["files"]}
+    for n in half:
+        p = s.pkgs.pop(n)
+        files = p["files"]
+        try:
+            with open(f"{STATE}/pkgs/{n}.files") as f:
+                files = files + [x for l in f.read().split("\n") if l for x in (l, l + ".care-new")]
+        except OSError:
+            pass
+        drop([f for f in files if f not in keep])
+        try:
+            os.unlink(f"{STATE}/pkgs/{n}.files")
+        except OSError:
+            pass
+        os.unlink(f"{STATE}/pkgs/{n}.json")
+
+
+if __name__ == "__main__":
+    os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/usr/games"
+    try:
+        main(sys.argv[1:])
+    except Stop as e:
+        say(str(e)); sys.exit(1)
+    except KeyboardInterrupt:
+        say("\nStopped."); sys.exit(1)
+    except OSError as e:
+        say(f"\nIt did not work: {e.strerror or e}" + (f" ({e.filename})" if e.filename else "") + "."); sys.exit(1)

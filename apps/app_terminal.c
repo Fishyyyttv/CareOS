@@ -6,6 +6,8 @@
  * colour-scheme menu). Rich lines are stored in the scrollback as marked
  * lines (TERM_MARK, see term_layout.h) and drawn here; plain output stays
  * plain text, and output can never forge a marker (term_out sanitises). */
+#include "../gui/admin.h"
+#include "../kernel/linux/lx_kio.h"
 #include "../gui/widgethost.h"
 #include "theme.h"
 #include "../gui/canvas.h"
@@ -286,8 +288,18 @@ void app_terminal_scroll(window_t *w, i32 delta) {
     st->scroll_ms = timer_ms();
 }
 
+/* A Linux program running in a terminal (see term_linux). */
+#define TERM_JOBS 6
+typedef struct { window_t *w; lx_job_t j; bool cr, installs; u8 esc; char next[4][256]; u32 n_next; } term_job_t;
+static term_job_t s_jobs[TERM_JOBS];
+static term_job_t *term_job(const window_t *w) {
+    for (u32 i = 0; i < TERM_JOBS; i++) if (s_jobs[i].w == w) return &s_jobs[i];
+    return NULL;
+}
 void app_terminal_close(window_t *w) {
     term_state_t *st = (term_state_t *)w->term_state;
+    term_job_t *job = term_job(w);
+    if (job) { linux_job_drop(&job->j, true); job->w = NULL; }
     if (!st) return;
     if (st->lines) kfree(st->lines);
     kfree(st);
@@ -549,16 +561,146 @@ static void cmd_widget(window_t *w, int argc, char **argv) {
     else term_out(w, "usage: widget [list] | on|off|edit <name> | reload\n");
 }
 
+/* -- Linux programs in the terminal ----------------------------------------
+ * What a program writes appears as it comes; while it runs, a typed line goes
+ * to it, Ctrl+C ends it and Ctrl+D says there is no more. */
+int linux_split_args(char *line, char **argv, int max);
+static void term_exec(window_t *w, char *line);
+static bool term_is_cmd(const char *s) { for (u32 i = 0; i < TERM_CMD_COUNT; i++) if (!kstrcmp(TERM_CMDS[i].name, s)) return true; return false; }
+
+static bool term_linux(window_t *w, int argc, char **argv, bool admin, bool installs) {
+    term_job_t *t = term_job(NULL);
+    if (!t) { term_out(w, "Too many programs are running in terminals.\n"); return false; }
+    kmemset(t, 0, sizeof *t);
+    char *talk[3] = { argv[0], (char *)(uintptr_t)"-i", NULL };       /* alone, these are for talking to */
+    if (argc == 1 && (!kstrcmp(argv[0], "python3") || !kstrcmp(argv[0], "bash") || !kstrcmp(argv[0], "sh"))) { argv = talk; argc = 2; }
+    int e = linux_job_start(&t->j, term_cwd, argc, argv, admin);
+    if (e) {
+        char m[200];
+        if (!lxk_disk()) kstrcpy(m, "Linux programs need the CareOS Linux disk, and this computer has none.\n");
+        else if (installs) ksprintf(m, "The app installer is not on this Linux disk (%d).\n", e);
+        else ksprintf(m, "%.100s could not be started (%d).\n", argv[0], e);
+        term_out(w, m);
+        return false;
+    }
+    t->w = w; t->installs = installs;
+    return true;
+}
+/* Back to the start of the last line. */
+static void term_line_again(window_t *w) {
+    u32 k = w->text_len;
+    while (k && w->text_buf[k - 1] != '\n') k--;
+    if (k != w->text_len) { w->text_len = k; w->text_buf[k] = '\0'; term_invalidate(w); }
+}
+static void term_job_text(window_t *w, term_job_t *t, const char *s, u32 n) {
+    char tmp[256]; u32 k = 0;
+    for (u32 i = 0; i < n; i++) {
+        char c = s[i];
+        if (t->esc) {                                    /* colours and the like: left out */
+            if (t->esc == 1) t->esc = c == '[' ? 2 : c == ']' ? 3 : 0;
+            else if (t->esc == 2) { if (c >= '@' && c <= '~') t->esc = 0; }
+            else if (c == 0x07) t->esc = 0; else if (c == 0x1B) t->esc = 1;
+            continue;
+        }
+        if (c == 0x1B) { t->esc = 1; continue; }
+        if (k > sizeof tmp - 10 || c == '\r' || c == '\b' || t->cr) { tmp[k] = '\0'; term_out(w, tmp); k = 0; }
+        if (t->cr && c != '\r') { t->cr = false; if (c != '\n') term_line_again(w); }
+        if (c == '\r') t->cr = true;
+        else if (c == '\b') { if (w->text_len && w->text_buf[w->text_len - 1] != '\n') { w->text_buf[--w->text_len] = '\0'; term_invalidate(w); } }
+        else if (c == '\t') { do tmp[k++] = ' '; while (k % 8); }
+        else if (c == '\n' || (u8)c >= 32) tmp[k++] = c;
+    }
+    tmp[k] = '\0'; term_out(w, tmp);
+}
+static void term_line_end(window_t *w) { if (w->text_len && w->text_buf[w->text_len - 1] != '\n') term_raw(w, "\n"); }
+static void term_job_end(term_job_t *t, bool stop) {
+    window_t *w = t->w; char next[4][256]; u32 n = t->n_next; bool installs = t->installs;
+    kmemcpy(next, t->next, sizeof next);
+    linux_job_drop(&t->j, stop);
+    t->w = NULL;
+    term_line_end(w);
+    term_raw(w, "\n");
+    if (installs) { extern void wl_apps_again(void); wl_apps_again(); }        /* Home shows what is there now */
+    for (u32 i = 0; i < n && !stop; i++) app_terminal_run(w, next[i]);
+}
+bool app_terminal_tick(void) {
+    bool any = false;
+    for (u32 i = 0; i < TERM_JOBS; i++) {
+        term_job_t *t = &s_jobs[i]; char b[2048]; u32 n; int code = 0;
+        if (!t->w) continue;
+        bool over = linux_job_over(&t->j, &code);        /* asked first: what it wrote before is all there */
+        for (u32 k = 0; k < 16 && (n = linux_job_read(&t->j, b, sizeof b)); k++) { term_job_text(t->w, t, b, n); any = true; }
+        if (linux_job_waiting(&t->j)) continue;
+        if (over && code && !t->installs) { char m[64]; ksprintf(m, code > 128 ? "(ended by signal %d)\n" : "(ended with code %d)\n", code > 128 ? code - 128 : code); term_line_end(t->w); term_out(t->w, m); }
+        if (over || linux_job_window(&t->j)) { term_job_end(t, false); any = true; }
+    }
+    return any;
+}
+
+/* -- care, sudo, apt: with administrator rights ----------------------------- */
+static bool term_word(const char *a, const char *const *list) { for (; *list; list++) if (!kstrcmp(a, *list)) return true; return false; }
+static bool term_care(window_t *w, const char *typed) {
+    static const char *const names[] = { "care", "sudo", "apt", "apt-get", "dpkg", NULL }, *const apts[] = { "apt", "apt-get", "dpkg", NULL },
+        *const change[] = { "install", "add", "-i", "remove", "uninstall", "purge", "-r", "autoremove", "update", "upgrade", NULL },
+        *const look[] = { "search", "list", "info", "show", NULL };
+    char line[256], *all[20], **av = all + 2;            /* room for the installer's name in front */
+    kstrncpy(line, typed, sizeof line - 1); line[sizeof line - 1] = '\0';
+    int ac = linux_split_args(line, av, 17);
+    if (!ac || !term_word(av[0], names)) return false;
+    bool care = !kstrcmp(av[0], "care"), apt = term_word(av[0], apts);
+    if (!apt) { av++; ac--; }
+    if (ac && !kstrcmp(av[0], "-k")) { admin_forget(); term_out(w, "The password will be asked for again.\n"); return true; }
+    if (ac && care) {                                    /* a script, as ever */
+        struct fs_node *f = av[0][0] == '/' ? vfs_resolve_path(av[0]) : vfs_find(term_cwd, av[0]);
+        u32 l = (u32)kstrlen(av[0]);
+        bool named = (l > 3 && !kstrcmp(av[0] + l - 3, ".cl")) || (l > 5 && !kstrcmp(av[0] + l - 5, ".care"));
+        if (named || (f && f->type == FS_FILE && !term_word(av[0], change) && !term_word(av[0], look))) return false;
+    }
+    if (ac && term_word(av[0], apts)) { apt = true; if (ac > 1 || kstrcmp(av[0], "dpkg")) { av++; ac--; } }
+    if (!ac) {
+        term_out(w, "care install <app>     download an app and put it in Home (care install discord)\n"
+                    "care install <file>    install a .deb you downloaded\n"
+                    "care remove <app>      take it out again\n"
+                    "care search <words>    look for apps\n"
+                    "care list              what you installed\n"
+                    "care update            newer versions of what you installed\n"
+                    "care <command>         run any command as administrator\n"
+                    "care <script.care>     run a Care script\n");
+        return true;
+    }
+    while (ac > 1 && (!kstrcmp(av[0], "-y") || !kstrcmp(av[0], "--yes"))) { av++; ac--; }
+    bool ch = term_word(av[0], change);
+    if (ch || term_word(av[0], look)) {
+        if (ch) {
+            char what[200]; kstrcpy(what, "care"); for (int i = 0; i < ac && kstrlen(what) + 40 < sizeof what; i++) { kstrcat(what, " "); u32 l = (u32)kstrlen(what); kstrncpy(what + l, av[i], 39); what[l + 39] = '\0'; }
+            if (!admin_ask(what)) { term_out(w, "Not allowed: nothing was changed.\n"); return true; }
+        }
+        av[-1] = (char *)(uintptr_t)"/usr/lib/careos/care-apps"; av[-2] = (char *)(uintptr_t)"python3"; av[ac] = NULL;
+        term_linux(w, ac + 2, av - 2, ch, true);
+        return true;
+    }
+    if (apt) { term_out(w, "That is not something the app installer knows. Type care to see what it does.\n"); return true; }
+    const char *at = typed; while (*at == ' ') at++;
+    while (*at && *at != ' ') at++;
+    while (*at == ' ') at++;
+    if (term_is_cmd(av[0]) && kstrcmp(av[0], "linux")) { char rest[256]; kstrcpy(rest, at); term_exec(w, rest); return true; }    /* CareOS's own commands may do all they can as it is */
+    if (!kstrcmp(av[0], "linux") && ac > 1) { av++; ac--; }
+    if (!linux_program_there(av[0])) { char m[160]; ksprintf(m, "%.100s: command not found\n", av[0]); term_out(w, m); return true; }
+    if (!admin_ask(at)) { term_out(w, "Not allowed: it was not run.\n"); return true; }
+    av[ac] = NULL;
+    term_linux(w, ac, av, true, false);
+    return true;
+}
+
 static void term_exec(window_t *w,char *line){
     if(!term_cwd) term_cwd=term_default_home();
+    if (term_care(w, line)) return;
     { const char *q=line; while(*q==' ')q++;
-      if(q[0]=='l'&&q[1]=='i'&&q[2]=='n'&&q[3]=='u'&&q[4]=='x'&&(q[5]==' '||!q[5])){   /* quotes group words here */
-        extern int linux_split_args(char *line, char **argv, int max);
-        extern void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap);
-        char *av[16]; int ac=linux_split_args(line, av, 16);
-        static char out[8192]; linux_command(term_cwd, ac, av, out, sizeof out);
-        term_out(w, out); return;
+      if(!kstrncmp(q,"linux ",6)){                       /* quotes group words here */
+        char *av[17]; int ac=linux_split_args(line, av, 16);
+        if(ac>1){ av[ac]=NULL; term_linux(w, ac-1, av+1, false, false); return; }
       } }
+    char whole[256]; kstrncpy(whole, line, sizeof whole - 1); whole[sizeof whole - 1] = '\0';
     char *argv[8]; int argc=0; char *p=line;
     while(*p){while(*p==' ')p++;if(!*p)break;argv[argc++]=p;if(argc>=8)break;while(*p&&*p!=' ')p++;if(*p)*p++='\0';}
     if(!argc) return;
@@ -973,6 +1115,10 @@ static void term_exec(window_t *w,char *line){
             term_out(w, "usage: perf on|off|bench [url]\n");
         }
     }
+    else if (linux_program_there(cmd)) {                  /* a program of the Linux disk needs no word before it */
+        char *av[17]; int ac = linux_split_args(whole, av, 16); av[ac] = NULL;
+        term_linux(w, ac, av, false, false);
+    }
     else {
         const char *s = term_suggest_cmd(cmd);
         if (s) {
@@ -1012,15 +1158,21 @@ static void term_submit(window_t *w, const char *line_in) {
     if (st) { st->sugg[0] = '\0'; st->comp_open = false; }
     if (line[0]) {
         term_exec(w, line);
-        if (w->text_len && w->text_buf[w->text_len - 1] != '\n') term_raw(w, "\n");
-        if (w->text_len) term_raw(w, "\n");
+        if (!term_job(w)) {
+            if (w->text_len && w->text_buf[w->text_len - 1] != '\n') term_raw(w, "\n");
+            if (w->text_len) term_raw(w, "\n");
+        }
     }
     w->input_len = 0; w->input_buf[0] = '\0'; w->cursor_pos = 0;
     if (st) st->follow = true;
 }
 
 /* Run a command in this terminal as if it was typed (Files: Run in Terminal). */
-static void term_run_impl(window_t *w, const char *cmd) { term_submit(w, cmd); }
+static void term_run_impl(window_t *w, const char *cmd) {
+    term_job_t *t = term_job(w);                         /* one is running: after it */
+    if (!t) term_submit(w, cmd);
+    else if (t->n_next < 4) { kstrncpy(t->next[t->n_next], cmd, 255); t->next[t->n_next++][255] = '\0'; }
+}
 
 /* Field idx (0-based) of a rich line's TERM_SEP-separated payload. */
 static void term_field(const char *s, u32 len, u32 idx, char *out, u32 cap) {
@@ -1412,7 +1564,7 @@ static void term_draw_impl(window_t *w){
     if (live_vis) {
         live_y = m.text_y + (i32)(live - w->scroll) * m.lh;
         char cwd[64]; term_cwd_display(term_cwd, cwd, sizeof cwd);
-        cmd_x = term_draw_pills(&m, &p, live_y, user_current_name(), cwd);
+        cmd_x = term_job(w) ? m.text_x : term_draw_pills(&m, &p, live_y, user_current_name(), cwd);
         i32 cw_ch = term_char_w('M');
         i32 avail = m.text_x + m.text_w - cmd_x - cw_ch;
         if (avail < cw_ch * 4) avail = cw_ch * 4;
@@ -1579,6 +1731,20 @@ static void term_key_impl(window_t *w,char c){
     if(w->cursor_pos>w->input_len) w->cursor_pos=w->input_len;
     u8 k=(u8)c;
     term_state_t *st = term_st(w);
+    term_job_t *job = term_job(w);
+    if (job) {
+        if (c == '\n' || k == 0x04) {
+            char in[258]; u32 n = w->input_len < 256 ? w->input_len : 256; kmemcpy(in, w->input_buf, n);
+            if (c == '\n') in[n++] = '\n';
+            if (!linux_job_type(&job->j, in, n, k == 0x04)) return;        /* it has not read what was typed before */
+            in[n] = '\0'; term_out(w, in);
+            w->input_len = 0; w->input_buf[0] = '\0'; w->cursor_pos = 0;
+            if (st) st->follow = true;
+            return;
+        }
+        if (c == 0x03 && !term_copy_sel(w, st)) { term_out(w, "^C"); term_job_end(job, true); w->input_len = 0; w->input_buf[0] = '\0'; w->cursor_pos = 0; return; }
+        if (c == '\t' || k == KEY_NAV_UP || k == KEY_NAV_DOWN) return;
+    }
     if (st && st->menu_open) {
         if (k == 0x1B) { st->menu_open = false; return; }
         if (k == KEY_NAV_UP || k == KEY_NAV_DOWN) {

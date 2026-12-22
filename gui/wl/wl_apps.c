@@ -22,6 +22,9 @@ static void *zalloc(size_t n) { void *p = kmalloc(n); if (p) kmemset(p, 0, n); r
 #define NAMED 96                               /* .desktop files take no more than this */
 typedef struct { dentry_t d; bool file, no_icon; } prog_t;
 static prog_t *s_prog[PROGS];                  /* [0] stays NULL */
+#define ICONS 48
+static struct { u16 prog; u8 size; u32 *px; } s_icon[ICONS];
+static u32 s_icon_next;
 static u32 s_n = 1, s_home[NAMED], s_nhome;
 static bool s_read;
 
@@ -34,19 +37,20 @@ static void read_dir(const char *dir) {
         u32 l = (u32)kstrlen(name);
         if (l <= 8 || kstrcmp(name + l - 8, ".desktop") || s_n >= NAMED) continue;
         ksprintf(path, "%s/%s", dir, name); name[l - 8] = 0;
-        bool have = false; for (u32 i = 1; i < s_n; i++) have |= !kstrcmp(s_prog[i]->d.id, name);
-        if (have) continue;                                       /* the first directory wins */
+        u32 at = 1; while (at < s_n && kstrcmp(s_prog[at]->d.id, name)) at++;
+        if (at < s_n && s_prog[at]->file) continue;               /* the first directory wins */
         i64 n = lxk_file(path, text, sizeof text);
         prog_t *p = n > 0 ? (prog_t *)zalloc(sizeof *p) : 0;
         if (!p) continue;
         if (!dentry_parse(name, text, (u32)n, &p->d)) { kfree(p); continue; }
-        p->file = true; s_prog[s_n] = p;
+        p->file = true;
+        if (at < s_n) { *s_prog[at] = *p; kfree(p); p = s_prog[at]; }           /* seen before: as a window, or it was installed once */
+        else s_prog[s_n++] = p;
         if (p->d.shown) {
             u32 k = s_nhome++;
             for (; k && less(p->d.name, s_prog[s_home[k - 1]]->d.name); k--) s_home[k] = s_home[k - 1];
-            s_home[k] = s_n;
+            s_home[k] = at;
         }
-        s_n++;
     }
 }
 static void progs(void) {
@@ -55,6 +59,12 @@ static void progs(void) {
     s_read = true;
     read_dir("/usr/local/share/applications"); read_dir("/usr/share/applications");
     task_release();
+}
+/* Something was installed or removed: the numbers stay, what they stand for is read anew. */
+void wl_apps_again(void) {
+    for (u32 i = 1; i < s_n; i++) s_prog[i]->file = false;
+    for (u32 i = 0; i < ICONS; i++) { kfree(s_icon[i].px); s_icon[i].px = 0; }
+    s_nhome = 0; s_read = false; progs();
 }
 const char *wl_prog_name(u32 i) { return i < PROGS && s_prog[i] ? s_prog[i]->d.name : "Linux program"; }
 u32 wl_home_count(void) { progs(); return s_nhome; }
@@ -101,9 +111,6 @@ static void start_now(u32 i, u32 unused) {
 void wl_prog_start(u32 i) { careshell_post(start_now, i, 0); }     /* not in CareShell: it may be ended half-way */
 
 /* ---- Icons ---------------------------------------------------------------------------- */
-#define ICONS 48
-static struct { u16 prog; u8 size; u32 *px; } s_icon[ICONS];
-static u32 s_icon_next;
 
 /* The picture as the disk has it: the smallest one that is large enough, else the largest. */
 static u32 *load(const dentry_t *d, i32 want, i32 *w, i32 *h) {

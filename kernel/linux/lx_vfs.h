@@ -4,7 +4,8 @@
  * canonical path, and a component-by-component path walk that follows
  * symlinks. One namespace for every Linux process (phase-3 ruling P2):
  *   /        the CareOS-Linux disk (read-only), or an empty root
- *   /home, /root   folders of that disk that take writes
+ *            with the installed programs in its folder /apps over it (lx_fs_apps.c)
+ *   /home, /root, /apps   folders of that disk that take writes
  *   /careos  the CareOS VFS (read-only), where CareOS's own files appear
  * plus tmpfs and synthesized /dev /proc /sys /etc (later tasks). */
 #ifndef CAREOS_LX_VFS_H
@@ -120,6 +121,9 @@ int  lx_home_swap(lx_node_t *dir, const char *on, const char *nn, const lx_node_
 int  lx_home_sync(void);                   /* all of it to the disk now */
 u32  lx_home_shrink(void);                 /* memory is short: pages the disk has go; how many */
 u64  lx_home_room(void);                   /* free blocks */
+lx_node_t *lx_fs_apps_new(lx_node_t *root, lx_node_t *apps);   /* installed programs over the disk; both references are taken */
+void lx_apps_tidy(void);
+u64  lx_home_size(void);                   /* blocks of the whole disk */
 lx_node_t *lx_fs_careos_root(void);        /* the CareOS VFS root */
 lx_node_t *lx_fs_empty_dir(void);          /* an empty directory (root without a disk) */
 bool lx_is_mountpoint(const char *canon);

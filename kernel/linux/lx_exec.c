@@ -49,15 +49,25 @@ static int read_all(lx_node_t *n, u64 off, u8 *dst, u64 len) {
 }
 
 /* The first bytes of a program (64 KiB at most): ELF and program headers,
- * PT_INTERP. Segment bytes come from the page cache as they are touched. */
+ * PT_INTERP (where that is further on, as patchelf and some linkers have it, it is put
+ * behind them here). Segment bytes come from the page cache as they are touched. */
 #define HEAD_MAX (64u * 1024u)
 static u8 *read_head(lx_node_t *n, u64 *len) {
     if (!n || n->type != LX_NT_REG || !n->ops || !n->ops->read || !n->ops->getpage || n->size < 64) return 0;
     u64 want = n->size < HEAD_MAX ? n->size : HEAD_MAX;
-    u8 *b = (u8 *)kmalloc((u32)want);
+    u8 *b = (u8 *)kmalloc((u32)want + PAGE_SIZE);
     if (!b) return 0;
     if (read_all(n, 0, b, want)) { kfree(b); return 0; }
     *len = want;
+    u64 at; u16 num; kmemcpy(&at, b + 32, 8); kmemcpy(&num, b + 56, 2);
+    for (u32 i = 0; i < num && at < want && want - at >= (i + 1) * sizeof(lx_phdr_t); i++) {
+        lx_phdr_t ph; kmemcpy(&ph, b + at + i * sizeof ph, sizeof ph);
+        if (ph.type != 3 || ph.offset < want || ph.filesz > PAGE_SIZE || ph.offset > n->size || ph.filesz > n->size - ph.offset) continue;      /* PT_INTERP */
+        if (read_all(n, ph.offset, b + want, ph.filesz)) { kfree(b); return 0; }
+        ph.offset = want; kmemcpy(b + at + i * sizeof ph, &ph, sizeof ph);
+        *len = want + ph.filesz;
+        break;
+    }
     return b;
 }
 
@@ -174,6 +184,46 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
     kfree(img);
     *vm_out = vm; *entry = ientry ? ientry : plan.entry; *rsp_out = rsp;
     return 0;
+}
+
+/* A script ("#! program [word]"): the program it names takes its place, and the
+ * script's path goes in front of the arguments. *f (held) and path become the
+ * program's; av has room for LX_SCRIPT_MORE more; what av points to then is in
+ * *keep, to be freed after the start. 0 or -errno. */
+int lx_script(const cred_t *c, lx_node_t **f, char *path, const char **av, char **keep) {
+    enum { HEAD = 256, EACH = HEAD + LX_PATH_MAX };
+    *keep = 0;
+    for (u32 deep = 0; ; deep++) {
+        char head[HEAD];
+        i64 n = (*f)->ops && (*f)->ops->read ? (*f)->ops->read(*f, 0, head, HEAD - 1) : 0;
+        if (n < 3 || head[0] != '#' || head[1] != '!') return 0;
+        if (deep >= LX_SCRIPT_DEEP) return -LX_ELOOP;
+        if (!*keep && !(*keep = (char *)kmalloc(LX_SCRIPT_DEEP * EACH))) return -LX_ENOMEM;
+        char *m = *keep + deep * EACH, *p = head + 2, *word = 0;
+        head[n] = 0;
+        char *end = kstrchr(p, '\n');
+        if (!end) return -LX_ENOEXEC;
+        while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) end--;
+        *end = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) return -LX_ENOEXEC;
+        kstrcpy(m, p);
+        for (p = m; *p && *p != ' ' && *p != '\t'; p++) {}
+        if (*p) { *p++ = 0; while (*p == ' ' || *p == '\t') p++; word = p; }
+        kstrcpy(m + HEAD, path);
+        lx_node_t *to;
+        int rc = lx_walk(c, "/", m, 0, &to, path, 0);
+        if (rc) return rc;
+        lx_node_put(*f); *f = to;
+        if (to->type != LX_NT_REG) return -LX_EACCES;
+        if ((rc = lx_node_access(to, c, ACC_X))) return rc;
+        u32 more = word ? 2 : 1, k = 0;
+        while (av[k]) k++;
+        if (!k) av[++k] = 0;
+        for (u32 i = k + 1; i-- > 1;) av[i + more] = av[i];
+        av[0] = m; if (word) av[1] = word;
+        av[more] = m + HEAD;
+    }
 }
 
 int lx_exec_vfs(lx_node_t *f, const char *path, const char *const *argv, const char *const *envp, int session,

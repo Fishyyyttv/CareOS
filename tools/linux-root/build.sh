@@ -13,7 +13,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${LXROOT_CACHE:-/mnt/d/careos_work/linux-root}
 WORK=${LXROOT_WORK:-/root/cs/linux-root}
 LOCK=$HERE/packages.lock
-IMG_SIZE=${LXROOT_SIZE:-2560M}
+IMG_SIZE=${LXROOT_SIZE:-6G}
 MIRROR=https://deb.debian.org/debian
 
 [ "$(id -u)" = 0 ] || { echo "linux-root: run as root (wsl -u root), files must be owned by root" >&2; exit 1; }
@@ -41,7 +41,11 @@ done < "$LOCK"
 echo "  LXROOT extract ${#debs[@]} packages"
 T=$WORK/tree
 rm -rf "$T"; mkdir -p "$T"
-for d in "${debs[@]}"; do dpkg-deb -x "$d" "$T"; done
+mkdir -p "$T/usr/share/careos"
+for d in "${debs[@]}"; do
+  dpkg-deb -x "$d" "$T"
+  dpkg-deb -W --showformat='${Package}\t${Version}\t${Provides}\n' "$d"          # for the app installer
+done > "$T/usr/share/careos/base"
 
 # usr-merge: /bin /sbin /lib /lib64 are links into /usr (trixie layout);
 # anything a package still put in the old place moves under /usr.
@@ -59,9 +63,14 @@ if [ -f "$T/usr/lib/x86_64-linux-gnu/libpython3.13.so.1.0" ]; then
   gcc -O2 -fPIE -pie -s -o "$T/usr/bin/python3.13" "$HERE/pylaunch.c"
 fi
 
+# Read-only from here on: Python's own modules are compiled now, or every start would do it again.
+chroot "$T" /usr/bin/python3 -m compileall -q -j 0 /usr/lib/python3.13 /usr/lib/python3 || true
+
 # The CareOS overlay, mount points, and test fixtures.
-cp -a "$HERE/overlay/." "$T/"
-mkdir -p "$T/proc" "$T/dev" "$T/sys" "$T/tmp" "$T/run" "$T/home" "$T/root"
+cp -a --no-preserve=ownership "$HERE/overlay/." "$T/"
+chmod -R u=rwX,go=rX "$T/usr/lib/careos" "$T/usr/local"; chmod 755 "$T/usr/lib/careos/care-apps" "$T/usr/local/bin/"*
+[ -e "$T/usr/bin/sh" ] || ln -s bash "$T/usr/bin/sh"
+mkdir -p "$T/proc" "$T/dev" "$T/sys" "$T/tmp" "$T/run" "$T/home" "$T/root" "$T/apps"
 chmod 1777 "$T/tmp"; chmod 700 "$T/root"
 F=$T/opt/careos-test
 mkdir -p "$F/many"

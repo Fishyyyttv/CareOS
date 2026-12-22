@@ -1,0 +1,25 @@
+# mem 4096
+# Discord from its maker: installed with care, then started from Home.
+tty
+wait 1000
+type care install discord
+key 1C
+wait 800
+type CareOS123
+key 1C
+wait 15000
+shot dc5
+wait 15000
+shot dc6
+saw 150 discord 1.
+shot dc1
+type ls -la /usr/local/bin /apps/usr/local/share/applications
+key 1C
+wait 1500
+shot dc2
+type discord
+key 1C
+wait 45000
+shot dc3
+wait 30000
+shot dc4

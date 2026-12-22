@@ -270,6 +270,8 @@ done:
 void lx_vfs_init(void) {
     if (s_nmnt) return;
     lx_node_t *root = lx_fs_disk_root();
+    lx_node_t *apps = root ? lx_fs_home_root("apps") : 0;
+    if (apps) { lx_mount("/apps", lx_node_hold(apps)); root = lx_fs_apps_new(root, apps); }
     lx_mount("/", root ? root : lx_fs_empty_dir());
     lx_mount("/careos", lx_fs_careos_root());
     lx_mount("/tmp", lx_fs_tmp_new(01777, 0, 0));

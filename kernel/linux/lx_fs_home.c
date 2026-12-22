@@ -1,5 +1,5 @@
 /* CareOS kernel/linux/lx_fs_home.c -- the folders of the Linux disk that
- * programs write to: /home and /root (the rest of the disk stays as it was
+ * programs write to: /home, /root and /apps (the rest of the disk stays as it was
  * made, lx_fs_disk.c).
  *
  * One node per inode in use, or used not long ago. A file's pages are frames
@@ -518,12 +518,15 @@ bool lx_home_broken(void) { return s_w && !s_stopped && !writable(); }
 int lx_home_sync(void) { return s_w ? h_sync(0) : 0; }
 /* The machine stops: everything to the disk, and nothing after it. */
 void lx_home_stop(void) {
-    if (!s_w || !lxdisk_lock_last()) return;
+    if (!s_w) return;
+    lx_apps_tidy();
+    if (!lxdisk_lock_last()) return;
     s_stopped = true;
     int rc = flush();
     if (!rc) rc = orphan_open() ? 0 : ext2w_rest(s_w);
     serial_write(rc ? "[linux] home folder: not saved\n" : "[linux] home folder saved\n");
 }
+u64 lx_home_size(void) { return lxdisk_volume() ? ext2v_blocks(lxdisk_volume()) : 0; }
 u64 lx_home_room(void) { return s_w ? ext2w_free_blocks(s_w) : 0; }
 
 /* The disk's folder `name`, held; NULL when the disk cannot be written (memory is used instead). */
@@ -532,8 +535,17 @@ lx_node_t *lx_fs_home_root(const char *name) {
     if (!w || !ext2w_writable(w)) return 0;
     if (!s_run && !(s_run = (u8 *)kmalloc(RUN * PAGE_SIZE))) return 0;
     if (!s_w) { s_w = w; if (task_create("linux-disk", keeper) < 0) { s_w = 0; return 0; } }
+    bool made = false;
+again:
     lxdisk_lock();
     if (!ext2v_inode(ext2w_volume(w), EXT2V_ROOT, &root) && !ext2w_lookup(w, &root, name, (u32)kstrlen(name), &ino) && node_get(ino, &n)) n = 0;
+    if (!n && !made && !node_get(EXT2V_ROOT, &n)) {     /* a disk from before there was such a folder */
+        lxdisk_unlock();
+        made = true;
+        make(n, name, LX_NT_DIR, 0755, 0, 0, 0);
+        lx_node_put(n); n = 0;
+        goto again;
+    }
     lxdisk_unlock();
     return n;
 }

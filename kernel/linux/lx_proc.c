@@ -12,6 +12,7 @@
 #else
 #define LOG_MAX (1u << 16)
 #endif
+#include "pure.h"
 #include "lx.h"
 #include "lx_sock.h"
 #include "cred.h"
@@ -59,6 +60,24 @@ void lx_console_put(lx_console_t *c) {
     IRQ_ON(f);
     if (!left) kfree(c);
 }
+/* A terminal shows it: wait for it to take what is there, but not for ever. */
+static void con_room(lx_console_t *c, u32 n) {
+    for (u32 t0 = timer_ms(); c->live && c->len + n + 1 > c->cap && timer_ms() - t0 < 2000 && !lx_signal_pending_interrupts();) task_sleep_until(timer_ms() + 8);
+}
+/* What was typed, up to the end of a line. */
+static i64 con_typed(lx_console_t *c, char *to, u32 n) {
+    for (;;) {
+        u64 f; IRQ_OFF(f);
+        u32 k = 0;
+        while (k < c->nline && k < n && (!k || c->line[k - 1] != '\n')) k++;
+        if (k) { kmemcpy(to, c->line, k); c->nline -= k; kmemmove(c->line, c->line + k, c->nline); }
+        bool end = c->eof || !c->live;
+        IRQ_ON(f);
+        if (k || end || !n) return k;
+        if (lx_signal_pending_interrupts()) return -LX_ERESTARTSYS;
+        task_sleep_until(timer_ms() + 12);
+    }
+}
 i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
     if (!c) return (i64)n;
     char tmp[257];
@@ -66,6 +85,7 @@ i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
     while (done < n) {
         u32 k = n - done > 256 ? 256 : (u32)(n - done);
         if (copy_from_user(tmp, (const void *)(uintptr_t)(ubuf + done), k)) return done ? (i64)done : -LX_EFAULT;
+        con_room(c, k);
         u64 f; IRQ_OFF(f);
         for (u32 i = 0; i < k && c->out && c->len + 1 < c->cap; i++) c->out[c->len++] = tmp[i];
         if (c->out && c->cap) c->out[c->len] = 0;
@@ -77,6 +97,7 @@ i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
 }
 i64 lx_console_read(lx_console_t *c, u64 ubuf, u64 n) {
     if (!c) return 0;
+    if (c->live) { char t[256]; i64 r = con_typed(c, t, n < sizeof t ? (u32)n : (u32)sizeof t); return r > 0 && copy_to_user((void *)(uintptr_t)ubuf, t, (u64)r) ? -LX_EFAULT : r; }
     u64 f; IRQ_OFF(f);
     u32 left = c->in_len - c->in_off, k = n < left ? (u32)n : left;
     u32 at = c->in_off; c->in_off += k;
@@ -96,6 +117,7 @@ i64 lx_console_kwrite(lx_console_t *c, const void *kbuf, u64 n) {
 }
 i64 lx_console_kread(lx_console_t *c, void *kbuf, u64 n) {
     if (!c) return 0;
+    if (c->live) return con_typed(c, (char *)kbuf, (u32)(n < 4096 ? n : 4096));
     u64 f; IRQ_OFF(f);
     u32 left = c->in_len - c->in_off, k = n < left ? (u32)n : left;
     kmemcpy(kbuf, c->in + c->in_off, k); c->in_off += k;
@@ -543,13 +565,14 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     int rc = lx_exec_lookup(upath, abs, &node);
     if (rc) { kfree(abs); return rc; }
     char *pool = (char *)kmalloc(EXEC_STRS);
-    const char **av = (const char **)kmalloc(EXEC_PTRS * 8), **ev = (const char **)kmalloc(EXEC_PTRS * 8);
+    const char **av = (const char **)kmalloc((EXEC_PTRS + LX_SCRIPT_MORE + 1) * 8), **ev = (const char **)kmalloc(EXEC_PTRS * 8);
     rc = (!pool || !av || !ev) ? -LX_ENOMEM : 0;
     u32 used = 0;
     if (!rc) rc = copy_vec(uargv, pool, &used, av);
     if (!rc) rc = copy_vec(uenvp, pool, &used, ev);
     lx_vm_t *vm = 0; u64 entry = 0, rsp = 0;
-    cred_t *c = cred_of_current();
+    cred_t *c = cred_of_current(); char *keep = 0;
+    if (!rc) rc = lx_script(c, &node, abs, av, &keep);
     if (!rc) rc = lx_image_build(node, abs, av, ev, c ? c->uid : user_current_uid(), &vm, &entry, &rsp);
     char cmd[sizeof p->cmdline]; u16 cmdn = 0;           /* argv for /proc/<pid>/cmdline, kept past the pool */
     for (u32 i = 0; !rc && av[i]; i++) {
@@ -558,6 +581,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
         kmemcpy(cmd + cmdn, av[i], l); cmdn = (u16)(cmdn + l);
     }
     if (pool) kfree(pool);
+    if (keep) kfree(keep);
     if (av) kfree(av);
     if (ev) kfree(ev);
     lx_node_put(node);

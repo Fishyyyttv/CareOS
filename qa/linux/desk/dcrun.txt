@@ -1,0 +1,14 @@
+# mem 4096
+# linux apps-linux.img
+# Discord (installed on the disk already) is started from the Terminal.
+tty
+wait 1000
+type cowsay hi
+key 1C
+wait 2500
+type discord
+key 1C
+wait 22000
+shot dc3
+wait 22000
+shot dc4

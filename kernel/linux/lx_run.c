@@ -13,6 +13,7 @@
 #include "pageref.h"
 #include "native.h"
 #include "cred.h"
+#include "pure.h"
 
 void syscall_ui_cleanup(int tid);
 const char *const *wl_win_env(void);          /* gui/wl/wl_careos.h: its windows are the desktop's */
@@ -28,7 +29,7 @@ static int  s_as_uid = -1;          /* selftest: run as this uid instead of the 
  * 0 with *out held, or -errno. */
 static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **out) {
     if (name[0] == '/' || kstrchr(name, '/')) return lx_walk(c, "/", name, 0, out, full, 0);
-    static const char *const dirs[] = { "/careos/System/linux/", "/careos/System/linux2/", "/usr/local/bin/", "/usr/bin/", "/bin/" };
+    static const char *const dirs[] = { "/careos/System/linux/", "/careos/System/linux2/", "/usr/local/bin/", "/usr/bin/", "/usr/games/" };
     char *p = (char *)kmalloc(LX_PATH_MAX);
     if (!p) return -LX_ENOMEM;
     int rc = -LX_ENOENT;
@@ -44,7 +45,7 @@ static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **ou
 }
 
 /* slot: its place in s_ses, -1 when the caller itself ends the session. */
-typedef struct { const char *input; u32 cap, uid, gid, session; int slot; lx_proc_t *root; lx_console_t *con; } run_ctx_t;
+typedef struct { const char *input; bool admin; const char *cwd; u32 cap, uid, gid, session; int slot; lx_proc_t *root; lx_console_t *con; } run_ctx_t;
 
 #define LX_SESSIONS 32
 static struct { u32 id; lx_proc_t *root; bool kill; } s_ses[LX_SESSIONS];      /* linuxd's; no root yet: about to start */
@@ -57,6 +58,7 @@ static void run_ready(int tid, void *p) {
     c->root = ((lx_thread_t *)task_slot_lx(tid))->proc;
     c->root->refs++;
     c->root->session = c->session;
+    if (c->cwd) kstrncpy(c->root->cwd, c->cwd, sizeof c->root->cwd - 1);
     if (c->slot >= 0) { s_ses[c->slot].root = c->root; c->root->refs++; }      /* whatever happens to us, linuxd ends it */
 }
 
@@ -159,13 +161,13 @@ static void home_ready(const char *home, u32 uid, u32 gid) {
 static int start(run_ctx_t *c, const char *name, int argc, char **argv, const char *const *env, bool own) {
     char *path = (char *)kmalloc(LX_PATH_MAX);
     if (!path) return -LX_ENOMEM - 1000;
-    u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : user_current_uid();
+    u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : c->admin ? 0 : user_current_uid();
     const user_t *usr = user_get_by_uid(uid);
     u32 gid = usr ? usr->gid : uid;
     lx_node_t *f = 0;
     int e;
+    cred_t cr; kmemset(&cr, 0, sizeof cr);
     {   /* exec needs x on the file and search on its directories, as that user */
-        cred_t cr; kmemset(&cr, 0, sizeof cr);
         cr.valid = true; cr.uid = cr.euid = uid; cr.gid = cr.egid = gid;
         cr.caps = user_is_admin(uid) ? CAP_DEFAULT_ADMIN : CAP_DEFAULT_USER;
         e = resolve(&cr, name, path, &f);
@@ -185,16 +187,17 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
     lx_vfs_mkdir_owned(run, 0700, uid, gid);
     ksprintf(run_env, "XDG_RUNTIME_DIR=%s", run);
     lx_sound_start(run, uid, gid);
-    const char *envp[ENV_MAX + 1] = { home_env, run_env, "PATH=/usr/local/bin:/usr/bin:/bin:/careos/System/linux",
+    const char *envp[ENV_MAX + 1] = { home_env, run_env, "PATH=/usr/local/bin:/usr/bin:/bin:/usr/games:/careos/System/linux",
                                       "TERM=dumb", "LANG=C.UTF-8" };
     for (u32 n = 5; env && *env && n < ENV_MAX; ) envp[n++] = *env++;
-    const char *av[33];
+    const char *av[33 + LX_SCRIPT_MORE]; char *keep = 0;
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
     av[n] = 0;
     lx_console_t *con = lx_console_new(c->input, c->cap);
     c->slot = -1;
     if (!con || !linuxd_up()) e = -LX_ENOMEM - 1000;
+    else if ((e = lx_script(&cr, &f, path, av, &keep))) e -= 1000;
     else {
         con->log = !c->cap;
         c->uid = uid; c->gid = gid;
@@ -207,6 +210,7 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
         }
     }
     lx_node_put(f); kfree(path);
+    if (keep) kfree(keep);
     if (e && con) lx_console_put(con);
     else c->con = con;
     return e;
@@ -267,6 +271,66 @@ static int run(const char *name, int argc, char **argv, const char *input, const
 
 int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
     return run(name, argc, argv, input, 0, out, cap, 0);
+}
+
+int linux_job_start(lx_job_t *j, fs_node_t *cwd, int argc, char **argv, bool admin) {
+    char dir[FS_PATH_MAX + 8] = "/careos"; if (cwd) vfs_get_path(cwd, dir + 7, FS_PATH_MAX);
+    if (!dir[8]) dir[7] = 0;
+    static const char *env[ENV_MAX]; u32 n = 0;
+    for (const char *const *e = wl_win_env(); e && *e && n < ENV_MAX - 4; e++) env[n++] = *e;
+    static char home[80]; ksprintf(home, "CAREOS_HOME=/careos%s%.40s", user_current_uid() ? "/home/" : "/root", user_current_uid() ? user_current_name() : "");
+    env[n++] = home; env[n++] = "PYTHONUNBUFFERED=1"; env[n++] = "COLUMNS=90"; env[n] = 0;      /* the output is read as it comes */
+    run_ctx_t c; kmemset(&c, 0, sizeof c); c.cap = 32768; c.admin = admin; c.cwd = dir;
+    task_hold();
+    int e = start(&c, argv[0], argc, argv, env, true);
+    if (!e) c.con->live = true;                           /* it has not run yet */
+    task_release();
+    if (e) return e + 1000;
+    j->session = c.session; j->con = c.con; j->root = c.root;
+    return 0;
+}
+u32 linux_job_read(lx_job_t *j, char *buf, u32 cap) {
+    if (!j->con || !j->con->len) return 0;
+    u64 f = lx_irq_save();
+    u32 k = j->con->len < cap ? j->con->len : cap;
+    kmemcpy(buf, j->con->out, k); j->con->len -= k; kmemmove(j->con->out, j->con->out + k, j->con->len);
+    lx_irq_restore(f);
+    return k;
+}
+bool linux_job_type(lx_job_t *j, const char *s, u32 n, bool eof) {
+    if (!j->con) return false;
+    u64 f = lx_irq_save();
+    bool ok = j->con->nline + n <= sizeof j->con->line;
+    if (ok) { kmemcpy(j->con->line + j->con->nline, s, n); j->con->nline += n; j->con->eof |= eof; }
+    lx_irq_restore(f);
+    return ok;
+}
+bool linux_job_over(const lx_job_t *j, int *code) {
+    if (!j->root || j->root->state != LX_PS_ZOMBIE) return !j->root;
+    u32 st = j->root->status;
+    *code = (st & 0x7f) ? 128 + (int)(st & 0x7f) : (int)((st >> 8) & 0xff);
+    return true;
+}
+bool linux_job_waiting(const lx_job_t *j) { return j->con && j->con->len; }
+bool linux_job_window(const lx_job_t *j) { return wl_win_connected(j->session); }
+void linux_job_drop(lx_job_t *j, bool stop) {
+    if (!j->con) return;
+    u64 f = lx_irq_save();
+    j->con->live = false; j->con->cap = 0; j->con->log = true;
+    lx_irq_restore(f);
+    if (stop) linux_session_kill(j->session);
+    lx_console_put(j->con); lx_proc_put(j->root);
+    kmemset(j, 0, sizeof *j);
+}
+bool lxk_disk(void) { return lxdisk_volume() != 0; }
+bool linux_program_there(const char *name) {
+    char *full = (char *)kmalloc(LX_PATH_MAX); lx_node_t *n = 0;
+    if (!full) return false;
+    cred_t cr; kmemset(&cr, 0, sizeof cr); cr.valid = true; cr.uid = cr.euid = user_current_uid(); cr.gid = cr.egid = cr.uid; cr.caps = CAP_DEFAULT_USER;
+    bool ok = !resolve(&cr, name, full, &n) && n->type == LX_NT_REG && !lx_node_access(n, &cr, ACC_X);
+    if (n) lx_node_put(n);
+    kfree(full);
+    return ok;
 }
 
 static void append(char *out, u32 cap, const char *s) {

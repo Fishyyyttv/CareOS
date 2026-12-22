@@ -49,7 +49,7 @@ static bool past(u32 deadline) { return deadline && (i32)(timer_ms() - deadline)
 /* ── readiness of one fd ──────────────────────────────────────────────────── */
 u32 lx_fd_poll(lx_fd_t *x, bool subscribe) {
     switch (x->kind) {
-    case LX_FD_STDIO: return x->std == 0 ? LX_POLLIN : LX_POLLOUT;  /* the console never blocks */
+    case LX_FD_STDIO: { const lx_console_t *c = lx_proc_current()->con; return x->std ? LX_POLLOUT : !c || !c->live || c->eof || c->nline ? LX_POLLIN : 0; }
     case LX_FD_FILE: case LX_FD_DIR: return LX_POLLIN | LX_POLLOUT;
     case LX_FD_EPOLL: return 0;
     default: return lx_obj_poll(x, subscribe);
