@@ -5,6 +5,8 @@
 #include "fassoc.h"
 #include "ui.h"
 #include "careshell.h"
+#include "webopen.h"
+#include "wl/wl_apps.h"
 
 enum { UI_NONE = 0, UI_CHOOSER, UI_DEFAULTS };
 
@@ -155,9 +157,11 @@ void fassoc_ui_draw(const mouse_t *m) {
             bool sel = i == s_sel;
             gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(12), sel ? COL_SELECTION : COL_SURFACE2);
             if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R(12), COL_ACCENT);
-            ui_app_icon(ui_icon_for_app(s_cand[i]), r.x + 8, r.y + (r.h - 32) / 2, 32);
+            bool ff = s_cand[i] == APP_BROWSER;             /* only Firefox opens files */
+            if (ff) wl_prog_icon(webopen_firefox(), r.x + 8, r.y + (r.h - 32) / 2, 32);
+            else ui_app_icon(ui_icon_for_app(s_cand[i]), r.x + 8, r.y + (r.h - 32) / 2, 32);
             text_at(r.x + 52, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 1, FONT_W_REGULAR),
-                    fassoc_app_name(s_cand[i]), COL_TEXT, 1, FONT_W_REGULAR);
+                    ff ? wl_prog_name(webopen_firefox()) : fassoc_app_name(s_cand[i]), COL_TEXT, 1, FONT_W_REGULAR);
             if (s_cand[i] == def) {
                 i32 tw = gfx_str_role_width("Default", FONT_ROLE_UI, 0, FONT_W_BOLD);
                 text_at(r.x + r.w - tw - 14, gfx_role_label_y(r.y, r.h, FONT_ROLE_UI, 0, FONT_W_REGULAR),

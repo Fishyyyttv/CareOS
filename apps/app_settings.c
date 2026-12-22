@@ -38,6 +38,7 @@
 #include "../gui/looks_apply.h"
 #include "../gui/look.h"
 #include "../gui/careflow/careflow_runner.h"
+#include "../gui/webopen.h"
 
 extern void term_ip_to_str(u32 ip, char *out);
 
@@ -52,7 +53,7 @@ enum {
     A_NOTE_APP,
     A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR, A_WIDGET, A_WIDGET_EDIT, A_WIDGET_DIR,
     A_LOOK, A_LOOK_SCROLL, A_TOKENS, A_TOK_DEC, A_TOK_INC, A_TOK_WORD, A_TOK_EDIT, A_TOK_RESET, A_TOK_ALL_RESET,
-    A_PACK_EXPORT, A_PACK_IMPORT
+    A_PACK_EXPORT, A_PACK_IMPORT, A_BROWSER
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 256
@@ -103,7 +104,7 @@ static spal_t spal(void) {
 static const ui_glyph_t SECTION_GLYPH[SET_COUNT] = {
     UI_GLYPH_WIRED, UI_GLYPH_SUN, UI_GLYPH_EYE, UI_GLYPH_SOUND, UI_GLYPH_BELL,
     UI_GLYPH_CLOCK, UI_GLYPH_USER, UI_GLYPH_DISK, UI_GLYPH_LAYERS, UI_GLYPH_KBD, UI_GLYPH_MOTION,
-    UI_GLYPH_PIP, UI_GLYPH_DOWNLOAD, UI_GLYPH_INFO
+    UI_GLYPH_PIP, UI_GLYPH_GLOBE, UI_GLYPH_DOWNLOAD, UI_GLYPH_INFO
 };
 
 /* -- Small drawing helpers ------------------------------------------------- */
@@ -1489,9 +1490,21 @@ static i32 sec_access(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 }
 
 typedef i32 (*sec_fn)(window_t *, const spal_t *, i32, i32, i32);
+static i32 sec_apps(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
+    (void)w;
+    static const char *const WB[2] = { "Firefox", "CareOS Browser" };
+    bool there = webopen_firefox() != 0;
+    i32 segw = there ? seg_w(WB, 2) : txt_w(WB[1], 1, true);
+    card(p, x, y, cw, SR);
+    row_label(p, x + SP, y, cw - segw - 60, "Web browser", there ? "Opens links, searches and web pages" : "Firefox comes with the Linux disk, which this computer does not have");
+    if (there) segmented(p, x + cw - SP - segw, y + (SR - 44) / 2, WB, 2, shellprefs_own_browser() ? 1 : 0, A_BROWSER, true);
+    else txt(x + cw - SP - segw, y + (SR - lh(1)) / 2, WB[1], p->ink, 1, true);
+    return SR;
+}
+
 static const sec_fn SECTION_FN[SET_COUNT] = {
     sec_network, sec_display, sec_appearance, sec_sound, sec_notify,
-    sec_datetime, sec_accounts, sec_storage, sec_flows, sec_keyboard, sec_access, sec_pip, sec_updates, sec_about
+    sec_datetime, sec_accounts, sec_storage, sec_flows, sec_keyboard, sec_access, sec_pip, sec_apps, sec_updates, sec_about
 };
 
 /* -- App entry points ------------------------------------------------------ */
@@ -1763,6 +1776,7 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
         else settings_set_status(w, "Widgets can be changed once you have an account", g_theme->error);
         } break;
     case A_WHEELZOOM: shellprefs_set_wheel_zooms(!shellprefs_wheel_zooms()); break;
+    case A_BROWSER: shellprefs_set_own_browser(h->arg == 1); break;
     case A_CONTRAST: theme_set_high_contrast(!theme_high_contrast()); break;
     case A_TEXTSIZE: { static const u32 PCT[3] = { 100, 115, 130 }; a11y_set_text_scale(PCT[h->arg > 2 ? 2 : h->arg]); } break;
     case A_BIGPTR:   a11y_set_big_pointer(!a11y_big_pointer()); break;

@@ -83,6 +83,7 @@ static const struct { const char *alts; u8 app; } APP_ALIASES[] = {
 
 static const struct { const char *alts; u8 section; } PAGE_ALIASES[] = {
     { "pip settings|assistant settings|pip options|pip preferences|settings for pip", SET_PIP },
+    { "default browser|default web browser|default apps|browser settings", SET_APPS },
     { "wifi|wi-fi|wireless|dhcp|dns|ethernet|network settings|network", SET_NETWORK },
     { "brightness|resolution|display|pointer|mouse speed|mouse sensitivity|cursor speed", SET_DISPLAY },
     { "theme|wallpaper|background|accent|font|fonts|appearance|transparency|blur|glass|colour|color|colours|colors", SET_APPEARANCE },

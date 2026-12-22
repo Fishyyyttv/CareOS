@@ -26,6 +26,9 @@ void shellprefs_set_wheel_zooms(bool on);
 bool shellprefs_wall_colors(void);             /* on the canvas, colours come from a photo wallpaper */
 void shellprefs_set_wall_colors(bool on);
 
+bool shellprefs_own_browser(void);             /* the user prefers CareOS's browser to Firefox */
+void shellprefs_set_own_browser(bool own);
+
 u32  pins_get(u32 flow, app_id_t *out, u32 max);
 bool pins_has(u32 flow, app_id_t app);
 int  pins_toggle(u32 flow, app_id_t app);      /* 1 pinned, 0 unpinned, -1 the Flow's pins are full */

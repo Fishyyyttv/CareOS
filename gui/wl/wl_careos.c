@@ -1,6 +1,7 @@
 /* CareOS gui/wl/wl_careos.c -- see wl_careos.h. */
 #include "wl_careos.h"
 #include "wl_apps.h"
+#include "webopen.h"
 #include "wl_core.h"
 #include "clipboard.h"
 #include "canvas.h"
@@ -503,6 +504,7 @@ void wl_win_popups_draw(void) {
 void wl_win_pause(void) { s_cur.kind = 0; if (s_up) { wl_kbd_focus(0); wl_popup_dismiss(); wl_win_flush(); } }
 void wl_win_session_end(void) {
     s_cur.kind = 0;
+    webopen_session_end();
     linux_kill_all();
     for (u32 i = 0; i < CONS; i++) if (s_con[i].s) con_end(&s_con[i]);
     if (s_listen) { lxk_unlisten(s_listen, s_path); s_listen = 0; }

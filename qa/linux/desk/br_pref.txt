@@ -1,0 +1,31 @@
+# mem 4096
+# The user prefers CareOS's own browser: it opens everywhere, Firefox stays a program of its own
+# never did not start
+clean
+native 0
+settings 12
+wait 700
+shot br_set1
+ownbrowser 1
+shelf
+down 0
+wait 60
+up 0
+native 1 5000
+browser http://10.0.2.100/one
+wait 1000
+native 1
+windows 0
+home
+wait 500
+shot br_pref
+type firefox
+wait 400
+key 1c
+windows 1 30000
+native 1
+ownbrowser 0
+wait 8000
+browser http://10.0.2.100/two
+title Page /two - Mozilla Firefox
+windows 1

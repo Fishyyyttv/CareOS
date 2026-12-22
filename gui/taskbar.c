@@ -18,6 +18,7 @@
 #include "kernel.h"
 #include "gui.h"
 #include "wl/wl_apps.h"
+#include "webopen.h"
 #include "theme.h"
 #include "canvas.h"
 #include "ui.h"
@@ -112,8 +113,10 @@ void shell_sound(int which) { (void)which; }
  * app that is already open in another Flow is not opened twice: the shell goes
  * to its Flow and says so, rather than failing silently. */
 void shell_launch(app_id_t app, const char *name) {
-    window_t *w = wm_find_app(app);
-    if (w) {
+    if (app == APP_BROWSER && webopen_is_firefox()) webopen(""); else shell_launch_own(app, name);
+}
+void shell_show(window_t *w, const char *name) {
+        app_id_t app = w->app;
         if (w->desktop != 0xFF && w->desktop != g_current_desktop) {
             char msg[96];
             ksprintf(msg, "It is open in %s, so you are there now.", wm_desktop_name(w->desktop));
@@ -122,8 +125,10 @@ void shell_launch(app_id_t app, const char *name) {
         }
         if (w->minimized) wm_minimize(w);      /* toggles: plays the restore */
         else { wm_focus(w); canvas_reveal(w); }
-        return;
-    }
+}
+void shell_launch_own(app_id_t app, const char *name) {
+    window_t *w = wm_find_app(app);
+    if (w) { shell_show(w, name); return; }
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);
     rect_t f = shell_free();
@@ -238,10 +243,10 @@ rect_t shell_free(void) {
 static bool shelf_hidden(void) { return wm_chrome_hidden() && !launcher_open; }
 
 /* The app's window in this Flow, if it has one. */
-static window_t *window_here(app_id_t app) {
+static window_t *window_here(app_id_t app, u32 prog) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
-        if (w && w->active && w->app == app && wm_on_current_desktop(w)) return w;
+        if (w && w->active && w->app == app && w->prog == prog && wm_on_current_desktop(w)) return w;
     }
     return NULL;
 }
@@ -299,8 +304,10 @@ static void shelf_layout(shelf_t *L) {
     app_id_t pins[SP_PIN_MAX];
     int np = (int)pins_get(g_current_desktop, pins, SP_PIN_MAX);
     for (int p = 0; p < np; p++) {
-        L->slots[L->n].app = pins[p];
-        L->slots[L->n].win = window_here(pins[p]);
+        bool ff = pins[p] == APP_BROWSER && webopen_is_firefox();       /* the browser's place is Firefox's */
+        L->slots[L->n].app = ff ? APP_LINUX : pins[p];
+        L->slots[L->n].prog = (u16)(ff ? webopen_firefox() : 0);
+        L->slots[L->n].win = window_here(L->slots[L->n].app, L->slots[L->n].prog);
         L->n++;
     }
     for (int i = 0; i < MAX_WINDOWS && L->n < SLOT_MAX; i++) {
@@ -381,6 +388,7 @@ static void shelf_layout(shelf_t *L) {
 }
 
 static bool over(rect_t r) { return rect_contains(r, s_mx, s_my); }
+static bool is_browser(app_id_t app, u32 prog) { return app == APP_LINUX && prog && prog == webopen_firefox(); }
 
 /* ---- The command bar (spatial) --------------------------------------------------------------
  * One field for Pip and for launching: what is typed goes, locally, to the same
@@ -554,6 +562,7 @@ static void bars_paint(const shelf_t *LP) {
         i32 cx = r.x + r.w / 2, my = r.y + r.h - 3 - 3 - lift;
         if (act)    gfx_rect_rounded(cx - 8, my, 16, 3, 1, g_theme->ac);
         else if (w) gfx_rect_rounded(cx - 2, my, 5, 3, 1, g_theme->tx3);
+        else if (is_browser(s->app, s->prog) && webopen_starting()) { i32 mw = timer_ms() / 400 & 1 ? 16 : 5; gfx_rect_rounded(cx - mw / 2, my, mw, 3, 1, g_theme->ac); }
     }
 
     /* Right zone. */
@@ -624,6 +633,7 @@ static u32 bars_key(const shelf_t *L) {
         const window_t *w = L->slots[i].win;
         k = mix_rect(mix_key(k, (u32)L->slots[i].app | (u32)L->slots[i].prog << 20 | (w ? 1u << 16 : 0u) | (w && w->focused ? 1u << 17 : 0u) | (w && w->minimized ? 1u << 18 : 0u)), L->slots[i].rect);
     }
+    if (webopen_starting()) k = mix_key(k, 1 + (timer_ms() / 400 & 1));
     return L->spatial ? cmd_key(k) : k;
 }
 
@@ -1448,6 +1458,7 @@ bool shelf_handle_mouse(mouse_t *m) {
         for (int i = 0; i < L.n; i++) {
             if (!over(L.slots[i].rect)) continue;
             app_id_t app = L.slots[i].app;
+            if (is_browser(app, L.slots[i].prog) && webopen_is_firefox()) app = APP_BROWSER;
             careshell_post(do_pin_app, g_current_desktop, app);
             return true;
         }
@@ -1503,7 +1514,7 @@ bool shelf_handle_mouse(mouse_t *m) {
         }
         if (front) careshell_post(do_window, front->instance_id, 1);
         else if (w) careshell_post(do_window, w->instance_id, 0);
-        else careshell_post(do_launch, app, 0);
+        else careshell_post(do_launch, is_browser(app, prog) ? APP_BROWSER : app, 0);
         return true;
     }
     s_pop = POP_NONE;

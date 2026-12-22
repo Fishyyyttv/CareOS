@@ -151,7 +151,7 @@ bool cf_open_app_named(const char *name) {
     }
     i32 a = app_by_name(name);
     if (a < 0 || a == PA_DOOM) return false;                 /* never launch games unattended */
-    return pip_open_app((u32)a) != NULL;
+    return pip_open((u32)a);
 }
 static bool op_open(const char *name, void *c) { (void)c; return cf_open_app_named(name); }
 static const cf_ops_t OPS = { op_move, op_copy, op_notify, op_open, NULL };

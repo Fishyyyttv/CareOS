@@ -1,0 +1,11 @@
+# mem 4096
+# The gate of phase 7: ready within 15 s from the start, a long page scrolls at 30 pictures a second
+start /usr/lib/firefox-esr/firefox-esr https://en.wikipedia.org/wiki/Operating_system
+windows 1 60000
+shot gate0
+wait 12000
+move 700 500
+scrollfps 30
+scrollfps 30
+shot gate1
+busy 100

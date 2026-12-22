@@ -86,6 +86,7 @@ static bool nat_sys_launch(cv_vm *vm, const cv_val *a, u32 n, cv_val *r) {
     };
     for (u32 i = 0; i < sizeof(table)/sizeof(table[0]); i++) {
         if (kstrcmp(cv_cstr(a[0]), table[i].name) == 0) {
+            if (table[i].app == APP_BROWSER) { extern void shell_launch(app_id_t app, const char *name); shell_launch(APP_BROWSER, table[i].title); *r = cv_int(1); return true; }   /* the user's */
             i32 scrw = (i32)SCREEN_W, scrh = (i32)SCREEN_H, ww, wh;
             app_default_size(table[i].app, scrw, scrh, &ww, &wh);
             wm_open(table[i].app, table[i].title, (scrw - ww) / 2, (scrh - wh) / 2, ww, wh);

@@ -1,0 +1,20 @@
+# nolinux
+# Without the Linux disk everything is as before: no Firefox anywhere, CareOS's own browser opens, nobody is told off
+# never did not start
+clean
+native 0
+wait 1000
+shelf
+down 0
+wait 60
+up 0
+native 1 5000
+browser http://10.0.2.100/one
+wait 800
+native 1
+settings 12
+wait 700
+shot br_set0
+home
+wait 500
+shot br_none

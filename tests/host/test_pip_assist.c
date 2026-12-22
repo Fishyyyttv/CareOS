@@ -24,6 +24,8 @@ int main(void) {
     IS("how do I open the terminal", PI_OPEN_APP, PA_TERMINAL);
     /* settings pages */
     IS("change the wallpaper", PI_OPEN_PAGE, SET_APPEARANCE);
+    IS("change my default browser", PI_OPEN_PAGE, SET_APPS);
+    IS("open the browser", PI_OPEN_APP, PA_BROWSER);
     IS("open wifi settings", PI_OPEN_PAGE, SET_NETWORK);
     IS("pip settings", PI_OPEN_PAGE, SET_PIP);
     IS("go to sound settings", PI_OPEN_PAGE, SET_SOUND);

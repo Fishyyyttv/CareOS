@@ -22,6 +22,7 @@ void              pip_chat_reset(void);         /* end of session */
 void              pip_chat_pip_says(const char *text);
 
 /* Opens or focuses an app window by pip_app_t. Returns the window or NULL. */
+bool              pip_open(u32 pip_app);              /* the same, but the browser is the user's own choice */
 window_t         *pip_open_app(u32 pip_app);
 i32               pip_app_of_window(const window_t *w);   /* pip_app_t, or -1 */
 

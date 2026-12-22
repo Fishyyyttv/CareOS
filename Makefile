@@ -414,7 +414,7 @@ C_SRC     := kernel/kernel.c       \
              gui/dnd.c \
              gui/dnd_wire.c \
              gui/fassoc.c \
-             gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c gui/wl/wl_careos.c gui/wl/dentry.c gui/wl/wl_apps.c gui/wl/wl_downloads.c gui/wl/wl_qa.c \
+             gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c gui/wl/wl_careos.c gui/wl/dentry.c gui/wl/wl_apps.c gui/wl/wl_downloads.c gui/wl/wl_qa.c gui/webopen.c gui/weburl.c \
              gui/fassoc_ui.c \
              gui/taskbar.c         \
              gui/widget.c          \
@@ -866,7 +866,7 @@ HT_SRC_spectrum := kernel/spectrum.c
 $(HOST_TEST_DIR)/test_spectrum: HOST_LIBS := -lm
 $(HOST_TEST_DIR)/test_spectrum: kernel/spectrum.h
 HT_SRC_dhcp := net/dhcp.c
-HOST_TESTS    += inet wl_core keyraw dentry
+HOST_TESTS    += inet wl_core keyraw dentry weburl
 WL_CORE := gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c
 HT_SRC_wl_core := $(WL_CORE)
 $(HOST_TEST_DIR)/test_wl_core: HOST_CFLAGS += -Igui/wl
@@ -874,6 +874,7 @@ $(HOST_TEST_DIR)/test_wl_core: gui/wl/wl_core.h gui/wl/wl_int.h gui/wl/wl_proto.
 HT_SRC_inet := net/inet.c
 HT_SRC_keyraw := drivers/keyraw.c
 HT_SRC_dentry := gui/wl/dentry.c
+HT_SRC_weburl := gui/weburl.c
 $(HOST_TEST_DIR)/test_dentry: gui/wl/dentry.h
 $(HOST_TEST_DIR)/test_keyraw: drivers/keyraw.h
 $(HOST_TEST_DIR)/test_inet: HOST_CFLAGS += -Inet

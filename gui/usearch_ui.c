@@ -26,7 +26,7 @@
 bool usearch_open = false;
 
 extern app_id_t launcher_entry_app(const app_entry_t *e);       /* gui/launcher.c   */
-extern void     app_browser_open_url(window_t *w, const char *url);   /* apps/app_browser.c */
+#include "webopen.h"
 void search_glue_register(void);                                    /* gui/search_glue.c */
 void search_glue_tick(void);
 
@@ -123,9 +123,7 @@ static bool cmd_activate(const us_result_t *r, u32 act, void *ctx) {
 static bool hist_activate(const us_result_t *r, u32 act, void *ctx) {
     (void)ctx;
     if (act == 1) { to_clipboard(r->payload); return true; }
-    window_t *w = open_or_focus(APP_BROWSER, "Browser");
-    if (!w) return false;
-    app_browser_open_url(w, r->payload);
+    webopen(r->payload);
     return true;
 }
 
@@ -178,18 +176,16 @@ static void web_search(const us_query_t *q, us_sink_t *out, void *ctx) {
     } else {
         char t[US_TITLE_MAX]; ksprintf(t, "Search the web for \"%s\"", q->text);
         us_set(r.title, sizeof r.title, t);
-        us_set(r.subtitle, sizeof r.subtitle, "DuckDuckGo in Browser");
+        us_set(r.subtitle, sizeof r.subtitle, webopen_is_firefox() ? "DuckDuckGo in Firefox" : "DuckDuckGo in Browser");
         r.score = 12;
     }
     us_set(r.payload, sizeof r.payload, q->text);
-    r.act[0] = "Open in Browser";
+    r.act[0] = webopen_is_firefox() ? "Open in Firefox" : "Open in Browser";
     us_emit(out, &r);
 }
 static bool web_activate(const us_result_t *r, u32 act, void *ctx) {
     (void)act; (void)ctx;
-    window_t *w = open_or_focus(APP_BROWSER, "Browser");
-    if (!w) return false;
-    app_browser_open_url(w, r->payload);
+    webopen(r->payload);
     return true;
 }
 
@@ -276,6 +272,7 @@ static void usearch_register_builtins(void) {
     search_glue_register();       /* calc, commands, settings, calendar, recent files */
     us_register_provider(&(us_provider_t){ "apps",     US_K_APP,     120, apps_search,      apps_activate,     NULL });
     wl_apps_register();
+    webopen_register();
     us_register_provider(&(us_provider_t){ "files",    US_K_FILE,    0,   files_search,     files_activate,    NULL });
     us_register_provider(&(us_provider_t){ "cmd-hist", US_K_COMMAND, 0,   cmd_ring_search,  cmd_activate,      NULL });
     us_register_provider(&(us_provider_t){ "cmd-table",US_K_COMMAND, 0,   cmd_table_search, cmd_activate,      NULL });

@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "fassoc.h"
 #include "clipboard.h"
+#include "webopen.h"
 #include "../apps/apps_common.h"
 #ifdef CAREOS_QA_LINUX_TERM
 #include "canvas.h"
@@ -94,7 +95,8 @@ static void init_builtin(void) {
         { "sh",   "text/x-shellscript", "Shell script",  APP_EDITOR, APP_TERMINAL },
         { "css",  "text/css",         "Stylesheet",      APP_EDITOR, APP_NONE },
         { "js",   "text/javascript",  "JavaScript",      APP_EDITOR, APP_NONE },
-        { "html", "text/html",        "Web page",        APP_EDITOR, APP_NONE },
+        { "html", "text/html",        "Web page",        APP_BROWSER, APP_EDITOR },
+        { "htm",  "text/html",        "Web page",        APP_BROWSER, APP_EDITOR },
         { "cl",   "text/x-care",      "Care script",     APP_EDITOR, APP_TERMINAL },
         { "care", "text/x-care",      "Care script",     APP_EDITOR, APP_TERMINAL },
         { "cwidget", "text/x-cwidget", "Widget",         APP_EDITOR, APP_NONE },
@@ -180,13 +182,15 @@ const char *fassoc_label_for(const char *filename) {
 app_id_t fassoc_default_app(const char *filename) {
     ftype_t *t = type_of(filename);
     if (!t || !t->nh) return APP_NONE;
-    return t->user != APP_NONE ? t->user : t->h[0];
+    app_id_t a = t->user != APP_NONE ? t->user : t->h[0];
+    if (a == APP_BROWSER && !webopen_is_firefox()) a = t->nh > 1 ? t->h[1] : APP_NONE;     /* CareOS's own shows no files */
+    return a;
 }
 u32 fassoc_handlers(const char *filename, app_id_t *out, u32 max) {
     ftype_t *t = type_of(filename);
     u32 n = 0;
     if (!t) return 0;
-    for (u32 i = 0; i < t->nh && n < max; i++) out[n++] = t->h[i];
+    for (u32 i = 0; i < t->nh && n < max; i++) if (t->h[i] != APP_BROWSER || webopen_is_firefox()) out[n++] = t->h[i];
     return n;
 }
 bool fassoc_set_default(const char *ext, app_id_t app) {
@@ -241,6 +245,8 @@ bool fassoc_open_with(const char *path, app_id_t app) {
     }
     case APP_PHOTOS:
         return app_photos_open(path) != NULL;
+    case APP_BROWSER:
+        return webopen_file(path);
     case APP_TERMINAL: {
         char cmd[FS_PATH_MAX + 8];
         const char *e = ext_of(f->name);

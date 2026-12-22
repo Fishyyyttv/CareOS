@@ -49,11 +49,12 @@ static void pin_defaults(u32 flow) {
     s_npin[flow] = 4;
 }
 
+static bool s_own_browser;
 static void defaults(void) {
     for (u32 i = 0; i < KM_COUNT; i++) s_key[i] = KEY_DEF[i];
     for (u32 f = 0; f < FLOW_MAX; f++) pin_defaults(f);
     s_spatial = true; s_wheel = s_wall = true;   /* Spatial is the desktop for new users (Phase 9) */
-    s_look[0] = 0;
+    s_look[0] = 0; s_own_browser = false;
     s_ready = true;
 }
 
@@ -75,6 +76,7 @@ static void save(void) {
     }
     if (n + 16 < SP_FILE_MAX) { ksprintf(buf + n, "canvas %u %u %u\n", s_spatial ? 1u : 0u, s_wheel ? 1u : 0u, s_wall ? 1u : 0u); n += (u32)kstrlen(buf + n); }
     if (s_look[0] && n + 32 < SP_FILE_MAX) { ksprintf(buf + n, "look %s\n", s_look); n += (u32)kstrlen(buf + n); }
+    if (s_own_browser && n + 24 < SP_FILE_MAX) { ksprintf(buf + n, "browser careos\n"); n += (u32)kstrlen(buf + n); }
     n += np_serialize(notify_prefs(), buf + n, SP_FILE_MAX - n);
     vfs_write_atomic(f, buf, n);
 }
@@ -99,6 +101,8 @@ static void parse_line(const char *p, const char *end) {
     } else if (word_is(p, end, "look")) {
         u32 l = (u32)(end - p) - 5;
         if (end - p > 5 && l < sizeof s_look) { kmemcpy(s_look, p + 5, l); s_look[l] = 0; }
+    } else if (word_is(p, end, "browser")) {
+        s_own_browser = end - p == 14 && !kstrncmp(p + 8, "careos", 6);
     } else if (word_is(p, end, "night")) {
         p += 6;
         u32 v[3], nv = 0;
@@ -177,6 +181,9 @@ void shellprefs_set_look(const char *name) {
 }
 bool shellprefs_wall_colors(void) { return s_wall; }
 void shellprefs_set_wall_colors(bool on) { s_wall = on; theme_refresh(); save(); }
+
+bool shellprefs_own_browser(void) { return s_own_browser; }
+void shellprefs_set_own_browser(bool own) { s_own_browser = own; save(); }
 
 /* ---- shortcuts ---------------------------------------------------------------- */
 char keymap_get(u32 act) { if (!s_ready) defaults(); return act < KM_COUNT ? s_key[act] : 0; }

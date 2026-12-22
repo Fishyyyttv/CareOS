@@ -1,0 +1,31 @@
+# Firefox that does not start: CareOS's own browser opens the page instead, and the log says why
+# want Firefox did not start: it ended after
+# want Firefox did not start: error
+clean
+native 0
+fox /usr/bin/false
+browser http://10.0.2.100/one
+native 1 5000
+windows 0
+wait 1500
+shot br_fall
+fox /usr/bin/no-such-program
+browser http://10.0.2.100/two
+native 1 5000
+wait 500
+openfile page.html
+wait 1200
+native 1
+windows 0
+shot br_fall2
+key 1
+isfox 1
+ownbrowser 1
+isfox 0
+do logout
+wait 4000
+isfox 0
+ownbrowser 0
+do logout
+wait 4000
+isfox 1

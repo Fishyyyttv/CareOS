@@ -8,6 +8,7 @@
 #include "../../apps/apps_common.h"
 #include "../../apps/settings_index.h"
 #include "../session/session.h"
+#include "../webopen.h"
 
 extern void term_ip_to_str(u32 ip, char *out);
 
@@ -80,6 +81,11 @@ window_t *pip_open_app(u32 pa) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);
     return wm_open(app, APPMAP[pa].title, (sw - ww) / 2, (sh - wh) / 2 - 10, ww, wh);
+}
+
+bool pip_open(u32 pa) {
+    if (pa < PA_COUNT && APPMAP[pa].app == APP_BROWSER) { shell_launch(APP_BROWSER, "Browser"); return true; }
+    return pip_open_app(pa) != NULL;
 }
 
 /* ---- small formatting helpers ------------------------------------------------ */
@@ -215,8 +221,7 @@ static void do_info(u32 which, char *r) {
 }
 
 static void do_open(const pip_parsed_t *p, char *r) {
-    window_t *w = pip_open_app((u32)p->arg);
-    if (!w) { kstrcpy(r, "I couldn't open that -- there may be too many windows already. Close one and ask again."); pip_event(PE_OOPS); say_short("Couldn't open it"); return; }
+    if (!pip_open((u32)p->arg)) { kstrcpy(r, "I couldn't open that -- there may be too many windows already. Close one and ask again."); pip_event(PE_OOPS); say_short("Couldn't open it"); return; }
     static const char *const LEAD[] = { "On it! Opening ", "Sure thing -- opening ", "Here's " };
     kstrcpy(r, pick(LEAD, 3)); kstrcat(r, pip_app_name((u32)p->arg)); kstrcat(r, ".");
     if (p->flag) kstrcat(r, " I can't search the web for you yet, but you can type an address in there.");

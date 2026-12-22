@@ -11,6 +11,7 @@
 uint32_t *web_image_decode(const unsigned char *data, size_t len, int *ow, int *oh, int *shrink);
 void web_image_free(uint32_t *px);
 int linux_split_args(char *line, char **argv, int max);
+#include "../webopen.h"
 
 static void *zalloc(size_t n) { void *p = kmalloc(n); if (p) kmemset(p, 0, n); return p; }
 
@@ -70,16 +71,32 @@ u32 wl_prog_of(const char *id) {
     s_prog[s_n] = p;
     return s_n++;
 }
+u32 wl_prog_installed(const char *id) {
+    progs();
+    for (u32 i = 1; i < s_n; i++) if (s_prog[i]->file && dentry_is(&s_prog[i]->d, id)) return i;
+    return 0;
+}
+int wl_prog_run(u32 i, const char *arg, u32 *session) {
+    if (i >= PROGS || !s_prog[i] || !s_prog[i]->file) return -LX_ENOENT;
+    const dentry_t *d = &s_prog[i]->d;
+    char line[320], *av[18];
+    int n = dentry_exec(d->exec, d->name, line, sizeof line) ? linux_split_args(line, av, 16) : 0;
+#ifdef CAREOS_QA_WL
+    extern char webopen_qa_prog[64];
+    if (webopen_qa_prog[0] && i == webopen_firefox()) { kstrcpy(line, webopen_qa_prog); n = linux_split_args(line, av, 16); }
+#endif
+    if (n && arg) av[n++] = (char *)(uintptr_t)arg;
+    av[n] = 0;
+    return n ? linux_start(av[0], n, av, wl_win_env(), session) : -LX_EINVAL;
+}
 static void start_now(u32 i, u32 unused) {
     (void)unused;
     if (i >= PROGS || !s_prog[i] || !s_prog[i]->file) return;
-    const dentry_t *d = &s_prog[i]->d;
-    char line[320], why[96], *av[16];
-    int n = dentry_exec(d->exec, d->name, line, sizeof line) ? linux_split_args(line, av, 16) : 0;
-    int e = n ? linux_start(av[0], n, av, wl_win_env(), 0) : -LX_EINVAL;
+    if (i == webopen_firefox()) { webopen_new_window(); return; }
+    char why[96]; int e = wl_prog_run(i, 0, 0);
     if (!e) return;
     ksprintf(why, "It could not be started (%d).", e);
-    notify_push(d->name, why, COL_RED);
+    notify_push(s_prog[i]->d.name, why, COL_RED);
 }
 void wl_prog_start(u32 i) { careshell_post(start_now, i, 0); }     /* not in CareShell: it may be ended half-way */
 

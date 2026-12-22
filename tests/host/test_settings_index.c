@@ -11,6 +11,8 @@ int main(void) {
     assert(settings_filter("   ", out, SET_COUNT) == SET_COUNT);
     assert(settings_filter(NULL, out, SET_COUNT) == SET_COUNT);
     /* title match, case-insensitive */
+    assert(settings_filter("firefox", out, SET_COUNT) == 1 && out[0] == SET_APPS);
+    assert(settings_filter("default browser", out, SET_COUNT) == 1 && out[0] == SET_APPS);
     assert(settings_filter("RESOLUTION", out, SET_COUNT) == 1 && out[0] == SET_DISPLAY);
     assert(settings_filter("Display", out, SET_COUNT) == 2 && out[0] == SET_DISPLAY && out[1] == SET_ACCOUNTS);
     /* keyword match */

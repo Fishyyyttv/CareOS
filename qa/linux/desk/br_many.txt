@@ -1,0 +1,29 @@
+# mem 4096
+# Wishes made while Firefox starts wait for it: one Firefox, one window, every address a tab
+# never did not start
+clean
+native 0
+browser http://10.0.2.100/one
+browser
+browser
+browser http://10.0.2.100/two
+wait 700
+launch 9
+browser http://10.0.2.100/three
+windows 1 30000
+wait 9000
+windows 1
+native 0
+shot br_many
+keydown 38
+key 2
+keyup 38
+title Page /one - Mozilla Firefox
+keydown 38
+key 3
+keyup 38
+title Page /two - Mozilla Firefox
+keydown 38
+key 4
+keyup 38
+title Page /three - Mozilla Firefox

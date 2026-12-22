@@ -1,0 +1,15 @@
+# mem 4096
+# A page in Files opens in Firefox, whatever its name
+# never did not start
+clean
+native 0
+openfile my page #1? 50%.html
+windows 1 30000
+wait 5000
+title From Files - Mozilla Firefox
+shot br_file
+openfile other.htm
+wait 3000
+title From Files - Mozilla Firefox
+windows 1
+native 0

@@ -27,6 +27,7 @@
 #include "desktops.h"
 #include "fassoc.h"
 #include "spring.h"
+#include "webopen.h"
 #include "../apps/usearch.h"
 #include "../apps/search_core.h"
 #include "damage.h"
@@ -783,7 +784,8 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
             nm = nm ? nm + 1 : rc->path;
             /* The tile of the app that opens it (the canvas's NxIcon), else a doc plate. */
             app_id_t opener = fassoc_default_app(nm);
-            if (opener != APP_NONE) ui_app_icon(ui_icon_for_app(opener), row.x + 10, row.y + (row.h - 26) / 2, 26);
+            if (opener == APP_BROWSER) wl_prog_icon(webopen_firefox(), row.x + 10, row.y + (row.h - 26) / 2, 26);
+            else if (opener != APP_NONE) ui_app_icon(ui_icon_for_app(opener), row.x + 10, row.y + (row.h - 26) / 2, 26);
             else {
                 gfx_rect_rounded(row.x + 10, row.y + (row.h - 26) / 2, 26, 26, TK_R_CONTROL, g_theme->card);
                 ui_glyph(UI_GLYPH_DOC, row.x + 15, row.y + (row.h - 16) / 2, 16, g_theme->dim);
@@ -819,9 +821,12 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
         i32 rows_fit = (bottom - ay) / (HOME_APP_H + HOME_APP_GAP);
         if (rows_fit < 1) rows_fit = 1;
         s_apps_area = rect_make(ax - 8, ay, colw + 8, rows_fit * (HOME_APP_H + HOME_APP_GAP));
+        i32 n_tile = 0;
         for (u32 i = 0; i < HOME_NAPPS + wl_home_count(); i++) {       /* CareOS's own, then the Linux programs */
-            u32 prog = i < HOME_NAPPS ? 0 : wl_home_prog(i - HOME_NAPPS);
-            i32 slot = (i32)i;
+            u32 prog = i < HOME_NAPPS ? 0 : wl_home_prog(i - HOME_NAPPS), ff = webopen_is_firefox() ? webopen_firefox() : 0;
+            if (prog && prog == ff) continue;                          /* it has the browser's tile */
+            if (!prog && HOME_APPS[i].app == APP_BROWSER) prog = ff;
+            i32 slot = n_tile++;
             if (slot / cols >= rows_fit) break;
             rect_t t = rect_make(ax - 8 + (slot % cols) * (HOME_APP_W + HOME_APP_GAP),
                                  ay + (slot / cols) * (HOME_APP_H + HOME_APP_GAP), HOME_APP_W, HOME_APP_H);

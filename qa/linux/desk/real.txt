@@ -1,0 +1,29 @@
+# mem 4096
+# Only in VirtualBox (qa/linux/vbox.py): the mouse and the keyboard are the machine's own, moved from outside
+clean
+wait 1500
+aim shelf
+out click
+windows 1 30000
+wait 5000
+shot real1
+out keys 1d 26
+wait 500
+out type en.wikipedia.org/wiki/linux
+out keys 1c
+wait 4000
+title Linux - Wikipedia - Mozilla F
+wait 4000
+aim in 700 500
+out roll -1 6000
+wait 500
+fps 25
+shot real2
+aim shelf
+out click
+wait 1500
+focus none
+out click
+wait 1500
+focus app
+windows 1

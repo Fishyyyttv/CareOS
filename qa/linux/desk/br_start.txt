@@ -1,0 +1,44 @@
+# mem 4096
+# The Shelf's browser is Firefox: a click starts it, one place for it, the next click puts it away and back; search opens a tab in it
+# never did not start
+clean
+native 0
+wait 1500
+shelf
+down 0
+wait 60
+up 0
+wait 900
+shot br_starting
+windows 1 30000
+native 0
+program Firefox ESR
+wait 6000
+shot br_started
+shelf
+down 0
+wait 60
+up 0
+wait 1500
+windows 1
+shelf
+down 0
+wait 60
+up 0
+wait 1500
+home
+wait 500
+shot br_home
+type 10.0.2.100/two
+wait 400
+shot br_search
+key 1c
+title Page /two - Mozilla Firefox
+windows 1
+home
+wait 300
+type careos browser
+wait 400
+key 1c
+native 1
+windows 1

@@ -14,6 +14,7 @@ const settings_section_t SETTINGS_SECTIONS[SET_COUNT] = {
     { "Keyboard",      "care key super ctrl space shortcuts keys home snap tile" },
     { "Accessibility", "reduce motion animation transparency blur" },
     { "Pip",           "assistant companion helper pet tips suggestions animations character show hide reset enable disable"  },
+    { "Default apps",  "browser web firefox links pages open with" },
     { "Updates",       "update upgrade new release system package repository" },
     { "About",         "careos version cpu processor memory ram hardware system fast boot startup uptime" },
 };
@@ -23,7 +24,7 @@ const settings_section_t SETTINGS_SECTIONS[SET_COUNT] = {
  * Updates). */
 const u32 SETTINGS_ORDER[SET_COUNT] = {
     SET_APPEARANCE, SET_DISPLAY, SET_SOUND, SET_NETWORK, SET_FLOWS, SET_KEYBOARD,
-    SET_NOTIFY, SET_PIP, SET_ACCESS, SET_STORAGE, SET_DATETIME, SET_ACCOUNTS,
+    SET_NOTIFY, SET_PIP, SET_ACCESS, SET_APPS, SET_STORAGE, SET_DATETIME, SET_ACCOUNTS,
     SET_UPDATES, SET_ABOUT
 };
 

@@ -16,14 +16,19 @@ void wl_win_qa(void) {}
 #include "clipboard.h"
 #include "canvas.h"
 #include "usb.h"
+#include "webopen.h"
+#include "fassoc.h"
+#include "shellprefs.h"
+extern char webopen_qa_prog[64];
 #include "../../kernel/linux/lx.h"
+#include "../../kernel/linux/lx_kio.h"
 
 static char s_text[16384]; static const char *s_end;
 static void cfg_get(u16 key, void *to, u32 n) { __asm__ volatile ("outw %0, %1" :: "a"(key), "Nd"((u16)0x510)); for (u8 *b = (u8 *)to; n--; b++) __asm__ volatile ("inb %1, %0" : "=a"(*b) : "Nd"((u16)0x511)); }
 static u32 cfg_more32(void) { u32 v = 0; for (int i = 0; i < 4; i++) { u8 b; __asm__ volatile ("inb %1, %0" : "=a"(b) : "Nd"((u16)0x511)); v = v << 8 | b; } return v; }
 static void script_load(void) {
     char sig[4]; cfg_get(0, sig, 4); s_end = s_text;
-    if (kstrncmp(sig, "QEMU", 4)) return;
+    if (kstrncmp(sig, "QEMU", 4)) { i64 l = lxk_file("/qa.txt", s_text, sizeof s_text); if (l > 0) s_end = s_text + l; return; }   /* qa/linux/vbox.py puts it on the Linux disk */
     u32 n; cfg_get(0x19, &n, 0); n = cfg_more32();
     for (u32 i = 0; i < n; i++) {
         u32 size = cfg_more32(), key = cfg_more32() >> 16; char name[57] = { 0 };
@@ -101,6 +106,37 @@ static bool step(u32 now) {                                 /* true: on to the n
         ksprintf(got, "error %d", e); if (e) s_failed++;
         say(e ? "FAIL: " : "", e ? got : 0);
         return true;
+    }
+    if (word(&p, "browser")) { webopen(p); return true; }
+    if (word(&p, "fox")) { kstrncpy(webopen_qa_prog, p, sizeof webopen_qa_prog - 1); return true; }                    /* PROG in Firefox's place */
+    if (word(&p, "ownbrowser")) { shellprefs_set_own_browser(num(&p) != 0); return true; }
+    if (word(&p, "clean")) { wm_close_all(); return true; }
+    if (word(&p, "settings")) { shell_launch(APP_SETTINGS, "Settings"); window_t *o = wm_find_app(APP_SETTINGS); if (o) o->settings_tab = (u32)num(&p); return true; }
+    if (word(&p, "launch")) { shell_launch((app_id_t)num(&p), "App"); return true; }
+    if (word(&p, "native")) { u32 n = 0; for (int i = 0; i < MAX_WINDOWS; i++) { window_t *o = wm_get_window(i); n += o->active && o->app == APP_BROWSER; } ksprintf(got, "%u", n); u32 want = (u32)num(&p), ms = (u32)num(&p); return settled(n == want, now, ms ? ms : 3000, got); }
+    if (word(&p, "shelf")) {                                 /* the pointer on the browser's place there */
+        bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out); rect_t r;
+        if (!taskbar_slot_rect(webopen_is_firefox() ? APP_LINUX : APP_BROWSER, webopen_is_firefox() ? webopen_firefox() : 0, &r)) { s_failed++; say("FAIL: ", "no place on the Shelf"); return true; }
+        mouse_to(r.x + r.w / 2, r.y + r.h / 2, 0); return true;
+    }
+    if (word(&p, "aim")) {                                   /* a hand outside the machine moves the pointer: aim shelf | aim in X Y | aim X Y */
+        static u32 told; bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out);
+        rect_t r = { 0, 0, 0, 0 }; i32 x, y;
+        if (word(&p, "shelf")) taskbar_slot_rect(webopen_is_firefox() ? APP_LINUX : APP_BROWSER, webopen_is_firefox() ? webopen_firefox() : 0, &r);
+        else { bool in = word(&p, "in"); r.x = num(&p); r.y = num(&p); if (in && w) r = wl_win_qa_rect(w, r.x, r.y); r.w = r.h = 0; }
+        mouse_peek(&x, &y); x = r.x + r.w / 2 - x; y = r.y + r.h / 2 - y;
+        ksprintf(got, "%d %d", x, y);
+        bool there = x <= 3 && x >= -3 && y <= 3 && y >= -3;
+        if (!there && now - told > 80) { told = now; serial_write("[wl-qa] aim: "); serial_write(got); serial_write("\n"); }
+        return settled(there, now, 15000, got);
+    }
+    if (word(&p, "out")) { say("", 0); return true; }        /* the runner does it: out click | out type T | out keys HEX.. | out wheel N | out roll N MS */
+    if (word(&p, "isfox")) { ksprintf(got, "%d", webopen_is_firefox()); return settled(webopen_is_firefox() == (num(&p) != 0), now, 3000, got); }
+    if (word(&p, "openfile")) {                              /* a page of that name in the user's folder, made first */
+        char full[256]; ksprintf(full, "/home/%s/%s", user_current_name(), p); p = full;
+        fs_node_t *f = vfs_resolve_path(p);
+        if (!f) { char d[256]; kstrncpy(d, p, sizeof d - 1); d[255] = 0; char *s = kstrrchr(d, '/'); *s = 0; fs_node_t *dir = vfs_resolve_path(d); f = dir ? vfs_mkfile(dir, s + 1) : 0; static const char T[] = "<!doctype html><title>From Files</title>hello"; if (f) vfs_write(f, T, sizeof T - 1); }
+        bool ok = fassoc_open(p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", 0); return true;
     }
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
     if (word(&p, "over")) { bool on = linux_session_alive(s_ses); return settled(!on, now, (u32)num(&p), on ? "still going" : "ended"); }   /* the last one started, within MS */

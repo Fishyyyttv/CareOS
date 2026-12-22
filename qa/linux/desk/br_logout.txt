@@ -1,0 +1,17 @@
+# mem 4096
+# Logging out while Firefox starts: nothing opens for whoever comes next; then it starts again
+# never did not start
+clean
+native 0
+browser http://10.0.2.100/one
+browser http://10.0.2.100/two
+wait 1500
+do logout
+wait 6000
+windows 0
+native 0
+browser http://10.0.2.100/three
+windows 1 30000
+wait 5000
+title Page /three - Mozilla Firefox
+native 0

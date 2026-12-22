@@ -1,0 +1,18 @@
+# mem 4096
+# Closed and opened at once: it comes back, without a word about "already running"
+# never did not start
+clean
+native 0
+browser http://10.0.2.100/one
+windows 1 30000
+wait 6000
+title Page /one - Mozilla Firefox
+do close
+browser http://10.0.2.100/two
+wait 1500
+windows 1 20000
+wait 6000
+shot br_again
+title Page /two - Mozilla Firefox
+windows 1
+native 0
