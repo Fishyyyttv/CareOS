@@ -51,7 +51,8 @@ one() {
   esac
   printf '%s\nwait 600000\n' "$w" > $Q/$n.txt; [ $n = ffkeep ] && printf '%s\nwait 32000\ndo poweroff\n' "$w" > $Q/$n.txt
   via=; [[ $n = eio-* ]] && { faulty $k > $Q/$n.conf; via=blkdebug:$Q/$n.conf:; }
-  boot $n $l1 $via; until_says $l1 "$tell" 50 || bad="$bad; nothing saved: $(grep -a 'linux-out' $l1 | tail -2)"
+  long=50; [ $n = fill ] && long=180                          # the whole disk is written
+  boot $n $l1 $via; until_says $l1 "$tell" $long || bad="$bad; nothing saved: $(grep -a 'linux-out' $l1 | tail -2)"
   case $n in
     fill|aside) ;; eio-*) sleep 9; grep -aq 'does not take writes' $l1 || bad="$bad; the error went unnoticed" ;; ffkeep) until_says $l1 'home folder saved' 40 || bad="$bad; no proper shutdown"; sleep 1 ;; ffcut) sleep 6 ;;
     *) sleep $((k / 10)).$((k % 10)) ;;
