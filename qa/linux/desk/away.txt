@@ -1,0 +1,32 @@
+# out of sight: nothing is drawn, nothing is typed; then the user logs out with everything running
+# never key 32 down
+start /opt/careos-test/weston-simple-shm
+windows 1
+wait 500
+fps 25
+do min
+wait 600
+still
+do restore
+wait 600
+fps 25
+start x_wl pattern
+windows 2
+focus app
+flow 1
+wait 600
+still
+key 20
+wait 300
+flow 0
+wait 600
+fps 25
+start gtk3-widget-factory
+start x_wl hang
+start x_wl die
+start x_wl many
+wait 900
+do logout
+wait 2500
+windows 0
+heap

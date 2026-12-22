@@ -1,0 +1,35 @@
+# keys held while the keyboard goes to another window; other edges; a pointer of its own
+# want key 30 down
+# never key 30 up
+# want key 31 down
+# want key 31 up
+start x_wl pattern
+windows 1
+keydown 1E
+wait 300
+start x_wl cursor
+windows 2
+wait 300
+keyup 1E
+wait 200
+key 1F
+wait 200
+move 150 100
+wait 300
+cursor 2
+shot pointer
+keydown 2A
+drag -1 100 -60 0
+keyup 2A
+size 360 200
+keydown 2A
+drag -1 200 40 50
+keyup 2A
+size 320 250
+pix 10 10 E01020
+pix 310 240 E0C020
+do close
+windows 1
+focus app
+do close
+windows 0

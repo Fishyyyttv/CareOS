@@ -466,12 +466,18 @@ bool wl_win_pump(void) {
     if (r) menus_moved();
     return r;
 }
+/* On the canvas the other Flows' windows are there too, only out of view: they wait. */
+static bool in_view(const window_t *w) {
+    if (w->minimized || !wm_shown(w)) return false;
+    rect_t r = canvas_rect(w->rect);
+    return overview_visible() || (r.x < (i32)SCREEN_W && r.y < (i32)SCREEN_H && r.x + r.w > 0 && r.y + r.h > 0);
+}
 void wl_win_frame(void) {
     if (!s_up) return;
     u32 now = timer_ms();
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
-        if (w->active && w->app == APP_LINUX && w->wl && !w->minimized && wm_shown(w)) wl_top_frame(w->wl, now);
+        if (w->active && w->app == APP_LINUX && w->wl && in_view(w)) wl_top_frame(w->wl, now);
     }
 }
 void wl_win_flush(void) { for (u32 i = 0; i < CONS; i++) if (s_con[i].s) wl_client_flush(s_con[i].c); }

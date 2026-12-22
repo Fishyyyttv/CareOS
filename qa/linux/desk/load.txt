@@ -1,8 +1,8 @@
-# what a window costs: nothing while it stands still, little while it moves
+# what a window costs: little while it stands still (3 % on an idle PC, more beside ten other machines)
 start gtk3-demo
 windows 1
 wait 2500
-busy 10
+busy 40
 do close
 windows 0
 start /opt/careos-test/weston-simple-shm

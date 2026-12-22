@@ -104,6 +104,14 @@ static bool step(u32 now) {                                 /* true: on to the n
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
     if (word(&p, "windows")) { ksprintf(got, "%u", count()); return settled(count() == (u32)num(&p), now, 8000, got); }
     if (word(&p, "slots")) { u32 taskbar_slots(void); u32 n = taskbar_slots(); ksprintf(got, "%u", n); return settled(n == (u32)num(&p), now, 3000, got); }
+    if (word(&p, "flow")) { wm_switch_desktop((u32)num(&p)); gui_damage_all_qa(); return true; }
+    if (word(&p, "still")) {                                 /* the programs draw nothing now */
+        if (s_since == now || !s_pics) { s_pics = wl_win_qa_pictures() + 1; return false; }
+        if (now - s_since < 1500) return false;
+        u32 n = wl_win_qa_pictures() + 1 - s_pics; s_pics = 0; ksprintf(got, "%u pictures in 1.5 s", n);
+        if (n > 2) s_failed++;
+        say(n > 2 ? "FAIL: " : "ok: ", got); return true;
+    }
     if (word(&p, "home")) { launcher_open = true; gui_damage_all_qa(); return true; }
     if (word(&p, "program")) return settled(w && !kstrcmp(shell_win_name(w), p), now, 3000, w ? shell_win_name(w) : "no window");
     if (word(&p, "busy")) {                                  /* the processor over 3 s: at most this many % */
@@ -167,7 +175,7 @@ static bool step(u32 now) {                                 /* true: on to the n
     if (word(&p, "do")) {
         if (word(&p, "logout")) { g_session_action = SESSION_ACT_LOGOUT; return true; }
         if (!w) return true;
-        if (word(&p, "max")) wm_maximize(w); else if (word(&p, "min")) wm_minimize(w); else if (word(&p, "restore")) wm_focus(w); else if (word(&p, "close")) wm_close(w);
+        if (word(&p, "max")) wm_maximize(w); else if (word(&p, "min")) wm_minimize(w); else if (word(&p, "restore")) { if (w->minimized) wm_minimize(w); else wm_focus(w); } else if (word(&p, "close")) wm_close(w);
         else if (word(&p, "full")) wm_set_fullscreen(w, !w->fullscreen); else if (word(&p, "snap")) wm_snap_focused(SNAP_LEFT);
         gui_damage_all_qa();
         return true;

@@ -52,6 +52,12 @@ static win_t *open_(u32 w, u32 h) {
     u32 t[6] = { q->top, 0, 5 }; strcpy((char *)&t[3], "x_wl"); t[1] = 20u << 16 | 2; sendn(t, 5, -1); t[1] = 20u << 16 | 3; sendn(t, 5, -1);
     REQ(q->surf, 6); return q;
 }
+static void hand(u32 ser) {                  /* a pointer of its own: a 24x24 square, its point in the middle */
+    static u32 cs; u32 at = psize / 4 - 24 * 24, b = next_id++;
+    for (u32 i = 0; i < 24 * 24; i++) px[at + i] = 0xFFF010F0u;
+    if (!cs) { cs = b; REQ(comp, 0, cs); b = next_id++; }
+    REQ(pool, 0, b, at * 4, 24, 24, 96, 0); REQ(ptr, 0, ser, cs, 12, 12); REQ(cs, 1, b, 0, 0); REQ(cs, 2, 0, 0, 24, 24); REQ(cs, 6);
+}
 static void event(u32 id, u32 op, u32 *a, u32 n) {
     static u32 cw, ch;
     if (id == 1 && op == 0) { printf("error on %u code %u: %s\n", a[0], a[1], (char *)&a[3]); fflush(stdout); _exit(strcmp(mode, "badfd") ? 2 : 0); }
@@ -61,7 +67,7 @@ static void event(u32 id, u32 op, u32 *a, u32 n) {
         else if (!strcmp(i, "xdg_wm_base")) wm = bind_(a[0], i, 2); else if (!strcmp(i, "wl_seat")) seat = bind_(a[0], i, 5);
     }
     if (id == wm && op == 0) REQ(wm, 3, a[0]);
-    if (ptr && id == ptr) { if (op == 0) { serial = a[0]; printf("pointer in %d,%d\n", (int)a[2] >> 8, (int)a[3] >> 8); } if (op == 1) printf("pointer out\n"); if (op == 3) { buttons++; serial = a[0]; printf("button %x %s\n", a[2], a[3] ? "down" : "up"); } if (op == 4 && a[1] == 0) printf("wheel %d\n", (int)a[2] / 2560); }
+    if (ptr && id == ptr) { if (op == 0) { serial = a[0]; printf("pointer in %d,%d\n", (int)a[2] >> 8, (int)a[3] >> 8); } if (op == 0 && !strcmp(mode, "cursor")) hand(a[0]); if (op == 1) printf("pointer out\n"); if (op == 3) { buttons++; serial = a[0]; printf("button %x %s\n", a[2], a[3] ? "down" : "up"); } if (op == 4 && a[1] == 0) printf("wheel %d\n", (int)a[2] / 2560); }
     if (kbd && id == kbd) { if (op == 1) printf("keyboard in\n"); if (op == 2) printf("keyboard out\n"); if (op == 3) { keys++; printf("key %u %s\n", a[2], a[3] ? "down" : "up"); } if (op == 4 && a[1]) printf("mods %x\n", a[1]); }
     for (u32 i = 0; i < nw; i++) {
         if (id == W[i].top && op == 0) { cw = a[0]; ch = a[1]; u32 st = 0; for (u32 k = 0; k < a[2] / 4; k++) st |= 1u << a[3 + k]; printf("configure %ux%u%s%s%s\n", cw, ch, st & 2 ? " max" : "", st & 4 ? " full" : "", st & 16 ? " active" : ""); }
