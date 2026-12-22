@@ -259,21 +259,31 @@ void mouse_peek(i32 *x, i32 *y) {
 /* The input that is about to reach the screen: when its first event came in. */
 u64 mouse_take_oldest(void) { u64 t = s_oldest_tsc; s_oldest_tsc = 0; return t; }
 
-/* M-07: Larger 13x19 arrow cursor with shadow for depth */
-static const u16 cur_fill[19] = {
+/* The pointers, white with a black edge all around (stamp), bit 12 on the left. */
+static const u16 cur_arrow[17] = {
     0b1000000000000, 0b1100000000000, 0b1110000000000, 0b1111000000000,
     0b1111100000000, 0b1111110000000, 0b1111111000000, 0b1111111100000,
     0b1111111110000, 0b1111111111000, 0b1111111000000, 0b1111011000000,
     0b1100011000000, 0b1000001100000, 0b0000001100000, 0b0000000110000,
-    0b0000000110000, 0b0000000000000, 0b0000000000000,
+    0b0000000110000,
 };
-static const u16 cur_outl[19] = {
-    0b1100000000000, 0b1110000000000, 0b1111000000000, 0b1111100000000,
-    0b1111110000000, 0b1111111000000, 0b1111111100000, 0b1111111110000,
-    0b1111111111000, 0b1111111111100, 0b1111111111000, 0b1111111100000,
-    0b1110111100000, 0b1100011110000, 0b1000011110000, 0b0000001111000,
-    0b0000001111000, 0b0000000110000, 0b0000000000000,
+static const u16 cur_beam[15] = {
+    0b1110111000000, 0b0001000000000, 0b0001000000000, 0b0001000000000, 0b0001000000000,
+    0b0001000000000, 0b0001000000000, 0b0001000000000, 0b0001000000000, 0b0001000000000,
+    0b0001000000000, 0b0001000000000, 0b0001000000000, 0b0001000000000, 0b1110111000000,
 };
+static const u16 cur_hand[16] = {
+    0b0000110000000, 0b0000110000000, 0b0000110000000, 0b0000110000000, 0b0000110110000, 0b0000110110110,
+    0b0000110110110, 0b1100111111110, 0b1110111111110, 0b0110111111110, 0b0011111111110, 0b0011111111110,
+    0b0001111111100, 0b0001111111100, 0b0000111111000, 0b0000111111000,
+};
+static void stamp(const u16 *rows, i32 h, i32 x, i32 y, i32 k) {
+    for (i32 pass = 0; pass < 2; pass++) for (i32 r = 0; r < h; r++) for (i32 c = 0; c < 13; c++) {
+        if (!(rows[r] & (1u << (12 - c)))) continue;
+        i32 e = pass ? 0 : k;                               /* the edge first, then the pointer on it */
+        gfx_rect(x + c * k - e, y + r * k - e, k + 2 * e, k + 2 * e, pass ? COL_WHITE : COL_BLACK);
+    }
+}
 
 /* Current pointer shape, set by wm_handle_mouse from what is under the cursor. */
 cursor_shape_t g_cursor_shape = CURSOR_ARROW;
@@ -323,41 +333,11 @@ static void draw_resize_cursor(i32 cx, i32 cy, cursor_shape_t s) {
 /* Drawn exactly at the hotspot: easing toward it made the whole desktop feel late. */
 void mouse_draw_cursor(i32 x, i32 y) {
     if (wl_win_cursor_draw(x, y)) return;                   /* a Linux program's own */
+    i32 k = a11y_big_pointer() ? 2 : 1;                     /* Settings > Accessibility > Bigger pointer */
+    if (g_cursor_shape == CURSOR_TEXT) { stamp(cur_beam, 15, x - 3 * k, y - 7 * k, k); return; }
+    if (g_cursor_shape == CURSOR_HAND) { stamp(cur_hand, 16, x - 4 * k, y, k); return; }
     /* Resize / move pointers replace the arrow so it's obvious a drag will
      * grab that edge. Centred just under the hotspot. */
-    if (g_cursor_shape != CURSOR_ARROW) {
-        draw_resize_cursor(x + 3, y + 3, g_cursor_shape);
-        return;
-    }
-
-    /* Settings > Accessibility > Bigger pointer: the same arrow at twice the size. */
-    if (a11y_big_pointer()) {
-        for (i32 row = 0; row < 19; row++)
-            for (i32 col = 0; col < 13; col++)
-                if (cur_outl[row] & (u16)(1 << (12 - col)))
-                    gfx_rect(x + col * 2 + 2, y + row * 2 + 2, 2, 2, CD_POINTER_EDGE);
-        for (i32 row = 0; row < 19; row++)
-            for (i32 col = 0; col < 13; col++) {
-                u16 bit = (u16)(1 << (12 - col));
-                if (!(cur_outl[row] & bit)) continue;
-                gfx_rect(x + col * 2, y + row * 2, 2, 2, (cur_fill[row] & bit) ? COL_WHITE : COL_BLACK);
-            }
-        return;
-    }
-    /* Shadow pass (offset by 1,1, dark) */
-    for (i32 row = 0; row < 19; row++) {
-        for (i32 col = 0; col < 13; col++) {
-            u16 bit = (u16)(1 << (12 - col));
-            if (cur_outl[row] & bit)
-                gfx_setpixel(x + col + 1, y + row + 1, CD_POINTER_EDGE);
-        }
-    }
-    /* Main cursor */
-    for (i32 row = 0; row < 19; row++) {
-        for (i32 col = 0; col < 13; col++) {
-            u16 bit = (u16)(1 << (12 - col));
-            if (!(cur_outl[row] & bit)) continue;
-            gfx_setpixel(x + col, y + row, (cur_fill[row] & bit) ? COL_WHITE : COL_BLACK);
-        }
-    }
+    if (g_cursor_shape != CURSOR_ARROW) draw_resize_cursor(x + 3, y + 3, g_cursor_shape);
+    else stamp(cur_arrow, 17, x, y, k);
 }

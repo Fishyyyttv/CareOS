@@ -15,8 +15,9 @@ static volatile bool s_valid;               /* picture, arrow and s_under belong
 rect_t pointer_box(i32 x, i32 y) {
     rect_t own;
     if (wl_win_cursor_box(x, y, &own)) return own;
-    i32 e = a11y_pointer_extent() + 8;      /* resize arrows reach left of and above the point */
-    return rect_make(x - 8, y - 8, e, e);
+    i32 o = a11y_big_pointer() ? 16 : 8;    /* resize arrows and the text pointer reach left of and above the point */
+    i32 e = a11y_pointer_extent() + o;
+    return rect_make(x - o, y - o, e, e);
 }
 
 void latecursor_drop(void) { s_valid = false; }

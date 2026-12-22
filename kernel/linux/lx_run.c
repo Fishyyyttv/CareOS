@@ -5,6 +5,7 @@
  * running instead; the task linuxd ends its session when it is done. */
 #include "../../net/inet_glue.h"
 #include "lx.h"
+#include "blk.h"
 #include "pcache.h"
 #include "pageref.h"
 #include "native.h"
@@ -342,6 +343,21 @@ static void lock_lost(void) {                  /* a task killed while it has the
     if (got) net_unlock();
     report("net-lock", t >= 0 && s_native_done && busy && got ? 0 : 1, "");
 }
+/* One task is in the middle of a disk transfer when another, with interrupts
+ * off as in a page fault, wants the disk too: it has to let the first one go on. */
+static volatile bool s_disk_held;
+static int slow_read(void *ctx, u64 lba, u32 n, void *b) { (void)ctx; (void)lba; (void)n; (void)b; s_disk_held = true; task_sleep_until(timer_ms() + 30); return 0; }
+static int quick_read(void *ctx, u64 lba, u32 n, void *b) { (void)ctx; (void)lba; (void)n; (void)b; return 0; }
+static blk_dev_t s_slow = { .name = "slow", .sectors = 8, .read = slow_read }, s_quick = { .name = "quick", .sectors = 8, .read = quick_read };
+static void disk_holder(void) { u8 b[512]; blk_read(&s_slow, 0, 1, b); s_native_done = true; task_exit(); }
+static void disk_lock(void) {
+    s_disk_held = s_native_done = false;
+    int t = task_create("x_disk", disk_holder), r = -1; u8 b[512];
+    for (u32 t0 = timer_ms(); !s_disk_held && timer_ms() - t0 < 2000; ) task_yield();
+    if (s_disk_held) { u64 f = lx_irq_save(); r = blk_read(&s_quick, 0, 1, b); lx_irq_restore(f); }
+    for (u32 t0 = timer_ms(); !s_native_done && timer_ms() - t0 < 2000; ) task_sleep_until(timer_ms() + 5);
+    report("disk-lock", t >= 0 && !r && s_native_done ? 0 : 1, "");
+}
 /* Programs that go on by themselves, beside one that is waited for. */
 static bool gone(u32 id, u32 ms) { for (u32 t0 = timer_ms(); linux_session_alive(id); task_sleep_until(timer_ms() + 5)) if (timer_ms() - t0 > ms) return false; return true; }
 static void background(void) {
@@ -396,6 +412,7 @@ void linux_selftest(void) {
     { char t[64]; u32 ip = net_get_ip(); ksprintf(t, "[linux-test] address %u.%u.%u.%u at %u ms\n", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255, timer_ms()); serial_write(t); }
     if (lxdisk_volume()) {
         report("disk", (int)ext2v_block_size(lxdisk_volume()), "");
+        disk_lock();
         report("pcache", pcache_selftest(), "");
     }
     lock_lost();

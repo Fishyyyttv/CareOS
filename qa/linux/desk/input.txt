@@ -1,0 +1,34 @@
+# typing, copying and menus in a GTK program: the script of the PC host, on the desktop
+start gtk3-widget-factory
+windows 1
+wait 800
+click 80 252
+cursor 3
+wait 300
+shot beam
+key 1D 1E
+type Hello careos
+wait 200
+key 1D 1E
+key 1D 2E
+clipis Hello careos
+clip from CareOS
+key 1D 2F
+wait 300
+key 1D 1E
+key 1D 2E
+clipis from CareOS
+click 80 294
+popups 1
+wait 300
+shot menu
+click 700 640
+popups 0
+click 80 294
+popups 1
+key 150
+key 1C
+popups 0
+wheel 3
+do close
+windows 0

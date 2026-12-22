@@ -234,7 +234,7 @@ void app_linux_close(window_t *w) {                          /* log-out, or the 
 #define CURSOR_MAX 72
 static u32 s_hold, s_buttons;                               /* the window that keeps the pointer; buttons a program was told of */
 static bool s_told, s_over;                                 /* this time round; last time */
-static struct { u32 kind; i32 w, h, hx, hy; u32 px[CURSOR_MAX * CURSOR_MAX]; } s_cur;     /* 0 CareOS's, 1 hidden, 2 a picture */
+static struct { u32 kind, own; i32 w, h, hx, hy; u32 px[CURSOR_MAX * CURSOR_MAX]; } s_cur;     /* 0 CareOS's, 1 hidden, 2 a picture */
 
 static void deliver(window_t *w, i32 wx, i32 wy, mouse_t *m) {
     i32 x, y; u32 now = timer_ms();
@@ -285,15 +285,15 @@ bool wl_win_mouse(window_t *w, mouse_t *m) {
     return true;
 }
 static bool cursor_take(void) {                             /* true: it changed */
-    wl_view_t v; i32 hx, hy; u32 shape, kind = s_told ? wl_cursor(&v, &hx, &hy, &shape) : 0;
+    wl_view_t v; i32 hx, hy; u32 own = 0, shape, kind = s_told ? wl_cursor(&v, &hx, &hy, &shape) : 0;
     if (kind == 2 && (v.w > CURSOR_MAX || v.h > CURSOR_MAX || hx < 0 || hy < 0 || hx >= v.w || hy >= v.h)) kind = 0;
     if (kind == 3) {
-        static const u8 to[35] = { [13] = CURSOR_MOVE, [18] = CURSOR_RESIZE_H, [19] = CURSOR_RESIZE_V, [20] = CURSOR_RESIZE_NESW, [21] = CURSOR_RESIZE_NWSE,
-            [22] = CURSOR_RESIZE_V, [23] = CURSOR_RESIZE_NESW, [24] = CURSOR_RESIZE_NWSE, [25] = CURSOR_RESIZE_H, [26] = CURSOR_RESIZE_H, [27] = CURSOR_RESIZE_V,
+        static const u8 to[35] = { [4] = CURSOR_HAND, [9] = CURSOR_TEXT, [13] = CURSOR_MOVE, [18] = CURSOR_RESIZE_H, [19] = CURSOR_RESIZE_V, [20] = CURSOR_RESIZE_NESW, [21] = CURSOR_RESIZE_NWSE,
+            [22] = CURSOR_RESIZE_V, [23] = CURSOR_RESIZE_NWSE, [24] = CURSOR_RESIZE_NESW, [25] = CURSOR_RESIZE_H, [26] = CURSOR_RESIZE_H, [27] = CURSOR_RESIZE_V,
             [28] = CURSOR_RESIZE_NESW, [29] = CURSOR_RESIZE_NWSE, [30] = CURSOR_RESIZE_H, [31] = CURSOR_RESIZE_V, [32] = CURSOR_MOVE };
-        g_cursor_shape = (cursor_shape_t)to[shape < 35 ? shape : 0]; kind = 0;
+        g_cursor_shape = (cursor_shape_t)(own = to[shape < 35 ? shape : 0]); kind = 0;
     }
-    if (kind == s_cur.kind) {
+    if (kind == s_cur.kind && own == s_cur.own) {
         if (kind != 2) return false;
         bool same = v.w == s_cur.w && v.h == s_cur.h && hx == s_cur.hx && hy == s_cur.hy;
         for (i32 y = 0; same && y < v.h; y++) for (i32 x = 0; x < v.w; x++) if (v.px[(u32)y * v.stride + (u32)x] != s_cur.px[y * v.w + x]) { same = false; break; }
@@ -302,7 +302,7 @@ static bool cursor_take(void) {                             /* true: it changed 
     i32 x, y; bool shown = latecursor_pos(&x, &y);
     if (shown) { rect_t b = pointer_box(x, y); gui_damage(b.x, b.y, b.w, b.h); }
     latecursor_drop();                                      /* the compositor task leaves it alone until it is drawn again */
-    s_cur.kind = kind;
+    s_cur.kind = kind; s_cur.own = own;
     if (kind == 2) {
         s_cur.w = v.w; s_cur.h = v.h; s_cur.hx = hx; s_cur.hy = hy;
         for (i32 r = 0; r < v.h; r++) kmemcpy(s_cur.px + r * v.w, v.px + (u32)r * v.stride, (size_t)v.w * 4);

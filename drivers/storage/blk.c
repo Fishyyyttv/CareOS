@@ -5,7 +5,14 @@ static blk_dev_t g_devs[BLK_MAX_DEVS];
 static u32       g_ndevs;
 static volatile int g_lock;
 
-static inline void blk_lock(void)   { while (__sync_lock_test_and_set(&g_lock, 1)) __asm__ volatile("pause"); }
+/* Only one processor runs tasks, so whoever has the lock was interrupted and
+ * goes on only when we let it: a page fault comes here with interrupts off. */
+static void blk_lock(void) {
+    for (u32 tries = 0; __sync_lock_test_and_set(&g_lock, 1); tries++) {
+        if (tries < 16) task_yield();
+        else task_sleep_until(timer_ms() + 1);      /* also past a task of high priority */
+    }
+}
 static inline void blk_unlock(void) { __sync_lock_release(&g_lock); }
 
 void blk_log(const char *s) { serial_write(s); }

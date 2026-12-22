@@ -191,7 +191,9 @@ typedef enum {
     CURSOR_RESIZE_V,     /* ↕  top / bottom edge         */
     CURSOR_RESIZE_NWSE,  /* ⤢  TL / BR corner            */
     CURSOR_RESIZE_NESW,  /* ⤡  TR / BL corner            */
-    CURSOR_MOVE          /* ✛  dragging a window         */
+    CURSOR_MOVE,         /* ✛  dragging a window         */
+    CURSOR_TEXT,         /* I  over text a program edits */
+    CURSOR_HAND          /* over a link                  */
 } cursor_shape_t;
 extern cursor_shape_t g_cursor_shape;
 

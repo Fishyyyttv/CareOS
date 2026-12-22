@@ -31,6 +31,7 @@ review_test 0
 kill_blocked 0
 race_test 0
 disk 4096
+disk-lock 0
 pcache 0
 vfs_test 0
 mmap_file_test 0

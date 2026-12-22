@@ -36,7 +36,7 @@ static u32 bind_(u32 name, const char *iface, u32 ver) {
     m[n++] = ver; m[n++] = next_id; m[1] = n * 4 << 16; sendn(m, n, -1); return next_id++;
 }
 typedef struct { u32 surf, xs, top, w, h, buf, ack; bool up; } win_t;
-static win_t W[32]; static u32 nw, pool; static int pfd; static u32 *px; static u32 psize = 4u << 20;
+static win_t W[32]; static u32 nw, pool; static int pfd; static u32 *px; static u32 psize = 16u << 20;
 static u32 kbd, ptr, serial; static bool closed; static int frames, keys, buttons;
 static void draw(win_t *w) {
     if (w->up && !strcmp(mode, "shrink")) return;          /* its memory is gone */

@@ -9,15 +9,17 @@ grep -E 'gui/wl.*warning' $Q/build.log | cut -c1-200
 IMG=/mnt/d/careos_work/linux-root/careos-linux.img; [ "$IMG" -nt $B/careos-linux.img ] && cp --sparse=always "$IMG" $B/careos-linux.img
 [ -f $B/careos.img ] || truncate -s 64M $B/careos.img
 one() {
-  n=$1; log=$Q/$n.log; rm -f "$log" "$Q/$n.sock"; tr -d '\r' < "qa/linux/desk/$n.txt" > "$Q/$n.txt"
-  qemu-system-x86_64 -m 2048M -smp 2 -accel kvm -cpu host -cdrom $B/careos.iso -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \
-    -drive file=$B/careos.img,format=raw,if=ide,index=0,snapshot=on -drive file=$B/careos-linux.img,format=raw,if=virtio,snapshot=on \
+  n=$1; at=; f=${n%%@*}; log=$Q/$n.log;                    # NAME@1 NAME@2: the same script twice
+  rm -f "$log" "$Q/$n.sock"; tr -d '\r' < "qa/linux/desk/$f.txt" > "$Q/$n.txt"
+  qemu-system-x86_64 -m 2048M -smp 2 -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \
+    -device ahci,id=ahci0 -drive file=$B/careos.img,format=raw,if=none,id=cad,snapshot=on -device ide-hd,drive=cad,bus=ahci0.0 -drive file=$B/careos-linux.img,format=raw,if=virtio,snapshot=on \
     -netdev user,id=net0 -device e1000,netdev=net0 -fw_cfg name=opt/careos/wlqa,file="$Q/$n.txt" -monitor "unix:$Q/$n.sock,server,nowait" > "$Q/$n.qemu" 2>&1 &
   pid=$!; python3 qa/linux/wlshots.py "$log" "$Q/$n.sock" "$SRC/shots" $pid & sp=$!
   for i in $(seq $(( ${T:-75} * 4 ))); do sleep 0.25; grep -aq '^\[wl-qa\] done' "$log" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; done
-  kill $pid 2>/dev/null; wait $pid 2>/dev/null; wait $sp
+  grep -aq '^\[wl-qa\] done' "$log" || { kill $sp; at=$(timeout 10 python3 qa/linux/where.py "$Q/$n.sock" $B/kernel/kernel.elf 2>&1); }
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null; wait $sp 2>/dev/null
   bad=$(grep -a -E '^\[wl-qa\] FAIL|PANIC|panic|fault at' "$log")
-  grep -aq '^\[wl-qa\] done' "$log" || bad="$bad"$'\n'"never finished; last: $(grep -a '^\[wl-qa\]' "$log" | tail -1)"
+  grep -aq '^\[wl-qa\] done' "$log" || bad="$bad"$'\n'"never finished; last: $(grep -a '^\[wl-qa\]' "$log" | tail -1)"$'\n'"$at"
   while read -r re; do grep -aqE -- "$re" "$log" || bad="$bad"$'\n'"never said: $re"; done < <(sed -n 's/^# want //p' "$Q/$n.txt")
   while read -r re; do grep -aqE -- "$re" "$log" && bad="$bad"$'\n'"should not have said: $re"; done < <(sed -n 's/^# never //p' "$Q/$n.txt")
   if [ -z "$(echo "$bad" | tr -d '\n')" ]; then echo "ok    $n ($((i / 4)) s)"; else echo "FAIL  $n ($((i / 4)) s)"; echo "$bad" | sed '/^$/d; s/^/        /'; return 1; fi

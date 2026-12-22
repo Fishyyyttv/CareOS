@@ -3,7 +3,10 @@ start x_wl pattern
 windows 1
 drag 150 100 -400 0
 size 300 200
-drag 300 201 100 60
+# with Shift the program gets the new size (on the canvas a plain drag magnifies)
+keydown 2A
+drag 300 200 100 60
+keyup 2A
 size 400 260
 pix 10 10 E01020
 pix 390 250 E0C020
@@ -14,8 +17,9 @@ shot max
 do max
 size 400 260
 do full
-wait 800
+size 1920 1080
 pix 10 10 E01020
+pix 1900 1000 E0C020
 do full
 size 400 260
 do snap
@@ -30,5 +34,24 @@ wait 600
 do restore
 wait 600
 focus app
+do close
+windows 0
+# magnified: a click still lands on the right spot
+# want pointer in (199|200),12.
+start x_wl pattern
+windows 1
+move -30 -60
+wait 300
+drag 300 200 150 100
+wait 500
+pix 10 10 E01020
+pix 290 10 10C040
+pix 10 180 2040E0
+pix 290 180 E0C020
+move -30 -60
+wait 300
+move 200 125
+wait 300
+shot magnified
 do close
 windows 0
