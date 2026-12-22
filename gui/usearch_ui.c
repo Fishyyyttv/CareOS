@@ -16,6 +16,7 @@
 #include "kernel.h"
 #include "appdb.h"
 #include "gui.h"
+#include "wl/wl_apps.h"
 #include "ui.h"
 #include "../apps/usearch.h"
 #include "../apps/settings_index.h"
@@ -274,6 +275,7 @@ static void usearch_register_builtins(void) {
     s_registered = true;
     search_glue_register();       /* calc, commands, settings, calendar, recent files */
     us_register_provider(&(us_provider_t){ "apps",     US_K_APP,     120, apps_search,      apps_activate,     NULL });
+    wl_apps_register();
     us_register_provider(&(us_provider_t){ "files",    US_K_FILE,    0,   files_search,     files_activate,    NULL });
     us_register_provider(&(us_provider_t){ "cmd-hist", US_K_COMMAND, 0,   cmd_ring_search,  cmd_activate,      NULL });
     us_register_provider(&(us_provider_t){ "cmd-table",US_K_COMMAND, 0,   cmd_table_search, cmd_activate,      NULL });
@@ -442,7 +444,8 @@ void usearch_draw(mouse_t *m) {
         else if (hov) gfx_rect_rounded_blend(rr.x, rr.y, rr.w, rr.h, TK_R(12), over, g_theme->is_dark ? 20 : 13);
         u32 fg = sel ? (g_theme->is_dark ? CD_WHITE : g_theme->ink) : ink;
         i32 ix = rr.x + 10, iy = rr.y + (rr.h - 28) / 2;
-        if (r->kind == US_K_APP && r->id) ui_app_icon(ui_icon_for_app((app_id_t)(r->id - 1)), ix, iy, 28);
+        if (r->kind == US_K_APP && r->id >= US_LINUX) wl_prog_icon(r->id - US_LINUX, ix, iy, 28);
+        else if (r->kind == US_K_APP && r->id) ui_app_icon(ui_icon_for_app((app_id_t)(r->id - 1)), ix, iy, 28);
         else ui_glyph(kind_glyph(r), ix + 2, iy + 2, 24, sel ? fg : ink2);
         /* kind label at the right */
         const char *kn = KIND_NAME[r->kind];

@@ -7,6 +7,7 @@
  * task table, and which driver claimed each PCI device (drivers/pci_claim.c).
  * Per-window memory is not tracked by the kernel, so it is not shown. */
 #include "apps_common.h"
+#include "../gui/wl/wl_apps.h"
 #include "perf.h"
 #include "ui.h"
 #include "tokens.h"
@@ -135,7 +136,7 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
         window_t *o = wm_get_window(i);
         if (!o || !o->active) continue;
         gfx_hline(t.x + 1, ry, t.w - 2, tk_hair(body));
-        ui_app_icon(ui_icon_for_app(o->app), t.x + 14, ry + 10, 22);
+        shell_win_icon(o, t.x + 14, ry + 10, 22);
         gfx_str_role_fit(t.x + 14 + 22 + 12, gfx_role_label_y(ry, 42, FONT_ROLE_UI, 1, FONT_W_REGULAR), xf - (t.x + 48) - 12, o->title, g_theme->ink,
                          FONT_ROLE_UI, 1, FONT_W_BOLD);
         if (o->desktop < wm_desktop_count()) {

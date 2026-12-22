@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=GTK Demo
+Comment=Examples of what GTK programs can do
+Exec=gtk3-demo
+Icon=gtk3-demo

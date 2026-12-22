@@ -84,3 +84,28 @@ bool lxk_pipe(lx_fd_t *r, lx_fd_t *w) {
 }
 i64 lxk_pipe_read(lx_fd_t *r, u8 *b, u32 n) { return r->kind == LX_FD_PIPE_R ? lx_pipe_kio((lx_pipe_t *)r->obj, b, n, false) : 0; }
 i64 lxk_pipe_write(lx_fd_t *w, const u8 *b, u32 n) { return w->kind == LX_FD_PIPE_W ? lx_pipe_kio((lx_pipe_t *)w->obj, (u8 *)(uintptr_t)b, n, true) : -LX_EPIPE; }
+
+static lx_node_t *walk(const char *path, u8 type) {
+    lx_node_t *n = 0; char *canon = (char *)kmalloc(LX_PATH_MAX);
+    lx_vfs_init();
+    int rc = canon ? lx_walk(0, "/", path, 0, &n, canon, 0) : -LX_ENOMEM;
+    kfree(canon);
+    if (rc) return 0;
+    if (n->type == type && !lx_node_access(n, 0, ACC_R)) return n;
+    lx_node_put(n);
+    return 0;
+}
+i64 lxk_file(const char *path, void *buf, u32 cap) {
+    lx_node_t *n = walk(path, LX_NT_REG);
+    if (!n) return -LX_ENOENT;
+    i64 r = n->size > cap || !n->ops->read ? -LX_EFBIG : n->ops->read(n, 0, buf, n->size);
+    lx_node_put(n);
+    return r;
+}
+bool lxk_dir(const char *path, u64 *at, char name[256]) {
+    lx_node_t *n = walk(path, LX_NT_DIR);
+    u64 ino; u8 type;
+    bool more = n && n->ops->readdir && n->ops->readdir(n, at, name, &ino, &type) == 1;
+    if (n) lx_node_put(n);
+    return more;
+}

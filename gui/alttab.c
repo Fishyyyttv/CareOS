@@ -9,6 +9,7 @@
  * (icon, app name, title) centred on the screen; nothing is rendered per frame
  * beyond those cards, so stepping stays as fast as a key press. */
 #include "alttab.h"
+#include "wl/wl_apps.h"
 #include "canvas.h"
 #include "ui.h"
 #include "careshell.h"
@@ -160,10 +161,10 @@ void alttab_draw(void) {
         if (sel) gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_WINDOW, tk_line(pop));
         i32 lh1 = gfx_role_line_h(FONT_ROLE_UI, 1), lh0 = gfx_role_line_h(FONT_ROLE_UI, 0);
         i32 y = r.y + (r.h - (AT_ICON + TK_SP_3 + lh1 + lh0)) / 2;
-        ui_app_icon(ui_icon_for_app(w->app), r.x + (r.w - AT_ICON) / 2, y, AT_ICON);
+        shell_win_icon(w, r.x + (r.w - AT_ICON) / 2, y, AT_ICON);
         if (w->minimized) ui_glyph(UI_GLYPH_MINUS, r.x + r.w - 26, r.y + 10, 16, g_theme->tx3);
         y += AT_ICON + TK_SP_3;
-        const char *name = shell_app_name(w->app);
+        const char *name = shell_win_name(w);
         i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 1, FONT_W_BOLD);
         if (nw > r.w - 20) nw = r.w - 20;
         gfx_str_role_fit(r.x + (r.w - nw) / 2, y, r.w - 20, name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);

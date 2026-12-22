@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Widget Factory
+Comment=A showcase of GTK controls
+Exec=gtk3-widget-factory
+Icon=gtk3-widget-factory

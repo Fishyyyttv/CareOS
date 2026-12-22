@@ -24,6 +24,7 @@
 #include "cscale.h"
 #include "kernel.h"
 #include "gui.h"
+#include "wl/wl_apps.h"
 #include "appdb.h"
 #include "ui.h"
 #include "image.h"
@@ -428,9 +429,9 @@ static rect_t rect_scale_center(rect_t r, i32 pct) {
 
 /* Where windows of `app` grow out of / shrink into: its dock icon, or a small
  * landing rect at the bottom-centre when the dock has none (or is tucked away). */
-static rect_t wm_dock_rect_for(app_id_t app) {
+static rect_t wm_dock_rect_for(const window_t *w) {
     rect_t r;
-    if (taskbar_slot_rect(app, &r)) return canvas_unrect(r);
+    if (taskbar_slot_rect(w->app, w->prog, &r)) return canvas_unrect(r);
     i32 mw = 80, mh = 48;
     return canvas_unrect(rect_make((i32)SCREEN_W / 2 - mw / 2,
                                    (i32)SCREEN_H - (i32)TASKBAR_H - mh / 2, mw, mh));
@@ -561,7 +562,7 @@ app_gone:
 static void wm_start_restore(window_t *w) {
     rect_t home = w->rect;              /* real geometry kept while minimised */
     w->minimized = false;
-    wm_transition(w, WM_ANIM_RESTORE, wm_dock_rect_for(w->app), home, 0, SPRING_ONE, MOTION_WINDOW);
+    wm_transition(w, WM_ANIM_RESTORE, wm_dock_rect_for(w), home, 0, SPRING_ONE, MOTION_WINDOW);
     wm_focus(w);
     canvas_reveal(w);
 }
@@ -780,10 +781,10 @@ void wm_minimize(window_t *w) {
     /* Start the minimise transition: shrink/fade toward the dock. minimized is
      * set only when the animation completes (in wm_animate_all). */
     if (wm_in_transition(w)) {
-        w->anim_from = wm_dock_rect_for(w->app);
+        w->anim_from = wm_dock_rect_for(w);
         wm_reverse(w, WM_ANIM_MINIMIZE, 0, MOTION_EXIT);
     } else {
-        wm_transition(w, WM_ANIM_MINIMIZE, wm_dock_rect_for(w->app), w->rect, SPRING_ONE, 0, MOTION_EXIT);
+        wm_transition(w, WM_ANIM_MINIMIZE, wm_dock_rect_for(w), w->rect, SPRING_ONE, 0, MOTION_EXIT);
     }
 
     if (w->focused) { w->focused = false; wm_refocus_after(w); }
@@ -1596,7 +1597,7 @@ static void window_paint(window_t *w, bool transition) {
      * their title and icon fade. */
     if (wd >= WM_TITLE_LEFT + WM_BAR_RIGHT + 24 && ht >= TITLEBAR_H) {
         i32 iy = wy + (TITLEBAR_H - TK_BAR_ICON) / 2;
-        ui_app_icon(ui_icon_for_app(w->app), wx + WM_BAR_PAD_L, iy, TK_BAR_ICON);
+        shell_win_icon(w, wx + WM_BAR_PAD_L, iy, TK_BAR_ICON);
         if (!w->focused)                                  /* .win:not(.focus): icon at 75 % */
             gfx_rect_blend(wx + WM_BAR_PAD_L, iy, TK_BAR_ICON, TK_BAR_ICON, chrome->bar, 64);
         wm_draw_controls(w, chrome);

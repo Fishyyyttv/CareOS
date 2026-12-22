@@ -111,6 +111,7 @@ bool lx_is_mountpoint(const char *canon);
 int  lx_walk_at(const cred_t *c, const char *base, u64 base_dev, u64 base_ino, const char *path, u32 flags,
                 lx_node_t **out, char canon[LX_PATH_MAX], char last[LX_NAME_MAX + 1]);
 int  lx_vfs_mkfile_owned(const char *path, u32 mode, u32 uid, u32 gid, const void *data, u32 len);   /* the selftest's fixtures */
+int  lx_vfs_mksock_owned(const char *path, u32 mode, u32 uid, u32 gid, lx_node_t **out);   /* a socket's name; out held */
 int  lx_vfs_unlink_path(const char *path);
 bool lx_mount_at(u32 i, char *path, u32 cap, u32 *dev);   /* mount i: its path and root's dev */
 lx_node_t *lx_fs_dev_new(void);

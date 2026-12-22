@@ -19,4 +19,7 @@ bool lxk_text(lx_fd_t *f, const char *s, u32 n);                       /* a new 
 bool lxk_pipe(lx_fd_t *r, lx_fd_t *w);
 i64  lxk_pipe_read(lx_fd_t *r, u8 *b, u32 n);                          /* 0: over; -LX_EAGAIN */
 i64  lxk_pipe_write(lx_fd_t *w, const u8 *b, u32 n);                   /* -LX_EAGAIN, -LX_EPIPE */
+/* The guest's files, as the user who is logged in. */
+i64  lxk_file(const char *path, void *buf, u32 cap);                   /* a whole file: its length, or < 0 (also if it does not fit) */
+bool lxk_dir(const char *path, u64 *at, char name[256]);               /* the next name (at: 0 to begin); false: no more */
 #endif

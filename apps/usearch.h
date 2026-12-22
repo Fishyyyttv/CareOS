@@ -34,6 +34,8 @@
 #define CAREOS_USEARCH_H
 #include "pure.h"
 
+#define US_LINUX 0x10000u           /* us_result_t.id of a Linux program: this + its number (gui/wl/wl_apps.h) */
+
 /* Result kinds. Also bit positions in us_query_t.kinds. */
 enum {
     US_K_APP = 0, US_K_FILE, US_K_SETTING, US_K_COMMAND, US_K_HISTORY,

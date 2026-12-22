@@ -6,6 +6,7 @@
  * or Enter snaps the pick into the half; Esc, a click outside, a Flow switch or
  * Home dismisses it. Nothing is guessed: no window, no picker. */
 #include "snap_assist.h"
+#include "wl/wl_apps.h"
 #include "snapmath.h"
 #include "ui.h"
 #include "careshell.h"
@@ -130,9 +131,9 @@ void snap_assist_draw(void) {
         i32 lh1 = gfx_role_line_h(FONT_ROLE_UI, 1), lh0 = gfx_role_line_h(FONT_ROLE_UI, 0);
         i32 block = isz + TK_SP_3 + lh1 + lh0;
         i32 y = r.y + (r.h - block) / 2;
-        ui_app_icon(ui_icon_for_app(w->app), r.x + (r.w - isz) / 2, y, isz);
+        shell_win_icon(w, r.x + (r.w - isz) / 2, y, isz);
         y += isz + TK_SP_3;
-        const char *name = shell_app_name(w->app);
+        const char *name = shell_win_name(w);
         i32 nw = gfx_str_role_width(name, FONT_ROLE_UI, 1, FONT_W_BOLD);
         if (nw > r.w - 24) nw = r.w - 24;
         gfx_str_role_fit(r.x + (r.w - nw) / 2, y, r.w - 24, name, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);

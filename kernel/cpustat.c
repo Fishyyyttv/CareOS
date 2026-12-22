@@ -8,8 +8,14 @@ static volatile u64 s_ap_start[SMP_MAX_CPUS], s_ap_busy[SMP_MAX_CPUS];
 
 static inline u64 rdtsc64(void) { u32 lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
 
+#ifdef CAREOS_QA_WL
+u64 cpustat_prof[1000]; u32 cpustat_prof_n = 1000;   /* where the ticks found CPU 0, while n < 1000 */
+#endif
 void cpustat_tick(const registers_t *r, u32 task_idx) {
     s_ticks++;
+#ifdef CAREOS_QA_WL
+    if (r && cpustat_prof_n < 1000) cpustat_prof[cpustat_prof_n++] = (r->cs & 3u) ? 1 : *(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4 ? 0 : r->rip;
+#endif
     if (!r || (r->cs & 3u) != 0 || r->rip < 0x1000) return;      /* user code: busy */
     if (*(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4) {
         s_idle++;

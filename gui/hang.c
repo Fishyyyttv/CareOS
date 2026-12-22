@@ -1,6 +1,7 @@
 /* gui/hang.c -- the "Not responding" watchdog. See hang.h for what it can and
  * cannot do. */
 #include "hang.h"
+#include "wl/wl_apps.h"
 #include "ui.h"
 #include "tokens.h"
 #include "damage.h"
@@ -108,7 +109,7 @@ void hang_draw(window_t *w, i32 x, i32 y, i32 wd, i32 ht) {
     ui_shadow(L.card, TK_R_WINDOW, true);
     ui_card(L.card);
     char t[64];
-    ksprintf(t, "%s is not responding", shell_app_name(w->app));
+    ksprintf(t, "%s is not responding", shell_win_name(w));
     i32 tx = L.card.x + TK_SP_6, ty = L.card.y + TK_SP_6, tw = L.card.w - 2 * TK_SP_6;
     gfx_str_role_fit(tx, ty, tw, t, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
     ty += gfx_role_line_h(FONT_ROLE_UI, 2) + TK_SP_2;

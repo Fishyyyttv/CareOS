@@ -1,5 +1,6 @@
 /* CareOS gui/wl/wl_careos.c -- see wl_careos.h. */
 #include "wl_careos.h"
+#include "wl_apps.h"
 #include "wl_core.h"
 #include "clipboard.h"
 #include "canvas.h"
@@ -124,7 +125,8 @@ static void settle(window_t *w, u32 now) {
     wl_top_adopt(t);
 }
 static void title_of(window_t *w) {
-    const char *s = w->wl->title[0] ? w->wl->title : w->wl->app_id[0] ? w->wl->app_id : "Linux";
+    w->prog = (u16)wl_prog_of(w->wl->app_id);
+    const char *s = w->wl->title[0] ? w->wl->title : wl_prog_name(w->prog);
     u32 n = 0; while (s[n] && n < sizeof w->title - 1) n++;
     if (s[n]) while (n && ((u8)s[n] & 0xC0) == 0x80) n--;
     kmemcpy(w->title, s, n); w->title[n] = 0;

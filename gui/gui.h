@@ -343,6 +343,7 @@ typedef struct window {
     i32       wl_vw, wl_vh;    /* a size of its own the window took over */
     u32       wl_ms;           /* when it was asked */
     bool      wl_close;        /* it was asked to close */
+    u16       prog;            /* APP_LINUX: which program (gui/wl/wl_apps.h) */
 
     struct fs_node *fm_dir;
     u32             fm_sel;
@@ -779,7 +780,7 @@ void taskbar_draw(void);
 void taskbar_handle_mouse(mouse_t *m);
 bool taskbar_contains(i32 x, i32 y);
 bool taskbar_animate(const mouse_t *m);    /* dock auto-hide step; true while moving */
-bool taskbar_slot_rect(app_id_t app, rect_t *out);   /* the app's dock icon, false if the dock is hidden */
+bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out);   /* the app's dock icon, false if the dock is hidden */
 void wm_damage_window(const window_t *w);   /* window + shadow into this frame's damage */
 bool wm_drag_active(void);                  /* a window is being dragged */
 bool wm_busy(void);                        /* a window drag / resize / snap flyout is live */

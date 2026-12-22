@@ -1,0 +1,13 @@
+# what a window costs: nothing while it stands still, little while it moves
+start gtk3-demo
+windows 1
+wait 2500
+busy 10
+do close
+windows 0
+start /opt/careos-test/weston-simple-shm
+windows 1
+wait 1000
+busy 60
+do close
+windows 0

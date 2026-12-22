@@ -1,0 +1,29 @@
+# programs started from Home, with their own names, icons and places on the Shelf
+# want ok: program Widget Factory
+home
+wait 600
+shot home
+type widget fact
+wait 300
+shot search
+key 1c
+windows 1
+program Widget Factory
+home
+wait 300
+type gtk demo
+wait 200
+key 1c
+windows 2
+program GTK Demo
+slots 2
+start gtk3-demo
+windows 3
+slots 2
+wait 700
+shot shelf
+do close
+windows 2
+do logout
+wait 2000
+windows 0

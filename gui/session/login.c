@@ -6,6 +6,7 @@
  * bootstrap password, the guest session and account creation (Sign up). Only
  * the presentation is new. */
 #include "kernel.h"
+#include "../wl/wl_apps.h"
 #include "bootline.h"
 #include "motion.h"
 #include "session/session.h"
@@ -281,7 +282,7 @@ static void draw_signin(login_t *L, const llayout_t *o, const mouse_t *m) {
             for (int i = 0; i < MAX_WINDOWS && n < 4; i++) {
                 window_t *w = wm_get_window(i);
                 if (!w || !w->active || w->desktop != g_current_desktop) continue;
-                const char *nm = shell_app_name(w->app);
+                const char *nm = shell_win_name(w);
                 bool dup = false;
                 for (u32 k = 0; k < n; k++) if (!kstrcmp(names[k], nm)) dup = true;
                 if (!dup) names[n++] = nm;

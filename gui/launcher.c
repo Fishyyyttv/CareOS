@@ -19,6 +19,7 @@
 #include "canvas.h"
 #include "careshell.h"
 #include "gui.h"
+#include "wl/wl_apps.h"
 #include "ui.h"
 #include "tokens.h"
 #include "icon.h"
@@ -409,7 +410,7 @@ static const app_entry_t *entry_for_token(const char *tok) {
 /* A tile of the Apps grid: through its registry entry when it has one (so the
  * window is titled as everywhere else), else straight to the built-in. */
 static void home_open_app(u32 k) {
-    if (k >= HOME_NAPPS) return;
+    if (k >= HOME_NAPPS) { home_close(); wl_prog_start(wl_home_prog(k - HOME_NAPPS)); return; }
     const app_entry_t *e = entry_for_token(HOME_APPS[k].token);
     if (e) { home_open_entry(e); return; }
     home_close();
@@ -584,6 +585,7 @@ static void draw_results(i32 x, i32 y, i32 w, const mouse_t *m) {
         i32 ix = row.x + 10, iy = row.y + (row.h - 28) / 2;
         const app_entry_t *e = r->kind == US_K_APP ? appdb_find(r->payload) : NULL;
         if (e) entry_icon(e, ix, iy, 28);
+        else if (r->kind == US_K_APP && r->id >= US_LINUX) wl_prog_icon(r->id - US_LINUX, ix, iy, 28);
         else {
             gfx_rect_rounded(ix, iy, 28, 28, TK_R_CONTROL, g_theme->card);
             ui_glyph(r->glyph != US_GLYPH_NONE ? (ui_glyph_t)r->glyph : kind_glyph(r), ix + 6, iy + 6, 16, g_theme->dim);
@@ -697,8 +699,8 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
                 for (u32 k = 0; k < n && k < 4; k++) {
                     const char *sep = k == 0 ? "" : (k == n - 1 || k == 3) ? " and " : ", ";
                     u32 l = (u32)kstrlen(line);
-                    if (l + kstrlen(sep) + kstrlen(shell_app_name(ws[k]->app)) + 2 >= sizeof line) break;
-                    ksprintf(line + l, "%s%s", sep, shell_app_name(ws[k]->app));
+                    if (l + kstrlen(sep) + kstrlen(shell_win_name(ws[k])) + 2 >= sizeof line) break;
+                    ksprintf(line + l, "%s%s", sep, shell_win_name(ws[k]));
                 }
                 u32 l = (u32)kstrlen(line);
                 if (l + 1 < sizeof line) { line[l] = '.'; line[l + 1] = 0; }
@@ -799,7 +801,7 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
             window_t *wd = list[i];
             rect_t row = rect_make(x + 6, ly + 6 + (i32)i * HOME_ROW_H, colw - 12, HOME_ROW_H);
             if (hov(m, row)) gfx_rect_rounded(row.x, row.y, row.w, row.h, TK_R_BUTTON, g_theme->hover);
-            ui_app_icon(ui_icon_for_app(wd->app), row.x + 10, row.y + (row.h - 26) / 2, 26);
+            shell_win_icon(wd, row.x + 10, row.y + (row.h - 26) / 2, 26);
             row_meta(row, wd->title, wm_desktop_name(wd->desktop), wd->minimized ? "Tucked away" : "Open now", (i32)wd->desktop);
             hit(row, H_WINDOW, wd->instance_id);
         }
@@ -817,7 +819,8 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
         i32 rows_fit = (bottom - ay) / (HOME_APP_H + HOME_APP_GAP);
         if (rows_fit < 1) rows_fit = 1;
         s_apps_area = rect_make(ax - 8, ay, colw + 8, rows_fit * (HOME_APP_H + HOME_APP_GAP));
-        for (u32 i = 0; i < HOME_NAPPS; i++) {
+        for (u32 i = 0; i < HOME_NAPPS + wl_home_count(); i++) {       /* CareOS's own, then the Linux programs */
+            u32 prog = i < HOME_NAPPS ? 0 : wl_home_prog(i - HOME_NAPPS);
             i32 slot = (i32)i;
             if (slot / cols >= rows_fit) break;
             rect_t t = rect_make(ax - 8 + (slot % cols) * (HOME_APP_W + HOME_APP_GAP),
@@ -825,8 +828,9 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
             bool h = hov(m, t);
             i32 lift = h ? 2 : 0;
             if (h) gfx_rect_rounded_blend(t.x, t.y - lift, t.w, t.h, TK_R_WINDOW, g_theme->is_dark ? CD_WHITE : g_theme->ink, 15);
-            ui_app_icon(ui_icon_for_app(HOME_APPS[i].app), t.x + (t.w - HOME_APP_ICON) / 2, t.y + 8 - lift, HOME_APP_ICON);
-            const char *nm = HOME_APPS[i].label;
+            if (prog) wl_prog_icon(prog, t.x + (t.w - HOME_APP_ICON) / 2, t.y + 8 - lift, HOME_APP_ICON);
+            else ui_app_icon(ui_icon_for_app(HOME_APPS[i].app), t.x + (t.w - HOME_APP_ICON) / 2, t.y + 8 - lift, HOME_APP_ICON);
+            const char *nm = prog ? wl_prog_name(prog) : HOME_APPS[i].label;
             i32 lw = tw(nm, 1, FONT_W_BOLD);
             if (lw > t.w - 4) lw = t.w - 4;
             gfx_str_role_fit(t.x + (t.w - lw) / 2, t.y + 8 + HOME_APP_ICON + 8 - lift, t.w - 4, nm, g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);

@@ -17,6 +17,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "gui.h"
+#include "wl/wl_apps.h"
 #include "theme.h"
 #include "canvas.h"
 #include "ui.h"
@@ -129,6 +130,11 @@ void shell_launch(app_id_t app, const char *name) {
     wm_open(app, name ? name : shell_app_name(app), f.x + (f.w - ww) / 2, f.y + (f.h - wh) / 2, ww, wh);
 }
 
+const char *shell_win_name(const window_t *w) { return w->app == APP_LINUX ? wl_prog_name(w->prog) : shell_app_name(w->app); }
+void shell_win_icon(const window_t *w, i32 x, i32 y, i32 size) {
+    if (w->app == APP_LINUX) wl_prog_icon(w->prog, x, y, size); else ui_app_icon(ui_icon_for_app(w->app), x, y, size);
+}
+
 /* A further window of an app that can have several (Files, Notes). */
 void shell_launch_new(app_id_t app) {
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
@@ -147,7 +153,7 @@ void shell_launch_new(app_id_t app) {
 
 /* What a click in the shell asks the desktop to do (careshell_post). */
 static void do_launch(u32 app, u32 b)     { (void)b; shell_launch((app_id_t)app, shell_app_name((app_id_t)app)); }
-static void do_launch_new(u32 app, u32 b) { (void)b; shell_launch_new((app_id_t)app); }
+static void do_launch_new(u32 app, u32 prog) { if (app == APP_LINUX) wl_prog_start(prog); else shell_launch_new((app_id_t)app); }
 static void do_flow(u32 d, u32 b)         { (void)b; wm_switch_desktop(d); }
 static void do_flow_new(u32 a, u32 b)     { (void)a; (void)b; wm_desktop_new(); }
 static void do_flow_layout(u32 d, u32 save) { wm_flow_layout_cmd(d, save != 0); }
@@ -184,7 +190,7 @@ static void do_window(u32 inst, u32 toggle) {
 
 /* ---- Layout ------------------------------------------------------------------------- */
 #define SLOT_MAX 20
-typedef struct { rect_t rect; app_id_t app; window_t *win; } shelf_slot_t;
+typedef struct { rect_t rect; app_id_t app; u16 prog; window_t *win; } shelf_slot_t;
 typedef struct {
     rect_t bar, home, overview, pill, status, clock, focus, later, pip, bell;
     bool   has_focus, has_later, has_pip, net, sound, night;
@@ -301,9 +307,9 @@ static void shelf_layout(shelf_t *L) {
         window_t *w = wm_get_window(i);
         if (!w || !w->active || !wm_on_current_desktop(w)) continue;
         bool seen = false;
-        for (int k = 0; k < L->n; k++) if (L->slots[k].app == w->app) { seen = true; break; }
+        for (int k = 0; k < L->n; k++) if (L->slots[k].app == w->app && L->slots[k].prog == w->prog) { seen = true; break; }
         if (seen) continue;
-        L->slots[L->n].app = w->app;
+        L->slots[L->n].app = w->app; L->slots[L->n].prog = w->prog;
         L->slots[L->n].win = w;
         L->n++;
     }
@@ -540,7 +546,7 @@ static void bars_paint(const shelf_t *LP) {
         i32 lift = (hov && !s_pressed) ? 2 : 0;                    /* hover lifts the target 2 px */
         if (act || hov) gfx_rect_rounded(r.x, r.y - lift, r.w, r.h, TK_R_SHELF, tk_hover(shelf));
         i32 ix = r.x + (r.w - SH_ICON) / 2, iy = r.y + (r.h - SH_ICON) / 2 - lift;
-        ui_app_icon(ui_icon_for_app(s->app), ix, iy, SH_ICON);
+        if (s->app == APP_LINUX) wl_prog_icon(s->prog, ix, iy, SH_ICON); else ui_app_icon(ui_icon_for_app(s->app), ix, iy, SH_ICON);
         if (w && w->minimized)                                     /* a faded icon means minimized */
             gfx_rect_rounded_blend(ix, iy, SH_ICON, SH_ICON, (SH_ICON * 27 + 50) / 100, act || hov ? tk_hover(shelf) : shelf, 115);
         /* Running mark: 3 px tall, 3 px off the button's bottom; 5 px --tx3 when
@@ -616,7 +622,7 @@ static u32 bars_key(const shelf_t *L) {
     k = mix_text(mix_text(mix_text(mix_text(k, L->time_s), L->date_s), L->later_s), wm_desktop_name(g_current_desktop));
     for (int i = 0; i < L->n; i++) {
         const window_t *w = L->slots[i].win;
-        k = mix_rect(mix_key(k, (u32)L->slots[i].app | (w ? 1u << 16 : 0u) | (w && w->focused ? 1u << 17 : 0u) | (w && w->minimized ? 1u << 18 : 0u)), L->slots[i].rect);
+        k = mix_rect(mix_key(k, (u32)L->slots[i].app | (u32)L->slots[i].prog << 20 | (w ? 1u << 16 : 0u) | (w && w->focused ? 1u << 17 : 0u) | (w && w->minimized ? 1u << 18 : 0u)), L->slots[i].rect);
     }
     return L->spatial ? cmd_key(k) : k;
 }
@@ -697,7 +703,7 @@ void taskbar_draw(void) {
         if (over(L.overview)) tip = "Overview";
         if (over(L.bell)) { tip = notify_dnd() ? "Notifications (Do Not Disturb)" : "Notifications"; at = L.bell; }
         for (int i = 0; i < L.n && !tip; i++)
-            if (over(L.slots[i].rect)) { tip = shell_app_name(L.slots[i].app); at = L.slots[i].rect; }
+            if (over(L.slots[i].rect)) { tip = L.slots[i].app == APP_LINUX ? wl_prog_name(L.slots[i].prog) : shell_app_name(L.slots[i].app); at = L.slots[i].rect; }
         if (L.spatial) {
             if (over(L.add))  { tip = "Add a window"; at = L.add; }
             if (over(L.tidy)) { tip = "Tidy up"; at = L.tidy; }
@@ -890,15 +896,15 @@ static void flowmenu_draw(void) {
         /* Meta: what is open there ("Editor, Terminal"), or "Nothing open". */
         char meta[96]; meta[0] = 0;
         {
-            app_id_t seen[MAX_WINDOWS]; u32 ns = 0;
+            const window_t *seen[MAX_WINDOWS]; u32 ns = 0;
             for (int k = 0; k < MAX_WINDOWS; k++) {
                 window_t *w = wm_get_window(k);
                 if (!w || !w->active || w->desktop != i) continue;
                 bool dup = false;
-                for (u32 s = 0; s < ns; s++) if (seen[s] == w->app) { dup = true; break; }
+                for (u32 s = 0; s < ns; s++) if (shell_same_app(seen[s], w)) { dup = true; break; }
                 if (dup) continue;
-                seen[ns++] = w->app;
-                const char *nm = shell_app_name(w->app);
+                seen[ns++] = w;
+                const char *nm = shell_win_name(w);
                 if (kstrlen(meta) + kstrlen(nm) + 3 >= sizeof meta) break;
                 if (meta[0]) kstrcat(meta, ", ");
                 kstrcat(meta, nm);
@@ -1395,6 +1401,7 @@ static void do_pin_app(u32 d, u32 a) {
     char msg[112];
     app_id_t app = (app_id_t)a;
     const char *flow = wm_desktop_name(d);
+    if (app == APP_LINUX) { notify_push("Shelf", "Linux programs open from Home and cannot be pinned yet.", g_theme->ac); return; }
     if (app == APP_SCRIPT) { notify_push("Shelf", "Installed apps open from Home and cannot be pinned yet.", g_theme->ac); return; }
     int r = pins_toggle(d, app);
     if (r < 0) ksprintf(msg, "%s already has %u pinned apps. Unpin one first.", flow, (u32)SP_PIN_MAX);
@@ -1475,12 +1482,12 @@ bool shelf_handle_mouse(mouse_t *m) {
         /* Click to open, focus or tuck away. Shift-click opens another window
          * of an app that can have several; with several open, a click on the
          * one in front moves to the next. */
-        app_id_t app = L.slots[i].app;
-        if (keyboard_shift_held() && wm_app_multi(app)) { careshell_post(do_launch_new, app, 0); return true; }
+        app_id_t app = L.slots[i].app; u32 prog = L.slots[i].prog;
+        if (keyboard_shift_held() && wm_app_multi(app)) { careshell_post(do_launch_new, app, prog); return true; }
         window_t *front = NULL, *next = NULL; u32 count = 0;
         for (int k = 0; k < MAX_WINDOWS; k++) {
             window_t *o = wm_get_window(k);
-            if (!o || !o->active || o->app != app || !wm_on_current_desktop(o)) continue;
+            if (!o || !o->active || o->app != app || o->prog != prog || !wm_on_current_desktop(o)) continue;
             count++;
             if (o->focused && !o->minimized) front = o;
         }
@@ -1490,7 +1497,7 @@ bool shelf_handle_mouse(mouse_t *m) {
                 for (int k = 0; k < MAX_WINDOWS; k++) {
                     window_t *o = wm_get_window(k);
                     if (o == front) { after = true; continue; }
-                    if (after && o && o->active && o->app == app && wm_on_current_desktop(o)) { next = o; break; }
+                    if (after && o && o->active && o->app == app && o->prog == prog && wm_on_current_desktop(o)) { next = o; break; }
                 }
             if (next) { careshell_post(do_window, next->instance_id, 0); return true; }
         }
@@ -1545,12 +1552,13 @@ bool taskbar_animate(const mouse_t *m) {
 
 /* Where an app's Shelf icon is right now: the point its window travels to when
  * it is minimized and comes back from. */
-bool taskbar_slot_rect(app_id_t app, rect_t *out) {
+u32 taskbar_slots(void) { shelf_t L; shelf_layout(&L); u32 n = 0; for (int i = 0; i < L.n; i++) n += L.slots[i].app == APP_LINUX; return n; }   /* QA */
+bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out) {
     if (shelf_hidden()) return false;
     shelf_t L;
     shelf_layout(&L);
     for (int i = 0; i < L.n; i++)
-        if (L.slots[i].app == app && L.slots[i].rect.w) { *out = L.slots[i].rect; return true; }
+        if (L.slots[i].app == app && L.slots[i].prog == prog && L.slots[i].rect.w) { *out = L.slots[i].rect; return true; }
     return false;
 }
 

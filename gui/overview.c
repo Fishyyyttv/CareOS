@@ -20,6 +20,7 @@
 #include "canvas.h"
 #include "kernel.h"
 #include "gui.h"
+#include "wl/wl_apps.h"
 #include "ui.h"
 #include "tokens.h"
 #include "damage.h"
@@ -381,12 +382,12 @@ void overview_draw(mouse_t *m) {
             }
             draw_thumb(w, b, w->instance_id == s_hover_inst && p >= SPRING_ONE - 64, false, 255);
             if (p >= SPRING_ONE * 7 / 8) {                            /* .ovlbl: icon 18 + app name */
-                const char *nm = shell_app_name(w->app);
+                const char *nm = shell_win_name(w);
                 if (w->app == APP_SCRIPT || !kstrcmp(nm, "App")) nm = w->title;
                 i32 nw = gfx_str_role_width(nm, FONT_ROLE_UI, 1, FONT_W_BOLD);
                 i32 lw = 18 + 7 + nw, lx = V.dst[i].x + fx + (V.dst[i].w - lw) / 2, ly = V.dst[i].y + V.dst[i].h + 8;
                 if (lw > V.dst[i].w) { lx = V.dst[i].x + fx; nw = V.dst[i].w - 25; }
-                ui_app_icon(ui_icon_for_app(w->app), lx, ly, 18);
+                shell_win_icon(w, lx, ly, 18);
                 gfx_str_role_fit(lx + 25, gfx_role_label_y(ly, 18, FONT_ROLE_UI, 1, FONT_W_REGULAR), nw, nm, g_theme->ink,
                                  FONT_ROLE_UI, 1, FONT_W_BOLD);
             }

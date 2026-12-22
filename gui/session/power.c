@@ -9,6 +9,7 @@
  * a restart (that needs the session file), so the dialog says exactly that
  * instead of promising "your Flows are saved". */
 #include "kernel.h"
+#include "../wl/wl_apps.h"
 #include "session/session.h"
 #include "glass.h"
 #include "tokens.h"
@@ -128,7 +129,7 @@ power_choice_t session_power_menu(mouse_t *m, bool from_login) {
                 for (int k = 0; k < MAX_WINDOWS && ns < 4; k++) {
                     window_t *w = wm_get_window(k);
                     if (!w || !w->active || w->desktop != i) continue;
-                    const char *nm = shell_app_name(w->app);
+                    const char *nm = shell_win_name(w);
                     bool dup = false;
                     for (u32 q = 0; q < ns; q++) if (!kstrcmp(seen[q], nm)) dup = true;
                     if (dup) continue;

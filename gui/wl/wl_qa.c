@@ -8,6 +8,7 @@
  *   pix X Y RRGGBB | popups N | cursor KIND | do max|min|close|full|snap|restore|logout | drag X Y DX DY
  *   fps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
 #include "wl_careos.h"
+#include "wl_apps.h"
 #ifndef CAREOS_QA_WL
 void wl_win_qa(void) {}
 #else
@@ -102,6 +103,20 @@ static bool step(u32 now) {                                 /* true: on to the n
     }
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
     if (word(&p, "windows")) { ksprintf(got, "%u", count()); return settled(count() == (u32)num(&p), now, 8000, got); }
+    if (word(&p, "slots")) { u32 taskbar_slots(void); u32 n = taskbar_slots(); ksprintf(got, "%u", n); return settled(n == (u32)num(&p), now, 3000, got); }
+    if (word(&p, "home")) { launcher_open = true; gui_damage_all_qa(); return true; }
+    if (word(&p, "program")) return settled(w && !kstrcmp(shell_win_name(w), p), now, 3000, w ? shell_win_name(w) : "no window");
+    if (word(&p, "busy")) {                                  /* the processor over 3 s: at most this many % */
+        extern u64 cpustat_prof[]; extern u32 cpustat_prof_n; static bool on;
+        if (!on) { on = true; cpustat_prof_n = 0; return false; }
+        if (now - s_since < 3000) return false;
+        on = false; u32 n = cpustat_prof_n, idle = 0, user = 0; cpustat_prof_n = 1000;
+        for (u32 i = 0; i < n; i++) { idle += !cpustat_prof[i]; user += cpustat_prof[i] == 1; }
+        for (u32 i = 0; i < n; i++) if (cpustat_prof[i] > 1) { if (!(i % 16)) serial_write("\n[prof]"); ksprintf(got, " %lx", cpustat_prof[i]); serial_write(got); }
+        serial_write("\n");
+        u32 b = n ? (n - idle) * 100 / n : 100; ksprintf(got, "%u%% busy, %u%% in programs", b, n ? user * 100 / n : 0);
+        bool ok = b <= (u32)num(&p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", got); return true;
+    }
     if (word(&p, "popups")) { ksprintf(got, "%u", wl_popup_count()); return settled(wl_popup_count() == (u32)num(&p), now, 3000, got); }
     if (word(&p, "title")) return settled(w && !kstrcmp(w->title, p), now, 3000, w ? w->title : "no window");
     if (word(&p, "focus")) { window_t *f = wm_focused(); return settled((f && f->app == APP_LINUX) == (p[0] == 'a'), now, 3000, f ? f->title : "nothing"); }
