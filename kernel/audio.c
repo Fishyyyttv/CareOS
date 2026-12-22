@@ -23,6 +23,8 @@
 #define HW_MASK         (AUDIO_RING_FRAMES - 1)
 #define TARGET_FRAMES   7200u           /* ~150 ms of lead */
 #define MAX_PUMP_FRAMES 4096u
+#define SAFE_FRAMES     960u            /* 20 ms: never less than this ahead */
+#define DRY_TICKS       12u
 #define FADE_FRAMES     240u            /* 5 ms fade in / out */
 #define GAIN_ONE        65536           /* Q16 unity */
 #define GAIN_SLEW       (GAIN_ONE / 480) /* full-scale gain change takes 10 ms */
@@ -34,6 +36,7 @@ typedef struct {
     u32   rate;
     char  name[AUDIO_NAME_MAX];
     volatile u32 rd, wr;                 /* monotonic frame counters */
+    u8    dry;                           /* ticks it has been empty */
     u32   fade_from;                     /* frames [fade_from, +FADE) ramp in */
     i32   g_cur;                         /* gliding gain, Q16 */
     /* resampler state (16.16 phase, previous source frame) */
@@ -65,12 +68,17 @@ static i16  g_tap[TAP_MASK + 1];
 static volatile u32 g_tap_until;         /* ms */
 static u32  g_loud_until;                /* abs frame just after the last non-silent one written */
 
+#ifdef AUDIO_HOST_TEST
+static u64 irq_save(void) { return 0; }
+static void irq_restore(u64 f) { (void)f; }
+#else
 static inline u64 irq_save(void) {
     u64 f; __asm__ volatile ("pushfq; cli; pop %0" : "=r"(f) :: "memory"); return f;
 }
 static inline void irq_restore(u64 f) {
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
+#endif
 
 /* perceptual (square-law) volume -> Q16 gain */
 static i32 vol_gain(u8 pct) { if (pct > 100) pct = 100; return (i32)(((u32)pct * pct * (u32)GAIN_ONE) / 10000u); }
@@ -143,7 +151,7 @@ int audio_stream_open(const char *name, u32 rate, u8 channels, u8 bits, u8 kind,
         if (s->used) continue;
         s->used = true; s->closing = false; s->muted = false;     /* claim slot first */
         s->rd = s->wr = 0; s->kind = kind; s->volume = 100; s->level = 0;
-        s->fade_from = 0; s->g_cur = vol_gain(100);
+        s->dry = 0; s->fade_from = 0; s->g_cur = vol_gain(100);
         s->ch = channels; s->bits = bits; s->rate = rate; s->owner = owner_tid;
         s->step = (u32)(((u64)rate << 16) / AUDIO_RATE);
         if (!s->step) s->step = 1;
@@ -320,6 +328,18 @@ void audio_pump(void) {
     u32 n = (u32)want > MAX_PUMP_FRAMES ? MAX_PUMP_FRAMES : (u32)want;
     if (n > AUDIO_RING_FRAMES - (u32)queued - 64) n = AUDIO_RING_FRAMES - (u32)queued - 64;
 
+    /* The lead is built from sound: where a stream's writer has not been by yet,
+     * silence is put in only when the card would run dry otherwise. */
+    for (u32 k = 0; k < AUDIO_MAX_STREAMS; k++) {
+        stream_t *s = &g_st[k];
+        if (!s->used || s->closing || s->feed || !s->wr) continue;
+        u32 have = s->wr - s->rd, least = queued < (i32)SAFE_FRAMES ? SAFE_FRAMES - (u32)queued : 0;
+        if (have) s->dry = 0; else if (s->dry < DRY_TICKS) s->dry++; else continue;      /* it has stopped: the others need their lead */
+        if (have < least) have = least;
+        if (n > have) n = have;
+    }
+    if (!n) { busy = false; return; }
+
     kmemset(g_mix, 0, n * 2 * sizeof(i32));
     for (u32 k = 0; k < AUDIO_MAX_STREAMS; k++) {
         stream_t *s = &g_st[k];
@@ -398,6 +418,7 @@ void audio_init(void) {
     }
 }
 
+#ifndef AUDIO_HOST_TEST
 /* ── WAV ───────────────────────────────────────────────────────────────────── */
 static u32 rd32(const u8 *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
 static u32 rd16(const u8 *p) { return p[0] | (p[1] << 8); }
@@ -537,4 +558,5 @@ void audio_selftest(void) {
     serial_write("[audio-test] startup sound at t=4.5s\n");
     (void)b;
 }
+#endif
 #endif

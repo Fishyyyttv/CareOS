@@ -29,5 +29,6 @@ one() {
   while read -r re; do grep -aqE -- "$re" "$log" && bad="$bad"$'\n'"should not have said: $re"; done < <(sed -n 's/^# never //p' "$Q/$n.txt")
   if [ -z "$(echo "$bad" | tr -d '\n')" ]; then echo "ok    $n ($((i / 4)) s)"; else echo "FAIL  $n ($((i / 4)) s)"; echo "$bad" | sed '/^$/d; s/^/        /'; return 1; fi
 }
+if grep -q "^# bench" $(printf "qa/linux/desk/%s.txt " "${@%%@*}") 2>/dev/null; then python3 qa/linux/benchserver.py /mnt/d/careos_work/vbox-qa/www > $Q/bench.txt & BS=$!; trap "kill $BS; grep bench $Q/bench.txt" EXIT; fi
 [ $# = 0 ] && set -- $(cd qa/linux/desk; ls *.txt | sed 's/.txt$//')
 pids=(); r=0; for n in "$@"; do one "$n" & pids+=($!); done; for p in "${pids[@]}"; do wait $p || r=1; done; exit $r

@@ -5,6 +5,8 @@
 
 #define R SCHED_RUNNABLE
 #define H SCHED_HIGH
+static u64 V[16], M;                             /* nobody has used anything: a plain circle */
+#define sched_pick(t, n, cur, resume, over) sched_pick(t, V, &M, n, cur, resume, over)
 int main(void) {
     u32 resume = 0;
     /* Round robin: the next runnable one after the current, wrapping, itself last. */
@@ -34,6 +36,42 @@ int main(void) {
           if (back != cur + 1 || !left[cur]) left[cur] = 5;
       }
       for (int i = 0; i < 7; i++) assert(got[i] == (t[i] & H ? 0u : 1000u)); }
+    /* The desktop (0) sleeps to every fourth tick beside nine busy programs: it is there at each beat for a
+     * short job; one that never ends takes turns, and the programs get theirs. */
+    for (int hog = 0; hog < 2; hog++) {
+        u8 t[10]; u32 cur = 1, left[10], got[10] = { 0 }, gap = 0, since = 0; u8 beat = 0; bool sleeps = true; resume = 0;
+        for (int i = 0; i < 10; i++) { t[i] = i ? R : 0; left[i] = 2; }
+        for (int tick = 1; tick <= 9000; tick++) {
+            got[cur]++; if (left[cur]) left[cur]--;
+            bool over = !left[cur];
+            if (!cur) { beat = sched_beat_tick(beat); gap = since > gap ? since : gap; since = 0; if (!hog) { sleeps = true; over = true; } } else since++;
+            if (sleeps && tick % 4 == 0) { sleeps = false; beat = SCHED_BEAT; }
+            t[0] = sleeps ? 0 : beat ? R | H : R;
+            if (over || sched_preempts(t, 10, cur)) { u32 back = resume, was = cur; cur = sched_pick(t, 10, cur, &resume, over); if (cur != was || over) if (back != cur + 1 || !left[cur]) left[cur] = 2; }
+        }
+        assert(gap <= (hog ? 18u : 4u)); assert(got[0] >= (hog ? 850u : 2240u));
+        for (int i = 1; i < 10; i++) assert(got[i] > 700);
+    }
+    /* Whoever has had least goes next. Five programs never pause; one (5) wants a tick every ten, one (6) half
+     * of all the time in single ticks: 5 never waits longer than one turn, 6 gets no more than its share. */
+#undef sched_pick
+    { u64 v[7] = { 0 }, low = 0; u8 t[7]; u32 cur = 0, left = 2, got[7] = { 0 }, wait = 0, worst = 0, sleep5 = 0, sleep6 = 0; resume = 0;
+      for (int i = 0; i < 7; i++) t[i] = R;
+      for (int tick = 1; tick <= 14000; tick++) {
+          got[cur]++; v[cur] += 1000; left--; bool over = !left;
+          if (cur == 5) { if (wait > worst && tick > 100) worst = wait; wait = 0; t[5] = 0; sleep5 = 9; over = true; } else if (t[5]) wait++;
+          if (cur == 6) { t[6] = 0; sleep6 = 1; over = true; }
+          else if (sleep6 && !--sleep6) { t[6] = R; v[6] = sched_placed(v[6], low, 1000); }
+          if (cur != 5 && sleep5 && !--sleep5) { t[5] = R; v[5] = sched_placed(v[5], low, 1000); }
+          if (over) { cur = sched_pick(t, v, &low, 7, cur, &resume, true); left = 2; }
+      }
+      assert(worst <= 3 && got[5] > 1100);                        /* a turn is two ticks */
+      for (int i = 0; i < 5; i++) assert(got[i] > 1800 && got[i] < 2700);
+      assert(got[6] > 1500 && got[6] < 3400); }
+    /* One that slept for long brings no old rights along, one that ran alone for long no old debts. */
+    assert(sched_placed(0, 1000000, 1000) == 1000000 - SCHED_BONUS * 1000 && sched_placed(9000000, 1000000, 1000) == 1000000 + SCHED_DEBT * 1000);
+    assert(sched_placed(1000500, 1000000, 1000) == 1000500 && sched_placed(5, 100, 1000) == 5);
+#define sched_pick(t, n, cur, resume, over) sched_pick(t, V, &M, n, cur, resume, over)
     /* Nothing runnable: stay. */
     { u8 t[] = { 0, 0 }; assert(sched_pick(t, 2, 1, &resume, false) == 1); }
     assert(sched_preempts((u8[]){ R, R | H }, 2, 0));

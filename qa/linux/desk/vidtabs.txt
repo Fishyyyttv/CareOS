@@ -1,0 +1,12 @@
+# mem 4096
+# bench
+# a 720p60 video from this PC and two tabs that work: Firefox itself counts the pictures
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.2:18090/v?h=720 http://10.0.2.2:18090/work http://10.0.2.2:18090/work
+windows 1 30000
+wait 22000
+lag 1000
+busy 100
+lag 1000
+busy 100
+shot vidtabs
+wait 300

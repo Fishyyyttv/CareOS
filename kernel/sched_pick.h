@@ -1,6 +1,7 @@
 /* kernel/sched_pick.h -- which task runs next (pure; host-tested).
- * Round robin, except that a runnable high-priority task goes first, and the
- * task it interrupted then continues with what is left of its turn. */
+ * Whoever has had the least time goes next, in a circle among equals; but a
+ * runnable high-priority task goes first, and the task it interrupted then
+ * continues with what is left of its turn. */
 #ifndef CAREOS_SCHED_PICK_H
 #define CAREOS_SCHED_PICK_H
 #include "pure.h"
@@ -22,7 +23,16 @@ static inline bool sched_preempts(const u8 *t, u32 n, u32 cur) {
  * nobody's. If that turn is over, the circle goes on behind that task: not from
  * it again, and not from wherever the high-priority one happens to be. */
 #define SCHED_OVER 0x80000000u
-static inline u32 sched_pick(const u8 *t, u32 n, u32 cur, u32 *resume, bool over) {
+/* used[i]: the time i has had. *low: about what everybody has had by now. A task
+ * that wakes is placed near that: a little ahead, so that who sleeps a lot does
+ * not wait behind the busy ones, without rights or debts from long ago. */
+#define SCHED_BONUS 3u                  /* ticks */
+#define SCHED_DEBT  12u
+static inline u64 sched_placed(u64 used, u64 low, u64 tick) {
+    u64 from = low > SCHED_BONUS * tick ? low - SCHED_BONUS * tick : 0, to = low + SCHED_DEBT * tick;
+    return used < from ? from : used > to ? to : used;
+}
+static inline u32 sched_pick(const u8 *t, const u64 *used, u64 *low, u32 n, u32 cur, u32 *resume, bool over) {
     if (sched_runs_first(t[cur])) return cur;
     for (u32 i = 0; i < n; i++)
         if (sched_runs_first(t[i])) {
@@ -31,15 +41,18 @@ static inline u32 sched_pick(const u8 *t, u32 n, u32 cur, u32 *resume, bool over
         }
     u32 back = *resume, from = cur;
     *resume = 0;
-    if (back && (back & ~SCHED_OVER) <= n && (t[cur] & SCHED_HIGH)) {
+    if (back && (back & ~SCHED_OVER) <= n) {                /* cur went first, and may no longer */
         from = (back & ~SCHED_OVER) - 1;
         if (!(back & SCHED_OVER) && (t[from] & SCHED_RUNNABLE)) return from;
     }
+    u32 best = n;
     for (u32 i = 1; i <= n; i++) {
         u32 k = (from + i) % n;
-        if (t[k] & SCHED_RUNNABLE) return k;
+        if ((t[k] & SCHED_RUNNABLE) && (best == n || used[k] < used[best])) best = k;
     }
-    return cur;
+    if (best == n) return cur;
+    if (used[best] > *low) *low = used[best];
+    return best;
 }
 
 /* Who sleeps most of the time and is needed at once when woken (a sound or an
@@ -55,6 +68,14 @@ static inline void sched_use_roll(sched_use_t *u, u32 ms) {
     u->was = w == u->win + 1 ? u->now : 0; u->now = 0; u->win = w;
 }
 static inline void sched_use_tick(sched_use_t *u, u32 ms) { sched_use_roll(u, ms); if (u->now < 255) u->now++; if (u->first) u->first--; }
+/* The desktop: after its sleep to the next beat of the screen it goes first, but
+ * only for so many ticks; a longer job then takes turns like the rest. */
+#define SCHED_BEAT 3u
+static inline u8 sched_beat_tick(u8 left) { return left ? (u8)(left - 1) : 0; }
+/* A Linux thread's turn: many of them take turns, so it is short (the desktop's
+ * own tasks keep 50 ms). */
+#define SCHED_LINUX_MS 8u
+
 /* All of them together stay first for so many ticks in a row at most; then those
  * who take turns get one. (Threads that end and start all the time each look light.) */
 #define SCHED_FIRST_ROW 4u

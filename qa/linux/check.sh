@@ -4,6 +4,9 @@
 # Host unit tests for the layer run at the same time.
 set -u
 D=$(cd "$(dirname "$0")" && pwd); R=$(cd "$D/../.." && pwd)
+# An earlier run's logs are never judged.
+rm -f "$D/last-serial.log"
+: > /tmp/lxcheck-host.log && : > /tmp/lxcheck-run.log || { echo "check: cannot write its logs (they belong to another user), NOT RUN"; exit 2; }
 ( cd "$R" && for t in lx_elf lx_stack lx_mm pageref ext2v; do make -s build/host/test_$t >/dev/null 2>&1 && ./build/host/test_$t || echo "HOSTFAIL $t"; done ) > /tmp/lxcheck-host.log 2>&1 &
 HP=$!
 bash "$D/run.sh" "${1:-180}" "${@:2}" > /tmp/lxcheck-run.log 2>&1

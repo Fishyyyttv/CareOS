@@ -1377,9 +1377,9 @@ void gui_run(void) {
             if (on_beat) wl_win_frame();
             wl_win_flush();
             if (sched_other_ready()) {
-                /* Background work (page loads, DOOM) gets the rest of this
-                 * frame; its short time slice brings us back quickly. */
-                task_yield();
+                /* Background work (page loads, DOOM, Linux programs) gets the rest
+                 * of this frame; the next one begins on time. */
+                task_rest_until((timer_ms() / GUI_FRAME_MIN_MS + 1) * GUI_FRAME_MIN_MS);
             } else {
                 perf_idle_begin();
                 __asm__ volatile("sti; hlt");

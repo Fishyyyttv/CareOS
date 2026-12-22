@@ -84,6 +84,7 @@ typedef struct tcb {
     bool high;              /* runs before everyone else (sched_pick.h) */
     u32  wake_at;           /* timed block: timer_ms() deadline, 0 = none */
     sched_use_t use;        /* Linux threads: light sleepers go first */
+    u8   beat;              /* ticks it still goes first: task_rest_until */
     bool glance;            /* this timed wake only looks around: no hurry */
 
     /* crash isolation: why/how the task ended and who launched it */
@@ -184,6 +185,16 @@ void signal_send(u32 task_id, u32 sig) {
 }
 
 static sched_row_t s_row;
+static u64 s_used[MAX_TASKS], s_low, s_since, s_ticklen = 1000000;      /* processor time, in TSC cycles */
+static inline u64 tsc(void) { u32 lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
+static void charge(const registers_t *r, bool tick) {                /* the time since the last look to who had it, unless it idled */
+    static u64 last; u64 now = tsc();
+    if (tick) { u64 d = now - last; if (last && d < s_ticklen * 64) s_ticklen = s_ticklen - s_ticklen / 16 + d / 16; last = now; }
+    bool idled = r && !(r->cs & 3) && r->rip > 0x1000 && *(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4;
+    if (!idled && now > s_since) s_used[current_task] += now - s_since;
+    s_since = now;
+}
+static void woke(u32 i) { sched_use_woke(&tasks[i].use, timer_ms()); s_used[i] = sched_placed(s_used[i], s_low, s_ticklen); }
 static bool light(const tcb_t *t) { return t->use.first && t->personality == TASK_PERS_LINUX; }
 enum { RUN_YIELD, RUN_TICK, RUN_WOKEN };            /* why now: the task gives way, the timer, or a device's interrupt woke someone */
 static void scheduler_run(registers_t *r, int why) {
@@ -192,7 +203,8 @@ static void scheduler_run(registers_t *r, int why) {
     if (!sched_ready || task_count == 0) return;
 
     tcb_t *cur = &tasks[current_task];
-    if (hardware_tick) { cur->total_ticks++; sched_row_tick(&s_row, light(cur)); sched_use_tick(&cur->use, timer_ms()); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
+    charge(r, hardware_tick);
+    if (hardware_tick) { cur->total_ticks++; sched_row_tick(&s_row, light(cur)); sched_use_tick(&cur->use, timer_ms()); cur->beat = sched_beat_tick(cur->beat); cpustat_tick(r, current_task); }   /* Monitor's busy / idle */
 
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
      * and wake timed sleepers whose deadline has passed. Task 0 is the desktop:
@@ -208,7 +220,7 @@ static void scheduler_run(registers_t *r, int why) {
         if (t->state == TASK_BLOCKED && t->wake_at && (i32)(timer_ms() - t->wake_at) >= 0) {
             t->wake_at = 0;
             t->state   = TASK_READY;
-            if (!t->glance) sched_use_woke(&t->use, timer_ms());
+            if (!t->glance) woke(i); else s_used[i] = sched_placed(s_used[i], s_low, s_ticklen);
         }
     }
     if (cur->pending_signals & (1u << SIGINT)) {
@@ -216,11 +228,12 @@ static void scheduler_run(registers_t *r, int why) {
         kb_push_char(0x03);  /* ETX → shell sees Ctrl+C */
     }
 
+    if (why == RUN_YIELD && cur->state == TASK_RUNNING) cur->beat = 0;       /* it gives way */
     u8 view[MAX_TASKS];
     bool favour = sched_row_ok(&s_row);
     for (u32 i = 0; i < task_count; i++)
         view[i] = (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
-                       (tasks[i].high || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u));
+                       (tasks[i].high || tasks[i].beat || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u));
 
     bool over = true;
     if (why == RUN_WOKEN && cur->state == TASK_RUNNING) {
@@ -233,8 +246,9 @@ static void scheduler_run(registers_t *r, int why) {
         if (!over && !sched_preempts(view, task_count, current_task)) return;
     }
 
+    if (why == RUN_YIELD) view[current_task] &= (u8)~SCHED_RUNNABLE;          /* others, if there are any */
     u32 back = s_resume;
-    u32 next = sched_pick(view, task_count, current_task, &s_resume, over);
+    u32 next = sched_pick(view, s_used, &s_low, task_count, current_task, &s_resume, over);
 
     sched_row_next(&s_row, light(&tasks[next]));
     if (next == current_task) {
@@ -339,6 +353,7 @@ int task_create(const char *name, task_func_t fn) {
     t->rsp = (u64)sp;
     __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
 
+    s_used[task_count] = s_low;
     task_count++;
     return (int)(task_count - 1);
 }
@@ -389,6 +404,7 @@ int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) 
     t->rsp = (u64)sp;
     __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
 
+    s_used[slot] = s_low;
     if (slot == task_count) task_count++;
     return (int)slot;
 }
@@ -475,12 +491,14 @@ bool task_restart(int idx, task_func_t fn) {
     t->pending_signals = t->wake_at = t->held = 0;
     t->task_killed = t->cleaned = false;
     t->exit_signal = t->exit_code = 0;
+    s_used[idx] = s_low;
     t->ticks_remaining = t->timeslice;
     t->state = TASK_READY;
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     return true;
 }
 
+void task_rest_until(u32 ms) { tasks[current_task].beat = SCHED_BEAT; task_sleep_until(ms); }
 void task_sleep_until(u32 ms) {
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
@@ -495,7 +513,7 @@ void task_wake(int idx) {
     if (idx < 0 || (u32)idx >= task_count) return;
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
-    if (tasks[idx].state == TASK_BLOCKED) { tasks[idx].state = TASK_READY; tasks[idx].wake_at = 0; sched_use_woke(&tasks[idx].use, timer_ms()); }
+    if (tasks[idx].state == TASK_BLOCKED) { tasks[idx].state = TASK_READY; tasks[idx].wake_at = 0; woke((u32)idx); }
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
 }
 
@@ -769,6 +787,7 @@ int task_personality(void) { return tasks[current_task].personality; }
 void task_set_linux(int idx, u64 user_rsp, void *lx) {
     if (idx < 0 || (u32)idx >= task_count) return;
     tasks[idx].personality = TASK_PERS_LINUX;
+    tasks[idx].timeslice = tasks[idx].ticks_remaining = SCHED_LINUX_MS * PIT_HZ / 1000;
     tasks[idx].user_rsp = user_rsp;
     tasks[idx].lx = lx;
     tasks[idx].fs_base = tasks[idx].gs_base = 0;
@@ -803,7 +822,7 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     kmemset(t, 0, sizeof(tcb_t));
     t->id = slot + 1;
     kstrncpy(t->name, name, 31);
-    t->timeslice = t->ticks_remaining = TIMESLICE_DEFAULT;
+    t->timeslice = t->ticks_remaining = SCHED_LINUX_MS * PIT_HZ / 1000;
     t->entry = frame->rip;
     t->is_user = true;
     t->cr3 = (u64)dir;
@@ -824,6 +843,7 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     for (int i = 0; i < 15; i++) *--sp = 0;
     t->rsp = (u64)sp;
     __asm__ volatile ("fxsaveq %0" : "=m"(t->sse_state));       /* the child inherits the FPU state */
+    s_used[slot] = s_low;
     t->state = TASK_READY;
     if (slot == task_count) task_count++;
     if (fl & 0x200) __asm__ volatile ("sti" ::: "memory");

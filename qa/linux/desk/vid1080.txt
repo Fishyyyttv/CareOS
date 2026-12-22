@@ -1,0 +1,12 @@
+# mem 4096
+# bench
+# a 1080p60 video from this PC: Firefox itself counts the pictures
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.2:18090/v?h=1080
+windows 1 30000
+wait 22000
+lag 1000
+busy 100
+lag 1000
+busy 100
+shot vid1080
+wait 300
