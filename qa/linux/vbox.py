@@ -67,7 +67,7 @@ ddb.uuid.parentmodification = "00000000-0000-0000-0000-000000000000"
 """)
 vb("storageattach", VM, "--storagectl", "SATA", "--port", "1", "--device", "0", "--type", "hdd", "--medium", D + r"\linux.vmdk")
 vb("storageattach", VM, "--storagectl", "IDE", "--port", "1", "--device", "0", "--type", "dvddrive", "--medium", D + r"\careos.iso")
-vb("modifyvm", VM, "--memory", mb, "--cpus", cpus)
+vb("modifyvm", VM, "--memory", mb, "--cpus", cpus, "--audio-enabled", "on" if os.environ.get("VBAUDIO") else "off", "--audio-driver", "null", "--audio-controller", "ac97", "--audio-out", "on")
 log = D + r"\serial.log"
 if os.path.exists(log): os.remove(log)
 t0 = time.time(); vb("startvm", VM, "--type", os.environ.get("VBTYPE", "headless")); seen = b""; done = False

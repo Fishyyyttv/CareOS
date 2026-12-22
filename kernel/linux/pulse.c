@@ -283,10 +283,20 @@ static void sink(pl_client_t *c) {
     bool mute; u32 pct = ops->master(&mute), v = 0;
     while (v < NORM && pl_volume_pct(v) < pct) v += 256;
     w_u32(c, 0); w_str(c, "careos"); w_str(c, "CareOS"); w_spec(c, F_S16LE, 2, 48000); w_map(c, STEREO, 2); w_u32(c, NONE);
-    w_vol(c, (const u32[2]){ v, v }, 2); w_bool(c, mute); w_u32(c, NONE); w_str(c, 0); w_big(c, 'U', LEAD_MS * 1000); w_str(c, "careos"); w_u32(c, 0x0002 | 0x0004 | 0x0020);  /* latency, hardware, decibels */
+    w_vol(c, (const u32[2]){ v, v }, 2); w_bool(c, mute); w_u32(c, 0); w_str(c, "careos.monitor"); w_big(c, 'U', LEAD_MS * 1000); w_str(c, "careos"); w_u32(c, 0x0002 | 0x0004 | 0x0020);  /* latency, hardware, decibels */
     b1(c, 'P'); w_prop(c, "device.description", "CareOS"); w_prop(c, "device.class", "sound"); b1(c, 'N');
     w_big(c, 'U', LEAD_MS * 1000);
     b1(c, 'V'); b4(c, NORM); w_u32(c, 0); w_u32(c, 65537); w_u32(c, NONE);
+    w_u32(c, 0); w_str(c, 0); w_u8(c, 1); w_format(c);
+}
+/* What the sink plays, as PulseAudio has it: with no microphone it is the default
+ * source. There always is one, and programs (Discord) use its name unchecked. */
+static void source(pl_client_t *c) {
+    w_u32(c, 0); w_str(c, "careos.monitor"); w_str(c, "Monitor of CareOS"); w_spec(c, F_S16LE, 2, 48000); w_map(c, STEREO, 2); w_u32(c, NONE);
+    w_vol(c, (const u32[2]){ NORM, NORM }, 2); w_bool(c, false); w_u32(c, 0); w_str(c, "careos"); w_big(c, 'U', 0); w_str(c, "careos"); w_u32(c, 0x0002 | 0x0020);   /* latency, decibels */
+    b1(c, 'P'); w_prop(c, "device.description", "Monitor of CareOS"); w_prop(c, "device.class", "monitor"); b1(c, 'N');
+    w_big(c, 'U', 0);
+    b1(c, 'V'); b4(c, NORM); w_u32(c, 2); w_u32(c, 65537); w_u32(c, NONE);
     w_u32(c, 0); w_str(c, 0); w_u8(c, 1); w_format(c);
 }
 static void input(pl_client_t *c, const pl_client_t *of, const stream_t *s) {
@@ -313,7 +323,7 @@ static void command(pl_client_t *c) {
         if (r->bad) break;
         at = open_pkt(c, C_REPLY, tg); if (cmd == C_NAME) w_u32(c, c->id); close_pkt(c, at); return;
     case C_PLAY: play_new(c, tg, r); return;
-    case C_REC: case C_SOURCE: case C_FIND_SOURCE: fail(c, tg, E_NOENTITY); return;      /* no microphone yet */
+    case C_REC: fail(c, tg, E_NOENTITY); return;      /* no microphone yet */
     case C_PLAY_END: if (!(s = r_stream(c, r))) break; s_end(s); ok(c, tg); return;
     case C_DRAIN: if (!(s = r_stream(c, r))) break; if (s->draining) ok(c, s->drain_tag); s->draining = true; s->drain_tag = tg; return;
     case C_CORK: {
@@ -354,14 +364,17 @@ static void command(pl_client_t *c) {
         for (u32 i = 0; i < CHANS; i++) s->vol[i] = v[i < n ? i : 0];
         loud(s); ok(c, tg); return; }
     case C_INPUT_MUTE: { s = by_input(r_u32(r), 0); bool m = r_bool(r); if (r->bad) break; if (!s) { fail(c, tg, E_NOENTITY); return; } s->muted = m; loud(s); ok(c, tg); return; }
-    case C_FIND_SINK: at = open_pkt(c, C_REPLY, tg); w_u32(c, 0); close_pkt(c, at); return;
+    case C_FIND_SINK: case C_FIND_SOURCE: at = open_pkt(c, C_REPLY, tg); w_u32(c, 0); close_pkt(c, at); return;
     case C_STAT: at = open_pkt(c, C_REPLY, tg); for (u32 i = 0; i < 5; i++) w_u32(c, 0); close_pkt(c, at); return;
     case C_SERVER:
         at = open_pkt(c, C_REPLY, tg); w_str(c, "pulseaudio"); w_str(c, "17.0"); w_str(c, "careos"); w_str(c, "careos"); w_spec(c, F_S16LE, 2, 48000);
-        w_str(c, "careos"); w_str(c, 0); w_u32(c, 0xCA4E05); w_map(c, STEREO, 2); close_pkt(c, at); return;
+        w_str(c, "careos"); w_str(c, "careos.monitor"); w_u32(c, 0xCA4E05); w_map(c, STEREO, 2); close_pkt(c, at); return;
     case C_SINK: { u32 i = r_u32(r); r_str(r); if (r->bad) break; if (i && i != NONE) { fail(c, tg, E_NOENTITY); return; } }
     /* fall through */
     case C_SINKS: at = open_pkt(c, C_REPLY, tg); sink(c); close_pkt(c, at); return;
+    case C_SOURCE: { u32 i = r_u32(r); r_str(r); if (r->bad) break; if (i && i != NONE) { fail(c, tg, E_NOENTITY); return; } }
+    /* fallthrough */
+    case C_SOURCES: at = open_pkt(c, C_REPLY, tg); source(c); close_pkt(c, at); return;
     case C_CLIENT: case C_CLIENTS: {
         u32 id = cmd == C_CLIENT ? r_u32(r) : NONE; bool any = cmd == C_CLIENTS;
         at = open_pkt(c, C_REPLY, tg);
@@ -370,7 +383,7 @@ static void command(pl_client_t *c) {
         return; }
     case C_INPUT: { pl_client_t *of; s = by_input(r_u32(r), &of); if (!s) { fail(c, tg, E_NOENTITY); return; } at = open_pkt(c, C_REPLY, tg); input(c, of, s); close_pkt(c, at); return; }
     case C_INPUTS: at = open_pkt(c, C_REPLY, tg); for (pl_client_t *k = s_all; k; k = k->next) for (u32 i = 0; i < STREAMS; i++) if (k->st[i].used) input(c, k, &k->st[i]); close_pkt(c, at); return;
-    case C_SOURCES: case C_MODULES: case C_OUTPUTS: case C_SAMPLES: case C_CARDS:       /* lists: empty */
+    case C_MODULES: case C_OUTPUTS: case C_SAMPLES: case C_CARDS:       /* lists: empty */
     case C_SUBSCRIBE: case C_STREAM_NAME: case C_STREAM_PROPS: case C_STREAM_UNPROP: case C_CLIENT_UNPROP: case C_MOVE: ok(c, tg); return;
     default: fail(c, tg, cmd >= 36 && cmd <= 52 ? E_ACCESS : E_NOTSUPPORTED); return;    /* CareOS's own volume, other programs, modules: not theirs */
     }

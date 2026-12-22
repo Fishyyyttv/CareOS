@@ -9,7 +9,8 @@ rm -f o.*.raw; ./host $D/s o 2> host.log & P=$!; trap 'kill $P 2>/dev/null' EXIT
 export PULSE_SERVER=unix:$D/s HOME=$D XDG_RUNTIME_DIR=$D PATH=$D/u/usr/bin:$PATH
 pactl info > info.txt 2>&1; pactl list sinks > sinks.txt 2>&1; pactl list sources > sources.txt 2>&1; pactl set-sink-volume 0 5% > vol.txt 2>&1
 ck "pactl info" 'grep -q "Default Sink: careos" info.txt'
-ck "pactl list sinks" 'grep -q "Description: CareOS" sinks.txt && grep -q "s16le 2ch 48000Hz" sinks.txt && [ ! -s sources.txt ]'
+ck "pactl list sinks" 'grep -q "Description: CareOS" sinks.txt && grep -q "s16le 2ch 48000Hz" sinks.txt && grep -q "Monitor Source: careos.monitor" sinks.txt'
+ck "a default source with a name (Discord reads it without a look)" 'grep -q "Default Source: careos.monitor" info.txt && grep -q "Name: careos.monitor" sources.txt && grep -q "Monitor of Sink: careos$" sources.txt && [ "$(pactl get-source-mute careos.monitor)" = "Mute: no" ]'
 ck "the main volume is CareOS's own" 'grep -qi "access denied" vol.txt'
 ffmpeg -v error -y -f lavfi -i "sine=440:r=44100:d=2" -ac 2 -f f32le f.raw
 a=$(date +%s%N); pacat -p --format=float32le --rate=44100 --channels=2 f.raw > pacat.txt 2>&1; ms=$(( ($(date +%s%N) - a) / 1000000 ))
