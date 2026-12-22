@@ -1,0 +1,6 @@
+# mem 4096
+start /usr/lib/firefox-esr/firefox-esr https://vite.dev
+windows 1 30000
+wait 14000
+shot ffvite
+windows 1

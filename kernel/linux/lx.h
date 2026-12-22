@@ -127,7 +127,7 @@ static inline void lx_irq_restore(u64 f) { if (f & 0x200) __asm__ volatile ("sti
 
 int  lx_mm_insert(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags);
 int  lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void *file, u64 foff);
-int  lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap_page)(void *ctx, u64 va), void *ctx);
+int  lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap)(void *ctx, u64 start, u64 end), void *ctx);
 int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 
 #ifndef HOST_TEST
@@ -214,11 +214,12 @@ lx_vm_t *lx_vm_new(void);
 lx_vm_t *lx_vm_get(lx_vm_t *vm);
 void     lx_vm_put(lx_vm_t *vm);
 u8      *lx_vm_map_new(lx_vm_t *vm, u64 va, bool rw);   /* zeroed owned frame (or the one there); kernel address */
-void     lx_vm_unmap(lx_vm_t *vm, u64 va);              /* drop one page's frame */
+void     lx_vm_unmap(lx_vm_t *vm, u64 start, u64 end);  /* drop the frames there */
 void     lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot); /* present page follows the region's protection */
 bool     lx_fault(registers_t *r, u64 addr, u64 err);   /* page fault in a Linux task: true = resolved */
 int      lx_fault_in(u64 addr, u64 len, bool write);    /* before the kernel touches user memory */
 lx_vm_t *lx_vm_current(void);
+const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va);  /* what is mapped there, or NULL; interrupts off */
 u64     *paging_pte(pde_t *dir, u64 virt);
 void     paging_free_user(pde_t *dir, void (*leaf)(u64 pte));
 
@@ -280,6 +281,10 @@ i64 lx_sys_setitimer(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_getitimer(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_memfd_create(u64, u64, u64, u64, u64, u64);
 i64 lx_sys_fallocate(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_flock(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_link(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_linkat(u64, u64, u64, u64, u64, u64);
+i64 lx_sys_readahead(u64, u64, u64, u64, u64, u64);
 i64  lx_console_kwrite(lx_console_t *c, const void *kbuf, u64 n);
 i64  lx_console_kread(lx_console_t *c, void *kbuf, u64 n);
 
@@ -405,6 +410,8 @@ i64 lx_sys_madvise(u64, u64, u64, u64, u64, u64);
 LX_SYS(lx_sys_getpid); LX_SYS(lx_sys_getppid); LX_SYS(lx_sys_getuid); LX_SYS(lx_sys_getgid);
 LX_SYS(lx_sys_zero); LX_SYS(lx_sys_nosys_quiet); LX_SYS(lx_sys_arch_prctl); LX_SYS(lx_sys_set_tid_address);
 LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX_SYS(lx_sys_uname);
+LX_SYS(lx_sys_getresuid); LX_SYS(lx_sys_getresgid); LX_SYS(lx_sys_clock_getres); LX_SYS(lx_sys_getrusage);
+LX_SYS(lx_sys_sched_prio_max); LX_SYS(lx_sys_sched_prio_min);
 LX_SYS(lx_sys_clock_gettime); LX_SYS(lx_sys_gettimeofday); LX_SYS(lx_sys_time);
 LX_SYS(lx_sys_rt_sigaction); LX_SYS(lx_sys_rt_sigprocmask); LX_SYS(lx_sys_sigaltstack);
 LX_SYS(lx_sys_read); LX_SYS(lx_sys_writev); LX_SYS(lx_sys_ioctl); LX_SYS(lx_sys_poll);

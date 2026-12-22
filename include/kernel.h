@@ -893,6 +893,8 @@ void  task_set_cr3(u64 cr3);                   /* current task: new address spac
 void *task_lx(void);                           /* current task's lx_proc_t, NULL if CareOS */
 void  task_set_fs_base(u64 base);              /* current task; writes MSR_FS_BASE too */
 u64   task_fs_base(void);
+void  task_set_gs_base(u64 base);
+u64   task_gs_base(void);
 void  lx_proc_free(void *lx);                  /* kernel/linux/lx_exec.c */
 extern u64 lx_kstack_top;                      /* kernel stack top of the running task */
 void ipc_task_exit(int idx);               /* idempotent per-task IPC cleanup */

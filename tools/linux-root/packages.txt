@@ -12,8 +12,13 @@ curl
 # Windows: GTK 3 with its example programs, one font family, icons.
 gtk-3-examples
 fonts-dejavu-core
+fonts-noto-color-emoji
+fonts-noto-cjk
 adwaita-icon-theme
 librsvg2-common
+
+# The browser.
+firefox-esr
 
 # Services and accounts are CareOS's own business.
 -dbus

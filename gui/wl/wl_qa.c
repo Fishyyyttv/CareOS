@@ -102,7 +102,12 @@ static bool step(u32 now) {                                 /* true: on to the n
         return true;
     }
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
-    if (word(&p, "windows")) { ksprintf(got, "%u", count()); return settled(count() == (u32)num(&p), now, 8000, got); }
+    if (word(&p, "windows")) {                               /* windows N [within MS] */
+        u32 n = (u32)num(&p), ms = (u32)num(&p);
+        ksprintf(got, "%u after %u ms", count(), now - s_since);
+        if (ms && count() == n) { say("", got); }
+        return settled(count() == n, now, ms ? ms : 8000, got);
+    }
     if (word(&p, "slots")) { u32 taskbar_slots(void); u32 n = taskbar_slots(); ksprintf(got, "%u", n); return settled(n == (u32)num(&p), now, 3000, got); }
     if (word(&p, "flow")) { wm_switch_desktop((u32)num(&p)); gui_damage_all_qa(); return true; }
     if (word(&p, "still")) {                                 /* the programs draw nothing now */
@@ -117,6 +122,7 @@ static bool step(u32 now) {                                 /* true: on to the n
         if (now - s_since < 2000) return false;
         ksprintf(got, "%u ms at most", s_gap); bool ok = s_gap <= (u32)num(&p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", got); return true;
     }
+    if (word(&p, "threads")) { extern void lx_threads_dump(void); lx_threads_dump(); return true; }
     if (word(&p, "slowdisk")) { extern u32 blk_qa_delay; blk_qa_delay = (u32)num(&p); return true; }
     if (word(&p, "home")) { launcher_open = true; gui_damage_all_qa(); return true; }
     if (word(&p, "program")) return settled(w && !kstrcmp(shell_win_name(w), p), now, 3000, w ? shell_win_name(w) : "no window");

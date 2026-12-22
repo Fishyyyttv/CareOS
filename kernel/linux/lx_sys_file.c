@@ -80,8 +80,14 @@ int lx_fd_copy(lx_proc_t *dst, const lx_proc_t *src) {
     }
     return 0;
 }
+/* A process that closes any fd of a file gives up its locks on it. */
+static void fd_closed(lx_fd_t *old) {
+    if (old->kind == LX_FD_FILE && old->obj) lx_lock_drop(proc(), ((lx_file_t *)old->obj)->node);
+    lx_obj_release(old);
+}
 /* Every fd closes (the process ended, or its copy failed). */
 void lx_fd_free(lx_proc_t *p) {
+    lx_lock_drop(p, 0);
     for (u32 k = 0; k < LX_FD_LIMIT / LX_FD_CHUNK; k++) {
         lx_fd_t *c = p->fdc[k];
         if (!c) continue;
@@ -203,7 +209,7 @@ int lx_exec_lookup(u64 upath, char *abs, lx_node_t **out) {
 void lx_fd_close_on_exec(lx_proc_t *p) {
     for (u32 i = 0; i < LX_FD_LIMIT; i++) {
         lx_fd_t *s = slot(p, i);
-        if (s && s->kind != LX_FD_FREE && s->kind != LX_FD_CLAIMED && (s->flags & O_CLOEXEC)) { lx_fd_t old = *s; kmemset(s, 0, sizeof *s); lx_obj_release(&old); }
+        if (s && s->kind != LX_FD_FREE && s->kind != LX_FD_CLAIMED && (s->flags & O_CLOEXEC)) { lx_fd_t old = *s; kmemset(s, 0, sizeof *s); fd_closed(&old); }
     }
 }
 
@@ -279,7 +285,7 @@ i64 lx_sys_close(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
     lx_fd_t old = *x;
     kmemset(x, 0, sizeof *x);
     IRQ_ON(irq);
-    lx_obj_release(&old);
+    fd_closed(&old);
     return 0;
 }
 /* The new fd shares oldfd's object; close-on-exec is the new fd's own. */
@@ -294,7 +300,7 @@ static i64 dup_to(u64 oldfd, int newfd, bool cloexec) {
     d->flags = cloexec ? (d->flags | O_CLOEXEC) : (d->flags & ~(u32)O_CLOEXEC);
     lx_obj_hold(d);
     IRQ_ON(irq);
-    if (old.kind != LX_FD_FREE && old.kind != LX_FD_CLAIMED) lx_obj_release(&old);
+    if (old.kind != LX_FD_FREE && old.kind != LX_FD_CLAIMED) fd_closed(&old);
     return newfd;
 }
 i64 lx_sys_dup(u64 fd, u64 b, u64 c, u64 d, u64 e, u64 f) {
@@ -342,8 +348,23 @@ i64 lx_sys_fcntl(u64 fd, u64 cmd, u64 arg, u64 d, u64 e, u64 f) {
         IRQ_ON(irq);
         return rc;
     }
+    case 5: case 6: case 7: case 36: case 37: case 38: {             /* F_GETLK, F_SETLK, F_SETLKW and F_OFD_* */
+        u32 ofl; lx_file_t *fl = fd_file_fl(fd, 0, &ofl);
+        if (!fl) return -LX_EBADF;
+        i64 rc = ofl & O_PATH ? -LX_EBADF : lx_lock_fcntl(fl, ofl, cmd, arg);
+        lx_file_put(fl);
+        return rc;
+    }
     default: return -LX_EINVAL;
     }
+}
+i64 lx_sys_flock(u64 fd, u64 op, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    u32 ofl; lx_file_t *fl = fd_file_fl(fd, 0, &ofl);
+    if (!fl) return -LX_EBADF;
+    i64 rc = ofl & O_PATH ? -LX_EBADF : lx_lock_flock(fl, op);
+    lx_file_put(fl);
+    return rc;
 }
 
 /* ── read / seek ──────────────────────────────────────────────────────────── */
@@ -836,6 +857,39 @@ static i64 do_rename(i64 ofd, u64 opath, i64 nfd, u64 npath, u32 flags) {
     kfree(o); kfree(n);
     return rc;
 }
+static i64 do_link(i64 ofd, u64 opath, i64 nfd, u64 npath, u32 wflags, bool empty_ok) {
+    at_parent_t *ap = (at_parent_t *)kmalloc(sizeof *ap);
+    char *abs = (char *)kmalloc(LX_PATH_MAX);
+    lx_node_t *n = 0;
+    i64 rc = ap && abs ? at_walk(ofd, opath, wflags, empty_ok, &n, abs, 0) : -LX_ENOMEM;
+    if (abs) kfree(abs);
+    if (rc == 1 || rc == 2) rc = -LX_EXDEV;             /* stdio, pipes */
+    if (!rc && !(rc = parent_of(nfd, npath, ap))) {
+        lx_node_t *there = lookup_in(ap);
+        if (there || dotname(ap->last)) rc = -LX_EEXIST;
+        else if (n->type == LX_NT_DIR) rc = -LX_EPERM;
+        else if (n->dev != ap->dir->dev) rc = -LX_EXDEV;
+        else if (!ap->dir->ops || !ap->dir->ops->link) rc = -LX_EROFS;
+        else if (!(rc = lx_node_access(ap->dir, 0, ACC_W | ACC_X))) rc = ap->dir->ops->link(ap->dir, ap->last, n);
+        if (there) lx_node_put(there);
+        lx_node_put(ap->dir);
+    }
+    if (n) lx_node_put(n);
+    if (ap) kfree(ap);
+    return rc;
+}
+i64 lx_sys_link(u64 op, u64 np, u64 c, u64 d, u64 e, u64 f) { u64 a = 0, b = 0; UNUSED6; return do_link(AT_FDCWD, op, AT_FDCWD, np, LX_WALK_NOFOLLOW, false); }
+i64 lx_sys_linkat(u64 ofd, u64 op, u64 nfd, u64 np, u64 flags, u64 f) {
+    u64 a = 0, b = 0, c = 0, d = 0, e = 0; UNUSED6;
+    if (flags & ~0x1400ULL) return -LX_EINVAL;           /* AT_SYMLINK_FOLLOW, AT_EMPTY_PATH */
+    return do_link((i64)(i32)ofd, op, (i64)(i32)nfd, np, flags & 0x400 ? 0 : LX_WALK_NOFOLLOW, (flags & 0x1000) != 0);
+}
+/* Pages are read when they are needed. */
+i64 lx_sys_readahead(u64 fd, u64 off, u64 n, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0; UNUSED6; (void)off; (void)n;
+    lx_fd_t *x = lx_fd_get(fd);
+    return !x ? -LX_EBADF : x->kind == LX_FD_FILE ? 0 : -LX_EINVAL;
+}
 i64 lx_sys_rename(u64 op, u64 np, u64 c, u64 d, u64 e, u64 f) { u64 a = 0, b = 0; UNUSED6; return do_rename(AT_FDCWD, op, AT_FDCWD, np, 0); }
 i64 lx_sys_renameat(u64 ofd, u64 op, u64 nfd, u64 np, u64 e, u64 f) {
     u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
@@ -1052,7 +1106,7 @@ i64 lx_sys_close_range(u64 first, u64 last, u64 flags, u64 d, u64 e, u64 f) {
         lx_fd_t old = *x;
         kmemset(x, 0, sizeof *x);
         IRQ_ON(irq);
-        lx_obj_release(&old);
+        fd_closed(&old);
     }
     return 0;
 }

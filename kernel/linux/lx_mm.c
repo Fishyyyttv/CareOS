@@ -1,6 +1,6 @@
 /* CareOS kernel/linux/lx_mm.c -- a Linux process's memory regions: a sorted
  * table of [start,end) ranges with protection bits. Pure bookkeeping (no page
- * tables): callers pass an unmap_page callback when pages must go. Host-tested
+ * tables): callers pass an unmap callback when pages must go. Host-tested
  * in tests/host/test_lx_mm.c. */
 #include "lx.h"
 
@@ -59,9 +59,8 @@ void lx_mm_release(lx_mm_t *mm) {
     for (u32 i = 0; i < n; i++) ref(mm, mm->r[i].file, -1);
 }
 
-static void unmap_range(u64 s, u64 e, void (*unmap_page)(void *, u64), void *ctx) {
-    if (!unmap_page) return;
-    for (u64 va = s & ~(PG - 1); va < e; va += PG) unmap_page(ctx, va);
+static void unmap_range(u64 s, u64 e, void (*unmap)(void *, u64, u64), void *ctx) {
+    if (unmap) unmap(ctx, s & ~(PG - 1), e);
 }
 
 static void del_at(lx_mm_t *mm, u32 i) {          /* the region's file reference goes with it */
@@ -82,7 +81,7 @@ static bool cut_splits(const lx_mm_t *mm, u64 s, u64 e) {
 }
 
 /* Remove [s,e) from every region; the caller checked there is room for a split. */
-static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap_page)(void *, u64), void *ctx) {
+static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap)(void *, u64, u64), void *ctx) {
     for (u32 i = 0; i < mm->n; i++) {
         lx_region_t *r = &mm->r[i];
         if (!(r->start < e && s < r->end)) continue;
@@ -90,13 +89,13 @@ static void cut(lx_mm_t *mm, u64 s, u64 e, void (*unmap_page)(void *, u64), void
             lx_region_t tail = *r; tail.start = e;
             if (tail.file) tail.foff += e - r->start;
             r->end = s;
-            unmap_range(s, e, unmap_page, ctx);
+            unmap_range(s, e, unmap, ctx);
             ins_at(mm, i + 1, tail);
             return;
         }
-        if (r->start >= s && r->end <= e) { unmap_range(r->start, r->end, unmap_page, ctx); del_at(mm, i); i--; continue; }
-        if (r->start < s) { unmap_range(s, r->end, unmap_page, ctx); r->end = s; }
-        else { unmap_range(r->start, e, unmap_page, ctx); if (r->file) r->foff += e - r->start; r->start = e; }
+        if (r->start >= s && r->end <= e) { unmap_range(r->start, r->end, unmap, ctx); del_at(mm, i); i--; continue; }
+        if (r->start < s) { unmap_range(s, r->end, unmap, ctx); r->end = s; }
+        else { unmap_range(r->start, e, unmap, ctx); if (r->file) r->foff += e - r->start; r->start = e; }
     }
 }
 
@@ -130,10 +129,10 @@ int lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void
     return 0;
 }
 
-int lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap_page)(void *ctx, u64 va), void *ctx) {
+int lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap)(void *ctx, u64 start, u64 end), void *ctx) {
     if (start >= end) return -LX_EINVAL;
     if (mm->n == LX_MM_MAX && cut_splits(mm, start, end)) return -LX_ENOMEM;
-    cut(mm, start, end, unmap_page, ctx);
+    cut(mm, start, end, unmap, ctx);
     return 0;
 }
 

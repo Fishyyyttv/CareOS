@@ -6,7 +6,7 @@ static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static void fresh(lx_mm_t *m) { memset(m, 0, sizeof *m); lx_mm_reset(m); }
-static int unmapped; static void count_unmap(void *ctx, u64 va) { (void)ctx; (void)va; unmapped++; }
+static int unmapped; static void count_unmap(void *ctx, u64 s, u64 e) { (void)ctx; unmapped += (int)((e - s) >> 12); }
 
 static void pick_topdown(void) {
     lx_mm_t m; fresh(&m);

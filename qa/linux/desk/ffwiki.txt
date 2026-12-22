@@ -1,0 +1,7 @@
+# mem 4096
+start /usr/lib/firefox-esr/firefox-esr https://en.wikipedia.org/wiki/Operating_system
+windows 1 30000
+wait 8000
+shot ffwiki
+busy 100
+windows 1

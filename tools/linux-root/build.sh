@@ -13,7 +13,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${LXROOT_CACHE:-/mnt/d/careos_work/linux-root}
 WORK=${LXROOT_WORK:-/root/cs/linux-root}
 LOCK=$HERE/packages.lock
-IMG_SIZE=${LXROOT_SIZE:-1536M}
+IMG_SIZE=${LXROOT_SIZE:-2560M}
 MIRROR=https://deb.debian.org/debian
 
 [ "$(id -u)" = 0 ] || { echo "linux-root: run as root (wsl -u root), files must be owned by root" >&2; exit 1; }

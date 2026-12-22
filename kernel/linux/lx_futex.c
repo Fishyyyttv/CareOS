@@ -1,6 +1,7 @@
 /* CareOS kernel/linux/lx_futex.c -- futex(2) for Linux threads.
  *
- * Waiters are keyed by (address space, user address). Each task has at most
+ * Waiters are keyed by (address space, user address), or, in memory processes
+ * share, by (file, offset): each may have it at another address. Each task has at most
  * one wait in progress, so the waiter records live in a table indexed by task
  * slot, never on a kernel stack a killed thread would leave behind.
  * The "is *uaddr still val?" check and going to sleep happen with interrupts
@@ -20,7 +21,8 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 #define FUTEX_CLOCK_REALTIME 256
 #define LX_ETIMEDOUT 110
 
-typedef struct { lx_vm_t *vm; u64 uaddr; u32 bitset; bool active, woken; } waiter_t;
+typedef struct { const void *of; u64 at; } fkey_t;
+typedef struct { fkey_t key; u32 bitset; bool active, woken; } waiter_t;
 static waiter_t s_w[MAX_TASKS];
 
 #define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
@@ -28,11 +30,19 @@ static waiter_t s_w[MAX_TASKS];
 
 void lx_futex_forget(int idx) { if (idx >= 0 && idx < MAX_TASKS) s_w[idx].active = false; }
 
-static int wake(lx_vm_t *vm, u64 uaddr, u32 n, u32 bitset) {
+/* Interrupts off. */
+static fkey_t key_of(lx_vm_t *vm, u64 uaddr) {
+    const lx_region_t *r = lx_vm_region(vm, uaddr);
+    if (r && r->file && (r->flags & 1u)) return (fkey_t){ r->file, r->foff + (uaddr - r->start) };       /* MAP_SHARED */
+    return (fkey_t){ vm, uaddr };
+}
+static bool same(fkey_t a, fkey_t b) { return a.of == b.of && a.at == b.at; }
+
+static int wake(fkey_t k, u32 n, u32 bitset) {
     int woke = 0;
     for (int i = 0; i < MAX_TASKS && (u32)woke < n; i++) {
         waiter_t *w = &s_w[i];
-        if (!w->active || w->woken || w->vm != vm || w->uaddr != uaddr || !(w->bitset & bitset)) continue;
+        if (!w->active || w->woken || !same(w->key, k) || !(w->bitset & bitset)) continue;
         if (task_slot_dead(i)) { w->active = false; continue; }
         w->woken = true;
         task_wake(i);
@@ -43,7 +53,7 @@ static int wake(lx_vm_t *vm, u64 uaddr, u32 n, u32 bitset) {
 
 int lx_futex_wake(lx_vm_t *vm, u64 uaddr, u32 n) {
     u64 f; IRQ_OFF(f);
-    int r = wake(vm, uaddr, n, ~0u);
+    int r = wake(key_of(vm, uaddr), n, ~0u);
     IRQ_ON(f);
     return r;
 }
@@ -57,7 +67,7 @@ static i64 wait(lx_vm_t *vm, u64 uaddr, u32 val, u32 deadline, u32 bitset) {
     if (copy_from_user(&cur, (const void *)(uintptr_t)uaddr, 4)) { IRQ_ON(f); return -LX_EFAULT; }
     if (cur != val) { IRQ_ON(f); return -LX_EAGAIN; }
     waiter_t *w = &s_w[me];
-    w->vm = vm; w->uaddr = uaddr; w->bitset = bitset; w->woken = false; w->active = true;
+    w->key = key_of(vm, uaddr); w->bitset = bitset; w->woken = false; w->active = true;
     i64 rc = 0;
     while (!w->woken) {
         u32 now = timer_ms();
@@ -109,7 +119,7 @@ i64 lx_sys_futex(u64 uaddr, u64 op, u64 val, u64 utime, u64 uaddr2, u64 val3) {
         u32 bits = cmd == FUTEX_WAKE ? ~0u : (u32)val3;
         if (!bits) return -LX_EINVAL;
         u64 f; IRQ_OFF(f);
-        int r = wake(vm, uaddr, (u32)val, bits);
+        int r = wake(key_of(vm, uaddr), (u32)val, bits);
         IRQ_ON(f);
         return r;
     }
@@ -120,11 +130,12 @@ i64 lx_sys_futex(u64 uaddr, u64 op, u64 val, u64 utime, u64 uaddr2, u64 val3) {
             if (copy_from_user(&cur, (const void *)(uintptr_t)uaddr, 4)) { IRQ_ON(f); return -LX_EFAULT; }
             if (cur != (u32)val3) { IRQ_ON(f); return -LX_EAGAIN; }
         }
-        int r = wake(vm, uaddr, (u32)val, ~0u);
+        fkey_t from = key_of(vm, uaddr), to = key_of(vm, uaddr2);
+        int r = wake(from, (u32)val, ~0u);
         u32 moved = 0, limit = (u32)utime;                      /* val2 rides in the timeout slot */
         for (int i = 0; i < MAX_TASKS && moved < limit; i++) {
             waiter_t *w = &s_w[i];
-            if (w->active && !w->woken && w->vm == vm && w->uaddr == uaddr) { w->uaddr = uaddr2; moved++; }
+            if (w->active && !w->woken && same(w->key, from)) { w->key = to; moved++; }
         }
         IRQ_ON(f);
         return r + (i64)moved;
@@ -142,8 +153,8 @@ i64 lx_sys_futex(u64 uaddr, u64 op, u64 val, u64 utime, u64 uaddr2, u64 val3) {
                         case 3: nv = old & ~oparg; break; case 4: nv = old ^ oparg; break;
                         default: IRQ_ON(f); return -LX_ENOSYS; }
         if (copy_to_user((void *)(uintptr_t)uaddr2, &nv, 4)) { IRQ_ON(f); return -LX_EFAULT; }
-        int r = wake(vm, uaddr, (u32)val, ~0u);
-        if (op_cmp(cmp, old, cmparg)) r += wake(vm, uaddr2, (u32)utime, ~0u);
+        int r = wake(key_of(vm, uaddr), (u32)val, ~0u);
+        if (op_cmp(cmp, old, cmparg)) r += wake(key_of(vm, uaddr2), (u32)utime, ~0u);
         IRQ_ON(f);
         return r;
     }

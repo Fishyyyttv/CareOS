@@ -10,7 +10,7 @@
 #define MAP_FIXED_NOREPLACE 0x100000
 #define PG 0x1000ULL
 
-static void unmap_page(void *ctx, u64 va) { lx_vm_unmap((lx_vm_t *)ctx, va); }
+static void unmap(void *ctx, u64 start, u64 end) { lx_vm_unmap((lx_vm_t *)ctx, start, end); }
 
 /* Linux's overcommit heuristic, roughly: one mapping may not exceed all RAM. */
 static bool too_big(u64 len) { return len > ((u64)pmm_ram_mib() << 20); }
@@ -27,7 +27,7 @@ static i64 brk_locked(lx_vm_t *vm, u64 addr) {
         if (new_top > LX_USER_MAX || lx_mm_insert(mm, old_top, new_top, LX_PROT_R | LX_PROT_W, LX_REGION_BRK) != 0)
             return (i64)mm->brk_cur;
     } else if (new_top < old_top) {
-        lx_mm_remove(mm, new_top, old_top, unmap_page, vm);
+        lx_mm_remove(mm, new_top, old_top, unmap, vm);
     }
     mm->brk_cur = addr;
     return (i64)addr;
@@ -70,6 +70,11 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
         if (kind != LX_FD_FILE) return -LX_EACCES;
         i64 r = map_file_checks(file, &flags, prot, oflags);
         if (r) { lx_node_put(file); return r; }
+    } else if (flags & MAP_SHARED) {                    /* memory for this process and its children: a file without a name */
+        if (too_big(len)) return -LX_ENOMEM;
+        if (!(file = lx_fs_tmp_file(0, 0))) return -LX_ENOMEM;
+        file->size = (len + PG - 1) & ~(PG - 1);
+        flags |= LX_REGION_MAYWRITE; off = 0;
     }
     i64 rc = map_at(vm, addr, len, prot, flags, file, off);
     if (file) lx_node_put(file);
@@ -99,7 +104,7 @@ static i64 map_file_checks(lx_node_t *file, u64 *pflags, u64 prot, u32 oflags) {
 
 static i64 map_at(lx_vm_t *vm, u64 addr, u64 len, u64 prot, u64 flags, lx_node_t *file, u64 off) {
     lx_mm_t *mm = &vm->mm;
-    if (too_big(len)) return -LX_ENOMEM;
+    if (prot && !(flags & 0x4000) && too_big(len)) return -LX_ENOMEM;      /* address space alone (PROT_NONE, MAP_NORESERVE) costs nothing */
     bool fixed = (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) != 0;
     u64 irq = lx_irq_save();                           /* pick and insert as one step */
     i64 rc;
@@ -110,7 +115,7 @@ static i64 map_at(lx_vm_t *vm, u64 addr, u64 len, u64 prot, u64 flags, lx_node_t
     if (flags & MAP_FIXED_NOREPLACE) {
         for (u32 i = 0; i < mm->n; i++) if (mm->r[i].start < end && a < mm->r[i].end) { rc = -LX_EEXIST; goto out; }
     }
-    if (fixed && lx_mm_remove(mm, a, end, unmap_page, vm) != 0) rc = -LX_ENOMEM;
+    if (fixed && lx_mm_remove(mm, a, end, unmap, vm) != 0) rc = -LX_ENOMEM;
     else if (lx_mm_insert_file(mm, a, end, (u32)prot & 7u, (u32)flags & (MAP_SHARED | LX_REGION_MAYWRITE), file, off) != 0) rc = -LX_ENOMEM;
 out:
     lx_irq_restore(irq);
@@ -123,7 +128,7 @@ i64 lx_sys_munmap(u64 addr, u64 len, u64 c, u64 d, u64 e, u64 f) {
     if (!vm) return -LX_ENOMEM;
     if ((addr & (PG - 1)) || len == 0 || addr < LX_USER_MIN || addr + len < addr || addr + len > LX_USER_MAX) return -LX_EINVAL;
     u64 irq = lx_irq_save();
-    int rc = lx_mm_remove(&vm->mm, addr, addr + ((len + PG - 1) & ~(PG - 1)), unmap_page, vm);
+    int rc = lx_mm_remove(&vm->mm, addr, addr + ((len + PG - 1) & ~(PG - 1)), unmap, vm);
     lx_irq_restore(irq);
     return rc;
 }
@@ -143,15 +148,57 @@ i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
     return rc;
 }
 
-i64 lx_sys_madvise(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
-    return 0;
+i64 lx_sys_madvise(u64 addr, u64 len, u64 how, u64 d, u64 e, u64 f) {
+    (void)d; (void)e; (void)f;
+    /* What is only a hint is taken and ignored. MADV_WIPEONFORK, REMOVE and
+     * the like promise something: a program that hears "no" does it itself. */
+    bool hint = how <= 3 || (how >= 10 && how <= 17) || how == 20 || how == 21, give = how == 4 || how == 8;    /* DONTNEED, FREE */
+    if (!hint && !give) return -LX_EINVAL;
+    lx_vm_t *vm = lx_vm_current();
+    u64 end = addr + ((len + PG - 1) & ~(PG - 1));
+    if (!vm || (addr & (PG - 1)) || end < addr) return -LX_EINVAL;
+    if (hint) return 0;
+    u64 irq = lx_irq_save();
+    i64 rc = 0; u64 at = addr;
+    for (u32 i = 0; i < vm->mm.n && at < end; i++) {
+        const lx_region_t *r = &vm->mm.r[i];
+        if (r->end <= at) continue;
+        if (r->start > at) { rc = -LX_ENOMEM; if (r->start >= end) { at = end; break; } at = r->start; }
+        u64 to = r->end < end ? r->end : end;
+        if (how == 8 && (r->file || (r->flags & 1u))) { rc = -LX_EINVAL; break; }
+        lx_vm_unmap(vm, at, to);
+        at = to;
+    }
+    if (!rc && at < end) rc = -LX_ENOMEM;
+    lx_irq_restore(irq);
+    return rc;
 }
 
 /* mremap(old, old_size, new_size, flags, new): shrinking unmaps the tail;
  * growing extends the region in place when the pages after it are free.
  * Moving is not done: with MREMAP_MAYMOVE the answer is ENOMEM, and glibc's
  * realloc then allocates, copies and frees, as it does on any failure. */
+/* There is no room behind it: the same pages at a new address. Interrupts off. */
+static i64 move(lx_vm_t *vm, lx_region_t g, u64 addr, u64 olen, u64 nlen) {
+    u64 a = lx_mm_pick(&vm->mm, 0, nlen, false), foff = g.foff + (addr - g.start);
+    if (a == LX_MAP_FAIL) return -LX_ENOMEM;
+    if (g.file ? lx_mm_insert_file(&vm->mm, a, a + nlen, g.prot, g.flags, g.file, foff) : lx_mm_insert(&vm->mm, a, a + nlen, g.prot, g.flags)) return -LX_ENOMEM;
+    for (u64 at = 0; at < olen; at += PG) {
+        u64 *pte = paging_pte(vm->dir, addr + at);
+        if (!pte || !(*pte & 1u)) continue;
+        if (paging_map(vm->dir, a + at, *pte & 0x000FFFFFFFFFF000ULL, (u32)(*pte & 0xFFFu))) {      /* no page for the table: back as it was */
+            for (u64 k = 0; k < at; k += PG) {
+                u64 *n = paging_pte(vm->dir, a + k), *o = paging_pte(vm->dir, addr + k);
+                if (n && o && (*n & 1u)) { *o = *n; *n = 0; }
+            }
+            lx_mm_remove(&vm->mm, a, a + nlen, unmap, vm);
+            return -LX_ENOMEM;
+        }
+        *pte = 0;
+        __asm__ volatile ("invlpg (%0)" :: "r"(addr + at) : "memory");
+    }
+    return lx_mm_remove(&vm->mm, addr, addr + olen, unmap, vm) ? -LX_ENOMEM : (i64)a;
+}
 i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
     (void)naddr; (void)f;
     lx_vm_t *vm = lx_vm_current();
@@ -167,14 +214,15 @@ i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
     lx_region_t *r = i < vm->mm.n ? &vm->mm.r[i] : 0;
     if (r && r->start <= addr && addr + olen <= r->end) {
         if (nlen <= olen) {
-            rc = nlen < olen ? lx_mm_remove(&vm->mm, addr + nlen, addr + olen, unmap_page, vm) : 0;
+            rc = nlen < olen ? lx_mm_remove(&vm->mm, addr + nlen, addr + olen, unmap, vm) : 0;
             if (!rc) rc = (i64)addr;
         } else if (addr + olen == r->end && (i + 1 >= vm->mm.n || vm->mm.r[i + 1].start >= addr + nlen)) {
             lx_region_t g = *r;
             rc = g.file ? lx_mm_insert_file(&vm->mm, addr + olen, addr + nlen, g.prot, g.flags, g.file, g.foff + (addr + olen - g.start))
                         : lx_mm_insert(&vm->mm, addr + olen, addr + nlen, g.prot, g.flags);
             if (!rc) rc = (i64)addr;
-        } else rc = -LX_ENOMEM;
+        } else if (!(flags & 1) || too_big(nlen) || (r->flags & LX_REGION_BRK)) rc = -LX_ENOMEM;
+        else rc = move(vm, *r, addr, olen, nlen);
     }
     lx_irq_restore(irq);
     return rc;

@@ -185,7 +185,7 @@ static void o_top_changed(wl_top_t *t, u32 ch) {
 static void o_popups(void) { s_redraw = true; }
 static void o_bounds(wl_top_t *t, wl_rect_t *r) {
     window_t *w = win_of(t);
-    if (!w) { *r = (wl_rect_t){ 0, 0, (i32)SCREEN_W, (i32)SCREEN_H }; return; }
+    if (!w) { rect_t f = shell_free(); *r = (wl_rect_t){ 0, 0, f.w - 2, f.h - TITLEBAR_H - 1 }; return; }     /* no window yet: all it could get */
     rect_t b = canvas_unrect(w->fullscreen ? rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H) : shell_free());
     i32 x0, y0, x1, y1;
     inside(w, b.x, b.y, &x0, &y0); inside(w, b.x + b.w, b.y + b.h, &x1, &y1);
@@ -508,7 +508,10 @@ void wl_win_session_end(void) {
 }
 const char *const *wl_win_env(void) {
     static const char *const ENV[] = { "WAYLAND_DISPLAY=wayland-0", "XDG_SESSION_TYPE=wayland", "GDK_BACKEND=wayland", "QT_QPA_PLATFORM=wayland",
-                                       "MOZ_ENABLE_WAYLAND=1", "NO_AT_BRIDGE=1", 0 };
+                                       "NO_AT_BRIDGE=1",
+                                       /* Firefox: no Linux sandbox (it needs namespaces and seccomp), no crash reporter */
+                                       "MOZ_ENABLE_WAYLAND=1", "MOZ_CRASHREPORTER_DISABLE=1", "MOZ_DISABLE_CONTENT_SANDBOX=1", "MOZ_DISABLE_GMP_SANDBOX=1",
+                                       "MOZ_DISABLE_RDD_SANDBOX=1", "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1", "MOZ_DISABLE_UTILITY_SANDBOX=1", 0 };
     u32 uid = user_current_uid();
     const user_t *u = user_get_by_uid(uid);
     u32 gid = u ? u->gid : uid;

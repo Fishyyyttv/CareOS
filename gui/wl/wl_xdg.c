@@ -5,6 +5,7 @@
 wl_tl_t *wl_tops;
 #define POPS_MAX 32
 static wl_pop_t *s_pops[POPS_MAX]; static u32 s_npops;       /* shown, bottom first */
+static u32 s_ms;                                             /* when a window was drawn last */
 static i32 mini(i32 a, i32 b) { return a < b ? a : b; }
 static i32 maxi(i32 a, i32 b) { return a > b ? a : b; }
 
@@ -171,6 +172,7 @@ bool wl_popup_hit(wl_top_t *t, i32 x, i32 y) { i32 a, b; return pop_at(TL_OF(t),
 
 void wl_top_frame(wl_top_t *tp, u32 ms) {
     wl_tl_t *t = TL_OF(tp);
+    s_ms = ms;
     if (t->xs && t->xs->s) wl_surf_frame(t->xs->s, ms);
     for (u32 i = 0; i < s_npops; i++) if (s_pops[i]->xs->s && wl_xs_top(s_pops[i]->xs, 0, 0) == t) wl_surf_frame(s_pops[i]->xs->s, ms);
     wl_cursor_frame(t->h.c, ms);
@@ -215,7 +217,9 @@ void wl_xdg_commit(wl_surf_t *s) {
         if (t ? t->mapped : x->pop->shown) { wl_xdg_unmap(x); return; }
         if (x->configured) return;
         if (x->pop) { if (!x->pop->over) pop_configure(x->pop); return; }
-        if (t->h.ver >= 4) wl_ev(&t->h, EV_xdg_toplevel_configure_bounds, "uu", (u32)wl_out_w, (u32)wl_out_h);
+        wl_rect_t b; wl_ops->bounds(&t->t, &b);
+        if (t->want & WL_CH_MAX) { t->cw = b.w; t->ch = b.h; t->cst = WL_ST_MAX | WL_ST_ACTIVE; }        /* it goes on from there */
+        if (t->h.ver >= 4) wl_ev(&t->h, EV_xdg_toplevel_configure_bounds, "uu", (u32)b.w, (u32)b.h);
         if (t->h.ver >= 5) { static const u32 can[] = { 2, 3, 4 }; wl_ev(&t->h, EV_xdg_toplevel_wm_capabilities, "a", can, 3u); }
         tl_configure(t);
         return;
@@ -231,8 +235,17 @@ void wl_xdg_commit(wl_surf_t *s) {
     }
     t->settled = x->ack == x->last;
     if (!t->mapped) {
-        t->mapped = true;
-        wl_rect_t g = geometry(x); t->vw = g.w; t->vh = g.h;
+        wl_rect_t g = geometry(x);
+        if (g.w == 1 && g.h == 1) {                         /* a dot to hold the place (Firefox): the window comes with its picture */
+            wl_surf_frame(s, s_ms);
+            if (!t->cw) {                                   /* it waits to be told a size */
+                wl_rect_t b; wl_ops->bounds(&t->t, &b);
+                t->cw = maxi(mini(b.w, 1200), t->t.min_w); t->ch = maxi(mini(b.h, 800), t->t.min_h);
+                tl_configure(t);
+            }
+            return;
+        }
+        t->mapped = true; t->vw = g.w; t->vh = g.h;
         wl_client_t *c = s->h.c;
         for (u32 i = 0; i < c->cap; i++) if (c->tab[i] && c->tab[i]->iface == WLI_wl_output) wl_ev(&s->h, EV_wl_surface_enter, "u", i);
         wl_ops->top_new(&t->t);

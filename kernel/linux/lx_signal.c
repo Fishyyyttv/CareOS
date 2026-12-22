@@ -240,7 +240,44 @@ void lx_signal_deliver(registers_t *r) {
 }
 
 /* A CPU exception in user code: hand it to the program's handler if it has one. */
+#ifdef CAREOS_QA_WL
+/* QA: a program faulted: where (file+offset), Firefox's own reason if it has one, and the code
+ * addresses on the stack, to be looked up on the PC. */
+static void qa_where(char *l, u64 va) {
+    const lx_region_t *g = lx_vm_region(lx_vm_current(), va);
+    const lx_node_t *n = g ? (const lx_node_t *)g->file : 0;
+    const char *nm = n && n->name ? n->name : "?", *b = nm;
+    for (const char *c = nm; *c; c++) if (*c == '/') b = c + 1;
+    ksprintf(l, "%s+%lx", b, n ? g->foff + (va - g->start) : va);
+}
+bool g_qa_faulted;
+static void qa_fault(registers_t *r, int sig, u64 addr) {
+    g_qa_faulted = true;
+    static u32 shown; if (shown >= 12) return;
+    lx_thread_t *t = lx_thread_current(); lx_vm_t *vm = lx_vm_current(); if (!t || !vm) return;
+    shown++;
+    char l[320], w[160]; qa_where(w, r->rip);
+    ksprintf(l, "[fault] %u %s: signal %d at %s, address %lx\n", t->proc->pid, t->comm[0] ? t->comm : "main", sig, w, addr); serial_write(l);
+    for (u32 i = 0; i < vm->mm.n; i++) {
+        const lx_node_t *n = (const lx_node_t *)vm->mm.r[i].file;
+        if (!n || !n->name || vm->mm.r[i].foff || kstrcmp(n->name, "/usr/lib/firefox-esr/firefox-esr")) continue;
+        u64 p = 0;
+        if (!copy_from_user(&p, (const void *)(uintptr_t)(vm->mm.r[i].start + 0x8fc40), 8) && p && !copy_from_user(w, (const void *)(uintptr_t)p, 150)) { w[150] = 0; ksprintf(l, "[fault]   reason: %s\n", w); serial_write(l); }
+        break;
+    }
+    u32 k = 0;
+    for (u64 sp = r->rsp & ~7ULL; k < 40 && sp < r->rsp + 16384; sp += 8) {
+        u64 v; if (copy_from_user(&v, (const void *)(uintptr_t)sp, 8)) break;
+        const lx_region_t *g = lx_vm_region(vm, v);
+        if (!g || !g->file || !(g->prot & LX_PROT_X)) continue;
+        qa_where(w, v); ksprintf(l, "[fault]   %s\n", w); serial_write(l); k++;
+    }
+}
+#endif
 bool lx_signal_fault(registers_t *r, int sig, i32 code, u64 addr) {
+#ifdef CAREOS_QA_WL
+    qa_fault(r, sig, addr);
+#endif
     lx_thread_t *t = lx_thread_current();
     if (!t) return false;
     lx_sigaction_t *a = &t->proc->sighand->act[sig];

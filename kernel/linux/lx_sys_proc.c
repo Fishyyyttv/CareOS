@@ -60,6 +60,17 @@ i64 lx_sys_getpid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return l
 i64 lx_sys_getppid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { UNUSED6; u32 pp = lx_proc_current()->ppid; return pp ? pp : 1; }
 i64 lx_sys_getuid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return cur_uid(); }
 i64 lx_sys_getgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)  { UNUSED6; return cur_gid(); }
+static i64 three(u32 id, u64 r, u64 e, u64 s) {
+    u64 to[3] = { r, e, s };
+    for (int i = 0; i < 3; i++) if (copy_to_user((void *)(uintptr_t)to[i], &id, 4)) return -LX_EFAULT;
+    return 0;
+}
+i64 lx_sys_getresuid(u64 r, u64 e, u64 s, u64 d, u64 x, u64 f) { (void)d; (void)x; (void)f; return three((u32)cur_uid(), r, e, s); }
+i64 lx_sys_getresgid(u64 r, u64 e, u64 s, u64 d, u64 x, u64 f) { (void)d; (void)x; (void)f; return three((u32)cur_gid(), r, e, s); }
+/* Everything runs under the one policy; the real-time ones exist by name. */
+static i64 prio(u64 policy, i64 rt) { return policy == 1 || policy == 2 ? rt : policy == 0 || policy == 3 || policy == 5 ? 0 : -LX_EINVAL; }
+i64 lx_sys_sched_prio_max(u64 p, u64 b, u64 c, u64 d, u64 e, u64 f) { u64 a = 0; UNUSED6; return prio(p, 99); }
+i64 lx_sys_sched_prio_min(u64 p, u64 b, u64 c, u64 d, u64 e, u64 f) { u64 a = 0; UNUSED6; return prio(p, 1); }
 i64 lx_sys_zero(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)    { UNUSED6; return 0; }
 i64 lx_sys_nosys_quiet(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { UNUSED6; return -LX_ENOSYS; }
 
@@ -68,6 +79,8 @@ i64 lx_sys_arch_prctl(u64 code, u64 addr, u64 c, u64 d, u64 e, u64 f) {
     switch (code) {
     case 0x1002: if (addr >= LX_USER_MAX) return -LX_EPERM; task_set_fs_base(addr); return 0;   /* ARCH_SET_FS */
     case 0x1003: { u64 v = task_fs_base(); return PUT_USER(addr, v); }                         /* ARCH_GET_FS */
+    case 0x1001: if (addr >= LX_USER_MAX) return -LX_EPERM; task_set_gs_base(addr); return 0;   /* ARCH_SET_GS */
+    case 0x1004: { u64 v = task_gs_base(); return PUT_USER(addr, v); }                         /* ARCH_GET_GS */
     default: return -LX_EINVAL;
     }
 }
@@ -138,10 +151,25 @@ i64 lx_sys_clock_gettime(u64 clk, u64 tsp, u64 c, u64 d, u64 e, u64 f) {
     case 0: case 5: case 8: ms = realtime_ms(); break;                 /* REALTIME, _COARSE, ALARM */
     case 1: case 4: case 6: case 7: case 9: ms = timer_ms(); break;    /* MONOTONIC, RAW, _COARSE, BOOTTIME */
     case 2: case 3: ms = timer_ms(); break;                            /* CPU time: wall time, close enough */
-    default: return -LX_EINVAL;
+    default: if ((i32)clk >= 0) return -LX_EINVAL; ms = timer_ms(); break;     /* another thread's or process's CPU time */
     }
     i64 ts[2] = { (i64)(ms / 1000), (i64)((ms % 1000) * 1000000) };
     return copy_to_user((void *)(uintptr_t)tsp, ts, sizeof ts) ? -LX_EFAULT : 0;
+}
+i64 lx_sys_clock_getres(u64 clk, u64 tsp, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    if (clk > 9) return -LX_EINVAL;
+    i64 ts[2] = { 0, 1000000 };
+    return tsp && copy_to_user((void *)(uintptr_t)tsp, ts, sizeof ts) ? -LX_EFAULT : 0;
+}
+/* Times are not kept per process: they read 0; the largest size is today's. */
+i64 lx_sys_getrusage(u64 who, u64 uru, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6;
+    if (who > 1 && (i32)who != -1) return -LX_EINVAL;
+    i64 ru[18]; kmemset(ru, 0, sizeof ru);
+    u64 lx_vm_rss_pages(lx_vm_t *vm);
+    ru[4] = (i64)lx_vm_rss_pages(lx_vm_current()) * 4;
+    return copy_to_user((void *)(uintptr_t)uru, ru, sizeof ru) ? -LX_EFAULT : 0;
 }
 i64 lx_sys_gettimeofday(u64 tvp, u64 tzp, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6; (void)tzp;

@@ -72,6 +72,34 @@ static i64 lx_enosys(u64 nr) {
     return -LX_ENOSYS;
 }
 
+#ifdef CAREOS_QA_WL
+/* QA: calls that fail, each kind of failure once per process (but not the everyday ones). */
+static void qa_failed(lx_thread_t *t, registers_t *r, u64 nr) {
+    static u32 seen[1024], n; int e = -(int)(i64)r->rax;
+    if (e == LX_ENOENT || e == LX_EAGAIN || e == LX_EINTR || e == 110 || e == 115 || e > 500) return;
+    u32 k = t->proc->pid << 20 | (u32)(nr & 0x1FF) << 11 | (u32)(e & 0x7FF);
+    for (u32 i = 0; i < n; i++) if (seen[i] == k) return;
+    if (n == 1024) return;
+    seen[n++] = k;
+    char l[160]; ksprintf(l, "[fail] %u %s: %s(%u) %lx %lx %lx %lx = -%d\n", t->proc->pid, t->comm[0] ? t->comm : "main", lx_sys_name(nr), (u32)nr, r->rdi, r->rsi, r->rdx, r->r10, e);
+    serial_write(l);
+}
+#endif
+
+/* Which arguments are 32 bits wide: i signed, u unsigned ('.': all 64). What
+ * a program leaves in the other half of such a register means nothing. */
+static const char lx_args[LX_NSYS][7] = {
+    [0] = "i", [1] = "i", [2] = ".iu", [3] = "i", [5] = "i", [7] = ".ui", [8] = "i.u", [9] = "...uu", [13] = "i", [14] = "i", [16] = "iu", [17] = "i", [18] = "i", [19] = "i", [20] = "i",
+    [21] = ".i", [23] = "i", [28] = "..i", [32] = "i", [33] = "ii", [36] = "i", [37] = "u", [38] = "i", [41] = "iii", [42] = "i.i", [43] = "i", [44] = "i..u.i", [45] = "i..u", [46] = "i.u", [47] = "i.u",
+    [48] = "ii", [49] = "i.i", [50] = "ii", [51] = "i", [52] = "i", [53] = "iii", [54] = "iii.i", [55] = "iii", [60] = "i", [61] = "i.i", [62] = "ii", [72] = "iu", [73] = "iu", [74] = "i", [75] = "i",
+    [77] = "i", [81] = "i", [83] = ".u", [90] = ".u", [91] = "iu", [95] = "i", [97] = "u", [98] = "i", [105] = "u", [106] = "u", [109] = "ii", [115] = "i", [116] = "i", [121] = "i", [124] = "i", [138] = "i",
+    [140] = "ii", [141] = "iii", [145] = "i", [146] = "i", [147] = "i", [157] = "i", [158] = "i", [187] = "i", [193] = "i", [196] = "i", [200] = "ii", [202] = ".iu..u", [204] = "iu", [213] = "i", [217] = "i.u",
+    [221] = "i..i", [228] = "i", [229] = "i", [230] = "ii", [231] = "i", [232] = "i.ii", [233] = "iii", [234] = "iii", [247] = "ii.i", [257] = "i.iu", [258] = "i.u", [262] = "i..i", [263] = "i.i", [264] = "i.i",
+    [265] = "i.i.i", [266] = ".i", [267] = "i..i", [268] = "i.u", [269] = "i.i", [270] = "i", [271] = ".u", [280] = "i..i", [281] = "i.ii", [283] = "ii", [284] = "u", [285] = "ii", [286] = "ii", [287] = "i",
+    [288] = "i..i", [290] = "ui", [291] = "i", [292] = "iii", [293] = ".i", [299] = "i.uu", [302] = "iu", [307] = "i.uu", [316] = "i.i.u", [318] = "..u", [319] = ".u", [332] = "i.uu", [436] = "uuu", [439] = "i.ii",
+};
+static u64 arg(u64 nr, u32 i, u64 v) { char c = lx_args[nr][i]; return c == 'i' ? (u64)(i64)(i32)v : c == 'u' ? (u32)v : v; }
+
 static void lx_syscall_handler(registers_t *r) {
     if (task_personality() != TASK_PERS_LINUX) {
         serial_write("[linux] wrong syscall entry from "); serial_write(task_current()->name);
@@ -83,7 +111,10 @@ static void lx_syscall_handler(registers_t *r) {
     lx_thread_t *t = lx_thread_current();
     t->frame = r; t->sys_nr = nr;
     lx_sys_fn fn = nr < LX_NSYS ? lx_table[nr] : 0;
-    r->rax = fn ? (u64)fn(r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9) : (u64)lx_enosys(nr);
+    r->rax = fn ? (u64)fn(arg(nr, 0, r->rdi), arg(nr, 1, r->rsi), arg(nr, 2, r->rdx), arg(nr, 3, r->r10), arg(nr, 4, r->r8), arg(nr, 5, r->r9)) : (u64)lx_enosys(nr);
+#ifdef CAREOS_QA_WL
+    if ((i64)r->rax < 0 && (i64)r->rax > -4096) qa_failed(t, r, nr);
+#endif
     if (t->doomed) lx_doomed_exit();               /* its call has let go of everything it held */
     lx_signal_deliver(r);
     if ((i64)r->rax == -LX_ERESTARTSYS) { r->rax = nr; r->rip -= 2; }   /* nothing handled it: again */
@@ -179,6 +210,10 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [53]  = lx_sys_socketpair,    [54]  = lx_sys_setsockopt,    [55]  = lx_sys_getsockopt,
     [288] = lx_sys_accept4,       [299] = lx_sys_recvmmsg,      [307] = lx_sys_sendmmsg,
     [19]  = lx_sys_readv,
+    [86]  = lx_sys_link,          [265] = lx_sys_linkat,        [187] = lx_sys_readahead,
+    [98]  = lx_sys_getrusage,     [229] = lx_sys_clock_getres,  [118] = lx_sys_getresuid,     [120] = lx_sys_getresgid,
+    [145] = lx_sys_zero, /* sched_getscheduler: SCHED_OTHER */
+    [146] = lx_sys_sched_prio_max, [147] = lx_sys_sched_prio_min,
     [36]  = lx_sys_getitimer,     [37]  = lx_sys_alarm,         [38]  = lx_sys_setitimer,
     [283] = lx_sys_timerfd_create, [286] = lx_sys_timerfd_settime, [287] = lx_sys_timerfd_gettime,
     [285] = lx_sys_fallocate,     [319] = lx_sys_memfd_create,
@@ -196,7 +231,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [21]  = lx_sys_access,
     [32]  = lx_sys_dup,
     [33]  = lx_sys_dup2,
-    [72]  = lx_sys_fcntl,
+    [72]  = lx_sys_fcntl,         [73]  = lx_sys_flock,
     [79]  = lx_sys_getcwd,
     [80]  = lx_sys_chdir,
     [89]  = lx_sys_readlink,

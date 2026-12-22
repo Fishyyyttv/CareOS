@@ -58,7 +58,7 @@ static void o_changed(wl_top_t *t, u32 ch) {
 }
 static void o_bounds(wl_top_t *t, wl_rect_t *r) { int i = win_of(t); *r = (wl_rect_t){ i < 0 ? 0 : -s_win[i].x, i < 0 ? 0 : -s_win[i].y, W, H }; }
 static void o_pops(void) {}
-static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops };
+static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops, 0 };
 
 static void blit(const wl_view_t *v, i32 x, i32 y) {
     for (i32 r = 0; r < v->h; r++) for (i32 c = 0; c < v->w; c++) {

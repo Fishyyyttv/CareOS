@@ -92,13 +92,25 @@ u8 *lx_vm_map_new(lx_vm_t *vm, u64 va, bool rw) {
     return (u8 *)(uintptr_t)((u64)fr * PAGE_SIZE);
 }
 
-void lx_vm_unmap(lx_vm_t *vm, u64 va) {
-    u64 *pte = paging_pte(vm->dir, va);
-    if (!pte || !(*pte & PTE_PRESENT)) return;
-    u32 fr = FRAME_OF(*pte);
-    *pte = 0;
-    __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
-    page_ref_put(fr);
+/* Address space nothing was ever put in is passed over a table at a time: programs reserve gigabytes. */
+void lx_vm_unmap(lx_vm_t *vm, u64 va, u64 end) {
+    const u64 *pml4 = (const u64 *)vm->dir;
+    while (va < end) {
+        u64 *pte = paging_pte(vm->dir, va);
+        if (!pte) {
+            u64 l = pml4[va >> 39 & 511], step = 1ULL << 39;
+            if (l & PTE_PRESENT) step = ((const u64 *)(l & 0x000FFFFFFFFFF000ULL))[va >> 30 & 511] & PTE_PRESENT ? 1ULL << 21 : 1ULL << 30;
+            va = (va & ~(step - 1)) + step;
+            continue;
+        }
+        if (*pte & PTE_PRESENT) {
+            u32 fr = FRAME_OF(*pte);
+            *pte = 0;
+            __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
+            page_ref_put(fr);
+        }
+        va += PG;
+    }
 }
 
 /* PROT_NONE keeps the page readable (phase-1 ruling: contents survive a later
@@ -110,6 +122,8 @@ void lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot) {
     *pte = rw ? (*pte | PTE_RW) : (*pte & ~(u64)PTE_RW);
     __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
 }
+
+const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va) { return region_at(&vm->mm, va); }
 
 #define NEED_PAGE 1
 

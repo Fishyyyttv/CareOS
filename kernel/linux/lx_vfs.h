@@ -54,6 +54,7 @@ typedef struct {
     int  (*unlink)(lx_node_t *dir, const char *name);                      /* not a directory */
     int  (*rmdir)(lx_node_t *dir, const char *name);                       /* an empty directory */
     int  (*rename)(lx_node_t *odir, const char *oname, lx_node_t *ndir, const char *nname, u32 flags);   /* same fs */
+    int  (*link)(lx_node_t *dir, const char *name, lx_node_t *node);       /* one more name for a file; same fs */
     int  (*symlink)(lx_node_t *dir, const char *name, const char *target, const cred_t *c);
     int  (*mknod)(lx_node_t *dir, const char *name, u8 type, u32 mode, const cred_t *c, lx_node_t **out);   /* LX_NT_SOCK; out held */
     int  (*truncate)(lx_node_t *, u64 size);
@@ -102,6 +103,11 @@ typedef struct lx_file {
 lx_file_t *lx_file_new(lx_node_t *node, const char *canon);   /* takes the node reference */
 void lx_file_hold(lx_file_t *f);
 void lx_file_put(lx_file_t *f);
+
+/* File locks (lx_lock.c). */
+i64  lx_lock_fcntl(lx_file_t *fl, u32 oflags, u64 cmd, u64 up);
+i64  lx_lock_flock(lx_file_t *fl, u64 op);
+void lx_lock_drop(const void *owner, const lx_node_t *n);   /* a process or open file is done with n (NULL: with everything) */
 
 /* Filesystems. */
 lx_node_t *lx_fs_disk_root(void);          /* NULL without the CareOS-Linux disk */

@@ -66,6 +66,7 @@ void lx_file_put(lx_file_t *f) {
     u32 left = --f->refs;
     irq_restore(i);
     if (left) return;
+    lx_lock_drop(f, 0);
     lx_node_put(f->node);
     kfree(f);
 }

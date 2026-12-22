@@ -7,6 +7,11 @@
  * linux_run), it becomes a zombie holding its wait status until the parent
  * collects it; orphans are dropped at once. Every process belongs to a session,
  * the run (lx_run.c) that its first ancestor was started by. */
+#ifdef CAREOS_QA_WL
+#define LOG_MAX (1u << 20)              /* of what a program says that nobody collects */
+#else
+#define LOG_MAX (1u << 16)
+#endif
 #include "lx.h"
 #include "lx_sock.h"
 #include "cred.h"
@@ -65,7 +70,7 @@ i64 lx_console_write(lx_console_t *c, u64 ubuf, u64 n) {
         for (u32 i = 0; i < k && c->out && c->len + 1 < c->cap; i++) c->out[c->len++] = tmp[i];
         if (c->out && c->cap) c->out[c->len] = 0;
         IRQ_ON(f);
-        if (c->log && c->logged < 65536) { tmp[k] = 0; c->logged += k; serial_write("[linux-out] "); serial_write(tmp); if (tmp[k - 1] != '\n') serial_write("\n"); }
+        if (c->log && c->logged < LOG_MAX) { tmp[k] = 0; c->logged += k; serial_write("[linux-out] "); serial_write(tmp); if (tmp[k - 1] != '\n') serial_write("\n"); }
         done += k;
     }
     return (i64)n;                                   /* past the buffer's end output is dropped */
@@ -523,7 +528,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     lx_fd_close_on_exec(p);
     th->alt_sp = th->alt_size = 0; th->alt_flags = 0;
     th->clear_child_tid = 0;
-    task_set_fs_base(0);
+    task_set_fs_base(0); task_set_gs_base(0);
     p->vfork_done = true;
 
     registers_t *r = th->frame;
@@ -554,3 +559,22 @@ i64 lx_sys_setpgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     return 0;
 }
+
+#ifdef CAREOS_QA_WL
+/* QA: what every Linux thread is doing: process, thread, name, call and its arguments ("-": running, or ready to). */
+void lx_threads_dump(void) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        char l[200];
+        u64 f = lx_irq_save();
+        lx_thread_t *t = task_slot_dead(i) ? 0 : (lx_thread_t *)task_slot_lx(i);
+        if (!t || !t->proc) { lx_irq_restore(f); continue; }
+        registers_t *r = t->frame;
+        ksprintf(l, "[thr] %u/%d %s: ", t->proc->pid, i, t->comm[0] ? t->comm : "main");
+        serial_write(l);
+        if (r) ksprintf(l, "%s(%u) %lx %lx %lx %lx sp %lx\n", lx_sys_name(t->sys_nr), (u32)t->sys_nr, r->rdi, r->rsi, r->rdx, r->r10, r->rsp);
+        else ksprintf(l, "-\n");
+        serial_write(l);
+        lx_irq_restore(f);
+    }
+}
+#endif

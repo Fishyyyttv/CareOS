@@ -281,6 +281,18 @@ static int t_mknod(lx_node_t *dir, const char *name, u8 type, u32 mode, const cr
 static int t_symlink(lx_node_t *dir, const char *name, const char *target, const cred_t *c) {
     return make(dir, name, LX_NT_LNK, 0777, c, target, 0);
 }
+static int t_link(lx_node_t *dir, const char *name, lx_node_t *node) {
+    char *nm = dupname(name);
+    if (!nm) return -LX_ENOSPC;
+    u64 f = irq_save();
+    int rc = find(T(dir), name, (u32)kstrlen(name)) >= 0 ? -LX_EEXIST : dir->nlink == 0 || node->nlink == 0 ? -LX_ENOENT : link_in(T(dir), nm, node);
+    if (!rc) { node->refs++; node->nlink++; node->ctime = now(); }
+    irq_restore(f);
+    if (rc) kfree(nm);
+    return rc;
+}
+/* node lost one of its names. */
+static void unnamed(lx_node_t *node) { node->nlink = node->type == LX_NT_DIR || !node->nlink ? 0 : node->nlink - 1; node->ctime = now(); }
 static int t_readlink(lx_node_t *n, char *buf, u32 cap) {
     if (n->type != LX_NT_LNK || !T(n)->target) return -LX_EINVAL;
     kstrncpy(buf, T(n)->target, cap - 1);
@@ -297,7 +309,7 @@ static int t_remove(lx_node_t *dir, const char *name, bool want_dir) {
     if (!rc && want_dir && node->type != LX_NT_DIR) rc = -LX_ENOTDIR;
     if (!rc && !want_dir && node->type == LX_NT_DIR) rc = -LX_EISDIR;
     if (!rc && want_dir && T(node)->nents) rc = -LX_ENOTEMPTY;
-    if (!rc) { unlink_at(d, (u32)i); node->nlink = 0; node->ctime = now(); }
+    if (!rc) { unlink_at(d, (u32)i); unnamed(node); }
     irq_restore(f);
     if (!rc) lx_node_put(node);
     return rc;
@@ -326,7 +338,7 @@ static int t_rename(lx_node_t *odir, const char *oname, lx_node_t *ndir, const c
         else if (node->type == LX_NT_DIR && old->type != LX_NT_DIR) rc = -LX_ENOTDIR;
         else if (node->type != LX_NT_DIR && old->type == LX_NT_DIR) rc = -LX_EISDIR;
         else if (old->type == LX_NT_DIR && T(old)->nents) rc = -LX_ENOTEMPTY;
-        if (!rc) { gone = unlink_at(nd, (u32)ni); gone->nlink = 0; if (od == nd && ni < oi) oi--; }
+        if (!rc) { gone = unlink_at(nd, (u32)ni); unnamed(gone); if (od == nd && ni < oi) oi--; }
     }
     if (!rc) {
         node = unlink_at(od, (u32)oi);
@@ -356,7 +368,7 @@ static const lx_node_ops_t tmp_ops = {
     .read = t_read, .write = t_write, .lookup = t_lookup, .readdir = t_readdir, .readlink = t_readlink,
     .getpage = t_getpage, .release = t_release,
     .create = t_create, .mkdir = t_mkdir, .unlink = t_unlink, .rmdir = t_rmdir, .rename = t_rename,
-    .symlink = t_symlink, .mknod = t_mknod, .truncate = t_truncate, .setattr = t_setattr,
+    .link = t_link, .symlink = t_symlink, .mknod = t_mknod, .truncate = t_truncate, .setattr = t_setattr,
 };
 
 /* A fresh, empty tmpfs; its root directory, held. */

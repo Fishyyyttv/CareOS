@@ -169,6 +169,18 @@ static void t_picture(void) {
     stop(&K); CHECK(s_live == live && s_gone == 1);
     start(&K, &s_con); p = pool(&K, 400); b1 = buffer(&K, p, 0, 10, 10, 0); w = toplevel(&K); show(&K, w.s, b1); CHECK(died(&K, w.xs, 3)); stop(&K);  /* a picture before it was told a size */
 }
+/* Firefox shows one dot first and its picture later: no window until there is something to see. */
+static void t_dot(void) {
+    reset(); start(&K, &s_con); u32 p = pool(&K, 80000), dot = buffer(&K, p, 0, 1, 1, 0), b = buffer(&K, p, 0, 100, 100, 0); win_t w = toplevel(&K);
+    msg(&K, w.s, 6, ""); ack(&K, w.xs); u32 cb = K.next++; msg(&K, w.s, 3, "u", cb); show(&K, w.s, dot);
+    CHECK(s_new == 0 && find(&K, cb, 0) && !wl_client_dead(K.c));                                                      /* it may go on drawing */
+    ev_t *e = find(&K, w.xt, EV_xdg_toplevel_configure); CHECK(e && e->w[0] == 1000 && e->w[1] == 700); u32 n = K.io->n;   /* told a size, once */
+    show(&K, w.s, dot); CHECK(find(&K, w.xt, EV_xdg_toplevel_configure) == e && K.io->n <= n + 1);
+    msg(&K, w.xt, 9, ""); CHECK(s_ch == 0); show(&K, w.s, b); CHECK(s_new == 1 && s_ch == WL_CH_MAX);                 /* what it asked meanwhile is kept */
+    show(&K, w.s, dot); CHECK(s_new == 1 && s_gone == 0); stop(&K);
+    reset(); start(&K, &s_con); w = toplevel(&K); msg(&K, w.xt, 9, ""); msg(&K, w.s, 6, "");                         /* it wants to be filled from the start */
+    e = find(&K, w.xt, EV_xdg_toplevel_configure); CHECK(e && e->w[0] == 1000 && e->w[1] == 700 && e->w[2] >= 4 && e->w[3] == 1); stop(&K);
+}
 /* Who decides a window's size: CareOS sees when the program has caught up with the last configure. */
 static void t_settled(void) {
     reset(); start(&K, &s_con); u32 p = pool(&K, 80000), b = buffer(&K, p, 0, 100, 100, 0), b2 = buffer(&K, p, 40000, 100, 50, 0); win_t w = window(&K, b);
@@ -353,7 +365,7 @@ static void t_fuzz(void) {
 }
 int main(void) {
     wl_init(&OPS, 1280, 720);
-    t_registry(); t_wire(); t_shm(); t_picture(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_late(); t_limits(); t_fuzz();
+    t_registry(); t_wire(); t_shm(); t_picture(); t_dot(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_late(); t_limits(); t_fuzz();
     printf(fails ? "test_wl_core: %d failed\n" : "test_wl_core: ok\n", fails);
     return fails != 0;
 }

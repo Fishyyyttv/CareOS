@@ -11,7 +11,8 @@ IMG=/mnt/d/careos_work/linux-root/careos-linux.img; [ "$IMG" -nt $B/careos-linux
 one() {
   n=$1; at=; f=${n%%@*}; log=$Q/$n.log;                    # NAME@1 NAME@2: the same script twice
   rm -f "$log" "$Q/$n.sock"; tr -d '\r' < "qa/linux/desk/$f.txt" > "$Q/$n.txt"
-  qemu-system-x86_64 -m 2048M -smp 2 -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \
+  mem=$(sed -n 's/^# mem //p' "$Q/$n.txt")
+  qemu-system-x86_64 -m ${mem:-2048}M -smp 2 -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \
     -device ahci,id=ahci0 -drive file=$B/careos.img,format=raw,if=none,id=cad,snapshot=on -device ide-hd,drive=cad,bus=ahci0.0 -drive file=$B/careos-linux.img,format=raw,if=virtio,snapshot=on \
     -netdev user,id=net0 -device e1000,netdev=net0 -fw_cfg name=opt/careos/wlqa,file="$Q/$n.txt" -monitor "unix:$Q/$n.sock,server,nowait" > "$Q/$n.qemu" 2>&1 &
   pid=$!; python3 qa/linux/wlshots.py "$log" "$Q/$n.sock" "$SRC/shots" $pid & sp=$!

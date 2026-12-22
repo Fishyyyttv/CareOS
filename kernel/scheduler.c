@@ -8,6 +8,7 @@
 #include "cpustat.h"
 #include "sched_pick.h"
 static inline void wrmsr_fs_base(u64 v);
+static inline void wrmsr_gs_base(u64 v);
 
 /* ── TSS (x86_64) ─────────────────────────────────────────────────────────── */
 typedef struct {
@@ -94,7 +95,7 @@ typedef struct tcb {
 
     /* Linux personality (kernel/linux/): 0 = CareOS program */
     u8    personality;
-    u64   fs_base;          /* MSR_FS_BASE, restored on every switch */
+    u64   fs_base, gs_base; /* MSR_FS_BASE and MSR_GS_BASE, restored on every switch */
     u64   user_rsp;         /* initial user stack pointer, 0 = USER_STACK_TOP */
     void *lx;               /* lx_proc_t of a Linux task */
 
@@ -241,6 +242,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
     current_task = next;
     if (!nxt->cr3) paging_switch_kernel();
     wrmsr_fs_base(nxt->fs_base);
+    wrmsr_gs_base(nxt->gs_base);
     switch_context(&cur->rsp, nxt->rsp, nxt->cr3, cur->sse_state, nxt->sse_state);
 }
 
@@ -714,16 +716,24 @@ bool task_is_user_idx(int idx) {
 static inline void wrmsr_fs_base(u64 v) {
     __asm__ volatile ("wrmsr" : : "c"(0xC0000100u), "a"((u32)v), "d"((u32)(v >> 32)));
 }
+static inline void wrmsr_gs_base(u64 v) {                    /* the kernel does not use GS; hardly any program does */
+    static u64 now;
+    if (v == now) return;
+    now = v;
+    __asm__ volatile ("wrmsr" : : "c"(0xC0000101u), "a"((u32)v), "d"((u32)(v >> 32)));
+}
 int task_personality(void) { return tasks[current_task].personality; }
 void task_set_linux(int idx, u64 user_rsp, void *lx) {
     if (idx < 0 || (u32)idx >= task_count) return;
     tasks[idx].personality = TASK_PERS_LINUX;
     tasks[idx].user_rsp = user_rsp;
     tasks[idx].lx = lx;
-    tasks[idx].fs_base = 0;
+    tasks[idx].fs_base = tasks[idx].gs_base = 0;
 }
 void *task_lx(void) { return tasks[current_task].lx; }
 void task_set_fs_base(u64 base) { tasks[current_task].fs_base = base; wrmsr_fs_base(base); }
+void task_set_gs_base(u64 base) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); tasks[current_task].gs_base = base; wrmsr_gs_base(base); if (f & 0x200) __asm__ volatile ("sti"); }
+u64 task_gs_base(void) { return tasks[current_task].gs_base; }
 u64 task_fs_base(void) { return tasks[current_task].fs_base; }
 
 /* Linux fork/clone: a user task whose first instruction is the end of a
@@ -759,6 +769,7 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     t->fault_vector = 0xFFFF;
     t->personality = TASK_PERS_LINUX;
     t->fs_base = fs_base;
+    t->gs_base = tasks[current_task].gs_base;
     t->lx = lx;
     t->kstack = ks;
     t->kstack_size = LX_KSTACK_SIZE;
