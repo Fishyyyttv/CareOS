@@ -1,0 +1,14 @@
+# mem 4096
+# Firefox runs once: a second start with an address opens it there, one without opens a window
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/one
+windows 1 30000
+wait 5000
+title Page /one - Mozilla Firefox
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/two
+wait 4000
+windows 1
+title Page /two - Mozilla Firefox
+start /usr/lib/firefox-esr/firefox-esr
+wait 4000
+windows 2
+shot fftwice

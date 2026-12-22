@@ -126,7 +126,7 @@ static tcb_t  tasks[MAX_TASKS] __attribute__((aligned(16)));
 static u32    task_count   = 0;
 static u32    current_task = 0;
 static bool   sched_ready  = false;
-static u32    s_resume     = 0;        /* who a high-priority task interrupted, index + 1 */
+static u32    s_resume     = 0;        /* who a high-priority task interrupted, index + 1 (kernel/sched_pick.h) */
 
 task_t *task_current(void) {
     return (task_t *)&tasks[current_task];
@@ -214,16 +214,15 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
         view[i] = (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
                        (tasks[i].high ? SCHED_HIGH : 0u));
 
-    if (hardware_tick && cur->state == TASK_RUNNING && !sched_preempts(view, task_count, current_task)) {
-        if (cur->ticks_remaining > 1) {
-            cur->ticks_remaining--;
-            return;
-        }
-        cur->ticks_remaining = 0;
+    bool over = true;
+    if (hardware_tick && cur->state == TASK_RUNNING) {
+        if (cur->ticks_remaining) cur->ticks_remaining--;            /* this tick was its own, whoever is next */
+        over = !cur->ticks_remaining;
+        if (!over && !sched_preempts(view, task_count, current_task)) return;
     }
 
     u32 back = s_resume;
-    u32 next = sched_pick(view, task_count, current_task, &s_resume);
+    u32 next = sched_pick(view, task_count, current_task, &s_resume, over);
 
     if (next == current_task) {
         cur->ticks_remaining = cur->timeslice;

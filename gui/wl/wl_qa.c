@@ -6,7 +6,7 @@
  *   at X Y (screen) | move X Y | down [B] | up [B] | click X Y [B] | wheel N      (X Y in the front window's content; B 1 right 2 middle)
  *   key HEX.. | keydown HEX | keyup HEX | type TEXT        (set 1 codes, 1xx: E0 keys)
  *   pix X Y RRGGBB | popups N | cursor KIND | do max|min|close|full|snap|restore|logout | drag X Y DX DY
- *   fps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
+ *   fps MIN | scrollfps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
 #include "wl_careos.h"
 #include "wl_apps.h"
 #ifndef CAREOS_QA_WL
@@ -172,6 +172,14 @@ static bool step(u32 now) {                                 /* true: on to the n
         return settled(same, now, 3000, w ? got : "no window");
     }
     if (word(&p, "cursor")) { wl_view_t v; i32 a, b; u32 sh, k = wl_cursor(&v, &a, &b, &sh); ksprintf(got, "%u", k); return settled(k == (u32)num(&p), now, 3000, got); }
+    if (word(&p, "scrollfps")) {                             /* the wheel turns for 4 s: pictures a second, and the longest the desktop stood still */
+        static u32 at; if (s_since == now || !s_pics) { s_pics = wl_win_qa_pictures() + 1; at = now; s_gap = 0; return false; }
+        if (now - at >= 50) { at += 50; mouse_to(s_x, s_y, (now - s_since) / 1000 % 4 < 3 ? 1 : -1); }
+        if (now - s_since < 4000) return false;
+        u32 n = (wl_win_qa_pictures() + 1 - s_pics) * 1000 / (now - s_since); s_pics = 0;
+        ksprintf(got, "%u pictures a second, desktop at most %u ms", n, s_gap); bool ok = n >= (u32)num(&p); if (!ok) s_failed++;
+        say(ok ? "ok: " : "FAIL: ", got); return true;
+    }
     if (word(&p, "fps")) {
         if (s_since == now || !s_pics) { s_pics = wl_win_qa_pictures() + 1; return false; }
         if (now - s_since < 2000) return false;
@@ -182,7 +190,7 @@ static bool step(u32 now) {                                 /* true: on to the n
     if (word(&p, "clipis")) { u32 n = 0; const char *t = clip_kind() == CLIP_TEXT ? clip_text(&n) : 0; return settled(t && n == kstrlen(p) && !kstrncmp(t, p, n), now, 3000, t ? t : "nothing"); }
     if (word(&p, "clip")) { clip_set_text(p, (u32)kstrlen(p), false); return true; }
     if (word(&p, "heapis")) { u32 is = pmm_free_count(); i32 lost = ((i32)s_heap - (i32)is) * 4; ksprintf(got, "%d KB gone", lost); return settled(lost <= num(&p), now, 6000, got); }
-    if (word(&p, "heap")) { s_heap = pmm_free_count(); return true; }
+    if (word(&p, "heap")) { if (s_since == now) wl_win_env(); if (now - s_since < 1500) return false; s_heap = pmm_free_count(); return true; }
     if (word(&p, "shot")) { if (s_since == now) { say("", 0); } return now - s_since >= 1700; }
     if (word(&p, "do")) {
         if (word(&p, "poweroff")) { extern void power_shutdown(void); power_shutdown(); }

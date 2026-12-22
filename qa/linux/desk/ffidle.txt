@@ -1,0 +1,9 @@
+# mem 4096
+# Firefox with a page that does nothing leaves the processor alone
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/use
+windows 1 30000
+wait 15000
+threads
+busy 100
+threads
+busy 25

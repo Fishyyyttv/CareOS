@@ -1,0 +1,12 @@
+# mem 4096
+# a YouTube video plays (no sound yet)
+start /usr/lib/firefox-esr/firefox-esr https://www.youtube.com/watch?v=aqz-KE-bpKQ
+windows 1 30000
+wait 22000
+shot ffplay1
+click 440 450
+wait 9000
+fps 1
+shot ffplay2
+wait 4000
+shot ffplay3

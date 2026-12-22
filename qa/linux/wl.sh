@@ -15,7 +15,7 @@ one() {
   cad=$B/careos.img; if grep -q '^# ext2' "$Q/$n.txt"; then cad=$Q/$n.ext2; rm -f $cad; truncate -s 160M $cad; mkfs.ext2 -q -F -O ^resize_inode -b 1024 -I 128 -L CareOS $cad 159000; fi   # CareOS's own disk as `make` makes it
   qemu-system-x86_64 -m ${mem:-2048}M -smp 2 -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \
     -device ahci,id=ahci0 -drive file=$cad,format=raw,if=none,id=cad,snapshot=on -device ide-hd,drive=cad,bus=ahci0.0 -drive file=$B/careos-linux.img,format=raw,if=virtio,snapshot=on \
-    -netdev user,id=net0 -device e1000,netdev=net0 -fw_cfg name=opt/careos/wlqa,file="$Q/$n.txt" -monitor "unix:$Q/$n.sock,server,nowait" > "$Q/$n.qemu" 2>&1 &
+    -netdev user,id=net0,guestfwd=tcp:10.0.2.100:80-cmd:'bash qa/linux/page.sh' -device e1000,netdev=net0 -fw_cfg name=opt/careos/wlqa,file="$Q/$n.txt" -monitor "unix:$Q/$n.sock,server,nowait" > "$Q/$n.qemu" 2>&1 &
   pid=$!; python3 qa/linux/wlshots.py "$log" "$Q/$n.sock" "$SRC/shots" $pid & sp=$!
   for i in $(seq $(( ${T:-75} * 4 ))); do sleep 0.25; grep -aq '^\[wl-qa\] done' "$log" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; done
   grep -aq '^\[wl-qa\] done' "$log" || { kill $sp; at=$(timeout 10 python3 qa/linux/where.py "$Q/$n.sock" $B/kernel/kernel.elf 2>&1); }

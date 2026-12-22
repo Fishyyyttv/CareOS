@@ -144,23 +144,25 @@ u64 lx_realtime_ms(void) {
     }
     return s_epoch_ms_at_boot + timer_ms();
 }
+static u64 realtime_us(void) { u64 ms = realtime_ms(); (void)ms; return s_epoch_ms_at_boot * 1000 + timer_us(); }
 i64 lx_sys_clock_gettime(u64 clk, u64 tsp, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
-    u64 ms;
-    switch (clk) {
-    case 0: case 5: case 8: ms = realtime_ms(); break;                 /* REALTIME, _COARSE, ALARM */
-    case 1: case 4: case 6: case 7: case 9: ms = timer_ms(); break;    /* MONOTONIC, RAW, _COARSE, BOOTTIME */
-    case 2: case 3: ms = timer_ms(); break;                            /* CPU time: wall time, close enough */
-    default: if ((i32)clk >= 0) return -LX_EINVAL; ms = timer_ms(); break;     /* another thread's or process's CPU time */
-    }
-    i64 ts[2] = { (i64)(ms / 1000), (i64)((ms % 1000) * 1000000) };
+    if ((i32)clk > 9) return -LX_EINVAL;
+    /* REALTIME, _COARSE, ALARM; else MONOTONIC, RAW, _COARSE, BOOTTIME; processor time is wall time, close enough */
+    u64 us = clk == 0 || clk == 5 || clk == 8 ? realtime_us() : timer_us();
+    i64 ts[2] = { (i64)(us / 1000000), (i64)((us % 1000000) * 1000) };
     return copy_to_user((void *)(uintptr_t)tsp, ts, sizeof ts) ? -LX_EFAULT : 0;
 }
 i64 lx_sys_clock_getres(u64 clk, u64 tsp, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6;
     if (clk > 9) return -LX_EINVAL;
-    i64 ts[2] = { 0, 1000000 };
+    i64 ts[2] = { 0, 1000 };
     return tsp && copy_to_user((void *)(uintptr_t)tsp, ts, sizeof ts) ? -LX_EFAULT : 0;
+}
+i64 lx_sys_sched_getparam(u64 pid, u64 up, u64 c, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0; UNUSED6; (void)pid;
+    i32 zero = 0;
+    return copy_to_user((void *)(uintptr_t)up, &zero, sizeof zero) ? -LX_EFAULT : 0;
 }
 /* Times are not kept per process: they read 0; the largest size is today's. */
 i64 lx_sys_getrusage(u64 who, u64 uru, u64 c, u64 d, u64 e, u64 f) {
@@ -174,8 +176,8 @@ i64 lx_sys_getrusage(u64 who, u64 uru, u64 c, u64 d, u64 e, u64 f) {
 i64 lx_sys_gettimeofday(u64 tvp, u64 tzp, u64 c, u64 d, u64 e, u64 f) {
     u64 a = 0, b = 0; UNUSED6; (void)tzp;
     if (!tvp) return 0;
-    u64 ms = realtime_ms();
-    i64 tv[2] = { (i64)(ms / 1000), (i64)((ms % 1000) * 1000) };
+    u64 us = realtime_us();
+    i64 tv[2] = { (i64)(us / 1000000), (i64)(us % 1000000) };
     return copy_to_user((void *)(uintptr_t)tvp, tv, sizeof tv) ? -LX_EFAULT : 0;
 }
 i64 lx_sys_time(u64 tp, u64 b, u64 c, u64 d, u64 e, u64 f) {
@@ -256,7 +258,7 @@ i64 lx_sys_ioctl(u64 fd, u64 req, u64 arg, u64 d, u64 e, u64 f) {
  * the time left in *urem (when given). */
 static i64 sleep_ms(u64 ms, u64 urem) {
     if (ms > 0x7FFFFFFFu) ms = 0x7FFFFFFFu;
-    u32 dl = timer_ms() + (u32)ms;
+    u32 dl = timer_ms_up() + (u32)ms;
     if (!dl) dl = 1;
     for (;;) {
         u64 fl; IRQ_OFF(fl);

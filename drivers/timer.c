@@ -8,8 +8,38 @@ void audio_pump(void);   /* kernel/audio.c */
 
 static volatile u32 ticks = 0;
 
+/* Between two ticks the processor's own counter tells the time. Its speed is
+ * measured against the ticks, over a second or so at a time. */
+#define TICK_US (1000000u / PIT_HZ)
+#define SPAN    256u                             /* ticks */
+static u64 s_tsc, s_span_tsc; static u32 s_span_tick, s_per_us;
+static inline u64 tsc(void) { u32 lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
+static void tick_mark(void) {
+    s_tsc = tsc();
+    u32 n = ticks - s_span_tick;
+    if (!s_span_tsc) { s_span_tsc = s_tsc; s_span_tick = ticks; return; }
+    if (n < SPAN && (s_per_us || n < 8)) return;                    /* a first guess early on */
+    u64 per = (s_tsc - s_span_tsc) / ((u64)n * TICK_US);
+    if (per && per < 100000) s_per_us = (u32)per;
+    if (n >= SPAN) { s_span_tsc = s_tsc; s_span_tick = ticks; }
+}
+/* Microseconds since boot: never goes back, never past the next tick. */
+u64 timer_us(void) {
+    u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    static u64 s_last;
+    u64 in = s_per_us ? (tsc() - s_tsc) / s_per_us : 0;
+    if (in >= TICK_US) in = TICK_US - 1;
+    u64 t = (u64)ticks * TICK_US + in;
+    if (t < s_last) t = s_last; else s_last = t;
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+    return t;
+}
+/* timer_ms(), but not before now: now + n of this is never early. */
+u32 timer_ms_up(void) { return (u32)((timer_us() + 999) / 1000); }
+
 void timer_tick_advance(void) {
     ticks++;
+    tick_mark();
     usb_poll_irq();     /* the scheduler replaces timer_irq, so poll from the tick itself */
     audio_pump();       /* likewise: from timer_irq alone the mixer stopped once the scheduler ran */
 }

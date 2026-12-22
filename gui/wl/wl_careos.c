@@ -10,6 +10,7 @@
 #include "latecursor.h"
 #include "../../drivers/keyraw.h"
 #include "../../kernel/linux/lx_kio.h"
+#include "../../kernel/linux/lx_vfs.h"
 
 /* ── connections ──────────────────────────────────────────────────────────── */
 #define CONS 24
@@ -137,6 +138,9 @@ static void title_of(window_t *w) {
     u32 n = 0; while (s[n] && n < sizeof w->title - 1) n++;
     if (s[n]) while (n && ((u8)s[n] & 0xC0) == 0x80) n--;
     kmemcpy(w->title, s, n); w->title[n] = 0;
+    char *o = w->title;                                 /* long dashes: the title font has none */
+    for (const char *c = w->title; *c; ) { if ((u8)c[0] == 0xE2 && (u8)c[1] == 0x80 && ((u8)c[2] == 0x93 || (u8)c[2] == 0x94)) { *o++ = '-'; c += 3; } else *o++ = *c++; }
+    *o = 0;
 }
 static void asked(wl_top_t *t, u32 ch);
 static void o_top_new(wl_top_t *t) {
@@ -506,9 +510,29 @@ void wl_win_session_end(void) {
     for (u32 i = 0; i < GIVES; i++) if (s_give[i].fd) give_end(i);
     s_hold = s_buttons = s_nmenus = 0;
 }
+/* The session's message bus (D-Bus): how a second Firefox finds the first. One
+ * per login, before the first program; without it programs run all the same. */
+static char s_bus_env[64] = "DBUS_SESSION_BUS_ADDRESS="; static u32 s_bus;
+static bool there(const char *path) {
+    static char canon[LX_PATH_MAX], last[LX_NAME_MAX + 1];
+    lx_node_t *n = 0;
+    if (lx_walk(0, "/", path, 0, &n, canon, last)) return false;
+    lx_node_put(n);
+    return true;
+}
+static void bus_start(u32 uid) {
+    if (s_bus && linux_session_alive(s_bus)) return;
+    char path[40], addr[64]; ksprintf(path, "/run/user/%u/bus", uid); ksprintf(addr, "--address=unix:path=%s", path);
+    ksprintf(s_bus_env, "DBUS_SESSION_BUS_ADDRESS=unix:path=%s", path);
+    lx_vfs_unlink_path(path);                             /* one that ended leaves its name */
+    char *av[] = { "/usr/bin/dbus-daemon", "--session", addr, "--nofork", "--nopidfile", 0 };
+    s_bus = 0;
+    if (linux_start(av[0], 5, av, 0, &s_bus)) return;
+    for (u32 t0 = timer_ms(); timer_ms() - t0 < 1000 && !there(path) && linux_session_alive(s_bus);) task_sleep_until(timer_ms() + 5);
+}
 const char *const *wl_win_env(void) {
     static const char *const ENV[] = { "WAYLAND_DISPLAY=wayland-0", "XDG_SESSION_TYPE=wayland", "GDK_BACKEND=wayland", "QT_QPA_PLATFORM=wayland",
-                                       "NO_AT_BRIDGE=1",
+                                       "NO_AT_BRIDGE=1", s_bus_env,
                                        /* Firefox: no Linux sandbox (it needs namespaces and seccomp), no crash reporter */
                                        "MOZ_ENABLE_WAYLAND=1", "MOZ_CRASHREPORTER_DISABLE=1", "MOZ_DISABLE_CONTENT_SANDBOX=1", "MOZ_DISABLE_GMP_SANDBOX=1",
                                        "MOZ_DISABLE_RDD_SANDBOX=1", "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1", "MOZ_DISABLE_UTILITY_SANDBOX=1", 0 };
@@ -523,5 +547,6 @@ const char *const *wl_win_env(void) {
         s_listen = lxk_listen(s_path, uid, gid); s_uid = uid;
         if (!s_listen) serial_write("[wl] no socket for Linux windows\n");
     }
+    bus_start(uid);
     return s_listen ? ENV : 0;
 }

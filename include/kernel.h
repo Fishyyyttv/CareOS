@@ -193,6 +193,8 @@ void isr_handler(registers_t *r);
 void timer_init(u32 hz);
 u32  timer_get_ticks(void);
 u32  timer_ms(void);
+u64  timer_us(void);                            /* finer than a tick */
+u32  timer_ms_up(void);                         /* timer_ms() rounded up: for the end of a wait */
 void timer_wait(u32 ms);
 void timer_tick_advance(void);
 

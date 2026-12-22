@@ -88,8 +88,8 @@ static u64 deadline_from(u64 uts, bool absolute, bool realtime) {
     i64 ts[2];
     if (copy_from_user(ts, (const void *)(uintptr_t)uts, sizeof ts)) return ~0ULL;
     if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000) return ~0ULL;
-    u64 ms = (u64)ts[0] * 1000 + (u64)ts[1] / 1000000;
-    if (!absolute) return (u64)timer_ms() + ms + 1;
+    u64 ms = (u64)ts[0] * 1000 + ((u64)ts[1] + 999999) / 1000000;
+    if (!absolute) return (u64)timer_ms_up() + ms;
     u64 now = realtime ? lx_realtime_ms() : timer_ms();
     return ms <= now ? (u64)timer_ms() : (u64)timer_ms() + (ms - now);
 }

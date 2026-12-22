@@ -107,6 +107,10 @@ static void log_fault(const char *who, const registers_t *r, int sig, u64 cr2, c
     sw(" "); sw(vector_name((u32)r->int_no)); sw(" -> "); sw(crash_signal_name(sig));
     swh("\n  rip=", r->rip); swh(" rsp=", r->rsp); swh(" err=", r->err_code);
     if (r->int_no == 14) swh(" cr2=", cr2);
+    if (r->int_no == 6 && (r->cs & 3)) {
+        u8 at[12];
+        if (!copy_from_user(at, (const void *)(uintptr_t)r->rip, sizeof at)) for (u32 i = 0; i < sizeof at; i++) swh(i ? " " : " code ", at[i]);
+    }
     sw("\n");
 }
 

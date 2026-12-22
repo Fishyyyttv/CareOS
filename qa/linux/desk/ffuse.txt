@@ -1,0 +1,35 @@
+# mem 4096
+# Firefox as a person uses it. The page starts 135 pixels down in the window (tabs, address bar, a notice).
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/use
+windows 1 30000
+wait 5000
+title Use - Mozilla Firefox
+click 300 180
+title Page /two - Mozilla Firefox
+keydown 38
+key 14B
+keyup 38
+title Use - Mozilla Firefox
+wait 500
+click 300 285
+type hello
+title typed hello - Mozilla Firefox
+wheel -5
+wait 300
+wheel -5
+title down - Mozilla Firefox
+keydown 1D
+key 14
+keyup 1D
+wait 1200
+type 10.0.2.100/three
+key 1C
+title Page /three - Mozilla Firefox
+keydown 1D
+key 11
+keyup 1D
+title down - Mozilla Firefox
+wheel 9
+wait 300
+wheel 9
+title up - Mozilla Firefox

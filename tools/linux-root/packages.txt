@@ -20,6 +20,9 @@ librsvg2-common
 # The browser.
 firefox-esr
 
+# One bus per login: a second start of Firefox finds the first through it.
+dbus-daemon
+
 # Services and accounts are CareOS's own business.
 -dbus
 -dbus-user-session

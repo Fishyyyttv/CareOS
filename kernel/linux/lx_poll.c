@@ -59,7 +59,7 @@ u32 lx_fd_poll(lx_fd_t *x, bool subscribe) {
 typedef struct { i32 fd; i16 events, revents; } kpollfd_t;
 
 static i64 poll_core(kpollfd_t *pf, u32 n, i64 timeout_ms) {
-    u32 deadline = timeout_ms > 0 ? timer_ms() + (u32)timeout_ms : 0;
+    u32 deadline = timeout_ms > 0 ? timer_ms_up() + (u32)timeout_ms : 0;
     if (timeout_ms > 0 && !deadline) deadline = 1;
     for (;;) {
         u64 f; IRQ_OFF(f);
@@ -296,7 +296,7 @@ static i64 epoll_wait_core(u64 epfd, u64 uev, u64 maxev, i64 timeout_ms) {
     if ((i64)(i32)maxev <= 0 || maxev > 4096) { lx_epoll_ref(ep, -1); return -LX_EINVAL; }
     lx_epoll_event_t *out = (lx_epoll_event_t *)kmalloc(maxev * sizeof *out);
     if (!out) { lx_epoll_ref(ep, -1); return -LX_ENOMEM; }
-    u32 deadline = timeout_ms > 0 ? timer_ms() + (u32)timeout_ms : 0;
+    u32 deadline = timeout_ms > 0 ? timer_ms_up() + (u32)timeout_ms : 0;
     if (timeout_ms > 0 && !deadline) deadline = 1;
     i64 rc;
     for (;;) {

@@ -62,3 +62,4 @@ pipe_fault_test 0
 timer-past 0
 unimplemented 0
 disk_write_test 0
+clock_test 0

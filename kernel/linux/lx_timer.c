@@ -88,7 +88,7 @@ i64 lx_sys_timerfd_settime(u64 fd, u64 flags, u64 unew, u64 uold, u64 e, u64 f) 
                 if (s.first_s > 9000000000LL || left > 1209600000) left = 1209600000;
                 wait = left > 0 ? (u32)left : 0;
             }
-            lx_timer_arm(t, timer_ms() + wait);
+            lx_timer_arm(t, (flags & 1 ? timer_ms() : timer_ms_up()) + wait);
         }
         lx_waitq_wake_in(&t->wq);                      /* sleepers reckon again */
         rc = 0;
@@ -114,7 +114,7 @@ static u32 alarm_set(u32 first, u32 every, u32 *was_every) {        /* ms; what 
     u32 left = 0;
     if (p->alarm_on) { left = p->alarm_due - timer_ms(); if ((i32)left <= 0) left = 1; }
     if (was_every) *was_every = p->alarm_every;
-    p->alarm_on = first != 0; p->alarm_due = timer_ms() + first; p->alarm_every = every;
+    p->alarm_on = first != 0; p->alarm_due = timer_ms_up() + first; p->alarm_every = every;
     lx_irq_restore(f);
     return left;
 }

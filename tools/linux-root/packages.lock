@@ -8,6 +8,9 @@ busybox 1:1.37.0-6+b9 b88c3b899e16bf64347d63235128df9efbcf1f964e4841bc9b37d7856b
 ca-certificates 20250419+deb13u1 c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54 pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb
 coreutils 9.7-3 1299ab6f9389a288eb2f5f3dd222c26cc777b9a2d5ecb6ee4cbd340cebcdada2 pool/main/c/coreutils/coreutils_9.7-3_amd64.deb
 curl 8.14.1-2+deb13u7 135636bd8b713c582d33e50ec4e36ea55cc3c5da3f12bbeb6b87d2bcbd3a0649 pool/main/c/curl/curl_8.14.1-2+deb13u7_amd64.deb
+dbus-bin 1.16.2-2 a7c0785f89d3763bb83e2912237135a7d1c610e06f487c39b1d6408e88d46fb5 pool/main/d/dbus/dbus-bin_1.16.2-2_amd64.deb
+dbus-daemon 1.16.2-2 c91558cbd019bd5ec3e9fde0084976d5f61977f4ef0a9ed1ff48fe3a129b91d4 pool/main/d/dbus/dbus-daemon_1.16.2-2_amd64.deb
+dbus-session-bus-common 1.16.2-2 98bd27836c7170839ed9c84b00daad9ed7155bd3d42e3f0ec3faf497aafa5f5f pool/main/d/dbus/dbus-session-bus-common_1.16.2-2_all.deb
 debconf 1.5.91 1ddc7e6c5925f748eefb7ca811d98e049f18c158bb21fbc7e122262ce6011e49 pool/main/d/debconf/debconf_1.5.91_all.deb
 debianutils 5.23.2 720e43fda316676076498b4224ad3318049deafe60cc7c601011048de03ee97d pool/main/d/debianutils/debianutils_5.23.2_amd64.deb
 dpkg 1.22.22 3e800c6d75e8e709007ed1c356e5fa8509a75c1694fb0a1183709abc9cfdc1f3 pool/main/d/dpkg/dpkg_1.22.22_amd64.deb
@@ -24,6 +27,7 @@ gtk-3-examples 3.24.49-3 2f319a5e2f2bf0af490f633299d2216c53d99373ea319b8c58bca18
 gtk-update-icon-cache 4.18.6+ds-2 88378a48ac07d253fb9bf0503dfbfbee2037ed9cd83eeff1df398801ab183125 pool/main/g/gtk4/gtk-update-icon-cache_4.18.6+ds-2_amd64.deb
 hicolor-icon-theme 0.18-2 d91fef83a186d3fc9fff293bfd7da4f684f736d15459d258a5a0d251168c1a35 pool/main/h/hicolor-icon-theme/hicolor-icon-theme_0.18-2_all.deb
 libacl1 2.3.2-2+b1 08074f01e384bc07c0c2d79a58cf4a6523f71cf75d1808101c79617656c9a39d pool/main/a/acl/libacl1_2.3.2-2+b1_amd64.deb
+libapparmor1 4.1.0-1 4158976c77038b93021967f425b4cc505df18c4f5e3f444732399e7ed4af4419 pool/main/a/apparmor/libapparmor1_4.1.0-1_amd64.deb
 libasound2-data 1.2.14-1+deb13u1 04688afdff3769c0f685541daed7b2f6f0cb946799ddf1d5847ddf11fe245559 pool/main/a/alsa-lib/libasound2-data_1.2.14-1+deb13u1_all.deb
 libasound2t64 1.2.14-1+deb13u1 5495496142d57e5ad6d581ac5456ec3c87f872c109a2bfb815d154b673eebc67 pool/main/a/alsa-lib/libasound2t64_1.2.14-1+deb13u1_amd64.deb
 libatk-bridge2.0-0t64 2.56.2-1+deb13u2 c0fe87ea1bdca2f938eaa8286af5ad38ecd15cf18c6cfb5961d7d46ac3192325 pool/main/a/at-spi2-core/libatk-bridge2.0-0t64_2.56.2-1+deb13u2_amd64.deb
@@ -31,6 +35,8 @@ libatk1.0-0t64 2.56.2-1+deb13u2 24786bc90e3ff80c4d1d8bdb5ec18bb5f06df9081a5233eb
 libatomic1 14.2.0-19 212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05 pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb
 libatspi2.0-0t64 2.56.2-1+deb13u2 65e9c9ecbd820fba2d04104cddd0bad33d256cbdfe0d1cb5365f10e363df2315 pool/main/a/at-spi2-core/libatspi2.0-0t64_2.56.2-1+deb13u2_amd64.deb
 libattr1 1:2.5.2-3 606b5ee12ea2786be607a17f40c1fb5e65c76ceaff66665bdf8f8c6c1b71d1fb pool/main/a/attr/libattr1_2.5.2-3_amd64.deb
+libaudit-common 1:4.0.2-2+deb13u1 b9d32e5ff04fd747aacb7d6b3ebbbbf734ddefb2f1695f0b1b2a4b5e51b1052e pool/main/a/audit/libaudit-common_4.0.2-2+deb13u1_all.deb
+libaudit1 1:4.0.2-2+deb13u1 3d1dd3f031a56f01b747e2acc0e14575212580e6fa63d800c44cb0a31f1edfd7 pool/main/a/audit/libaudit1_4.0.2-2+deb13u1_amd64.deb
 libavahi-client3 0.8-16 27df3f1c0190d13ec6d014c5515c2ec8e9a49d0983f48fc9e5756ee4e62d7e37 pool/main/a/avahi/libavahi-client3_0.8-16_amd64.deb
 libavahi-common-data 0.8-16 a3c0cb1326ed60cbbef133c31af28759f7a922d886d001a138d52bbf0af908d6 pool/main/a/avahi/libavahi-common-data_0.8-16_amd64.deb
 libavahi-common3 0.8-16 fb092fc55f1c7f3db0ac64467f30ebae8145543570b8e99f17ce84cf1dd28bb6 pool/main/a/avahi/libavahi-common3_0.8-16_amd64.deb
@@ -41,6 +47,7 @@ libc-bin 2.41-12+deb13u5 f30ee7381a9c6a3936165259bcd58e65f4b288e351606d200c84357
 libc6 2.41-12+deb13u5 b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb
 libcairo-gobject2 1.18.4-1+b1 4fcd432ebe8f93599bd05426f304e2f70409aad271fc6b4b3a2c6243c99c377c pool/main/c/cairo/libcairo-gobject2_1.18.4-1+b1_amd64.deb
 libcairo2 1.18.4-1+b1 01390b049661e4cc8bd39cef78b41c2587d4035619d3b00d6c7846f43d80bbba pool/main/c/cairo/libcairo2_1.18.4-1+b1_amd64.deb
+libcap-ng0 0.8.5-4+b1 20a9e4b0619a3eb2566338223bed135dde5a601eaa2f8fdd5f20b94506addcac pool/main/libc/libcap-ng/libcap-ng0_0.8.5-4+b1_amd64.deb
 libcap2 1:2.75-10+deb13u1+b3 89fc4d34fc7a28ad6f0fcd0c561ab253b9dedf6f77f5a000b47c276c8295bf67 pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_amd64.deb
 libcloudproviders0 0.3.6-2 a626bb23ed9ebc4bc3ce446b552048de63d76768bf0fb492754965c5ee28a7e4 pool/main/libc/libcloudproviders/libcloudproviders0_0.3.6-2_amd64.deb
 libcolord2 1.4.7-3 f11fd3b492781122edf0790f1e1fe24c51a41c67d4bb76cff84a9426c5654fa7 pool/main/c/colord/libcolord2_1.4.7-3_amd64.deb

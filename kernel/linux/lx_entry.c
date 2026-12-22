@@ -214,6 +214,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [19]  = lx_sys_readv,
     [86]  = lx_sys_link,          [265] = lx_sys_linkat,        [187] = lx_sys_readahead,
     [98]  = lx_sys_getrusage,     [229] = lx_sys_clock_getres,  [118] = lx_sys_getresuid,     [120] = lx_sys_getresgid,
+    [143] = lx_sys_sched_getparam, [251] = lx_sys_zero, [252] = lx_sys_zero,   /* ioprio: none */
     [145] = lx_sys_zero, /* sched_getscheduler: SCHED_OTHER */
     [146] = lx_sys_sched_prio_max, [147] = lx_sys_sched_prio_min,
     [36]  = lx_sys_getitimer,     [37]  = lx_sys_alarm,         [38]  = lx_sys_setitimer,
