@@ -3,17 +3,26 @@
 
 static blk_dev_t g_devs[BLK_MAX_DEVS];
 static u32       g_ndevs;
-static volatile int g_lock;
+static volatile int g_lock, g_waits = -1;     /* the task that asked last, or -1 */
 
 /* Only one processor runs tasks, so whoever has the lock was interrupted and
  * goes on only when we let it: a page fault comes here with interrupts off. */
 static void blk_lock(void) {
+    task_hold();                                    /* whoever ends us here would leave it locked */
     for (u32 tries = 0; __sync_lock_test_and_set(&g_lock, 1); tries++) {
+        g_waits = task_current_idx();
         if (tries < 16) task_yield();
         else task_sleep_until(timer_ms() + 1);      /* also past a task of high priority */
     }
 }
-static inline void blk_unlock(void) { __sync_lock_release(&g_lock); }
+/* Whoever waits comes next, or a task that only reads would have the disk for itself. */
+static void blk_unlock(void) {
+    int w = g_waits;
+    g_waits = -1;
+    __sync_lock_release(&g_lock);
+    task_release();
+    if (w >= 0 && w != task_current_idx()) { if (!task_slot_dead(w)) task_wake(w); task_yield(); }
+}
 
 void blk_log(const char *s) { serial_write(s); }
 void blk_log_u64(const char *pre, u64 v) {
@@ -59,10 +68,23 @@ static void blk_pick_primary(void) {
     }
 }
 
+#if defined(CAREOS_QA_WL) || defined(CAREOS_LINUX_SELFTEST)
+u32 blk_qa_delay;                                /* ms every read takes longer */
+static void delay(void) {
+    u64 f; __asm__ volatile ("pushfq; pop %0" : "=r"(f));
+    u32 t0 = timer_ms();
+    if (!blk_qa_delay) return;
+    if (f & 0x200) while (timer_ms() - t0 < blk_qa_delay) __asm__ volatile ("pause");
+    else task_sleep_until(t0 + blk_qa_delay);
+}
+#else
+static inline void delay(void) { }
+#endif
 int blk_read(blk_dev_t *d, u64 lba, u32 count, void *buf) {
     if (!d || !d->read || lba + count > d->sectors) return -1;
     u8 *p = buf; int rc = 0;
     blk_lock();
+    delay();
     while (count && !rc) {
         u32 n = count > BLK_MAX_XFER ? BLK_MAX_XFER : count;
         rc = d->read(d->ctx, lba, n, p);

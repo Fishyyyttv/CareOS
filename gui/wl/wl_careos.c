@@ -35,9 +35,16 @@ static void con_end(con_t *k) {
     lxk_close(k->s);
     kmemset(k, 0, sizeof *k);
 }
+/* A program that never waits for the screen must not hold up the desktop. */
+#define TURN_MS 8u                                          /* for one program; the clock moves in steps of 4 */
+#define PUMP_MS 12u                                         /* for all of them, the rest next time */
+static u32 s_until, s_turn;
+static bool o_late(void) { return (i32)(timer_ms() - s_until) >= 0; }
 static void con_read(con_t *k) {
     static u8 buf[32768];
-    for (int round = 0; round < 32 && !wl_client_dead(k->c); round++) {      /* the others get their turn too */
+    s_until = timer_ms() + TURN_MS;
+    wl_client_run(k->c);
+    while (!wl_client_dead(k->c) && !wl_client_behind(k->c) && !o_late()) {
         lx_fd_t *f = 0; u32 nf = 0; void *fd[64]; u32 n = 0;
         i64 r = lxk_recv(k->s, buf, sizeof buf, &f, &nf);
         for (u32 i = 0; i < nf; i++) { void *p = n < 64 ? box(f[i]) : 0; if (p) fd[n++] = p; else if (n >= 64) lx_obj_release(&f[i]); }
@@ -435,7 +442,7 @@ static void clip_pump(u32 now) {
 }
 
 /* ── the desktop's loop ───────────────────────────────────────────────────── */
-static const wl_ops_t OPS = { o_send, o_fd_drop, o_fd_size, o_fd_read, o_fd_text, o_clip_take, o_clip_give, o_top_new, o_top_gone, o_top_changed, o_bounds, o_popups };
+static const wl_ops_t OPS = { o_send, o_fd_drop, o_fd_size, o_fd_read, o_fd_text, o_clip_take, o_clip_give, o_top_new, o_top_gone, o_top_changed, o_bounds, o_popups, o_late };
 static rect_t s_menus[32]; static u32 s_nmenus;             /* where menus were drawn */
 
 static void menus_moved(void) {                             /* what they covered, and what they cover now */
@@ -453,8 +460,8 @@ bool wl_win_pump(void) {
     u32 now = timer_ms();
     if (s_ow != (i32)SCREEN_W || s_oh != (i32)SCREEN_H) { s_ow = (i32)SCREEN_W; s_oh = (i32)SCREEN_H; wl_output_size(s_ow, s_oh); }
     let_in();
-    for (u32 i = 0; i < CONS; i++) {
-        con_t *k = &s_con[i];
+    for (u32 n = 0; n < CONS && timer_ms() - now < PUMP_MS; n++) {
+        con_t *k = &s_con[s_turn++ % CONS];
         if (!k->s) continue;
         con_read(k);
         if (wl_client_dead(k->c)) wl_client_flush(k->c);    /* why it is thrown out */

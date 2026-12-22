@@ -1,0 +1,7 @@
+# a program that never waits for the screen: the desktop stays smooth, the others get their turn
+start x_wl commits
+windows 1
+wait 300
+lag 120
+start x_wl pattern
+windows 2

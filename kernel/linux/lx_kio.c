@@ -96,16 +96,19 @@ static lx_node_t *walk(const char *path, u8 type) {
     return 0;
 }
 i64 lxk_file(const char *path, void *buf, u32 cap) {
+    task_hold();
     lx_node_t *n = walk(path, LX_NT_REG);
-    if (!n) return -LX_ENOENT;
-    i64 r = n->size > cap || !n->ops->read ? -LX_EFBIG : n->ops->read(n, 0, buf, n->size);
-    lx_node_put(n);
+    i64 r = !n ? -LX_ENOENT : n->size > cap || !n->ops->read ? -LX_EFBIG : n->ops->read(n, 0, buf, n->size);
+    if (n) lx_node_put(n);
+    task_release();
     return r;
 }
 bool lxk_dir(const char *path, u64 *at, char name[256]) {
+    task_hold();
     lx_node_t *n = walk(path, LX_NT_DIR);
     u64 ino; u8 type;
     bool more = n && n->ops->readdir && n->ops->readdir(n, at, name, &ino, &type) == 1;
     if (n) lx_node_put(n);
+    task_release();
     return more;
 }

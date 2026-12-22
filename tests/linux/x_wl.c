@@ -6,6 +6,7 @@
  *   x_wl flood     asks and asks and never reads
  *   x_wl hang      a window that stops listening
  *   x_wl many      thirty windows, then they go one by one
+ *   x_wl commits   shows a new picture again and again without waiting
  *   x_wl badfd     a pipe where a file should be */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -98,9 +99,10 @@ int main(int argc, char **argv) {
     ptr = next_id++; REQ(seat, 0, ptr); kbd = next_id++; REQ(seat, 1, kbd);
     { int f = pfd, pp[2]; if (!strcmp(mode, "badfd")) { if (pipe(pp)) fail("pipe"); f = pp[0]; } pool = next_id++; u32 m[4] = { shm, 16u << 16, pool, psize }; sendn(m, 4, f); }
     if (!strcmp(mode, "many")) { for (int i = 0; i < 30; i++) open_(300, 200); go(1500); for (u32 i = 0; i < nw && !closed; i++) { REQ(W[i].top, 0); REQ(W[i].xs, 0); REQ(W[i].surf, 0); go(20); } printf("many done\n"); return 0; }
-    win_t *w = open_(300, 200);
+    bool large = !strcmp(mode, "commits"); win_t *w = open_(large ? 1900 : 300, large ? 1000 : 200);
     if (!strcmp(mode, "shrink")) { while (!w->up) if (!pump(3000)) fail("configure"); for (int i = 0; i < 20; i++) { if (ftruncate(pfd, i & 1 ? 0 : 8192)) fail("cut"); REQ(w->surf, 1, w->buf, 0, 0); REQ(w->surf, 2, 0, 0, 300, 200); REQ(w->surf, 6); go(20); } printf("shrunk\n"); return 0; }
     if (!strcmp(mode, "flood")) { go(300); for (long i = 0; i < 20000000; i++) { REQ(1, 0, next_id); next_id++; } printf("FAIL never cut off\n"); return 1; }
+    if (!strcmp(mode, "commits")) { while (!w->up) if (!pump(3000)) fail("configure"); for (long i = 0; i < 20000; i++) { REQ(w->surf, 1, w->buf, 0, 0); REQ(w->surf, 2, 0, 0, 1900, 1000); REQ(w->surf, 6); if (!(i % 16)) while (pump(0)) { } } printf("commits done\n"); return 0; }
     if (!strcmp(mode, "hang")) { go(400); printf("hanging\n"); fflush(stdout); for (;;) pause(); }
     if (!strcmp(mode, "die")) {
         go(300); u32 pos = next_id++; REQ(wm, 1, pos); REQ(pos, 1, 120, 90); REQ(pos, 2, 50, 50, 1, 1);

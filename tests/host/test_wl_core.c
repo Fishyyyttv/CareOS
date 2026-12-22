@@ -45,7 +45,8 @@ static void o_bounds(wl_top_t *t, wl_rect_t *r) { (void)t; *r = s_bounds; }
 static void o_pops(void) { s_pops++; }
 static void o_give(void *fd) { s_give++; o_drop(fd); }
 static void *o_take(void) { s_take++; return mem(1); }
-static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops };
+static int s_late = -1; static bool o_late(void) { return s_late >= 0 && s_late-- <= 0 ? (s_late = 0, true) : false; }   /* after so many questions; -1 never */
+static const wl_ops_t OPS = { o_send, o_drop, o_size, o_read, o_text, o_take, o_give, o_new, o_gone, o_changed, o_bounds, o_pops, o_late };
 
 /* ── a client ── */
 typedef struct { wl_client_t *c; con_t *io; u32 reg, comp, shm, wm, seat, sub, vp, ddm, deco, out, next; } cl_t;
@@ -262,6 +263,8 @@ static void t_pointer(void) {
     clear(&K); wl_pointer_button(0x110, true, 9); wl_pointer_move(s_top, -30, 200, 10); wl_client_flush(K.c); e = find(&K, ptr, EV_wl_pointer_button); CHECK(e && e->w[2] == 0x110 && e->w[3] == 1);
     e = find(&K, ptr, EV_wl_pointer_motion); CHECK(e && (i32)e->w[1] == -80 * 256 && e->w[2] == 150 * 256 && !find(&K, ptr, EV_wl_pointer_leave));   /* a drag stays with what it began on */
     s_ch = 0; msg(&K, w.xt, 5, "uu", K.seat, 1); CHECK((s_ch & WL_CH_MOVE) && find(&K, ptr, EV_wl_pointer_leave)); clear(&K); wl_pointer_button(0x110, false, 11); wl_client_flush(K.c); CHECK(!find(&K, ptr, EV_wl_pointer_button));   /* that drag is CareOS's now */
+    wl_pointer_move(s_top, 5, 5, 11); clear(&K); wl_pointer_button(0x110, true, 11); wl_client_flush(K.c); CHECK(find(&K, ptr, EV_wl_pointer_button)); msg(&K, w.xt, 5, "uu", K.seat, 1);
+    wl_pointer_move(s_top, 5, 5, 11); clear(&K); wl_pointer_button(0x110, true, 11); wl_client_flush(K.c); CHECK(find(&K, ptr, EV_wl_pointer_button)); msg(&K, w.xt, 5, "uu", K.seat, 1);   /* nobody tells of that drag's release: the next press counts all the same */
     wl_pointer_move(s_top, 5, 5, 11); wl_pointer_button(0x110, true, 11); msg(&K, w.xt, 6, "uuu", K.seat, 1, 10); CHECK((s_ch & WL_CH_RESIZE) && s_top->edges == 10); wl_pointer_button(0x110, false, 11);
     wl_pointer_move(s_top, 5, 5, 11); wl_pointer_button(0x110, true, 11); wl_pointer_move(s_top, -9, 5, 11); clear(&K); wl_pointer_button(0x110, false, 11); wl_client_flush(K.c); CHECK(find(&K, ptr, EV_wl_pointer_button) && find(&K, ptr, EV_wl_pointer_button)->w[3] == 0 && find(&K, ptr, EV_wl_pointer_leave));
     s_ch = 0; msg(&K, w.xt, 5, "uu", K.seat, 1); CHECK(!(s_ch & WL_CH_MOVE));                                             /* no button down: it may not */
@@ -298,6 +301,12 @@ static void t_clip(void) {
     wl_clip_changed(true); wl_client_flush(K.c); CHECK(find(&K, src, EV_wl_data_source_cancelled)); wl_clip_changed(false); wl_client_flush(K.c); CHECK(find(&K, dd, 5)->w[0] == 0);
     msg(&K, off, 2, ""); CHECK(!wl_client_dead(K.c)); stop(&K); CHECK(s_live == live);
 }
+static void t_late(void) {
+    reset(); start(&K, &s_con); clear(&K); u32 m[300]; for (u32 i = 0; i < 100; i++) { m[i * 3] = 1; m[i * 3 + 1] = 12u << 16; m[i * 3 + 2] = K.next; }
+    s_late = 10; wl_client_input(K.c, (u8 *)m, sizeof m, 0, 0); wl_client_flush(K.c); CHECK(wl_client_behind(K.c) && K.io->n == 22);   /* the first and ten more, a callback and an id each */
+    wl_client_run(K.c); wl_client_flush(K.c); CHECK(wl_client_behind(K.c) && K.io->n == 24);                                /* never none at all */
+    s_late = -1; wl_client_run(K.c); wl_client_flush(K.c); CHECK(!wl_client_behind(K.c) && K.io->n == 200 && !wl_client_dead(K.c)); stop(&K);
+}
 static void t_limits(void) {
     reset(); start(&K, &s_con); s_con.full = true; u8 b[12]; u32 n = 0;
     for (; n < 200000 && !wl_client_dead(K.c); n++) { u32 m[3] = { 1, 12u << 16, K.next }; memcpy(b, m, 12); wl_client_input(K.c, b, 12, 0, 0); }
@@ -306,6 +315,15 @@ static void t_limits(void) {
     start(&K, &s_con); s_con.gone = true; msg(&K, 1, 0, "u", K.next); CHECK(wl_client_dead(K.c)); stop(&K);
     start(&K, &s_con); for (u32 i = 0; i < 100000 && !wl_client_dead(K.c); i++) { u32 m[3] = { K.comp, 12u << 16, K.next++ }; wl_client_input(K.c, (u8 *)m, 12, 0, 0); } CHECK(wl_client_dead(K.c)); stop(&K);   /* too many objects */
     reset(); start(&K, &s_con); u32 p = pool(&K, 40000), bf = buffer(&K, p, 0, 100, 100, 1); window(&K, bf); cl_t two; start(&two, &s_con2); u32 q = pool(&two, 40000); window(&two, buffer(&two, q, 0, 100, 100, 1));
+    clear(&two); u32 big = pool(&two, 4000000), bb = buffer(&two, big, 0, 1000, 1000, 1); n = 0;
+    for (; n < 200 && !wl_client_dead(two.c); n++) show(&two, surface(&two), bb);
+    CHECK(wl_client_dead(two.c) && n >= 50 && n <= 70 && !wl_client_dead(K.c)); stop(&two);                                 /* pictures: 256 MB for one program */
+    start(&two, &s_con2); for (n = 0; n < 30000 && !wl_client_dead(two.c); n++) { u32 g = two.next++; msg(&two, two.comp, 1, "u", g); for (u32 i = 0; i < 1000 && !wl_client_dead(two.c); i++) msg(&two, g, 1, "uuuu", i, i, 5, 5); clear(&two); }
+    CHECK(wl_client_dead(two.c) && n < 14000); stop(&two);                                                                  /* regions count too */
+    start(&two, &s_con2); big = pool(&two, 4000000); bb = buffer(&two, big, 0, 1000, 1000, 1); for (n = 0; n < 60; n++) show(&two, surface(&two), bb);
+    CHECK(!wl_client_dead(two.c)); cl_t tre; static con_t c3; start(&tre, &c3); big = pool(&tre, 4000000); bb = buffer(&tre, big, 0, 1000, 1000, 1); for (n = 0; n < 60 && !wl_client_dead(tre.c); n++) show(&tre, surface(&tre), bb);
+    CHECK(wl_client_dead(tre.c) && n > 30 && n < 45 && !wl_client_dead(two.c) && !wl_client_dead(K.c)); stop(&two); stop(&tre);   /* and 384 MB for all */
+    s_top2 = 0; s_gone = 0; start(&two, &s_con2); q = pool(&two, 40000); window(&two, buffer(&two, q, 0, 100, 100, 1));
     msg(&two, 777, 0, ""); CHECK(wl_client_dead(two.c) && !wl_client_dead(K.c) && s_top); wl_kbd_focus(s_top2); wl_pointer_move(s_top2, 5, 5, 1); stop(&two); CHECK(s_gone == 1 && s_top); wl_kbd_focus(s_top); wl_pointer_move(s_top, 5, 5, 1); stop(&K);
 }
 static u32 s_rng = 12345; static u32 rnd(void) { s_rng ^= s_rng << 13; s_rng ^= s_rng >> 17; s_rng ^= s_rng << 5; return s_rng; }
@@ -323,7 +341,7 @@ static void t_fuzz(void) {
         for (u32 a = 0; a < args; a++) { u32 r = rnd() % 8; m[k++] = r < 3 ? 1 + rnd() % (K.next + 1) : r < 5 ? rnd() % 64 : r == 5 ? 0 : r == 6 ? K.next : rnd(); }
         if (rnd() % 16 == 0) { f[0] = mem(rnd() % 5000); nf = 1; }
         m[0] = id; m[1] = (k * 4) << 16 | op; if (rnd() % 400 == 0) m[1] = rnd();
-        u32 before = K.next; wl_client_input(K.c, (u8 *)m, k * 4, nf ? f : 0, nf); for (u32 a = 2; a < k; a++) if (m[a] == before && !wl_client_dead(K.c)) { K.next++; break; }
+        u32 before = K.next; s_late = rnd() % 4 ? -1 : 0; wl_client_input(K.c, (u8 *)m, k * 4, nf ? f : 0, nf); s_late = -1; wl_client_run(K.c); for (u32 a = 2; a < k; a++) if (m[a] == before && !wl_client_dead(K.c)) { K.next++; break; }
         if (rnd() % 8 == 0) { wl_top_t *t = rnd() % 3 ? s_top : s_top2; wl_view_t v; switch (rnd() % 9) {
             case 0: wl_pointer_move(t, (i32)(rnd() % 80) - 10, (i32)(rnd() % 80) - 10, i); break; case 1: wl_pointer_button(0x110, rnd() & 1, i); break; case 2: wl_kbd_focus(t); break; case 3: wl_key(rnd() % 100, rnd() & 1, i); break;
             case 4: if (t) wl_top_configure(t, (i32)(rnd() % 500), (i32)(rnd() % 500), rnd() % 16); break; case 5: if (t) wl_top_frame(t, i); break; case 6: wl_popup_dismiss(); break; case 7: wl_clip_changed(rnd() & 1); break;
@@ -335,7 +353,7 @@ static void t_fuzz(void) {
 }
 int main(void) {
     wl_init(&OPS, 1280, 720);
-    t_registry(); t_wire(); t_shm(); t_picture(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_limits(); t_fuzz();
+    t_registry(); t_wire(); t_shm(); t_picture(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_late(); t_limits(); t_fuzz();
     printf(fails ? "test_wl_core: %d failed\n" : "test_wl_core: ok\n", fails);
     return fails != 0;
 }

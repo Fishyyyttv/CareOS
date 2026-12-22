@@ -13,7 +13,7 @@
 static int s_idx = -1;                 /* its task_create index; -1 before the desktop */
 static task_t *s_gui, *s_shell;
 static volatile bool s_work, s_done, s_dead, s_busy;
-static volatile u32 s_t0;
+static volatile u32 s_t0, s_held0;
 static void (*s_fn)(void *);
 static void *s_arg;
 static shellguard_t s_guard;
@@ -64,7 +64,7 @@ void careshell_irq(registers_t *r) {
     if (!s_busy || s_done || s_dead) return;
     u32 t = timer_ms() - s_t0;
     if (t >= SHELL_FIRST_MS) task_set_high(s_idx, false);      /* a long job shares the machine again */
-    if (t < SHELL_HANG_MS || task_current() != s_shell || (r->cs & 3) != 0) return;
+    if (task_held(s_shell) || t - (task_held_ms(s_shell) - s_held0) < SHELL_HANG_MS || task_current() != s_shell || (r->cs & 3) != 0) return;
     s_why.vector = WHY_HUNG; s_why.rip = r->rip; s_why.cr2 = 0; s_why.regs = *r; s_why.regs.rbp = 0;
     send_to_die(r);
 }
@@ -123,7 +123,7 @@ bool careshell_call(void (*fn)(void *), void *arg) {
     gfx_ctx_t ctx;
     gfx_ctx_save(&ctx);
     s_fn = fn; s_arg = arg;
-    s_done = false; s_t0 = timer_ms();
+    s_done = false; s_t0 = timer_ms(); s_held0 = task_held_ms(s_shell);
     s_busy = true;
     __asm__ volatile ("" ::: "memory");
     s_work = true;

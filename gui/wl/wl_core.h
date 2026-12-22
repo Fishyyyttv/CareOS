@@ -58,6 +58,7 @@ typedef struct {
     void (*top_changed)(wl_top_t *, u32 what);
     void (*bounds)(wl_top_t *, wl_rect_t *r);                /* where its popups may be, in its coordinates */
     void (*popups_changed)(void);
+    bool (*late)(void);                                      /* the time for this client is up; may be NULL */
 } wl_ops_t;
 
 void wl_init(const wl_ops_t *ops, i32 out_w, i32 out_h);
@@ -66,6 +67,8 @@ void wl_output_size(i32 w, i32 h);
 /* ── clients ─────────────────────────────────────────────────────────────── */
 wl_client_t *wl_client_new(void *io);
 void wl_client_input(wl_client_t *c, const u8 *b, u32 n, void **fds, u32 nfds);   /* takes the fds */
+bool wl_client_behind(const wl_client_t *c);   /* .late stopped it: give it no more, call wl_client_run */
+void wl_client_run(wl_client_t *c);            /* go on with what it was given */
 void wl_client_flush(wl_client_t *c);
 bool wl_client_dead(const wl_client_t *c);     /* it broke the rules, or its connection is gone: free it */
 void wl_client_free(wl_client_t *c);           /* its windows go first (top_gone) */

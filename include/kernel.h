@@ -359,6 +359,13 @@ void task_block_unless(volatile bool *flag);  /* sleep until task_wake unless *f
 void task_wake(int idx);                      /* idx as returned by task_create */
 bool sched_other_ready(void);
 void task_set_timeslice(int idx, u32 ticks);
+/* Between the two the current task has something others need (the disk, a half
+ * read table): the guards that end stuck code (gui/hang.c, gui/careshell.c)
+ * wait, and that time does not count. They nest. */
+void task_hold(void);
+void task_release(void);
+bool task_held(const task_t *t);
+u32  task_held_ms(const task_t *t);              /* all of it since the task began */
 void task_set_high(int idx, bool on);
 bool task_restart(int idx, task_func_t fn);   /* a dead kernel task, from the top */
 u64  task_stack_top(int idx);

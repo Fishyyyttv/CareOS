@@ -4,22 +4,23 @@
 #include "wl_core.h"
 #include "wl_proto.h"
 
-#define WL_IN_MAX   65536u             /* a message's length is 16 bits */
+#define WL_IN_MAX   131072u            /* a message (its length is 16 bits) and as much again */
 #define WL_OUT_MAX  (1024u * 1024u)    /* waiting for a program that does not read */
 #define WL_FDS_MAX  64u
 #define WL_IDS_MAX  32768u
 #define WL_DIM_MAX  16384
-#define WL_MEM_MAX  (512u * 1024u * 1024u)   /* pictures of one program */
+#define WL_MEM_MAX  (256u * 1024u * 1024u)   /* pictures, objects and regions of one program */
+#define WL_MEM_ALL  (384u * 1024u * 1024u)   /* ... of all of them: half of CareOS's heap */
 #define WL_DEPTH    16                 /* subsurfaces within subsurfaces */
 
-typedef struct { u32 id; u8 iface, ver; wl_client_t *c; } wl_obj_t;    /* every object begins with it */
+typedef struct { u32 id; u8 iface, ver; u16 size; wl_client_t *c; } wl_obj_t;    /* every object begins with it */
 typedef struct { u32 u; const char *s; wl_obj_t *o; void *fd; } wl_arg_t;
 
 struct wl_client {
     void *io; bool dead; struct wl_client *next;
     wl_obj_t **tab; u32 cap, nobj;     /* by id */
     wl_obj_t **srv; u32 nsrv;          /* by id - 0xff000000: objects the server made */
-    u8 *in; u32 inlen;
+    u8 *in; u32 inlen; bool behind;
     void *fds[WL_FDS_MAX]; u32 nfds;   /* came, not asked for yet */
     u8 *out; u32 outlen, outcap; void *ofds[WL_FDS_MAX]; u32 nofds;
     u64 mem;
@@ -83,6 +84,8 @@ extern u32 wl_serial;
 
 /* wl_core.c */
 void *wl_make(wl_client_t *c, u32 id, u32 iface, u32 ver, u32 size);   /* NULL: the client is dead */
+bool  wl_mem(wl_client_t *c, u64 n);                       /* n bytes more for it; false: too many */
+void  wl_unmem(wl_client_t *c, u64 n);
 void  wl_free(wl_obj_t *o);                                /* out of the table, id given back */
 void  wl_destroy(wl_obj_t *o);                             /* whatever its kind does at its end, then wl_free */
 void  wl_ev(wl_obj_t *o, u32 op, const char *sig, ...);    /* u: a word, s: string, a: u32 *, count; h: fd (taken) */

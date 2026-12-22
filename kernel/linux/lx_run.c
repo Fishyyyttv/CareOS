@@ -1,8 +1,9 @@
 /* CareOS kernel/linux/lx_run.c -- `linux <program> [args...]` in the terminal,
  * and the boot selftest (LINUX_SELFTEST=1). Phase 1 runs a Linux program the
  * way `native run` runs a CareOS one: stdin is a string, stdout/stderr are
- * captured, and the caller waits (30 s at most). linux_start leaves a program
- * running instead; the task linuxd ends its session when it is done. */
+ * captured, and the caller waits. linux_start leaves a program running instead,
+ * and so does the terminal once a program has a window or takes its time; the
+ * task linuxd ends its session when it is done. */
 #include "../../net/inet_glue.h"
 #include "lx.h"
 #include "blk.h"
@@ -15,8 +16,8 @@ void syscall_ui_cleanup(int tid);
 const char *const *wl_win_env(void);          /* gui/wl/wl_careos.h: its windows are the desktop's */
 bool wl_win_connected(u32 session);
 #define LX_RUN_BUDGET_MS 30000u
+#define LX_TERM_WAIT_MS  4000u               /* the terminal: below HANG_MS (gui/hang.h) */
 
-static bool s_running;
 static int  s_as_uid = -1;          /* selftest: run as this uid instead of the logged-in user */
 
 /* A path is walked from the guest root; a bare name is looked up in CareOS's
@@ -40,7 +41,11 @@ static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **ou
     return rc;
 }
 
-typedef struct { const char *input; char *out; u32 cap, uid, gid, session; lx_proc_t *root; } run_ctx_t;
+/* slot: its place in s_ses, -1 when the caller itself ends the session. */
+typedef struct { const char *input; u32 cap, uid, gid, session; int slot; lx_proc_t *root; lx_console_t *con; } run_ctx_t;
+
+#define LX_SESSIONS 32
+static struct { u32 id; lx_proc_t *root; bool kill; } s_ses[LX_SESSIONS];      /* linuxd's; no root yet: about to start */
 
 /* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
 static void run_ready(int tid, void *p) {
@@ -50,11 +55,10 @@ static void run_ready(int tid, void *p) {
     c->root = ((lx_thread_t *)task_slot_lx(tid))->proc;
     c->root->refs++;
     c->root->session = c->session;
+    if (c->slot >= 0) { s_ses[c->slot].root = c->root; c->root->refs++; }      /* whatever happens to us, linuxd ends it */
 }
 
 /* The programs that go on by themselves, and the task that looks after them. */
-#define LX_SESSIONS 32
-static struct { u32 id; lx_proc_t *root; bool kill; } s_ses[LX_SESSIONS];
 static u32 s_next_session = 1;
 static bool s_linuxd;
 
@@ -81,13 +85,13 @@ static bool linuxd_up(void) {
     if (!s_linuxd) s_linuxd = task_create("linuxd", linuxd) >= 0;
     return s_linuxd;
 }
-/* Hand a running program over to linuxd. */
-static bool adopt(u32 id, lx_proc_t *root) {
-    bool ok = false;
+/* A place among linuxd's sessions, or -1. */
+static int reserve(u32 id) {
+    int at = -1;
     u64 f = lx_irq_save();
-    for (u32 i = 0; i < LX_SESSIONS && !ok; i++) if (!s_ses[i].id) { s_ses[i].id = id; s_ses[i].root = root; ok = true; }
+    for (int i = 0; i < LX_SESSIONS && at < 0; i++) if (!s_ses[i].id) { s_ses[i].id = id; at = i; }
     lx_irq_restore(f);
-    return ok;
+    return at;
 }
 bool linux_session_alive(u32 id) {
     bool a = false;
@@ -101,7 +105,7 @@ void linux_kill_all(void) {
     for (u32 i = 0; i < LX_SESSIONS; i++) if (s_ses[i].id) s_ses[i].kill = true;
     for (u32 t0 = timer_ms(); timer_ms() - t0 < 5000; ) {
         bool any = false;
-        for (u32 i = 0; i < LX_SESSIONS; i++) any |= s_ses[i].id != 0;
+        for (u32 i = 0; i < LX_SESSIONS; i++) any |= s_ses[i].root != 0;
         if (!any) break;
         task_sleep_until(timer_ms() + 10);
     }
@@ -113,9 +117,9 @@ u32 linux_session_of(u32 pid) {
     return s;
 }
 
-/* Find, check and load a program as the logged-in user; 0 with c->root held, or a linux_run code. */
+/* Find, check and load a program as the logged-in user; 0 with c->root and c->con held, or a linux_run code. */
 #define ENV_MAX 24
-static int start(run_ctx_t *c, const char *name, int argc, char **argv, const char *const *env, bool log) {
+static int start(run_ctx_t *c, const char *name, int argc, char **argv, const char *const *env, bool own) {
     char *path = (char *)kmalloc(LX_PATH_MAX);
     if (!path) return -LX_ENOMEM - 1000;
     u32 uid = s_as_uid >= 0 ? (u32)s_as_uid : user_current_uid();
@@ -149,61 +153,75 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
     av[n] = 0;
-    lx_console_t *con = lx_console_new(c->input, c->out, c->cap);
+    lx_console_t *con = lx_console_new(c->input, c->cap);
+    c->slot = -1;
     if (!con || !linuxd_up()) e = -LX_ENOMEM - 1000;
     else {
-        con->log = log;
+        con->log = !c->cap;
         c->uid = uid; c->gid = gid;
         u64 fl = lx_irq_save(); c->session = s_next_session++; lx_irq_restore(fl);
-        int tid = lx_exec_vfs(f, path, av, envp, (int)uid, con, run_ready, c);
-        e = tid < 0 ? tid - 1000 : 0;
+        if (own && (c->slot = reserve(c->session)) < 0) e = -LX_EAGAIN - 1000;
+        else {
+            int tid = lx_exec_vfs(f, path, av, envp, (int)uid, con, run_ready, c);
+            e = tid < 0 ? tid - 1000 : 0;
+            if (e && c->slot >= 0) s_ses[c->slot].id = 0;
+        }
     }
     lx_node_put(f); kfree(path);
-    if (con) lx_console_put(con);                     /* the program holds it now */
+    if (e && con) lx_console_put(con);
+    else c->con = con;
     return e;
 }
 
 int linux_start(const char *name, int argc, char **argv, const char *const *env, u32 *session) {
-    run_ctx_t c; kmemset(&c, 0, sizeof c); c.input = "";
+    run_ctx_t c; kmemset(&c, 0, sizeof c);
+    task_hold();
     int e = start(&c, name, argc, argv, env, true);
+    task_release();
     if (e) return e;
-    if (!adopt(c.session, c.root)) { lx_run_end(c.session); lx_proc_put(c.root); return -LX_EAGAIN - 1000; }
+    lx_console_put(c.con); lx_proc_put(c.root);
     if (session) *session = c.session;
     return 0;
 }
 
-/* left, if given: a program that opens a window goes on by itself; then *left
- * is true, and out has what it said until then. Only for the desktop's task. */
-static int run(const char *name, int argc, char **argv, const char *input, const char *const *env, char *out, u32 cap, bool *left) {
+static void said(lx_console_t *con, char *out, u32 cap) {
+    if (!out || !cap) return;
+    u64 f = lx_irq_save();
+    u32 n = con->len < cap - 1 ? con->len : cap - 1;
+    if (con->out) kmemcpy(out, con->out, n);
+    out[con->out ? n : 0] = 0;
+    lx_irq_restore(f);
+}
+
+/* left, if given (the terminal): the program is linuxd's from its first moment,
+ * so the hang guard may end us at any point. One that opens a window goes on by
+ * itself (*left = WINDOW), one that is still at it after LX_TERM_WAIT_MS too
+ * (LATE); out has what it said until then, the rest goes to the log. */
+enum { WINDOW = 1, LATE };
+static int run(const char *name, int argc, char **argv, const char *input, const char *const *env, char *out, u32 cap, int *left) {
     if (out && cap) out[0] = '\0';
-    if (s_running) return -1000;
-    s_running = true;
-    run_ctx_t c; kmemset(&c, 0, sizeof c); c.input = input ? input : ""; c.out = out; c.cap = cap;
-    int e = start(&c, name, argc, argv, env, false);
-    if (e) { s_running = false; return e; }
+    run_ctx_t c; kmemset(&c, 0, sizeof c); c.input = input; c.cap = cap;
+    task_hold();
+    int e = start(&c, name, argc, argv, env, left != 0);
+    task_release();
+    if (e) return e;
     lx_proc_t *root = c.root;
 
     /* The run ends when its first process does; whatever it left running is killed. */
     u32 t0 = timer_ms();
     bool timed_out = false;
     while (root->state != LX_PS_ZOMBIE) {
-        if (timer_ms() - t0 >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
-        if (left && wl_win_connected(c.session)) {
-            u64 f = lx_irq_save();                    /* out is the caller's: what follows goes to the log */
-            root->con->out = 0; root->con->cap = root->con->len = 0; root->con->log = true;
-            lx_irq_restore(f);
-            s_running = false;
-            if (adopt(c.session, root)) { *left = true; return 0; }
-            lx_run_end(c.session); lx_proc_put(root);
-            return -LX_EAGAIN - 1000;
-        }
+        if (left) *left = wl_win_connected(c.session) ? WINDOW : timer_ms() - t0 >= LX_TERM_WAIT_MS ? LATE : 0;
+        if (left && *left) break;
+        if (!left && timer_ms() - t0 >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
         lx_reap_dead();
         task_yield();
     }
     u32 st = root->status;
-    lx_run_end(c.session);
-    lx_proc_put(root);
-    s_running = false;
+    if (!left) lx_run_end(c.session);
+    said(c.con, out, cap);
+    if (left && *left) { u64 f = lx_irq_save(); c.con->cap = 0; c.con->log = true; lx_irq_restore(f); st = 0; }
+    lx_console_put(c.con); lx_proc_put(root);
     if (timed_out) return 124;
     return (st & 0x7f) ? 128 + (int)(st & 0x7f) : (int)((st >> 8) & 0xff);
 }
@@ -249,17 +267,18 @@ void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap) {
     (void)cwd;
     if (argc < 2) { kstrncpy(out, "usage: linux <program> [args...]\n", cap - 1); return; }
     char buf[4096];
-    bool left = false;
+    int left = 0;
     int rc = run(argv[1], argc - 1, argv + 1, "", wl_win_env(), buf, sizeof buf, &left);
     out[0] = '\0';
     if (rc <= -1000) {
         append(out, cap, "linux: "); append(out, cap, argv[1]); append(out, cap, ": ");
-        append(out, cap, rc == -1000 ? "another Linux program is running" : lx_exec_error(rc + 1000));
+        append(out, cap, lx_exec_error(rc + 1000));
         append(out, cap, "\n");
         return;
     }
     append(out, cap, buf);
     if (rc) { char t[32]; ksprintf(t, "[exit %d]\n", rc); append(out, cap, t); }
+    if (left == LATE) { append(out, cap, argv[1]); append(out, cap, " goes on in the background until it is done or you log out\n"); }
 }
 
 #ifdef CAREOS_LINUX_SELFTEST
@@ -358,6 +377,19 @@ static void disk_lock(void) {
     for (u32 t0 = timer_ms(); !s_native_done && timer_ms() - t0 < 2000; ) task_sleep_until(timer_ms() + 5);
     report("disk-lock", t >= 0 && !r && s_native_done ? 0 : 1, "");
 }
+/* A timer that ran out and that nobody reads must not keep the others awake. */
+static void timer_past(void) {
+    lx_event_t *e = lx_event_new(0, false);
+    if (!e) { report("timer-past", 1, ""); return; }
+    u64 f = lx_irq_save();
+    u32 now = timer_ms();
+    e->timer = true; lx_timer_arm(e, now - 5);
+    lx_timer_soonest(now + 20);                  /* may say "now", once */
+    bool ok = lx_timer_soonest(now + 20) == now + 20 && e->count == 1;
+    lx_irq_restore(f);
+    lx_timer_forget(e); kfree(e);
+    report("timer-past", ok ? 0 : 1, "");
+}
 /* Programs that go on by themselves, beside one that is waited for. */
 static bool gone(u32 id, u32 ms) { for (u32 t0 = timer_ms(); linux_session_alive(id); task_sleep_until(timer_ms() + 5)) if (timer_ms() - t0 > ms) return false; return true; }
 static void background(void) {
@@ -405,6 +437,7 @@ static void both_stacks(char *out, u32 cap) {
 
 void linux_selftest(void) {
 #ifdef CAREOS_LINUX_SELFTEST
+    extern u32 blk_qa_delay;
     static char out[4096];
     fs_node_t *dir = vfs_resolve_path("/System/linux");
     serial_write("[linux-test] starting\n");
@@ -416,6 +449,7 @@ void linux_selftest(void) {
         report("pcache", pcache_selftest(), "");
     }
     lock_lost();
+    timer_past();
     background();
     fs_node_t *more = vfs_resolve_path("/System/linux2");             /* a folder holds 32 files */
     for (u32 i = 0; dir && i < dir->child_count + (more ? more->child_count : 0); i++) {
@@ -424,7 +458,9 @@ void linux_selftest(void) {
         if (!kstrncmp(c->name, "x_", 2) || !kstrcmp(c->name, "busybox") || !kstrcmp(c->name, "perm_test")) continue;
         char path[FS_PATH_MAX + 8]; ksprintf(path, i < dir->child_count ? "/careos/System/linux/%s" : "/careos/System/linux2/%s", c->name);
         char *argv[1] = { path };
+        blk_qa_delay = !kstrcmp(c->name, "pipe_fault_test");       /* so that a page fault does wait for the disk */
         int rc = linux_run(path, 1, argv, "abc\n", out, sizeof out);
+        blk_qa_delay = 0;
         report(c->name, rc, out);
     }
     if (vfs_resolve_path("/System/linux/busybox")) {   /* a real-world program: busybox applets */

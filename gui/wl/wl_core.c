@@ -8,6 +8,7 @@ const wl_ops_t *wl_ops;
 i32 wl_out_w, wl_out_h;
 u32 wl_serial;
 static wl_client_t *s_clients;
+static u64 s_mem;                                          /* of all clients */
 
 static const struct { u8 iface, ver; } GLOBALS[] = {
     { WLI_wl_compositor, 6 }, { WLI_wl_subcompositor, 1 }, { WLI_wl_shm, 1 }, { WLI_wl_output, 4 }, { WLI_wl_seat, 8 },
@@ -90,6 +91,8 @@ static bool grow(wl_client_t *c, u32 id) {
     c->tab = t; c->cap = cap;
     return true;
 }
+bool wl_mem(wl_client_t *c, u64 n) { if (c->mem + n > WL_MEM_MAX || s_mem + n > WL_MEM_ALL) return false; c->mem += n; s_mem += n; return true; }
+void wl_unmem(wl_client_t *c, u64 n) { c->mem -= n; s_mem -= n; }
 void *wl_make(wl_client_t *c, u32 id, u32 iface, u32 ver, u32 size) {
     if (c->dead) return 0;
     if (!id) {                                              /* one of the server's */
@@ -104,10 +107,10 @@ void *wl_make(wl_client_t *c, u32 id, u32 iface, u32 ver, u32 size) {
         }
         id = 0xff000000u + k;
     }
-    wl_obj_t *o = (wl_obj_t *)kmalloc(size);
+    wl_obj_t *o = wl_mem(c, size) ? (wl_obj_t *)kmalloc(size) : 0;
     if (!o || (id < 0xff000000u && !grow(c, id))) { if (o) kfree(o); err_id(c, 1, 2, "out of memory"); return 0; }
     kmemset(o, 0, size);
-    o->id = id; o->iface = (u8)iface; o->ver = (u8)ver; o->c = c;
+    o->id = id; o->iface = (u8)iface; o->ver = (u8)ver; o->size = (u16)size; o->c = c;
     if (id >= 0xff000000u) c->srv[id - 0xff000000u] = o; else c->tab[id] = o;
     c->nobj++;
     return o;
@@ -116,7 +119,7 @@ void wl_free(wl_obj_t *o) {
     wl_client_t *c = o->c;
     if (o->id >= 0xff000000u) c->srv[o->id - 0xff000000u] = 0;
     else { c->tab[o->id] = 0; ev_id(c, 1, EV_wl_display_delete_id, "u", o->id); }
-    c->nobj--;
+    c->nobj--; wl_unmem(c, o->size);
     kfree(o);
 }
 void wl_run_cbs(wl_cb_t **list, u32 ms) {
@@ -124,12 +127,12 @@ void wl_run_cbs(wl_cb_t **list, u32 ms) {
 }
 u32 *wl_pixels(wl_client_t *c, i32 w, i32 h) {
     u64 n = (u64)(u32)w * (u32)h * 4;
-    u32 *p = c->mem + n <= WL_MEM_MAX && w > 0 && h > 0 && w <= WL_DIM_MAX && h <= WL_DIM_MAX ? (u32 *)kmalloc((u32)n) : 0;
-    if (!p) { err_id(c, 1, 2, "out of memory"); return 0; }
-    c->mem += n;
+    bool ok = w > 0 && h > 0 && w <= WL_DIM_MAX && h <= WL_DIM_MAX && wl_mem(c, n);
+    u32 *p = ok ? (u32 *)kmalloc((u32)n) : 0;
+    if (!p) { if (ok) wl_unmem(c, n); err_id(c, 1, 2, "out of memory"); }
     return p;
 }
-void wl_pixels_free(wl_client_t *c, u32 *px, i32 w, i32 h) { if (px) { c->mem -= (u64)(u32)w * (u32)h * 4; kfree(px); } }
+void wl_pixels_free(wl_client_t *c, u32 *px, i32 w, i32 h) { if (px) { wl_unmem(c, (u64)(u32)w * (u32)h * 4); kfree(px); } }
 
 /* ── shared memory ────────────────────────────────────────────────────────── */
 void wl_pool_unref(wl_poold_t *d) { if (--d->refs == 0) { wl_ops->fd_drop(d->fd); kfree(d); } }
@@ -198,7 +201,7 @@ static void region_req(wl_rgn_t *g, u32 op, wl_arg_t *a) {
     if (w <= 0 || h <= 0) return;
     if (g->r.n == g->r.cap) {
         u32 cap = g->r.cap ? g->r.cap * 2 : 8;
-        wl_rop_t *n = cap <= 1024 ? (wl_rop_t *)kmalloc(cap * sizeof *n) : 0;
+        wl_rop_t *n = cap <= 1024 && wl_mem(g->h.c, (cap - g->r.cap) * sizeof *n) ? (wl_rop_t *)kmalloc(cap * sizeof *n) : 0;
         if (!n) { err_id(g->h.c, 1, 2, "a region of too many parts"); return; }
         if (g->r.op) { kmemcpy(n, g->r.op, g->r.n * sizeof *n); kfree(g->r.op); }
         g->r.op = n; g->r.cap = cap;
@@ -212,7 +215,7 @@ void wl_destroy(wl_obj_t *o) {
     switch (o->iface) {
     case WLI_wl_shm_pool: wl_pool_unref(((wl_pool_t *)o)->d); break;
     case WLI_wl_buffer: { wl_bufd_t *d = ((wl_buf_t *)o)->d; d->obj = 0; wl_buf_unref(d); break; }
-    case WLI_wl_region: if (((wl_rgn_t *)o)->r.op) kfree(((wl_rgn_t *)o)->r.op); break;
+    case WLI_wl_region: { wl_rgnd_t *r = &((wl_rgn_t *)o)->r; if (r->op) { wl_unmem(o->c, r->cap * sizeof *r->op); kfree(r->op); } break; }
     case WLI_wl_surface: wl_surface_end((wl_surf_t *)o); break;
     case WLI_wl_subsurface: wl_subs_end((wl_subs_t *)o); break;
     case WLI_wp_viewport: wl_vp_end((wl_vp_t *)o); break;
@@ -291,24 +294,33 @@ static void message(wl_client_t *c, const u8 *b, u32 size) {
     request(o, op, a);
 }
 
+/* What is there, until time is up; at least one message, and all of it if more is to come. */
+static void parse(wl_client_t *c, bool all) {
+    u32 at = 0;
+    c->behind = false;
+    while (!c->dead && c->inlen - at >= 8) {
+        u32 w; kmemcpy(&w, c->in + at + 4, 4);
+        u32 size = w >> 16;
+        if (size < 8 || size % 4) { err_id(c, 1, 1, "a broken message"); break; }
+        if (c->inlen - at < size) break;
+        if (at && !all && wl_ops->late && wl_ops->late()) { c->behind = true; break; }
+        message(c, c->in + at, size);
+        at += size;
+    }
+    c->inlen -= at;
+    for (u32 i = 0; at && i < c->inlen; i++) c->in[i] = c->in[at + i];
+}
+void wl_client_run(wl_client_t *c) { if (c->behind) parse(c, false); }
+bool wl_client_behind(const wl_client_t *c) { return c->behind; }
 void wl_client_input(wl_client_t *c, const u8 *b, u32 n, void **fds, u32 nfds) {
     for (u32 i = 0; i < nfds; i++) {
         if (!c->dead && c->nfds < WL_FDS_MAX) c->fds[c->nfds++] = fds[i];
         else { wl_ops->fd_drop(fds[i]); if (!c->dead) err_id(c, 1, 1, "too many descriptors"); }
     }
     while (n && !c->dead) {
-        u32 k = WL_IN_MAX - c->inlen < n ? WL_IN_MAX - c->inlen : n, at = 0;
+        u32 k = WL_IN_MAX - c->inlen < n ? WL_IN_MAX - c->inlen : n;
         kmemcpy(c->in + c->inlen, b, k); c->inlen += k; b += k; n -= k;
-        while (!c->dead && c->inlen - at >= 8) {
-            u32 w; kmemcpy(&w, c->in + at + 4, 4);
-            u32 size = w >> 16;
-            if (size < 8 || size % 4) { err_id(c, 1, 1, "a broken message"); break; }
-            if (c->inlen - at < size) break;
-            message(c, c->in + at, size);
-            at += size;
-        }
-        c->inlen -= at;
-        for (u32 i = 0; at && i < c->inlen; i++) c->in[i] = c->in[at + i];
+        parse(c, n != 0);
     }
 }
 
@@ -338,6 +350,7 @@ void wl_client_free(wl_client_t *c) {
     if (c->tab) kfree(c->tab);
     if (c->srv) kfree(c->srv);
     if (c->out) kfree(c->out);
+    s_mem -= c->mem;                                          /* what a failed step left counted */
     kfree(c->in); kfree(c);
 }
 bool wl_client_dead(const wl_client_t *c) { return c->dead; }

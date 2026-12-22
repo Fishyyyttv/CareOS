@@ -19,6 +19,7 @@ static struct {
     volatile u32  pause_at;
     volatile u32  pause_depth;
     u32           inst;          /* instance id of the window being called */
+    u32           held0;         /* task_held_ms then */
     task_t       *task;          /* the desktop's task */
     gfx_buffer_t *target;        /* drawing target to put back after an unwind */
 } G;
@@ -53,6 +54,7 @@ int hang_begin(window_t *w, bool force) {
     G.target = g_target;
     G.paused_ms = 0;
     G.start = timer_ms();
+    G.held0 = task_held_ms(G.task);
     __asm__ volatile ("" ::: "memory");
     G.armed = true;
     return 1;
@@ -82,7 +84,7 @@ static __attribute__((noreturn, used)) void hang_escape(void) {
 
 void hang_irq(registers_t *r) {
     if (!G.armed || G.pause_depth || task_current() != G.task || (r->cs & 3) != 0) return;
-    if (timer_ms() - G.start - G.paused_ms < HANG_MS) return;
+    if (task_held(G.task) || timer_ms() - G.start - G.paused_ms - (task_held_ms(G.task) - G.held0) < HANG_MS) return;
     G.armed = false;
     /* Return from this interrupt into hang_escape, on a fresh 16-byte aligned
      * spot below the interrupted stack (as if called: rsp % 16 == 8). */

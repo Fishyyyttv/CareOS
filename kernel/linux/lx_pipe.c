@@ -49,38 +49,57 @@ void lx_pipe_release(lx_pipe_t *p, bool write_end) {
     pipe_unref(p);
 }
 
+/* Interrupts off, k bytes that are there / fit. Programs' memory is never
+ * touched here: that can wait for the disk, and then others have the pipe. */
+static void ring_get(lx_pipe_t *p, u8 *b, u32 k) {
+    u32 first = PIPE_CAP - p->head < k ? PIPE_CAP - p->head : k;
+    kmemcpy(b, p->buf + p->head, first); kmemcpy(b + first, p->buf, k - first);
+    p->head = (p->head + k) % PIPE_CAP; p->len -= k;
+}
+static void ring_put(lx_pipe_t *p, const u8 *b, u32 k) {
+    u32 tail = (p->head + p->len) % PIPE_CAP, first = PIPE_CAP - tail < k ? PIPE_CAP - tail : k;
+    kmemcpy(p->buf + tail, b, first); kmemcpy(p->buf, b + first, k - first);
+    p->len += k;
+}
+#define STEP 4096u                                  /* at a time, by way of the stack */
+_Static_assert(STEP >= PIPE_BUF, "an atomic write is one step");
+
 static i64 lxp_read(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
-    if (!n) return 0;
-    i64 rc;
-    for (;;) {
+    u8 b[STEP]; u64 done = 0;
+    while (done < n) {
+        u32 want = n - done < STEP ? (u32)(n - done) : STEP, k = p->len < want ? p->len : want;
+        if (k && lx_fault_in(ubuf + done, k, true)) return done ? (i64)done : -LX_EFAULT;      /* before anything is taken */
         u64 f; IRQ_OFF(f);
-        if (p->len) {
-            u32 k = n < p->len ? (u32)n : p->len;
-            u32 first = PIPE_CAP - p->head < k ? PIPE_CAP - p->head : k;
-            if (copy_to_user((void *)(uintptr_t)ubuf, p->buf + p->head, first) ||
-                (k > first && copy_to_user((void *)(uintptr_t)(ubuf + first), p->buf, k - first))) { rc = -LX_EFAULT; IRQ_ON(f); break; }
+        if (k > p->len) k = p->len;
+        if (k) {
             bool tight = PIPE_CAP - p->len < PIPE_BUF;      /* only then can a writer be waiting */
-            p->head = (p->head + k) % PIPE_CAP; p->len -= k;
+            ring_get(p, b, k);
             if (tight) lx_waitq_wake_out(&p->wq);
             IRQ_ON(f);
-            rc = k; break;
+            if (copy_to_user((void *)(uintptr_t)(ubuf + done), b, k)) return done ? (i64)done : -LX_EFAULT;
+            done += k;
+            continue;
         }
-        if (!p->writers) { IRQ_ON(f); rc = 0; break; }
-        if (flags & O_NONBLOCK) { IRQ_ON(f); rc = -LX_EAGAIN; break; }
-        if (lx_signal_pending_interrupts()) { IRQ_ON(f); rc = -LX_ERESTARTSYS; break; }
+        if (p->len) { IRQ_ON(f); continue; }                /* just came */
+        if (done || !p->writers) { IRQ_ON(f); break; }
+        if (flags & O_NONBLOCK) { IRQ_ON(f); return -LX_EAGAIN; }
+        if (lx_signal_pending_interrupts()) { IRQ_ON(f); return -LX_ERESTARTSYS; }
         lx_waitq_add(&p->wq);
         lx_block_slice(0);
         lx_waitq_del(&p->wq);
         IRQ_ON(f);
     }
-    return rc;
+    return (i64)done;
 }
 
 static i64 lxp_write(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
-    if (!n) return 0;
-    u64 done = 0;
+    u8 b[STEP]; u64 done = 0; u32 have = 0, at = 0;         /* b: the next bytes, at of them written */
     bool atomic = n <= PIPE_BUF;
-    for (;;) {
+    while (done < n) {
+        if (at == have && p->readers) {
+            have = n - done < STEP ? (u32)(n - done) : STEP; at = 0;
+            if (copy_from_user(b, (const void *)(uintptr_t)(ubuf + done), have)) return done ? (i64)done : -LX_EFAULT;
+        }
         u64 f; IRQ_OFF(f);
         if (!p->readers) {
             IRQ_ON(f);
@@ -88,20 +107,13 @@ static i64 lxp_write(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
             lx_signal_send_thread(lx_thread_current(), 13 /* SIGPIPE */, &k);
             return done ? (i64)done : -LX_EPIPE;
         }
-        u32 space = PIPE_CAP - p->len;
-        u64 want = n - done;
+        u32 space = PIPE_CAP - p->len, want = have - at;
         if (space && (!atomic || space >= want)) {
-            u32 k = want < space ? (u32)want : space;
-            u32 tail = (p->head + p->len) % PIPE_CAP;
-            u32 first = PIPE_CAP - tail < k ? PIPE_CAP - tail : k;
-            if (copy_from_user(p->buf + tail, (const void *)(uintptr_t)(ubuf + done), first) ||
-                (k > first && copy_from_user(p->buf, (const void *)(uintptr_t)(ubuf + done + first), k - first))) {
-                IRQ_ON(f); return done ? (i64)done : -LX_EFAULT;
-            }
-            p->len += k; done += k;
+            u32 k = want < space ? want : space;
+            ring_put(p, b + at, k);
+            at += k; done += k;
             lx_waitq_wake_in(&p->wq);
             IRQ_ON(f);
-            if (done == n) return (i64)n;
             continue;
         }
         if (flags & O_NONBLOCK) { IRQ_ON(f); return done ? (i64)done : -LX_EAGAIN; }
@@ -111,6 +123,7 @@ static i64 lxp_write(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
         lx_waitq_del(&p->wq);
         IRQ_ON(f);
     }
+    return (i64)done;
 }
 
 /* The kernel's own end: one try with a kernel buffer. */
@@ -121,12 +134,10 @@ i64 lx_pipe_kio(lx_pipe_t *p, u8 *b, u32 n, bool write) {
     if (write ? !p->readers : !k && !p->writers) r = write ? -LX_EPIPE : 0;
     else if (!k) r = -LX_EAGAIN;
     else if (write) {
-        for (u32 i = 0; i < k; i++) p->buf[(p->head + p->len + i) % PIPE_CAP] = b[i];
-        p->len += k;
+        ring_put(p, b, k);
         lx_waitq_wake_in(&p->wq);
     } else {
-        for (u32 i = 0; i < k; i++) b[i] = p->buf[(p->head + i) % PIPE_CAP];
-        p->head = (p->head + k) % PIPE_CAP; p->len -= k;
+        ring_get(p, b, k);
         lx_waitq_wake_out(&p->wq);
     }
     IRQ_ON(f);
@@ -169,11 +180,10 @@ static i64 event_read(lx_event_t *e, u32 flags, u64 ubuf, u64 n) {
         lx_timer_tick(e);
         if (e->count) {
             u64 v = e->semaphore ? 1 : e->count;
-            if (copy_to_user((void *)(uintptr_t)ubuf, &v, 8)) { IRQ_ON(f); return -LX_EFAULT; }
             e->count -= v;
             lx_waitq_wake_out(&e->wq);
             IRQ_ON(f);
-            return 8;
+            return copy_to_user((void *)(uintptr_t)ubuf, &v, 8) ? -LX_EFAULT : 8;     /* the count is gone then, as on Linux */
         }
         if (flags & O_NONBLOCK) { IRQ_ON(f); return -LX_EAGAIN; }
         if (lx_signal_pending_interrupts()) { IRQ_ON(f); return -LX_ERESTARTSYS; }

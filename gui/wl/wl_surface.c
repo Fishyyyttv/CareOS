@@ -12,19 +12,19 @@ static i32 maxi(i32 a, i32 b) { return a > b ? a : b; }
 static i32 sat(i64 v) { return v > BIG ? BIG : v < -BIG ? -BIG : (i32)v; }
 
 /* ── state ────────────────────────────────────────────────────────────────── */
-static void rgn_free(wl_rgnd_t *r) { if (r) { if (r->op) kfree(r->op); kfree(r); } }
+static void rgn_free(wl_client_t *c, wl_rgnd_t *r) { if (r) { wl_unmem(c, sizeof *r + r->cap * sizeof *r->op); if (r->op) kfree(r->op); kfree(r); } }
 static void no_damage(wl_st_t *t) { t->bx0 = t->by0 = t->sx0 = t->sy0 = BIG; t->bx1 = t->by1 = t->sx1 = t->sy1 = -BIG; }
-static void st_drop(wl_st_t *t) {
+static void st_drop(wl_client_t *c, wl_st_t *t) {
     if (t->buf) wl_buf_unref(t->buf);
-    rgn_free(t->input);
+    rgn_free(c, t->input);
     while (t->cbs) { wl_cb_t *k = t->cbs; t->cbs = k->next; wl_free(&k->h); }
     kmemset(t, 0, sizeof *t);
 }
 static void release(wl_bufd_t *d) { if (d) { if (d->obj) wl_ev(&d->obj->h, EV_wl_buffer_release, ""); wl_buf_unref(d); } }
 /* The newer state goes over the older one; what the older one held is given back. */
-static void merge(wl_st_t *to, wl_st_t *from) {
+static void merge(wl_client_t *c, wl_st_t *to, wl_st_t *from) {
     if (from->has_buf) { release(to->buf); to->buf = from->buf; to->has_buf = true; from->buf = 0; from->has_buf = false; }
-    if (from->has_input) { rgn_free(to->input); to->input = from->input; to->has_input = true; from->input = 0; from->has_input = false; }
+    if (from->has_input) { rgn_free(c, to->input); to->input = from->input; to->has_input = true; from->input = 0; from->has_input = false; }
     to->bx0 = mini(to->bx0, from->bx0); to->by0 = mini(to->by0, from->by0); to->bx1 = maxi(to->bx1, from->bx1); to->by1 = maxi(to->by1, from->by1);
     to->sx0 = mini(to->sx0, from->sx0); to->sy0 = mini(to->sy0, from->sy0); to->sx1 = maxi(to->sx1, from->sx1); to->sy1 = maxi(to->sy1, from->sy1);
     no_damage(from);
@@ -79,7 +79,7 @@ static void list_del(wl_surf_t **l, u32 *n, const wl_surf_t *s) {
 static void apply(wl_surf_t *s) {
     wl_st_t *t = &s->cache;
     s->cached = false;
-    if (t->has_input) { rgn_free(s->input); s->input = t->input; t->input = 0; t->has_input = false; }
+    if (t->has_input) { rgn_free(s->h.c, s->input); s->input = t->input; t->input = 0; t->has_input = false; }
     if (t->has_buf) {
         if (!t->buf) unshow(s);
         else { load(s, t); release(t->buf); t->buf = 0; }
@@ -123,7 +123,7 @@ static void changed(wl_surf_t *s) {
     if (r == s) wl_xdg_commit(s); else wl_xdg_dirty(r);
 }
 static void commit(wl_surf_t *s) {
-    merge(&s->cache, &s->pend);
+    merge(s->h.c, &s->cache, &s->pend);
     if (in_sync(s)) { s->cached = true; return; }
     apply(s);
     if (!s->h.c->dead) changed(s);
@@ -209,13 +209,14 @@ void wl_surface_req(wl_surf_t *s, u32 op, wl_arg_t *a) {
     }
     case REQ_wl_surface_set_input_region: {
         if (a[0].o && a[0].o->iface != WLI_wl_region) { wl_err(&s->h, 0, "not a region"); break; }
-        rgn_free(p->input); p->input = 0; p->has_input = true;
+        rgn_free(s->h.c, p->input); p->input = 0; p->has_input = true;
         if (!a[0].o) break;
         const wl_rgnd_t *r = &((wl_rgn_t *)a[0].o)->r;
-        wl_rgnd_t *n = (wl_rgnd_t *)kmalloc(sizeof *n);
-        if (!n) break;
-        n->n = n->cap = r->n; n->op = r->n ? (wl_rop_t *)kmalloc(r->n * sizeof(wl_rop_t)) : 0;
-        if (n->op) kmemcpy(n->op, r->op, r->n * sizeof(wl_rop_t)); else n->n = n->cap = 0;
+        wl_rgnd_t *n = wl_mem(s->h.c, sizeof *n + r->n * sizeof *r->op) ? (wl_rgnd_t *)kmalloc(sizeof *n) : 0;
+        wl_rop_t *op = n && r->n ? (wl_rop_t *)kmalloc(r->n * sizeof *op) : 0;
+        if (!n || (r->n && !op)) { if (n) kfree(n); wl_err(&s->h, 2, "out of memory"); break; }
+        if (op) kmemcpy(op, r->op, r->n * sizeof *op);
+        *n = (wl_rgnd_t){ r->n, r->n, op };
         p->input = n;
         break;
     }
@@ -239,7 +240,7 @@ void wl_surface_end(wl_surf_t *s) {
     for (u32 i = 0; i < s->nk; i++) if (s->kids[i]) s->kids[i]->parent = 0;
     if (s->kids) kfree(s->kids);
     if (s->pkids) kfree(s->pkids);
-    st_drop(&s->pend); st_drop(&s->cache); rgn_free(s->input);
+    st_drop(s->h.c, &s->pend); st_drop(s->h.c, &s->cache); rgn_free(s->h.c, s->input);
     while (s->cbs) { wl_cb_t *k = s->cbs; s->cbs = k->next; wl_free(&k->h); }
     if (root != s) wl_xdg_dirty(root);
 }

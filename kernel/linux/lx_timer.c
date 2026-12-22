@@ -19,6 +19,8 @@ static void unlist(lx_event_t *e) {
 }
 void lx_timer_forget(lx_event_t *e) { u64 f = lx_irq_save(); if (e->armed) unlist(e); lx_irq_restore(f); }
 
+/* Interrupts off, e not armed. */
+void lx_timer_arm(lx_event_t *e, u32 due) { e->due = due; e->armed = true; e->tnext = s_timers; s_timers = e; }
 /* Interrupts off. */
 void lx_timer_tick(lx_event_t *e) {
     u32 now = timer_ms();
@@ -29,10 +31,16 @@ void lx_timer_tick(lx_event_t *e) {
     e->count += n;
     e->wq.in++;                                /* an edge for epoll */
 }
-/* The first expiry there is, or `until` when that is earlier. Interrupts off. */
+/* The first expiry to come, or `until` when that is earlier; now, once, when
+ * one has just passed: whoever waits for it looks again. Interrupts off. */
 u32 lx_timer_soonest(u32 until) {
-    for (lx_event_t *e = s_timers; e; e = e->tnext) if ((i32)(e->due - until) < 0) until = e->due;
-    return until;
+    u32 now = timer_ms(); bool passed = false;
+    for (lx_event_t *e = s_timers, *next; e; e = next) {
+        next = e->tnext;
+        if ((i32)(now - e->due) >= 0) { lx_timer_tick(e); passed = true; }
+        if (e->armed && (i32)(e->due - until) < 0) until = e->due;
+    }
+    return passed ? now : until;
 }
 
 typedef struct { i64 every_s, every_ns, first_s, first_ns; } spec_t;
@@ -80,8 +88,7 @@ i64 lx_sys_timerfd_settime(u64 fd, u64 flags, u64 unew, u64 uold, u64 e, u64 f) 
                 if (s.first_s > 9000000000LL || left > 1209600000) left = 1209600000;
                 wait = left > 0 ? (u32)left : 0;
             }
-            t->due = timer_ms() + wait;
-            t->armed = true; t->tnext = s_timers; s_timers = t;
+            lx_timer_arm(t, timer_ms() + wait);
         }
         lx_waitq_wake_in(&t->wq);                      /* sleepers reckon again */
         rc = 0;

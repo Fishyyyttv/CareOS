@@ -181,6 +181,7 @@ typedef struct lx_event { u32 refs; bool semaphore; u64 count; lx_waitq_t wq;
                           bool timer, wall, armed; u32 due, every; struct lx_event *tnext; } lx_event_t;
 void lx_timer_tick(lx_event_t *e);      /* lx_timer.c; interrupts off for these four */
 void lx_timer_forget(lx_event_t *e);
+void lx_timer_arm(lx_event_t *e, u32 due);
 u32  lx_timer_soonest(u32 until);
 lx_pipe_t  *lx_pipe_new(void);
 void        lx_pipe_hold(lx_pipe_t *p, bool write_end);
@@ -230,7 +231,7 @@ typedef struct { i32 code; u32 pid, uid; u64 addr; } lx_kinfo_t;          /* wha
 /* Where a run's stdio goes: the caller's input string and output buffer,
  * shared by every process of the run (fork keeps it, exec keeps it). */
 typedef struct lx_console { u32 refs; bool log; u32 logged; const char *in; u32 in_len, in_off; char *out; u32 cap, len; } lx_console_t;
-lx_console_t *lx_console_new(const char *in, char *out, u32 cap);
+lx_console_t *lx_console_new(const char *in, u32 cap);      /* copies in; keeps up to cap - 1 bytes of output */
 void lx_console_put(lx_console_t *c);
 i64  lx_console_write(lx_console_t *c, u64 ubuf, u64 n);
 i64  lx_console_read(lx_console_t *c, u64 ubuf, u64 n);

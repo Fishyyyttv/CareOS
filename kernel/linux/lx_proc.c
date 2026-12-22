@@ -35,12 +35,16 @@ void syscall_ui_cleanup(int tid);
 #define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
 
 /* ── console ──────────────────────────────────────────────────────────────── */
-lx_console_t *lx_console_new(const char *in, char *out, u32 cap) {
-    lx_console_t *c = (lx_console_t *)kmalloc(sizeof *c);
+lx_console_t *lx_console_new(const char *in, u32 cap) {
+    u32 n = in ? (u32)kstrlen(in) : 0;
+    lx_console_t *c = (lx_console_t *)kmalloc(sizeof *c + n + 1 + cap);
     if (!c) return 0;
     kmemset(c, 0, sizeof *c);
-    c->refs = 1; c->in = in ? in : ""; c->in_len = (u32)kstrlen(c->in); c->out = out; c->cap = cap;
-    if (out && cap) out[0] = 0;
+    char *own = (char *)(c + 1);
+    if (n) kmemcpy(own, in, n);
+    own[n] = 0;
+    c->refs = 1; c->in = own; c->in_len = n;
+    if (cap) { c->out = own + n + 1; c->out[0] = 0; c->cap = cap; }
     return c;
 }
 void lx_console_put(lx_console_t *c) {
@@ -280,11 +284,15 @@ void lx_run_end(u32 session) {
     u32 start = timer_ms();
     for (;;) {
         bool alive = false;
-        for (int i = 1; i < task_slots(); i++)
-            if (task_slot_lx(i) && ((lx_thread_t *)task_slot_lx(i))->proc->session == session && i != task_current_idx() && !task_slot_dead(i)) {
+        for (int i = 1; i < task_slots(); i++) {
+            u64 f; IRQ_OFF(f);                              /* another task may reap this one */
+            lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
+            if (t && t->proc->session == session && i != task_current_idx() && !task_slot_dead(i)) {
                 if (timer_ms() - start > 1000) task_kill(i); else lx_thread_kill(i);   /* hard kill: last resort */
                 alive = true;
             }
+            IRQ_ON(f);
+        }
         lx_reap_dead();
         if (!alive || timer_ms() - start > 2000) break;
         task_yield();
@@ -338,9 +346,9 @@ int lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls) 
         if (tid < 0) { p->refs--; p->nthreads--; IRQ_ON(f); kfree(ct); return -LX_EAGAIN; }
         u32 ttid = (u32)tid + 1;
         if (pc) cred_init_task(tid, pc->uid, pc->gid);
-        if (flags & CLONE_PARENT_SETTID) copy_to_user((void *)(uintptr_t)ptid, &ttid, 4);
-        if (flags & CLONE_CHILD_SETTID) copy_to_user((void *)(uintptr_t)ctid, &ttid, 4);
         if (flags & CLONE_CHILD_CLEARTID) ct->clear_child_tid = ctid;
+        if (flags & CLONE_PARENT_SETTID) copy_to_user((void *)(uintptr_t)ptid, &ttid, 4);      /* may wait for a page: the thread is whole */
+        if (flags & CLONE_CHILD_SETTID) copy_to_user((void *)(uintptr_t)ctid, &ttid, 4);
         IRQ_ON(f);
         return (int)ttid;
     }

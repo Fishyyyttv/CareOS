@@ -36,7 +36,7 @@ static void script_load(void) {
 }
 
 static const char *s_at; static u32 s_wait, s_since, s_failed, s_heap, s_pics; static u8 s_btn; static i32 s_x, s_y;
-static char s_line[256];
+static char s_line[256]; static u32 s_last, s_gap;
 
 static void say(const char *what, const char *more) {
     serial_write("[wl-qa] "); serial_write(what); serial_write(s_line);
@@ -112,6 +112,12 @@ static bool step(u32 now) {                                 /* true: on to the n
         if (n > 2) s_failed++;
         say(n > 2 ? "FAIL: " : "ok: ", got); return true;
     }
+    if (word(&p, "lag")) {                                   /* the desktop never stands still longer than this, over 2 s */
+        if (s_since == now) { s_gap = 0; return false; }
+        if (now - s_since < 2000) return false;
+        ksprintf(got, "%u ms at most", s_gap); bool ok = s_gap <= (u32)num(&p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", got); return true;
+    }
+    if (word(&p, "slowdisk")) { extern u32 blk_qa_delay; blk_qa_delay = (u32)num(&p); return true; }
     if (word(&p, "home")) { launcher_open = true; gui_damage_all_qa(); return true; }
     if (word(&p, "program")) return settled(w && !kstrcmp(shell_win_name(w), p), now, 3000, w ? shell_win_name(w) : "no window");
     if (word(&p, "busy")) {                                  /* the processor over 3 s: at most this many % */
@@ -186,6 +192,8 @@ static bool step(u32 now) {                                 /* true: on to the n
 void wl_win_qa(void) {
     static bool over, busy; u32 now = timer_ms();
     if (over) return;
+    if (s_last && now - s_last > s_gap) s_gap = now - s_last;
+    s_last = now;
     if (!s_at) { if (!s_wait) s_wait = now; if (now - s_wait < 800) return; script_load(); s_at = s_text; }
     if (!busy) {
         if (now - s_wait < 50) return;                       /* one thing at a time, as a person would */

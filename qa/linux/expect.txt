@@ -56,4 +56,6 @@ net-lock 0
 background 0
 memfd_test 0
 timer_test 0
+pipe_fault_test 0
+timer-past 0
 unimplemented 0

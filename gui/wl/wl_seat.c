@@ -84,7 +84,7 @@ void wl_pointer_wheel(i32 n, bool side, u32 ms) {
     }
 }
 bool wl_seat_drags(wl_client_t *c) { return s_pf && s_pf->h.c == c && s_sent; }
-void wl_seat_drag_taken(void) { pointer_focus(0, 0, 0); s_pt = 0; }
+void wl_seat_drag_taken(void) { pointer_focus(0, 0, 0); s_pt = 0; s_down = 0; }      /* nobody tells of its release */
 u32 wl_cursor(wl_view_t *v, i32 *hx, i32 *hy, u32 *shape) {
     kmemset(v, 0, sizeof *v); *hx = s_cur.hx; *hy = s_cur.hy; *shape = s_cur.shape;
     if (s_cur.kind != 2) return s_cur.kind;

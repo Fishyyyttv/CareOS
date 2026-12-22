@@ -2,6 +2,7 @@
 #include "wl_apps.h"
 #include "wl_careos.h"
 #include "dentry.h"
+#include "careshell.h"
 #include "ui.h"
 #include "tokens.h"
 #include "../../kernel/linux/lx_kio.h"
@@ -49,8 +50,10 @@ static void read_dir(const char *dir) {
 }
 static void progs(void) {
     if (s_read) return;
+    task_hold();                                                  /* a slow disk is no reason to end CareShell */
     s_read = true;
     read_dir("/usr/local/share/applications"); read_dir("/usr/share/applications");
+    task_release();
 }
 const char *wl_prog_name(u32 i) { return i < PROGS && s_prog[i] ? s_prog[i]->d.name : "Linux program"; }
 u32 wl_home_count(void) { progs(); return s_nhome; }
@@ -67,17 +70,18 @@ u32 wl_prog_of(const char *id) {
     s_prog[s_n] = p;
     return s_n++;
 }
-bool wl_prog_start(u32 i) {
-    if (i >= PROGS || !s_prog[i] || !s_prog[i]->file) return false;
+static void start_now(u32 i, u32 unused) {
+    (void)unused;
+    if (i >= PROGS || !s_prog[i] || !s_prog[i]->file) return;
     const dentry_t *d = &s_prog[i]->d;
     char line[320], why[96], *av[16];
     int n = dentry_exec(d->exec, d->name, line, sizeof line) ? linux_split_args(line, av, 16) : 0;
     int e = n ? linux_start(av[0], n, av, wl_win_env(), 0) : -LX_EINVAL;
-    if (!e) return true;
+    if (!e) return;
     ksprintf(why, "It could not be started (%d).", e);
     notify_push(d->name, why, COL_RED);
-    return false;
 }
+void wl_prog_start(u32 i) { careshell_post(start_now, i, 0); }     /* not in CareShell: it may be ended half-way */
 
 /* ---- Icons ---------------------------------------------------------------------------- */
 #define ICONS 48
@@ -129,8 +133,11 @@ static const u32 *icon(u32 prog, i32 size) {
     prog_t *p = s_prog[prog];
     if (!p || p->no_icon) return 0;
     for (u32 i = 0; i < ICONS; i++) if (s_icon[i].px && s_icon[i].prog == prog && s_icon[i].size == size) return s_icon[i].px;
-    i32 w, h; u32 *src = load(&p->d, size, &w, &h), *px = src ? fit(src, w, h, size) : 0;
+    i32 w, h;
+    task_hold();
+    u32 *src = load(&p->d, size, &w, &h), *px = src ? fit(src, w, h, size) : 0;
     if (src) web_image_free(src); else p->no_icon = true;
+    task_release();
     if (!px) return 0;
     u32 k = s_icon_next++ % ICONS;
     kfree(s_icon[k].px);

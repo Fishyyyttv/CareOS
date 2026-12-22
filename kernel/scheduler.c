@@ -98,6 +98,8 @@ typedef struct tcb {
     u64   user_rsp;         /* initial user stack pointer, 0 = USER_STACK_TOP */
     void *lx;               /* lx_proc_t of a Linux task */
 
+    u32   held, held_since, held_ms;     /* task_hold */
+
     u8   sse_state[512] __attribute__((aligned(16)));
 } tcb_t;
 
@@ -421,6 +423,10 @@ void task_block_unless(volatile bool *flag) {
 }
 
 void task_set_high_priority(int idx) { task_set_high(idx, true); }
+void task_hold(void) { tcb_t *t = &tasks[current_task]; if (!t->held) t->held_since = timer_ms(); __asm__ volatile ("" ::: "memory"); t->held++; }
+void task_release(void) { tcb_t *t = &tasks[current_task]; if (t->held == 1) t->held_ms += timer_ms() - t->held_since; __asm__ volatile ("" ::: "memory"); t->held--; }
+bool task_held(const task_t *t) { return ((const tcb_t *)t)->held != 0; }
+u32  task_held_ms(const task_t *p) { const tcb_t *t = (const tcb_t *)p; return t->held_ms + (t->held ? timer_ms() - t->held_since : 0); }
 void task_set_high(int idx, bool on) {
     if (idx >= 0 && (u32)idx < task_count) tasks[idx].high = on;
 }
@@ -445,7 +451,7 @@ bool task_restart(int idx, task_func_t fn) {
     fresh_stack(t);
     __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
     t->entry = (u64)fn;
-    t->pending_signals = t->wake_at = 0;
+    t->pending_signals = t->wake_at = t->held = 0;
     t->task_killed = t->cleaned = false;
     t->exit_signal = t->exit_code = 0;
     t->ticks_remaining = t->timeslice;

@@ -1,0 +1,16 @@
+# a terminal's program that takes its time, and Home's first look at the disk when that is slow
+# want goes on in the background
+# want still here
+# never back after ([6-9]|[0-9][0-9])[0-9][0-9][0-9] ms
+# never CareShell died
+term busybox sleep 12
+term busybox echo still here
+slowdisk 400
+home
+wait 6000
+slowdisk 0
+wait 1000
+start x_wl pattern
+windows 1
+do close
+windows 0
