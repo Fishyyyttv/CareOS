@@ -8,6 +8,8 @@
 #   fill      until there is no room; then as above
 #   sql K     the same with SQLite's write-ahead log
 #   ffkeep    Firefox: a page and a download, shut down; both are there after the next start
+#   eio K     one write to the disk fails, the K-th: no save after it is told of, the
+#             person is told, and what was saved before is there
 #   aside     home folders of people who are gone are nobody's to read
 #   ffcut     the same, but the power goes; what Firefox keeps is whole
 # As root: bash qa/linux/disk.sh [CASE...]   (NO_BUILD=1: the kernel wl.sh built)
@@ -19,11 +21,15 @@ if [ "$IMG" -nt $L ] || [ qa/linux/sql.py -nt $L ]; then
   printf 'write %s /opt/careos-test/sql.py\nsif /opt/careos-test/sql.py mode 0100644\n' $SRC/qa/linux/sql.py | debugfs -w -f - $L > /dev/null 2>&1
 fi
 T=/careos/System/linux/disk_write_test; D=qa
-boot() {   # NAME LOG: starts one, its pid in $pid
+faulty() {   # K: the K-th write fails, the others do not
+  for i in $(seq 1 $(($1 - 1))); do printf '[set-state]\nevent = "write_aio"\nstate = "%s"\nnew_state = "%s"\n' $i $((i + 1)); done
+  printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nonce = "on"\nstate = "%s"\n' $1
+}
+boot() {   # NAME LOG [DRIVER]: starts one, its pid in $pid
   rm -f "$2"
   local mem=2048; [[ $1 = ff* ]] && mem=4096
   qemu-system-x86_64 -m ${mem}M -smp 2 -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$2" -vga std -display none -machine pc,usb=off \
-    -device ahci,id=ahci0 -drive file=$Q/$1.ext2,format=raw,if=none,id=cad -device ide-hd,drive=cad,bus=ahci0.0 -drive file=$Q/$1.qcow2,format=qcow2,if=virtio \
+    -device ahci,id=ahci0 -drive file=$Q/$1.ext2,format=raw,if=none,id=cad -device ide-hd,drive=cad,bus=ahci0.0 -drive file=$3$Q/$1.qcow2,format=qcow2,if=virtio \
     -netdev user,id=net0,guestfwd=tcp:10.0.2.100:80-cmd:'bash qa/linux/page.sh' -device e1000,netdev=net0 -fw_cfg name=opt/careos/wlqa,file=$Q/$1.txt > $Q/$1.qemu 2>&1 & pid=$!
 }
 until_says() { for i in $(seq $(( $3 * 10 ))); do grep -aqE -- "$2" "$1" 2>/dev/null && return 0; grep -aqE "wl-qa. FAIL" "$1" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; sleep 0.1; done; grep -aqE -- "$2" "$1"; }
@@ -39,20 +45,21 @@ one() {
   case $n in
     aside) w="start /usr/bin/python3 /opt/careos-test/sql.py aside"; tell='\[d\] aside' ;;
     ff*)   w="start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/first http://10.0.2.100/file.bin"; tell='download: file.bin is in' ;;
-    cut-*) w="start $T hammer $D"; tell='^\[linux-out\] \[d\] ' ;;
+    cut-*|eio-*) w="start $T hammer $D"; tell='^\[linux-out\] \[d\] ' ;;
     sql-*) w="start /usr/bin/python3 /opt/careos-test/sql.py hammer"; tell='^\[linux-out\] \[d\] ' ;;
     fill)  w="start $T fill $D"; tell='filled .*: good' ;;
   esac
   printf '%s\nwait 600000\n' "$w" > $Q/$n.txt; [ $n = ffkeep ] && printf '%s\nwait 32000\ndo poweroff\n' "$w" > $Q/$n.txt
-  boot $n $l1; until_says $l1 "$tell" 50 || bad="$bad; nothing saved: $(grep -a 'linux-out' $l1 | tail -2)"
+  via=; [[ $n = eio-* ]] && { faulty $k > $Q/$n.conf; via=blkdebug:$Q/$n.conf:; }
+  boot $n $l1 $via; until_says $l1 "$tell" 50 || bad="$bad; nothing saved: $(grep -a 'linux-out' $l1 | tail -2)"
   case $n in
-    fill|aside) ;; ffkeep) until_says $l1 'home folder saved' 40 || bad="$bad; no proper shutdown"; sleep 1 ;; ffcut) sleep 6 ;;
+    fill|aside) ;; eio-*) sleep 9; grep -aq 'does not take writes' $l1 || bad="$bad; the error went unnoticed" ;; ffkeep) until_says $l1 'home folder saved' 40 || bad="$bad; no proper shutdown"; sleep 1 ;; ffcut) sleep 6 ;;
     *) sleep $((k / 10)).$((k % 10)) ;;
   esac
   kill -9 $pid; wait $pid 2>/dev/null
-  last=$(grep -aE '^\[linux-out\] \[d\] [0-9]+.$' $l1 | tail -1 | tr -d '\r' | sed 's/.* //'); [ -n "$last" ] || last=0
+  last=$(grep -aE '^\[linux-out\] \[d\] [0-9]+.?$' $l1 | tail -1 | tr -d '\r' | sed 's/.* //'); [ -n "$last" ] || last=0
   case $n in
-    cut-*) w="start $T check $D $last" ;;
+    cut-*|eio-*) w="start $T check $D $last" ;;
     sql-*) w="start /usr/bin/python3 /opt/careos-test/sql.py check $last" ;;
     fill)  w="start $T hammer $D/after" ;;
     aside) w="start /usr/bin/python3 /opt/careos-test/sql.py aside" ;;
@@ -63,10 +70,10 @@ one() {
   for i in $(seq 50); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null
   grep -aq 'home folder saved' $l2 || bad="$bad; not saved at shutdown"
   [ $n = fill ] || grep -aq ': good' $l2 || bad="$bad; $(grep -a 'linux-out' $l2 | head -5)"
-  grep -aE 'PANIC|does not take writes|, read-only' $l1 $l2 && bad="$bad; see above"
+  grep -aE 'PANIC|does not take writes|, read-only' $([[ $n = eio-* ]] || echo $l1) $l2 && bad="$bad; see above"
   qemu-img convert -O raw $Q/$n.qcow2 $Q/$n.img; e2fsck -fn $Q/$n.img > $Q/$n.fsck 2>&1 || bad="$bad; e2fsck: $(sed -n 2,8p $Q/$n.fsck)"
   rm -f $Q/$n.img $Q/$n.qcow2 $Q/$n.ext2
   [ -z "$bad" ] && echo "ok    $n (${last:-0} saves) $(grep -a ': good' $l1 $l2 | tail -1 | sed 's/.*\] //' | tr -d '\r')" || { echo "FAIL  $n: $bad"; return 1; }
 }
-[ $# = 0 ] && set -- cut-3 cut-17 cut-41 cut-68 sql-12 sql-55 fill ffkeep ffcut aside
+[ $# = 0 ] && set -- cut-3 cut-17 cut-41 cut-68 sql-12 sql-55 eio-28 eio-29 eio-47 fill ffkeep ffcut aside
 pids=(); r=0; for n in "$@"; do one "$n" & pids+=($!); done; for p in "${pids[@]}"; do wait $p || r=1; done; exit $r

@@ -193,7 +193,7 @@ static void scheduler_run(registers_t *r, bool hardware_tick) {
      * no signal ends it, but it may sleep. */
     for (u32 i = 0; i < task_count; i++) {
         tcb_t *t = &tasks[i];
-        if (i && t->state != TASK_DEAD && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
+        if (i && t->state != TASK_DEAD && !t->held && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
             t->task_killed     = true;
             t->pending_signals = 0;
             ipc_task_exit((int)i);

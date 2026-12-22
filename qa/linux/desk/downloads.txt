@@ -6,6 +6,6 @@
 # want which is full
 # never linux-out. FAIL
 start x_dl
-wait 25000
+over 75000
 shot downloads
-wait 28000
+over 75000

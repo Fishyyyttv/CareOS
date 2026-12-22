@@ -116,6 +116,7 @@ void lx_lock_drop(const void *owner, const lx_node_t *n);   /* a process or open
 lx_node_t *lx_fs_disk_root(void);          /* NULL without the CareOS-Linux disk */
 #define LX_DEV_HOME 0x0811u
 lx_node_t *lx_fs_home_root(const char *name);   /* a writable folder of the disk; NULL when it takes no writes */
+int  lx_home_swap(lx_node_t *dir, const char *on, const char *nn, const lx_node_t *was, i64 mtime);   /* on takes the name nn, if that still is `was`, unchanged and open nowhere */
 int  lx_home_sync(void);                   /* all of it to the disk now */
 u32  lx_home_shrink(void);                 /* memory is short: pages the disk has go; how many */
 u64  lx_home_room(void);                   /* free blocks */

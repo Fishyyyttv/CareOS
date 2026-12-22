@@ -200,7 +200,7 @@ bool lx_oom(void) {
 }
 
 /* A thread in user mode (or not yet into its syscall) holds nothing in the
- * kernel and ends at once. One inside a syscall may hold references, buffers
+ * kernel and ends at once. One inside a syscall or a page fault may hold references, buffers
  * or half-built objects: it is marked, woken, and its wait returns as for a
  * signal (lx_signal_pending_interrupts); lx_syscall_handler ends it after the
  * call unwound. Callers run with interrupts off or accept a stale decision. */
@@ -208,11 +208,13 @@ void lx_thread_kill(int slot) {
     u64 f; IRQ_OFF(f);
     lx_thread_t *t = (lx_thread_t *)task_slot_lx(slot);
     if (!task_slot_dead(slot)) {
-        if (t && t->frame) { t->doomed = 1; task_wake(slot); }
+        if (t && (t->frame || t->faults || task_held(task_get((u32)slot + 1)))) { t->doomed = 1; task_wake(slot); }
         else task_kill(slot);
     }
     IRQ_ON(f);
 }
+/* It does not come out of the kernel: ended there, unless it has a disk in its hands (then it is only told). */
+static void end_hard(int slot) { if (task_held(task_get((u32)slot + 1))) lx_thread_kill(slot); else task_kill(slot); }
 __attribute__((noreturn)) void lx_doomed_exit(void) {
     lx_thread_t *t = lx_thread_current();
     t->frame = 0;
@@ -233,8 +235,9 @@ static void kill_siblings(bool wait) {
         for (int i = 1; i < task_slots(); i++) {
             lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
             if (!t || t->proc != p || i == self || task_slot_dead(i)) continue;
-            if (timer_ms() - start > 2000) task_kill(i);   /* stuck in the kernel: last resort */
-            else { lx_thread_kill(i); alive = !task_slot_dead(i) || alive; }
+            if (timer_ms() - start > 2000) end_hard(i);    /* stuck in the kernel: last resort */
+            else lx_thread_kill(i);
+            alive = !task_slot_dead(i) || alive;
         }
         IRQ_ON(f);
         if (!wait || !alive) return;
@@ -330,19 +333,19 @@ bool lx_node_shared_rw(lx_node_t *n) {
 void lx_run_end(u32 session) {
     u32 start = timer_ms();
     for (;;) {
-        bool alive = false;
+        bool alive = false, busy = false;                   /* busy: at the disk, however slow that is */
         for (int i = 1; i < task_slots(); i++) {
             u64 f; IRQ_OFF(f);                              /* another task may reap this one */
             lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
             if (t && t->proc->session == session && i != task_current_idx() && !task_slot_dead(i)) {
-                if (timer_ms() - start > 1000) task_kill(i); else lx_thread_kill(i);   /* hard kill: last resort */
-                alive = true;
+                if (timer_ms() - start > 1000) end_hard(i); else lx_thread_kill(i);   /* hard: last resort */
+                alive = true; busy |= task_held(task_get((u32)i + 1));
             }
             IRQ_ON(f);
         }
         lx_reap_dead();
-        if (!alive || timer_ms() - start > 2000) break;
-        task_yield();
+        if (!alive || (!busy && timer_ms() - start > 2000)) break;
+        if (timer_ms() - start < 20) task_yield(); else task_sleep_until(timer_ms() + 2);
     }
     lx_reap_dead();
     u64 f; IRQ_OFF(f);
@@ -417,22 +420,25 @@ int lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls) 
     u64 fs = (flags & CLONE_SETTLS) ? tls : task_fs_base();
     cred_t *pc = cred_of_current();
 
+    u32 pid = 0;
+    if (flags & CLONE_CHILD_SETTID) lx_vm_copy_out(vm, ctid, &pid, 4);          /* its page comes in now: below nothing may wait */
+    lx_vm_get(vm); cp->refs++;                                  /* the child may be gone before we are done here */
     u64 f; IRQ_OFF(f);                                          /* not runnable until set up */
     int tid = task_create_frame(task_current()->name, vm->dir, task_current_session(), &frame, fs, ct);
-    if (tid < 0) { IRQ_ON(f); kfree(ct); lx_proc_put(cp); return -LX_EAGAIN; }
-    u32 pid = (u32)tid + 1;
+    if (tid < 0) { IRQ_ON(f); kfree(ct); lx_vm_put(vm); lx_proc_put(cp); lx_proc_put(cp); return -LX_EAGAIN; }
+    pid = (u32)tid + 1;
     cp->pid = pid;
     lx_proc_register(cp);
     if (pc) cred_init_task(tid, pc->uid, pc->gid);
-    if (flags & CLONE_CHILD_SETTID) lx_vm_copy_out(vm, ctid, &pid, 4);
     if (flags & CLONE_CHILD_CLEARTID) ct->clear_child_tid = ctid;
-    if (flags & CLONE_VFORK) cp->refs++;
+    if (flags & CLONE_CHILD_SETTID) lx_vm_copy_out(vm, ctid, &pid, 4);
     IRQ_ON(f);
+    lx_vm_put(vm);
     if (flags & CLONE_PARENT_SETTID) copy_to_user((void *)(uintptr_t)ptid, &pid, 4);
     if (flags & CLONE_VFORK) {                                   /* fork semantics; wait for exec or exit */
         while (!cp->vfork_done) { lx_reap_dead(); task_block_timed(timer_ms() + 2); task_yield(); }
-        lx_proc_put(cp);
     }
+    lx_proc_put(cp);
     return (int)pid;
 }
 

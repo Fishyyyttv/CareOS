@@ -99,16 +99,16 @@ u8 *lx_vm_map_new(lx_vm_t *vm, u64 va, bool rw) {
 }
 
 /* Address space nothing was ever put in is passed over a table at a time: programs reserve gigabytes. */
+/* No page table at va: the next address that may have one. */
+static u64 skip(lx_vm_t *vm, u64 va) {
+    u64 l = ((const u64 *)vm->dir)[va >> 39 & 511], step = 1ULL << 39;
+    if (l & PTE_PRESENT) step = ((const u64 *)(l & 0x000FFFFFFFFFF000ULL))[va >> 30 & 511] & PTE_PRESENT ? 1ULL << 21 : 1ULL << 30;
+    return (va & ~(step - 1)) + step;
+}
 void lx_vm_unmap(lx_vm_t *vm, u64 va, u64 end) {
-    const u64 *pml4 = (const u64 *)vm->dir;
     while (va < end) {
         u64 *pte = paging_pte(vm->dir, va);
-        if (!pte) {
-            u64 l = pml4[va >> 39 & 511], step = 1ULL << 39;
-            if (l & PTE_PRESENT) step = ((const u64 *)(l & 0x000FFFFFFFFFF000ULL))[va >> 30 & 511] & PTE_PRESENT ? 1ULL << 21 : 1ULL << 30;
-            va = (va & ~(step - 1)) + step;
-            continue;
-        }
+        if (!pte) { va = skip(vm, va); continue; }
         if (*pte & PTE_PRESENT) {
             u32 fr = FRAME_OF(*pte);
             *pte = 0;
@@ -121,12 +121,17 @@ void lx_vm_unmap(lx_vm_t *vm, u64 va, u64 end) {
 
 /* PROT_NONE keeps the page readable (phase-1 ruling: contents survive a later
  * mprotect back; guard pages are not enforced). A COW page stays read-only. */
-void lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot) {
-    u64 *pte = paging_pte(vm->dir, va);
-    if (!pte || !(*pte & PTE_PRESENT)) return;
-    bool rw = (prot & LX_PROT_W) && !(*pte & PTE_LX_COW);
-    *pte = rw ? (*pte | PTE_RW) : (*pte & ~(u64)PTE_RW);
-    __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
+void lx_vm_set_prot(lx_vm_t *vm, u64 va, u64 end, u32 prot) {
+    while (va < end) {
+        u64 *pte = paging_pte(vm->dir, va);
+        if (!pte) { va = skip(vm, va); continue; }
+        if (*pte & PTE_PRESENT) {
+            bool rw = (prot & LX_PROT_W) && !(*pte & PTE_LX_COW);
+            *pte = rw ? (*pte | PTE_RW) : (*pte & ~(u64)PTE_RW);
+            __asm__ volatile ("invlpg (%0)" :: "r"(va) : "memory");
+        }
+        va += PG;
+    }
 }
 
 const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va) { return region_at(&vm->mm, va); }
@@ -239,8 +244,13 @@ u32 lx_vm_own(lx_vm_t *vm) {
 bool lx_fault(registers_t *r, u64 addr, u64 err) {
     (void)r;
     lx_vm_t *vm = lx_vm_current();
-    if (!vm || addr < LX_USER_MIN || addr >= LX_USER_MAX) return false;
-    return resolve(vm, addr & ~(PG - 1), (err & 2) != 0) == 0;
+    lx_thread_t *t = lx_thread_current();
+    if (!vm || !t || addr < LX_USER_MIN || addr >= LX_USER_MAX) return false;
+    t->faults++;                                         /* killed meanwhile, it ends below, with nothing in its hands */
+    bool ok = resolve(vm, addr & ~(PG - 1), (err & 2) != 0) == 0;
+    t->faults--;
+    if (t->doomed && !t->frame && !t->faults) lx_doomed_exit();
+    return ok;
 }
 
 int lx_fault_in(u64 addr, u64 len, bool write) {

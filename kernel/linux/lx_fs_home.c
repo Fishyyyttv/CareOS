@@ -32,6 +32,8 @@ typedef struct hnode { lx_node_t n; ext2v_inode_t in; struct hnode *next; lx_pgt
 static ext2w_t *s_w;
 static hnode_t *s_tab[BUCKETS];
 static u32 s_nodes, s_dirty;           /* s_dirty: pages waiting, over all files */
+static u32 s_kept;                     /* of them still there after a flush: mapped, they count as changed for good */
+static u32 s_changed;                  /* nodes put() has not seen yet: a block each for the next commit */
 static volatile bool s_waiting; static u32 s_since;
 static bool s_told;
 static u8 *s_run;
@@ -43,6 +45,7 @@ static u8 *mem(u32 fr) { return (u8 *)(uintptr_t)((u64)fr * PAGE_SIZE); }
 static u32 now(void) { return (u32)(lx_realtime_ms() / 1000); }
 static void waiting(void) { if (!s_waiting) { s_since = timer_ms(); s_waiting = true; } }
 static const lx_node_ops_t home_ops;
+static void changed(hnode_t *h, bool yes) { if (h->changed != yes) { h->changed = yes; s_changed += yes ? 1u : ~0u; } }
 
 static u8 type_of(u16 mode) {
     switch (mode & 0170000) {
@@ -97,7 +100,7 @@ static void node_end(hnode_t *h) {
     hnode_t **p = &s_tab[h->in.ino % BUCKETS];
     while (*p != h) p = &(*p)->next;
     *p = h->next; s_nodes--;
-    s_dirty -= h->pg.dirty;
+    s_dirty -= h->pg.dirty; changed(h, false);
     lx_pg_drop(&h->pg, 0);
     if (h->n.name) kfree(h->n.name);
     kfree(h);
@@ -109,7 +112,7 @@ static int put(hnode_t *h) {
     h->in.uid = n->uid; h->in.gid = n->gid; h->in.links = (u16)n->nlink;
     h->in.atime = (u32)n->atime; h->in.mtime = (u32)n->mtime; h->in.ctime = (u32)n->ctime;
     if (n->type == LX_NT_REG) h->in.size = n->size; else n->size = h->in.size;
-    h->changed = false;
+    changed(h, false);
     waiting();
     return ext2w_put_inode(s_w, &h->in);
 }
@@ -162,12 +165,12 @@ static int flush(void) {
             f = irq_save(); node_end(h); irq_restore(f);
             continue;
         }
-        if (h->pg.dirty) rc = write_pages(h);
+        if (h->pg.dirty && (rc = write_pages(h))) ext2w_give_up(s_w);      /* as after a failed commit: no later one may say all is well */
         if (!rc && h->changed) rc = put(h);
         if (!h->n.nlink && no < EXT2W_ORPHANS) orphans[no++] = h->in.ino;
         p = &h->next;
     }
-    s_waiting = false;
+    s_waiting = false; s_kept = s_dirty;
     if (!rc) rc = ext2w_commit(s_w, orphans, no);
     if (rc) waiting();
     if (rc && !ext2w_writable(s_w) && !s_told) { s_told = true; serial_write("[linux] the disk does not take writes any more: files in the home folder are as last saved\n"); }
@@ -175,7 +178,8 @@ static int flush(void) {
 }
 /* After every change: not too much may wait. */
 static int settle(int rc) {
-    if (ext2w_writable(s_w) && (ext2w_pending(s_w) > EXT2W_FULL / 2 || s_dirty > DIRTY_MAX)) flush();
+    if (s_kept > s_dirty) s_kept = s_dirty;
+    if (ext2w_writable(s_w) && (ext2w_pending(s_w) + s_changed > EXT2W_FULL / 2 || s_dirty - s_kept > DIRTY_MAX)) flush();
     lxdisk_unlock();
     return rc;
 }
@@ -239,6 +243,7 @@ static i64 h_read(lx_node_t *n, u64 off, void *kbuf, u64 len) {
         if (fr) page_ref_get(fr);
         irq_restore(f);
         if (!fr) { lxdisk_lock(); fr = page_in(H(n), pos / PAGE_SIZE, false); lxdisk_unlock(); }
+        if (fr == ~0u && !lx_can_commit(2 * PAGE_SIZE) && lx_oom()) continue;
         if (fr == ~0u) return done ? (i64)done : -LX_EIO;
         kmemcpy((u8 *)kbuf + done, mem(fr) + in, (size_t)k);
         page_ref_put(fr);
@@ -250,8 +255,9 @@ static i64 h_write(lx_node_t *n, u64 off, const void *kbuf, u64 len) {
     if (off + len < off || off + len > (1ULL << 40)) return -LX_EFBIG;
     if (!writable()) return -LX_EIO;
     u64 done = 0; int rc = 0;
+again:
     lxdisk_lock();
-    H(n)->changed = true;
+    changed(H(n), true);
     while (done < len) {
         u64 pos = off + done, in = pos % PAGE_SIZE; u32 fr;
         u64 k = PAGE_SIZE - in < len - done ? PAGE_SIZE - in : len - done;
@@ -263,6 +269,7 @@ static i64 h_write(lx_node_t *n, u64 off, const void *kbuf, u64 len) {
     }
     if (done) n->mtime = n->ctime = now();
     settle(0);
+    if (rc == -LX_ENOMEM && !lx_can_commit(2 * PAGE_SIZE) && lx_oom()) { rc = 0; goto again; }
     return done || !len ? (i64)done : rc;
 }
 /* A page to map. Written through a shared mapping it changes without a word to us: it counts as changed from here on. */
@@ -270,7 +277,7 @@ static u32 h_getpage(lx_node_t *n, u64 i) {
     if (n->type != LX_NT_REG) return ~0u;
     u32 fr;
     lxdisk_lock();
-    if (n->shmap && writable()) { if (page_out(H(n), i, &fr)) fr = ~0u; else n->mtime = now(), H(n)->changed = true; }
+    if (n->shmap && writable()) { if (page_out(H(n), i, &fr)) fr = ~0u; else n->mtime = now(), changed(H(n), true); }
     else fr = page_in(H(n), i, false);
     settle(0);
     return fr;
@@ -336,6 +343,7 @@ static int h_readlink(lx_node_t *n, char *buf, u32 cap) {
     return rc;
 }
 
+#define LINKS 32000u                                    /* as ext2: the count has 16 bits */
 /* A new thing under name in dir; *out held when out is given. */
 static int make(lx_node_t *dir, const char *name, u8 type, u32 mode, const cred_t *c, const char *target, lx_node_t **out) {
     static const u32 fmt[] = { 0, 0100000, 0040000, 0120000, 0020000, 0010000, 0140000 };
@@ -344,6 +352,7 @@ static int make(lx_node_t *dir, const char *name, u8 type, u32 mode, const cred_
     if (!writable()) return settle(-LX_EROFS);
     if (!dir->nlink) return settle(-LX_ENOENT);
     if ((rc = look(dir, name, len, &ino)) != -LX_ENOENT) return settle(rc ? rc : -LX_EEXIST);
+    if (type == LX_NT_DIR && dir->nlink >= LINKS) return settle(-LX_EMLINK);
     ROOM(rc, ext2w_new_inode(s_w, &d->in, (u16)(fmt[type] | (type == LX_NT_LNK ? 0777 : mode & 07777)), c ? c->euid : 0,
                              dir->mode & 02000 ? dir->gid : c ? c->egid : 0, t, &in));
     if (rc) return settle(rc);
@@ -374,7 +383,7 @@ static int h_link(lx_node_t *dir, const char *name, lx_node_t *n) {
     lxdisk_lock();
     if (!writable()) return settle(-LX_EROFS);
     if (!dir->nlink || !n->nlink) return settle(-LX_ENOENT);
-    if (n->nlink >= 32000) return settle(-LX_EMLINK);
+    if (n->nlink >= LINKS) return settle(-LX_EMLINK);
     if ((rc = look(dir, name, len, &ino)) != -LX_ENOENT) return settle(rc ? rc : -LX_EEXIST);
     ROOM(rc, ext2w_dir_add(s_w, &H(dir)->in, name, len, (u32)n->ino, dt_of(n->type)));
     if (!rc) { n->nlink++; n->ctime = now(); if (!(rc = put(H(n)))) rc = touch(dir); }
@@ -402,7 +411,8 @@ static int h_remove(lx_node_t *dir, const char *name, bool want_dir) {
 static int h_unlink(lx_node_t *dir, const char *name) { return h_remove(dir, name, false); }
 static int h_rmdir(lx_node_t *dir, const char *name) { return h_remove(dir, name, true); }
 
-static int h_rename(lx_node_t *od, const char *on, lx_node_t *nd, const char *nn, u32 flags) {
+/* want: only if nn still is that file, unchanged since mtime, and nobody but the caller has it. */
+static int rename_as(lx_node_t *od, const char *on, lx_node_t *nd, const char *nn, u32 flags, const lx_node_t *want, i64 mtime) {
     if (flags & ~1u) return -LX_EINVAL;                    /* RENAME_NOREPLACE */
     ext2v_t *v = ext2w_volume(s_w);
     u32 ino, was, ol = (u32)kstrlen(on), nl = (u32)kstrlen(nn); lx_node_t *n = 0, *old = 0;
@@ -421,6 +431,8 @@ static int h_rename(lx_node_t *od, const char *on, lx_node_t *nd, const char *nn
         if (rc == -LX_ENOENT) rc = 0;
         else if (!rc) rc = node_get(was, &old);
     }
+    if (!rc && want && (old != want || want->refs != 2 || want->mtime != mtime)) rc = -LX_EEXIST;      /* 2: the caller and old */
+    if (!rc && folder && !old && od != nd && nd->nlink >= LINKS) rc = -LX_EMLINK;
     if (!rc && old == n) { lx_node_put(old); lx_node_put(n); return settle(flags & 1 ? -LX_EEXIST : 0); }       /* two names for one file: nothing to do */
     if (!rc && old) {
         if (flags & 1) rc = -LX_EEXIST;
@@ -443,6 +455,8 @@ static int h_rename(lx_node_t *od, const char *on, lx_node_t *nd, const char *nn
     if (n) lx_node_put(n);
     return settle(rc);
 }
+static int h_rename(lx_node_t *od, const char *on, lx_node_t *nd, const char *nn, u32 flags) { return rename_as(od, on, nd, nn, flags, 0, 0); }
+int lx_home_swap(lx_node_t *dir, const char *on, const char *nn, const lx_node_t *was, i64 mtime) { return rename_as(dir, on, dir, nn, 0, was, mtime); }
 static int h_setattr(lx_node_t *n, const lx_attr_t *a) {
     lxdisk_lock();
     if (!writable()) return settle(-LX_EROFS);

@@ -2,6 +2,7 @@
  * grows past the old 1 MiB eager part, and the kernel can copy into pages
  * the program never touched. */
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -22,7 +23,16 @@ __attribute__((noinline)) static int recurse(int n) {
     return r + (pad[0] != (char)n) + (pad[1023] != (char)n);
 }
 
+static long ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 int main(void) {
+    /* Address space alone, however much, costs no time (the machine stands still meanwhile). */
+    char *wide = mmap(0, 1UL << 40, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    CHECK(wide != MAP_FAILED);
+    if (wide != MAP_FAILED) {
+        long t = ms(); CHECK(!mprotect(wide, 1UL << 40, PROT_READ)); t = ms() - t;
+        if (t > 200) printf("mprotect took %ld ms\n", t);
+        CHECK(t <= 200); CHECK(!munmap(wide, 1UL << 40));
+    }
     long before = free_kb();
     CHECK(before > 0);
     char *p = mmap(0, 1UL << 30, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

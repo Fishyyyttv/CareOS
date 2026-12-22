@@ -1,0 +1,6 @@
+# hard on the home folder: swap (tests/linux/x_home.c)
+# ext2
+# want ^\[linux-out\] \[home\] good
+# never linux-out. FAIL|does not take writes
+start x_home swap
+over 50000

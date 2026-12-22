@@ -219,7 +219,7 @@ lx_vm_t *lx_vm_get(lx_vm_t *vm);
 void     lx_vm_put(lx_vm_t *vm);
 u8      *lx_vm_map_new(lx_vm_t *vm, u64 va, bool rw);   /* zeroed owned frame (or the one there); kernel address */
 void     lx_vm_unmap(lx_vm_t *vm, u64 start, u64 end);  /* drop the frames there */
-void     lx_vm_set_prot(lx_vm_t *vm, u64 va, u32 prot); /* present page follows the region's protection */
+void     lx_vm_set_prot(lx_vm_t *vm, u64 va, u64 end, u32 prot); /* present pages follow the region's protection */
 bool     lx_fault(registers_t *r, u64 addr, u64 err);   /* page fault in a Linux task: true = resolved */
 int      lx_fault_in(u64 addr, u64 len, bool write);    /* before the kernel touches user memory */
 lx_vm_t *lx_vm_current(void);
@@ -329,6 +329,7 @@ typedef struct lx_thread {
     u64 alt_sp, alt_size; u32 alt_flags;
     lx_kinfo_t info[LX_NSIG + 1];
     registers_t *frame;               /* the syscall in progress (rt_sigreturn rewrites it) */
+    u32 faults;                       /* page faults in progress: they may hold the disk */
     u64 sys_nr;                       /* its number, for SA_RESTART */
     u32 exit_word; bool exit_set;     /* wait status this thread ends the process with */
     u64 clear_child_tid;              /* CLONE_CHILD_CLEARTID / set_tid_address */

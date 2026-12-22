@@ -44,7 +44,12 @@ static int dev_write(void *ctx, u64 off, u32 len, const void *buf) {
 }
 static int dev_flush(void *ctx) { return blk_flush((blk_dev_t *)ctx) ? -EXT2V_EIO : 0; }
 int lxdisk_read(u64 off, u32 len, void *buf) { return dev_read(s_dev, off, len, buf); }
-int lxdisk_write(u64 off, u32 len, const void *buf) { return dev_write(s_dev, off, len, buf); }
+int lxdisk_write(u64 off, u32 len, const void *buf) {
+#ifdef CAREOS_QA_WL
+    task_yield();                                        /* as when another task has the device: whoever holds the lock may be ended just now */
+#endif
+    return dev_write(s_dev, off, len, buf);
+}
 
 void lxdisk_init(void) {
     for (u32 i = 0; i < blk_count(); i++) {

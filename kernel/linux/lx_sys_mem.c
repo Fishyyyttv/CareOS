@@ -144,7 +144,7 @@ i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
     if (end < addr) return -LX_ENOMEM;
     u64 irq = lx_irq_save();
     int rc = lx_mm_protect(&vm->mm, addr, end, (u32)prot & 7u);
-    if (!rc) for (u64 va = addr; va < end; va += PG) lx_vm_set_prot(vm, va, (u32)prot & 7u);
+    if (!rc) lx_vm_set_prot(vm, addr, end, (u32)prot & 7u);
     lx_irq_restore(irq);
     return rc;
 }

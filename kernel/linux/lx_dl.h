@@ -10,7 +10,8 @@
 #include "kernel.h"
 
 enum { LX_DL_FILE, LX_DL_BIG };                           /* a file to take in; one too large for CareOS */
-typedef struct { u32 kind, uid, size; const u8 *data; char name[256]; } lx_dl_t;
+typedef struct { u32 kind, uid, size; bool old;           /* from before this start: that it does not fit was said then */
+                 const u8 *data; char name[256]; } lx_dl_t;
 const lx_dl_t *lx_dl_waiting(void);                       /* NULL: nothing now */
 /* as: the name it has in CareOS now, NULL when it could not be taken in.
  * lasts: it is on CareOS's disk, so the Linux one may go. */

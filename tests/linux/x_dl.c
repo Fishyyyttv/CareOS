@@ -55,6 +55,9 @@ int main(void) {
     int in = 0; for (int i = 0; i < 34; i++) { char n[20]; snprintf(n, sizeof n, "f%d", i); CHECK(!close(put(n, 'f', 10))); }
     sleep(9); for (int i = 0; i < 34; i++) { char n[20]; snprintf(n, sizeof n, "f%d", i); in += linked(n); CHECK(holds(n, 'f', 10)); }
     printf("[dl] %d of 34 taken in\n", in); CHECK(in > 5 && in < 34);
+    /* Many more: each is looked at once, not again and again. */
+    for (int i = 0; i < 70; i++) { char n[20]; snprintf(n, sizeof n, "g%d", i); CHECK(!close(put(n, 'g', 10))); }
+    sleep(14);
     printf(fails ? "[dl] bad\n" : "[dl] good\n");
     return fails != 0;
 }

@@ -35,6 +35,7 @@ static void script_load(void) {
     }
 }
 
+static u32 s_ses;                                          /* the last program started */
 static const char *s_at; static u32 s_wait, s_since, s_failed, s_heap, s_pics; static u8 s_btn; static i32 s_x, s_y;
 static char s_line[256]; static u32 s_last, s_gap;
 
@@ -96,12 +97,13 @@ static bool step(u32 now) {                                 /* true: on to the n
         extern int linux_split_args(char *line, char **argv, int max);
         char *av[16]; av[0] = (char *)"linux"; int n = linux_split_args(l, av + 1, 15);
         if (term) { u32 t0 = timer_ms(); linux_command(0, n + 1, av, out, sizeof out); ksprintf(got, "back after %u ms, said:", timer_ms() - t0); say("", got); serial_write(out); serial_write("\n"); return true; }
-        int e = linux_start(av[1], n, av + 1, wl_win_env(), 0);
+        int e = linux_start(av[1], n, av + 1, wl_win_env(), &s_ses);
         ksprintf(got, "error %d", e); if (e) s_failed++;
         say(e ? "FAIL: " : "", e ? got : 0);
         return true;
     }
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
+    if (word(&p, "over")) { bool on = linux_session_alive(s_ses); return settled(!on, now, (u32)num(&p), on ? "still going" : "ended"); }   /* the last one started, within MS */
     if (word(&p, "windows")) {                               /* windows N [within MS] */
         u32 n = (u32)num(&p), ms = (u32)num(&p);
         ksprintf(got, "%u after %u ms", count(), now - s_since);

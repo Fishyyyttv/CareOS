@@ -40,6 +40,7 @@ static u64 g64(const u8 *p) { return g32(p) | (u64)g32(p + 4) << 32; }
 static void p64(u8 *p, u64 v) { p32(p, (u32)v); p32(p + 4, (u32)(v >> 32)); }
 
 static int broken(ext2w_t *w, int rc) { w->ok = false; return rc; }
+void ext2w_give_up(ext2w_t *w) { w->ok = false; }
 
 /* ── blocks in memory ─────────────────────────────────────────────────────── */
 static buf_t **slot_of(ext2w_t *w, u64 blk) {

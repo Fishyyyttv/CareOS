@@ -62,7 +62,10 @@ void wl_downloads_tick(void) {
     }
     if (f) ksprintf(msg, "%s is in Downloads.", as);
     else ksprintf(msg, "%s %s. It stays in the Downloads of Linux programs.", as, why);
-    notify_push_ex(APP_NONE, f ? "Download finished" : "Download kept by Linux", msg, 0, 0, 0);
+    /* A full folder is one piece of news, not one for every file. */
+    static bool s_full; bool full = !f && d->kind != LX_DL_BIG, quiet = !f && (d->old || (full && s_full));
+    s_full = full || (s_full && !f);
+    if (!quiet) notify_push_ex(APP_NONE, f ? "Download finished" : "Download kept by Linux", msg, 0, 0, 0);
     serial_write("[linux] download: "); serial_write(msg); serial_write("\n");
     lx_dl_done(f ? as : 0, f && f->inode_num != 0);
 }

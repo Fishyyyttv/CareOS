@@ -30,6 +30,7 @@ int  ext2w_open(ext2v_read_fn rd, ext2w_write_fn wr, ext2w_flush_fn fl, void *ct
 void ext2w_close(ext2w_t *w);                   /* what is not committed is lost */
 ext2v_t *ext2w_volume(ext2w_t *w);              /* for the ext2v_* reads: they see uncommitted changes */
 bool ext2w_writable(const ext2w_t *w);
+void ext2w_give_up(ext2w_t *w);                 /* contents could not be written: nothing more is, the disk stays as last committed */
 u32  ext2w_pending(const ext2w_t *w);           /* blocks the next commit writes; commit before EXT2W_FULL */
 #define EXT2W_FULL 1200u
 u64  ext2w_free_blocks(const ext2w_t *w);
