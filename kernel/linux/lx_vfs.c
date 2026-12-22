@@ -299,6 +299,17 @@ int lx_vfs_mkfile_owned(const char *path, u32 mode, u32 uid, u32 gid, const void
     if (last) kfree(last);
     return rc;
 }
+int lx_vfs_mksock_owned(const char *path, u32 mode, u32 uid, u32 gid, lx_node_t **out) {
+    cred_t c; kmemset(&c, 0, sizeof c);
+    c.valid = true; c.uid = c.euid = uid; c.gid = c.egid = gid;
+    char *canon = (char *)kmalloc(LX_PATH_MAX), *last = (char *)kmalloc(LX_NAME_MAX + 1);
+    lx_node_t *dir = 0;
+    int rc = canon && last ? lx_walk(0, "/", path, LX_WALK_PARENT, &dir, canon, last) : -LX_ENOMEM;
+    if (!rc) { rc = dir->ops && dir->ops->mknod ? dir->ops->mknod(dir, last, LX_NT_SOCK, mode, &c, out) : -LX_EROFS; lx_node_put(dir); }
+    if (canon) kfree(canon);
+    if (last) kfree(last);
+    return rc;
+}
 int lx_vfs_unlink_path(const char *path) {
     char *canon = (char *)kmalloc(LX_PATH_MAX), *last = (char *)kmalloc(LX_NAME_MAX + 1);
     lx_node_t *dir = 0;

@@ -54,6 +54,7 @@ i32 g_pointer_x, g_pointer_y;      /* where the pointer is, for hover effects in
 #include "curtain.h"
 #include "wallpics.h"
 #include "looks_apply.h"
+#include "wl/wl_careos.h"
 
 
 /* Set by the launcher's footer session buttons (Lock / Log Out / Switch);
@@ -623,6 +624,8 @@ static void enter_desktop(mouse_t *mouse) {
 #ifdef CAREOS_QA_LINUX_TERM
     launcher_open = false;            /* QA: the Terminal stays in view for the screenshot */
     { extern void qa_linux_term(void); qa_linux_term(); }
+#elif defined CAREOS_QA_WL
+    launcher_open = false;
 #endif
 }
 
@@ -660,7 +663,7 @@ static void compose_frame(mouse_t *mouse, u32 now, bool full) {
     if (scene_slide_active()) scene_slide_draw();
     else if (overview_covers_scene()) render_backdrop(mouse, now, NULL);   /* windows are thumbnails there */
     else render_scene(mouse, now);
-    if (!scene_slide_active() && !overview_covers_scene()) widgethost_draw(false);
+    if (!scene_slide_active() && !overview_covers_scene()) { widgethost_draw(false); wl_win_popups_draw(); }
     overview_draw(mouse);               /* above the scene, below Home and the Shelf */
     shell_draw_all(mouse);
     widgethost_draw(true);
@@ -747,12 +750,15 @@ void gui_run(void) {
             }
             userprefs_tick();                            /* trust: keep ~/.prefs current */
             { extern void browser_cookies_tick(void); browser_cookies_tick(); }
+            if (wl_win_pump()) { partial_req = true; g_redraw_why |= 1u << 28; }      /* Linux programs' windows */
+            wl_win_qa();
             if (g_session_action != SESSION_ACT_NONE) {
                 session_action_t act = g_session_action;
                 g_session_action = SESSION_ACT_NONE;
                 launcher_open = false;
                 shelf_close_popovers();
                 wm_session_save();                   /* before a lock or a log-out closes anything */
+                wl_win_pause();
                 { extern void browser_cookies_save(void); browser_cookies_save(); }
                 if (act == SESSION_ACT_LOCK) {
                     /* Real lock screen: re-authenticate the current user only.
@@ -769,6 +775,7 @@ void gui_run(void) {
                     pip_session_end();   /* save before the next user */
                     pip_session_end();   /* save before the next user */
                     wm_close_all();      /* clean desktop for the next user */
+                    wl_win_session_end();
                     { extern void browser_session_end(void); browser_session_end(); }   /* their cookies leave memory */
                     session_end();
                     bool made = false;
@@ -940,6 +947,7 @@ void gui_run(void) {
             }
 
             keyboard_keys_done();
+            wl_win_keys(!launcher_open && !overview_visible() && !alttab_active());      /* what the desktop left over */
             if (keyed) wm_touch_input(true);
 
             /* Tap Super to summon / dismiss the Spotlight launcher, like GNOME
@@ -1195,6 +1203,8 @@ void gui_run(void) {
                 if (mouse_changed) needs_redraw = true;
             } else if (fassoc_ui_handle_mouse(&mouse)) {
                 if (mouse_changed) needs_redraw = true;
+            } else if (wl_win_pointer_held(&mouse)) {              /* pressed in a Linux program: its drag */
+                if (hover_motion) { partial_req = true; hover_motion = false; }
             } else if (canvas_handle_mouse(&mouse, care_held())) {  /* zooming and panning */
                 if (care_held()) care_use();
                 desktop_clear_hover();
@@ -1218,6 +1228,8 @@ void gui_run(void) {
             } else if (launcher_open) {
                 shell_in(in_home_mouse, &mouse, 0, true);
                 if (mouse_changed) needs_redraw = true;   /* was every iteration: an idle Home ran at 60 fps */
+            } else if (!overview_visible() && !wm_busy() && wl_win_pointer_popup(&mouse)) {
+                if (hover_motion) { partial_req = true; hover_motion = false; }
             } else if (widgets_dragging()) {
                 widgets_handle_mouse(&mouse);
                 if (mouse_changed) needs_redraw = true;
@@ -1249,6 +1261,7 @@ void gui_run(void) {
                     partial_req = true; hover_motion = false; g_redraw_why |= 1u << 21;
                 }
             }
+            if (wl_win_pointer_done(&mouse)) partial_req = true;
             if (mouse_changed) wm_touch_input(activity || mouse.left);
             s_hover_on_shelf = hover_on_shelf_now;
             if (hover_motion) activity = true;          /* motion nobody drew partially: whole frame */
@@ -1354,6 +1367,8 @@ void gui_run(void) {
                 partial_req = false;
             }
 
+            if (on_beat) wl_win_frame();
+            wl_win_flush();
             if (sched_other_ready()) {
                 /* Background work (page loads, DOOM) gets the rest of this
                  * frame; its short time slice brings us back quickly. */

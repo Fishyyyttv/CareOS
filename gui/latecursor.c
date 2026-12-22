@@ -3,6 +3,7 @@
 #include "hang.h"
 #include "a11y.h"
 #include "careshell.h"
+#include "wl/wl_careos.h"
 
 #define BOX_MAX 80
 static u32 s_under[BOX_MAX * BOX_MAX];      /* what is under the arrow, as presented */
@@ -12,6 +13,8 @@ static u32 s_tint, s_moves;
 static volatile bool s_valid;               /* picture, arrow and s_under belong together */
 
 rect_t pointer_box(i32 x, i32 y) {
+    rect_t own;
+    if (wl_win_cursor_box(x, y, &own)) return own;
     i32 e = a11y_pointer_extent() + 8;      /* resize arrows reach left of and above the point */
     return rect_make(x - 8, y - 8, e, e);
 }

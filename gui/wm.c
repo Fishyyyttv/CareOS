@@ -49,6 +49,7 @@
 #include "motion.h"
 #include "hang.h"
 _Static_assert(SNAP_LEFT == SNAPM_LEFT && SNAP_BR == SNAPM_BR && SNAP_FULL == SNAPM_FULL, "snap ids");
+#include "wl/wl_careos.h"
 #include "appguard.h"      /* trust: a faulting app closes, the desktop stays */
 #include "../apps/drafts.h"
 /* merge: an app call is guarded against hangs (outer, gui/hang.c) and faults
@@ -147,7 +148,7 @@ static u8 glass_alpha(void) { return glass_on() && gfx_frost() ? theme_glass().w
 /* Apps that show pictures: there a background colour is part of the content. */
 static bool shows_pictures(const window_t *w) {
     switch (w->app) {
-    case APP_BROWSER: case APP_PAINT: case APP_PHOTOS: case APP_DOOM: case APP_MAZE: case APP_3D: return true;
+    case APP_BROWSER: case APP_PAINT: case APP_PHOTOS: case APP_DOOM: case APP_MAZE: case APP_3D: case APP_LINUX: return true;
     default: return false;
     }
 }
@@ -377,7 +378,14 @@ void app_default_size(app_id_t app, i32 sw, i32 sh, i32 *w, i32 *h) {
 /* Smallest window each app still lays out correctly in, derived from the
  * app's own fixed columns (keep in sync with them), scaled with the font and
  * capped to the screen. Applied on open, resize and snap. */
+/* That of one window: a Linux program says itself how small (and how large) its windows may be. */
+static void win_limits(const window_t *w, i32 *mnw, i32 *mnh, i32 *mxw, i32 *mxh) {
+    *mxw = *mxh = 0;
+    if (w->app == APP_LINUX) wl_win_limits(w, mnw, mnh, mxw, mxh);
+    else app_min_size(w->app, mnw, mnh);
+}
 void app_min_size(app_id_t app, i32 *w, i32 *h) {
+    if (app == APP_LINUX) { *w = 160; *h = TITLEBAR_H + 40; return; }
     i32 sc = (i32)GFX_FONT_SCALE;
     i32 mw = MIN_WIN_W, mh = MIN_WIN_H;
     switch (app) {
@@ -524,6 +532,7 @@ static void wm_finish_close(window_t *w) {
     if (w->app == APP_SCRIPT) app_script_close(w);
     if (w->app == APP_PHOTOS) app_photos_close(w);
     if (w->app == APP_PAINT) app_paint_close(w);
+    if (w->app == APP_LINUX) app_linux_close(w);
     HANG_GUARD_END()
 app_gone:
     hang_forget(w);
@@ -566,7 +575,7 @@ static void wm_start_restore(window_t *w) {
 /* Apps whose state lives in the window, so two of them cannot collide. */
 bool wm_app_multi(app_id_t app) {
     return app == APP_FILES || app == APP_NOTES || app == APP_TERMINAL || app == APP_CALC || app == APP_PHOTOS ||
-           app == APP_PAINT || app == APP_HELP;
+           app == APP_PAINT || app == APP_HELP || app == APP_LINUX;
 }
 
 static bool s_force_new = false;
@@ -902,7 +911,7 @@ void wm_snap_window(window_t *w, int mode, bool animate) {
         snap_rect_t z = snap_zone(mode, sw, uh);
         t = rect_make(z.x, z.y, z.w, z.h);
         /* A zone smaller than the app's minimum grows to the minimum, staying on screen. */
-        i32 mnw, mnh; app_min_size(w->app, &mnw, &mnh);
+        i32 mnw, mnh, mxw, mxh; win_limits(w, &mnw, &mnh, &mxw, &mxh);
         if (t.w < mnw) { if (t.x + mnw > sw) t.x = sw - mnw; t.w = mnw; }
         if (t.h < mnh) { if (t.y + mnh > uh) t.y = uh - mnh; t.h = mnh; }
         canvas_unzoom();
@@ -1246,7 +1255,7 @@ static bool title_ieq(const char *a, const char *b) {
  * the rest, or NULL. "Notes - Launch list" -> "Notes", "Launch list". */
 static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **sub) {
     nm[0] = 0; *sub = NULL;
-    if (w->app == APP_SCRIPT || w->app == APP_NONE) return;
+    if (w->app == APP_SCRIPT || w->app == APP_NONE || w->app == APP_LINUX) return;
     const char *app = shell_app_name(w->app);
     if (!app || !kstrcmp(app, "App")) return;
     kstrncpy(nm, app, cap - 1); nm[cap - 1] = 0;
@@ -1265,7 +1274,7 @@ static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **su
  * A scaled window lays its content out at the logical size and the picture is
  * stretched to the window. While an app draws or takes input, w->rect is the
  * logical rectangle (same corner), and the pointer is mapped into it. */
-static u32 wm_content_scale(const window_t *w) {
+u32 wm_content_scale(const window_t *w) {
     return w->fullscreen ? CSCALE_ONE : cscale_get(w->cscale);
 }
 typedef struct { bool on; rect_t real, logical; i32 x, y; struct cs_view *prev; } cs_save_t;
@@ -1505,6 +1514,7 @@ static void draw_window(int at) {
         gfx_set_clip_base(a.x, a.y, a.w, a.h);
         if (w->app == APP_DOOM) app_doom_draw(w);
         else if (w->app == APP_BROWSER) app_browser_draw(w);   /* a video or a page in full screen */
+        else if (w->app == APP_LINUX) app_linux_draw(w);
         gfx_clear_clip_base();
         return;
     }
@@ -1664,6 +1674,7 @@ static void window_paint(window_t *w, bool transition) {
     case APP_PIP:      app_pip_draw(w);      break;
     case APP_CAREFLOW: app_careflow_draw(w); break;
     case APP_HELP:     app_help_draw(w);     break;
+    case APP_LINUX:    app_linux_draw(w);    break;
     default: break;
     }
     APP_GUARD_END()
@@ -1960,7 +1971,12 @@ static void wm_mouse_world(mouse_t *m) {
                 break;
             }
             /* Enforce minimum size */
-            i32 mnw, mnh; app_min_size(w->app, &mnw, &mnh);
+            i32 mnw, mnh, mxw, mxh; win_limits(w, &mnw, &mnh, &mxw, &mxh);
+            bool from_left = w->resize_edge == RESIZE_LEFT || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_BL;
+            bool from_top = w->resize_edge == RESIZE_TOP || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_TR;
+            bool reflows = canvas_on() == keyboard_shift_held();
+            if (mxw && reflows && r.w > mxw) { if (from_left) r.x += r.w - mxw; r.w = mxw; }
+            if (mxh && r.h > mxh && reflows) { if (from_top) r.y += r.h - mxh; r.h = mxh; }
             if (r.w < mnw) { r.w = mnw; if (w->resize_edge == RESIZE_LEFT || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_BL) r.x = w->restore_rect.x + w->restore_rect.w - mnw; }
             if (r.h < mnh) { r.h = mnh; if (w->resize_edge == RESIZE_TOP || w->resize_edge == RESIZE_TL || w->resize_edge == RESIZE_TR) r.y = w->restore_rect.y + w->restore_rect.h - mnh; }
             /* On the canvas the content grows with the window; on the classic
@@ -2079,6 +2095,12 @@ static void wm_mouse_world(mouse_t *m) {
     if (m->left_clicked)
         for (int i = 0; i < MAX_WINDOWS; i++)
             if (&windows[i] != hit) windows[i].showing_snap_layouts = false;
+
+    /* A Linux program's window: all that happens over its content is the program's. */
+    if (hit && hit->app == APP_LINUX && (hit->maximized || detect_resize_edge(hit, m->x, m->y) == RESIZE_NONE) && wl_win_mouse(hit, m)) {
+        if (m->left_clicked && !hit->selected) deskdrag_select_none();
+        return;
+    }
 
     /* -- 3b. Scroll wheel -> the window under the cursor. Handled here, BEFORE
      *        the click gate below, so a bare wheel spin (no click) works. Most
@@ -2307,6 +2329,7 @@ static void wm_mouse_world(mouse_t *m) {
 /* -- Keyboard routing: ONLY to focused window ----------------------------- */
 void wm_handle_key(char c, window_t *w) {
     if (!w) return;
+    if (w->app == APP_LINUX) { wl_win_key(w); return; }      /* the key itself, not the character: wl_win_keys */
     if (clip_app_key(w, c)) return;   /* central Ctrl+C/X/V for registered apps */
     cs_save_t cs; cs_enter(w, NULL, &cs);   /* apps lay out keys (page down, lines) at the size they draw */
     APP_GUARD_BEGIN(w, false)         /* hangs are interrupted (gui/hang.c), faults close the app (gui/appguard.c) */

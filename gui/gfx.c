@@ -909,7 +909,7 @@ static void soft_corners(i32 x, i32 y, i32 w, i32 h, i32 r, i32 x0, i32 y0, i32 
                 if (!put) { b[xx - cx] = p[xx]; continue; }
                 u32 a = m[j * r + (k & 1 ? r - 1 - (xx - cx) : xx - cx)], o = b[xx - cx], n = p[xx];
                 if (a == 255) continue;
-                u32 rb = ((n & 0xFF00FFu) * a + (o & 0xFF00FFu) * (255u - a) + 0x800080u) >> 8 & 0xFF00FFu;          /* not a colour: rounding */
+                u32 rb = ((n & 0xFF00FFu) * a + (o & 0xFF00FFu) * (255u - a) + (1u << 23 | 1u << 7)) >> 8 & 0xFF00FFu;          /* not a colour: rounding */
                 u32 g  = ((n & 0x00FF00u) * a + (o & 0x00FF00u) * (255u - a) + 0x008000u) >> 8 & 0x00FF00u;          /* not a colour */
                 p[xx] = a ? rb | g : o;
             }
@@ -1609,6 +1609,46 @@ void gfx_blend_argb(i32 x, i32 y, const u32 *src, i32 w, i32 h) {
         for (i32 c = 0; c < x1 - x0; c++) {
             u32 a = row[c] >> 24;
             if (a) d[c] = color_blend(d[c], row[c] & 0xFFFFFFu, (u8)a);
+        }
+    }
+    gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+}
+
+static inline u32 over_premul(u32 d, u32 s) {
+    u32 a = 255u - (s >> 24);
+    if (!a) return s & 0xFFFFFFu;
+    u32 rb = (d & 0xFF00FFu) * a + (1u << 23 | 1u << 7), g = (d & 0x00FF00u) * a + 0x8000u;
+    rb = ((rb + ((rb >> 8) & 0xFF00FFu)) >> 8) & 0xFF00FFu; g = ((g + ((g >> 8) & 0x00FF00u)) >> 8) & 0x00FF00u;
+    u32 r = (s >> 16 & 255u) + (rb >> 16), gg = (s >> 8 & 255u) + (g >> 8), b = (s & 255u) + (rb & 255u);
+    return (r > 255 ? 255 : r) << 16 | (gg > 255 ? 255 : gg) << 8 | (b > 255 ? 255 : b);
+}
+static inline u32 mix_px(u32 p, u32 q, u32 t) {              /* all four channels, t of 256 */
+    u32 a = ((p & 0xFF00FFu) * (256u - t) + (q & 0xFF00FFu) * t) >> 8 & 0xFF00FFu;
+    u32 b = ((p >> 8 & 0xFF00FFu) * (256u - t) + (q >> 8 & 0xFF00FFu) * t) & 0xFF00FF00u;
+    return a | b;
+}
+void gfx_blend_premul(i32 x, i32 y, i32 dw, i32 dh, const u32 *src, i32 sw, i32 sh, u32 stride, bool opaque) {
+    if (!src || !g_target || !g_target->pixels || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
+    i32 x0 = x, y0 = y, x1 = x + dw, y1 = y + dh;
+    if (!target_cut(&x0, &y0, &x1, &y1)) return;
+    bool plain = dw == sw && dh == sh;
+    u32 du = (u32)(((u64)(u32)sw << 16) / (u32)dw), dv = (u32)(((u64)(u32)sh << 16) / (u32)dh);
+    for (i32 r = y0; r < y1; r++) {
+        u32 *d = gfx_tpx(x0, r);
+        if (plain) {
+            const u32 *s = src + (size_t)(u32)(r - y) * stride + (u32)(x0 - x);
+            if (opaque) { kmemcpy(d, s, (size_t)(x1 - x0) * 4u); continue; }
+            for (i32 c = 0; c < x1 - x0; c++) if (s[c]) d[c] = over_premul(d[c], s[c]);
+            continue;
+        }
+        i64 v = (i64)(r - y) * dv + dv / 2 - 32768; if (v < 0) v = 0;      /* pixel middles line up */
+        u32 v0 = (u32)(v >> 16), v1 = v0 + 1 < (u32)sh ? v0 + 1 : v0, fv = (u32)(v >> 8 & 255);
+        const u32 *a = src + (size_t)v0 * stride, *b = src + (size_t)v1 * stride;
+        for (i32 c = 0; c < x1 - x0; c++) {
+            i64 u = (i64)(x0 - x + c) * du + du / 2 - 32768; if (u < 0) u = 0;
+            u32 u0 = (u32)(u >> 16), u1 = u0 + 1 < (u32)sw ? u0 + 1 : u0, fu = (u32)(u >> 8 & 255);
+            u32 p = mix_px(mix_px(a[u0], a[u1], fu), mix_px(b[u0], b[u1], fu), fv);
+            d[c] = opaque ? p & 0xFFFFFFu : over_premul(d[c], p);
         }
     }
     gfx_dirty(x0, y0, x1 - x0, y1 - y0);

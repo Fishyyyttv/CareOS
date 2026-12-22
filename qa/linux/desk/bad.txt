@@ -1,0 +1,32 @@
+# programs that misbehave: the desktop stays, nothing is left behind
+# want shrunk
+# want cut off
+# want not a memory file
+# want many done
+start x_wl die
+wait 1000
+windows 0
+start x_wl shrink
+wait 1000
+windows 0
+start x_wl flood
+wait 1500
+windows 0
+start x_wl badfd
+wait 500
+windows 0
+heap
+start x_wl many
+wait 1200
+windows 0
+wait 800
+heapis 400
+heap
+start x_wl hang
+windows 1
+wait 700
+do close
+wait 3200
+do close
+windows 0
+heapis 400

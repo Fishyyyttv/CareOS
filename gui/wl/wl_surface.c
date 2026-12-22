@@ -146,10 +146,11 @@ void wl_surf_frame(wl_surf_t *s, u32 ms) {
     for (u32 i = 0; i < s->nk; i++) if (s->kids[i]) wl_surf_frame(s->kids[i], ms);
 }
 
+#define HALVES (1u << 23 | 1u << 7)         /* one half in both channels, for rounding */
 static inline u32 over(u32 d, u32 s) {
     u32 a = 255 - (s >> 24);
     if (!a) return s;
-    u32 rb = (d & 0xff00ff) * a + 0x800080, ag = (d >> 8 & 0xff00ff) * a + 0x800080;
+    u32 rb = (d & 0xff00ff) * a + HALVES, ag = (d >> 8 & 0xff00ff) * a + HALVES;
     rb = (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff; ag = (ag + (ag >> 8 & 0xff00ff)) & 0xff00ff00;
     /* a program may send colours above their alpha: no carry into the neighbour */
     u32 o = 0;

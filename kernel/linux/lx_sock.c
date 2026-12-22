@@ -75,7 +75,7 @@ void lx_sock_purge(void) {
     for (;;) {
         u64 f = lx_irq_save();
         lx_sock_t *s = s_all;
-        while (s && s->dead) s = s->next;
+        while (s && (s->dead || s->kernel)) s = s->next;
         if (s) s->refs++;
         lx_irq_restore(f);
         if (!s) return;

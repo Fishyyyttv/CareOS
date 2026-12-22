@@ -1,0 +1,15 @@
+# a window from start to end
+heap
+start x_wl pattern
+windows 1
+size 300 200
+title x_wl
+focus app
+pix 10 10 E01020
+pix 290 10 10C040
+pix 10 190 2040E0
+pix 290 190 E0C020
+shot one
+do close
+windows 0
+heapis 200

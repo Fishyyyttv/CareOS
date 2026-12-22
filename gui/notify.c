@@ -88,6 +88,7 @@ static const char *app_label_id(app_id_t app) {
     case APP_EDITOR:   return "CareStudio";    case APP_PAINT:    return "Paint";
     case APP_CLOCK:    return "Clock";     case APP_NETMON:   return "NetMon";
     case APP_CALENDAR: return "Calendar";
+    case APP_LINUX:    return "Linux";
     case APP_USERS:    return "Users";     case APP_MAZE:     return "Maze";
     case APP_3D:       return "Wolf3D";    case APP_DOOM:     return "Doom";
     case APP_PIP:      return "Pip";

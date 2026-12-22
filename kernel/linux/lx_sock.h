@@ -82,6 +82,7 @@ struct lx_sock {
     u32 users;                                /* descriptors, those travelling in messages included */
     u8 family, type; int proto;
     bool nonblock, dead;                      /* dead: no descriptor is left */
+    bool kernel;                              /* the kernel's own end (lx_kio.c): lx_sock_purge leaves it alone */
     lx_waitq_t wq;
     u32 rcvtimeo, sndtimeo;                   /* ms, 0 = none */
     i32 opt[48];                              /* SOL_SOCKET options that are only remembered */

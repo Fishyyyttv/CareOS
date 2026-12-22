@@ -1,0 +1,14 @@
+start /opt/careos-test/weston-simple-shm
+windows 1
+size 250 250
+wait 500
+fps 25
+shot shm
+do close
+windows 0
+start /opt/careos-test/weston-flower
+windows 1
+wait 400
+shot flower
+do close
+windows 0

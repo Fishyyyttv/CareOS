@@ -11,6 +11,8 @@
 #include "cred.h"
 
 void syscall_ui_cleanup(int tid);
+const char *const *wl_win_env(void);          /* gui/wl/wl_careos.h: its windows are the desktop's */
+bool wl_win_connected(u32 session);
 #define LX_RUN_BUDGET_MS 30000u
 
 static bool s_running;
@@ -42,7 +44,7 @@ typedef struct { const char *input; char *out; u32 cap, uid, gid, session; lx_pr
 /* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
 static void run_ready(int tid, void *p) {
     run_ctx_t *c = (run_ctx_t *)p;
-    syscall_prepare(tid, c->input, c->out, c->cap, "");
+    syscall_prepare(tid, "", 0, 0, "");           /* its output goes through its lx_console_t */
     cred_init_task(tid, c->uid, c->gid);          /* the user it runs as (the selftest may differ) */
     c->root = ((lx_thread_t *)task_slot_lx(tid))->proc;
     c->root->refs++;
@@ -169,12 +171,14 @@ int linux_start(const char *name, int argc, char **argv, const char *const *env,
     return 0;
 }
 
-int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
+/* left, if given: a program that opens a window goes on by itself; then *left
+ * is true, and out has what it said until then. Only for the desktop's task. */
+static int run(const char *name, int argc, char **argv, const char *input, const char *const *env, char *out, u32 cap, bool *left) {
     if (out && cap) out[0] = '\0';
     if (s_running) return -1000;
     s_running = true;
     run_ctx_t c; kmemset(&c, 0, sizeof c); c.input = input ? input : ""; c.out = out; c.cap = cap;
-    int e = start(&c, name, argc, argv, 0, false);
+    int e = start(&c, name, argc, argv, env, false);
     if (e) { s_running = false; return e; }
     lx_proc_t *root = c.root;
 
@@ -183,6 +187,15 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
     bool timed_out = false;
     while (root->state != LX_PS_ZOMBIE) {
         if (timer_ms() - t0 >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
+        if (left && wl_win_connected(c.session)) {
+            u64 f = lx_irq_save();                    /* out is the caller's: what follows goes to the log */
+            root->con->out = 0; root->con->cap = root->con->len = 0; root->con->log = true;
+            lx_irq_restore(f);
+            s_running = false;
+            if (adopt(c.session, root)) { *left = true; return 0; }
+            lx_run_end(c.session); lx_proc_put(root);
+            return -LX_EAGAIN - 1000;
+        }
         lx_reap_dead();
         task_yield();
     }
@@ -192,6 +205,10 @@ int linux_run(const char *name, int argc, char **argv, const char *input, char *
     s_running = false;
     if (timed_out) return 124;
     return (st & 0x7f) ? 128 + (int)(st & 0x7f) : (int)((st >> 8) & 0xff);
+}
+
+int linux_run(const char *name, int argc, char **argv, const char *input, char *out, u32 cap) {
+    return run(name, argc, argv, input, 0, out, cap, 0);
 }
 
 static void append(char *out, u32 cap, const char *s) {
@@ -231,7 +248,8 @@ void linux_command(fs_node_t *cwd, int argc, char **argv, char *out, u32 cap) {
     (void)cwd;
     if (argc < 2) { kstrncpy(out, "usage: linux <program> [args...]\n", cap - 1); return; }
     char buf[4096];
-    int rc = linux_run(argv[1], argc - 1, argv + 1, "", buf, sizeof buf);
+    bool left = false;
+    int rc = run(argv[1], argc - 1, argv + 1, "", wl_win_env(), buf, sizeof buf, &left);
     out[0] = '\0';
     if (rc <= -1000) {
         append(out, cap, "linux: "); append(out, cap, argv[1]); append(out, cap, ": ");

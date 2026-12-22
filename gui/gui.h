@@ -205,7 +205,8 @@ typedef enum {
     APP_PIP, APP_SCRIPT,
     APP_PHOTOS, APP_TIMELINE, APP_THEMESTUDIO,
     APP_CAREFLOW,
-    APP_CALENDAR                 /* v0.10; ids are saved in ~/.session and pins: append only */
+    APP_CALENDAR,                /* v0.10; ids are saved in ~/.session and pins: append only */
+    APP_LINUX                    /* a window of a Linux program (gui/wl/wl_careos.c); not started by id, never saved */
 } app_id_t;
 
 
@@ -334,6 +335,12 @@ typedef struct window {
     u32       cscale;          /* content drawn this much larger, Q16, 0 = 1 (gui/cscale.h) */
     u32       resize_s0;       /* cscale when the resize began */
     struct { u8 unit; u32 a, b; } tdrag;   /* what the press picked (a tdrag_t, gui/tedit.h) */
+
+    struct wl_top *wl;         /* APP_LINUX: the program's side, NULL once it is gone (gui/wl/wl_careos.c) */
+    i32       wl_w, wl_h;      /* the content size it was last asked for */
+    i32       wl_vw, wl_vh;    /* a size of its own the window took over */
+    u32       wl_ms;           /* when it was asked */
+    bool      wl_close;        /* it was asked to close */
 
     struct fs_node *fm_dir;
     u32             fm_sel;
@@ -756,6 +763,7 @@ void      wm_minimize_all(void);
 void      wm_minimize(window_t *w);
 void      wm_close_all(void);
 window_t *wm_get_window(int i);
+void      wm_maximize(window_t *w);               /* or back */
 void      wm_set_fullscreen(window_t *w, bool on);   /* borderless, whole screen */
 bool      app_browser_live(const window_t *w);   /* a video plays in this browser window */
 bool      wm_chrome_hidden(void);          /* a true-fullscreen window hides the menu bar */
@@ -1040,6 +1048,8 @@ void gfx_shadow_soft_hollow(i32 x, i32 y, i32 w, i32 h, i32 r, i32 blur, u8 alph
 void gfx_blit_argb_rounded(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh, i32 r);
 void gfx_blend_mask(i32 x, i32 y, const u8 *mask, i32 w, i32 h, u32 color);
 void gfx_blend_argb(i32 x, i32 y, const u32 *src, i32 w, i32 h);
+/* A premultiplied ARGB picture over the target, stretched to dw x dh (smoothly) unless that is its size. */
+void gfx_blend_premul(i32 x, i32 y, i32 dw, i32 dh, const u32 *src, i32 sw, i32 sh, u32 stride, bool opaque);
 void gfx_blend_image(i32 x, i32 y, const u32 *src, i32 w, i32 h, u8 alpha);
 void gfx_blit_argb_scaled(i32 cx, i32 cy, const u32 *src, i32 w, i32 h, u32 scale_q16, u8 alpha);
 void gui_init(u32 *fb, u32 w, u32 h, u32 pitch);

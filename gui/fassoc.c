@@ -28,7 +28,7 @@ static const char *const APP_NAMES[] = {
     [APP_NONE] = "None", [APP_TERMINAL] = "Terminal", [APP_NOTES] = "Notes", [APP_FILES] = "Files",
     [APP_SYSMON] = "System Monitor", [APP_CALC] = "Calculator", [APP_ABOUT] = "About", [APP_HELP] = "Help",
     [APP_BROWSER] = "Browser", [APP_SETTINGS] = "Settings", [APP_PKGMGR] = "Packages",
-    [APP_EDITOR] = "Editor", [APP_PAINT] = "Paint", [APP_CLOCK] = "Clock", [APP_CALENDAR] = "Calendar", [APP_NETMON] = "Network",
+    [APP_EDITOR] = "Editor", [APP_PAINT] = "Paint", [APP_CLOCK] = "Clock", [APP_CALENDAR] = "Calendar", [APP_NETMON] = "Network", [APP_LINUX] = "Linux",
     [APP_USERS] = "Users", [APP_MAZE] = "Maze", [APP_3D] = "3D", [APP_DOOM] = "DOOM", [APP_PHOTOS] = "Photos",
 };
 #define N_APP_NAMES ((u32)(sizeof APP_NAMES / sizeof APP_NAMES[0]))

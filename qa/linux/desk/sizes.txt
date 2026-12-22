@@ -1,0 +1,34 @@
+# a drag that leaves the window still belongs to it; sizes
+start x_wl pattern
+windows 1
+drag 150 100 -400 0
+size 300 200
+drag 300 201 100 60
+size 400 260
+pix 10 10 E01020
+pix 390 250 E0C020
+shot bigger
+do max
+wait 600
+shot max
+do max
+size 400 260
+do full
+wait 800
+pix 10 10 E01020
+do full
+size 400 260
+do snap
+wait 600
+shot snapped
+do max
+wait 500
+do max
+wait 500
+do min
+wait 600
+do restore
+wait 600
+focus app
+do close
+windows 0

@@ -2,6 +2,7 @@
 #include "apps_common.h"
 #include "drafts.h"
 #include "klog.h"
+#include "../gui/wl/wl_careos.h"
 
 static fs_node_t *drafts_dir(bool create) {
     char home[64]; app_home_path(home);
@@ -79,6 +80,7 @@ bool app_close_query(window_t *w) {
     if (!w) return true;
     switch (w->app) {
     case APP_EDITOR: return app_editor_close_query(w);
+    case APP_LINUX:  return app_linux_close_query(w);
     default: return true;            /* Notes saves on its own; the others hold nothing unsaved */
     }
 }

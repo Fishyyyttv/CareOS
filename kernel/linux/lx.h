@@ -194,6 +194,7 @@ i64  lx_obj_write(lx_fd_t *x, u64 ubuf, u64 n);
 u32  lx_obj_poll(lx_fd_t *x, bool subscribe);
 void lx_obj_unsubscribe(lx_fd_t *x);
 u32  lx_pipe_unread(lx_fd_t *x);
+i64  lx_pipe_kio(lx_pipe_t *p, u8 *b, u32 n, bool write);   /* one try with a kernel buffer; read: 0 = over */
 
 /* Memory a guest may take: never so much that fewer than LX_RESERVE_FRAMES
  * stay free for the rest of CareOS (GUI surfaces, network, heap growth). */

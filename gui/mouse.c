@@ -15,6 +15,7 @@
 #include "usb.h"
 #include "a11y.h"
 #include "inputq.h"
+#include "wl/wl_careos.h"
 
 #define MOUSE_IRQ            (IRQ0 + 12)
 #define MOUSE_RESOLUTION_CMD 0x02  /* 4 counts/mm */
@@ -321,6 +322,7 @@ static void draw_resize_cursor(i32 cx, i32 cy, cursor_shape_t s) {
 
 /* Drawn exactly at the hotspot: easing toward it made the whole desktop feel late. */
 void mouse_draw_cursor(i32 x, i32 y) {
+    if (wl_win_cursor_draw(x, y)) return;                   /* a Linux program's own */
     /* Resize / move pointers replace the arrow so it's obvious a drag will
      * grab that edge. Centred just under the hotspot. */
     if (g_cursor_shape != CURSOR_ARROW) {

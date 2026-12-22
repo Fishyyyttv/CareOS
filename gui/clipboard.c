@@ -24,7 +24,10 @@ static void item_free(clip_item_t *it) {
     kmemset(it, 0, sizeof *it);
 }
 
+static u32 s_serial;
+u32 clip_serial(void) { return s_serial; }
 static void mirror_legacy(void) {
+    s_serial++;                             /* every change of the current entry comes through here */
     const clip_item_t *c = s_count ? &s_items[0] : NULL;
     if (c && (c->kind == CLIP_TEXT || c->kind == CLIP_FILE) && c->data) {
         u32 n = c->len < CLIPBOARD_SIZE - 1 ? c->len : CLIPBOARD_SIZE - 1;

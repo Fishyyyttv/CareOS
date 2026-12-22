@@ -57,6 +57,9 @@ endif
 ifeq ($(QA_LINUX_TERM),1)
 BUILD_DEFS += -DCAREOS_QA_LINUX_TERM
 endif
+ifeq ($(QA_WL),1)
+BUILD_DEFS += -DCAREOS_QA_WL
+endif
 QA_WEB ?= 0
 ifeq ($(QA_WEB),1)
 BUILD_DEFS += -DCAREOS_QA_WEB -DCAREOS_HEAPCHECK
@@ -243,7 +246,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/native.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
-             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_sock_inet.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_synth.c \
+             kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_synth.c \
              kernel/fs/ext2v.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
@@ -267,7 +270,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/rc_care.c      \
              drivers/vga.c         \
              drivers/timer.c       \
-             drivers/keyboard.c    \
+             drivers/keyboard.c drivers/keyraw.c \
              drivers/rtc.c         \
              drivers/pci.c         \
              drivers/pci_claim.c   \
@@ -411,6 +414,7 @@ C_SRC     := kernel/kernel.c       \
              gui/dnd.c \
              gui/dnd_wire.c \
              gui/fassoc.c \
+             gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c gui/wl/wl_careos.c gui/wl/wl_qa.c \
              gui/fassoc_ui.c \
              gui/taskbar.c         \
              gui/widget.c          \
@@ -862,12 +866,14 @@ HT_SRC_spectrum := kernel/spectrum.c
 $(HOST_TEST_DIR)/test_spectrum: HOST_LIBS := -lm
 $(HOST_TEST_DIR)/test_spectrum: kernel/spectrum.h
 HT_SRC_dhcp := net/dhcp.c
-HOST_TESTS    += inet wl_core
+HOST_TESTS    += inet wl_core keyraw
 WL_CORE := gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c
 HT_SRC_wl_core := $(WL_CORE)
 $(HOST_TEST_DIR)/test_wl_core: HOST_CFLAGS += -Igui/wl
 $(HOST_TEST_DIR)/test_wl_core: gui/wl/wl_core.h gui/wl/wl_int.h gui/wl/wl_proto.h
 HT_SRC_inet := net/inet.c
+HT_SRC_keyraw := drivers/keyraw.c
+$(HOST_TEST_DIR)/test_keyraw: drivers/keyraw.h
 $(HOST_TEST_DIR)/test_inet: HOST_CFLAGS += -Inet
 $(HOST_TEST_DIR)/test_inet: net/inet.h
 $(HOST_TEST_DIR)/test_dhcp: HOST_CFLAGS += -Inet

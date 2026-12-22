@@ -1,0 +1,34 @@
+# the mouse and the keyboard
+# want button 110 down
+# want button 111 down
+# want button 111 up
+# want wheel 1
+# want wheel -1
+# want key 48 down
+# want key 59 down
+# never key 15 down
+# never key 2 down
+start x_wl pattern
+windows 1
+move 50 60
+wait 200
+click 50 60
+click 60 70 1
+wheel 1
+wheel -1
+type aB
+key 3B
+# Alt+Tab is the desktop's: the program must see neither it nor Ctrl+1
+keydown 38
+wait 200
+key 0F
+wait 400
+keyup 38
+wait 500
+do restore
+wait 300
+focus app
+key 1D 02
+wait 700
+do close
+windows 0

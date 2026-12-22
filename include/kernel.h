@@ -213,6 +213,7 @@ bool keyboard_super_tapped(void);
 void keyboard_super_use(void);
 void keyboard_set_layout(u32 layout);   /* kbd_layout.h ids: 0 US, 1 UK, 2 DE, 3 Dvorak */
 u32  keyboard_get_layout(void);
+bool keyboard_caps_on(void);
 bool keyboard_key_held(u8 code);   /* set-1 make code, +0x80 for E0 keys */
 
 /* Machine power control (kernel/power.c). Neither returns. */

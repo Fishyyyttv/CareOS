@@ -29,6 +29,7 @@ for i in $(seq 50); do grep -q ready /tmp/lxqa-net.log && break; sleep 0.1; done
 grep -q ready /tmp/lxqa-net.log || { echo '[qa] the test server did not start'; tail -3 /tmp/lxqa-net.log; exit 1; }
 make -j12 LINUX_TESTS=1 LINUX_SELFTEST=1 QA_AUTOLOGIN=1 "$@" > build.log 2>&1 || { tail -40 build.log; exit 1; }
 echo "[qa] build $(( $(date +%s) - t0 ))s"; t0=$(date +%s)
+[ -n "$BUILD_ONLY" ] && exit 0
 [ -f careos.img ] || truncate -s 64M careos.img
 # The Linux guest disk (make linux-root), copied to the fast WSL disk when newer.
 LXIMG=/mnt/d/careos_work/linux-root/careos-linux.img
@@ -71,5 +72,5 @@ if [ -n "$SHOT" ]; then   # SHOT=<png path>: screenshot once serial says DONE
 fi
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 echo "[qa] boot+tests $(( $(date +%s) - t0 ))s"
-grep -a -E '\[linux-term|\[qa\]|\[linux|\[native\]|PANIC|panic|fault' serial.log | head -200
+grep -a -E '\[linux-term|\[wl|\[qa\]|\[linux|\[native\]|PANIC|panic|fault' serial.log | head -200
 cp serial.log "$SRC/qa/linux/last-serial.log" 2>/dev/null || true

@@ -1,0 +1,179 @@
+/* CareOS gui/wl/wl_qa.c -- QA builds only (make QA_WL=1): drives Linux windows
+ * on the real desktop from a script, with the mouse and the keyboard as the
+ * drivers deliver them. qa/linux/wl.sh boots it and hands over the script (QEMU's
+ * -fw_cfg name=opt/careos/wlqa,file=...); one command per line:
+ *   start PROG ARGS | term PROG ARGS | wait MS | windows N | size W H | title TEXT | focus app|none
+ *   at X Y (screen) | move X Y | down [B] | up [B] | click X Y [B] | wheel N      (X Y in the front window's content; B 1 right 2 middle)
+ *   key HEX.. | keydown HEX | keyup HEX | type TEXT        (set 1 codes, 1xx: E0 keys)
+ *   pix X Y RRGGBB | popups N | cursor KIND | do max|min|close|full|snap|restore|logout | drag X Y DX DY
+ *   fps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
+#include "wl_careos.h"
+#ifndef CAREOS_QA_WL
+void wl_win_qa(void) {}
+#else
+#include "wl_core.h"
+#include "clipboard.h"
+#include "canvas.h"
+#include "usb.h"
+#include "../../kernel/linux/lx.h"
+
+static char s_text[16384]; static const char *s_end;
+static void cfg_get(u16 key, void *to, u32 n) { __asm__ volatile ("outw %0, %1" :: "a"(key), "Nd"((u16)0x510)); for (u8 *b = (u8 *)to; n--; b++) __asm__ volatile ("inb %1, %0" : "=a"(*b) : "Nd"((u16)0x511)); }
+static u32 cfg_more32(void) { u32 v = 0; for (int i = 0; i < 4; i++) { u8 b; __asm__ volatile ("inb %1, %0" : "=a"(b) : "Nd"((u16)0x511)); v = v << 8 | b; } return v; }
+static void script_load(void) {
+    char sig[4]; cfg_get(0, sig, 4); s_end = s_text;
+    if (kstrncmp(sig, "QEMU", 4)) return;
+    u32 n; cfg_get(0x19, &n, 0); n = cfg_more32();
+    for (u32 i = 0; i < n; i++) {
+        u32 size = cfg_more32(), key = cfg_more32() >> 16; char name[57] = { 0 };
+        for (int k = 0; k < 56; k++) __asm__ volatile ("inb %1, %0" : "=a"(name[k]) : "Nd"((u16)0x511));
+        if (kstrcmp(name, "opt/careos/wlqa")) continue;
+        if (size > sizeof s_text) size = sizeof s_text;
+        cfg_get((u16)key, s_text, size); s_end = s_text + size;
+        return;
+    }
+}
+
+static const char *s_at; static u32 s_wait, s_since, s_failed, s_heap, s_pics; static u8 s_btn; static i32 s_x, s_y;
+static char s_line[256];
+
+static void say(const char *what, const char *more) {
+    serial_write("[wl-qa] "); serial_write(what); serial_write(s_line);
+    if (more) { serial_write(" -- "); serial_write(more); }
+    serial_write("\n");
+}
+static window_t *front(void) {
+    window_t *f = wm_focused();
+    if (f && f->app == APP_LINUX) return f;
+    for (int i = 0; i < MAX_WINDOWS; i++) { window_t *w = wm_get_window(i); if (w->active && w->app == APP_LINUX && w->wl) return w; }
+    return 0;
+}
+static u32 count(void) { u32 n = 0; for (int i = 0; i < MAX_WINDOWS; i++) { window_t *w = wm_get_window(i); n += w->active && w->app == APP_LINUX && w->anim_kind != WM_ANIM_CLOSE; } return n; }
+static i32 num(const char **p) {
+    while (**p == ' ') (*p)++;
+    bool neg = **p == '-'; if (neg) (*p)++;
+    i32 v = 0; while (**p >= '0' && **p <= '9') v = v * 10 + *(*p)++ - '0';
+    return neg ? -v : v;
+}
+static u32 hex(const char **p) {
+    while (**p == ' ') (*p)++;
+    u32 v = 0;
+    for (;; (*p)++) { char c = **p; if (c >= '0' && c <= '9') v = v * 16 + (u32)(c - '0'); else if (c >= 'A' && c <= 'F') v = v * 16 + (u32)(c - 'A' + 10); else if (c >= 'a' && c <= 'f') v = v * 16 + (u32)(c - 'a' + 10); else return v; }
+}
+static void mouse_to(i32 x, i32 y, i32 wheel) {
+    s_x = x; s_y = y;
+    mouse_inject_abs(((u32)x * 32768u + SCREEN_W - 1) / SCREEN_W, ((u32)y * 32768u + SCREEN_H - 1) / SCREEN_H, s_btn, wheel);
+}
+static void scan(u32 k, bool down) { if (k & 0x100) keyboard_feed_scancode(0xE0); keyboard_feed_scancode((u8)((k & 0x7F) | (down ? 0 : 0x80))); }
+static void typed(char ch) {
+    static const char *const R[] = { "1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./" }; static const u8 at[] = { 2, 16, 30, 44 };
+    bool up = ch >= 'A' && ch <= 'Z'; u32 k = ch == ' ' ? 57 : 0;
+    if (up) ch += 32;
+    for (u32 r = 0; r < 4; r++) for (u32 i = 0; R[r][i]; i++) if (R[r][i] == ch) k = at[r] + i;
+    if (up) scan(42, true);
+    scan(k, true); scan(k, false);
+    if (up) scan(42, false);
+}
+static bool word(const char **p, const char *w) {
+    u32 n = (u32)kstrlen(w);
+    if (kstrncmp(*p, w, n) || ((*p)[n] && (*p)[n] != ' ')) return false;
+    *p += n; while (**p == ' ') (*p)++;
+    return true;
+}
+/* A check that may take a while: true = it holds, or time is up (then it failed). */
+static bool settled(bool holds, u32 now, u32 patience, const char *got) {
+    if (!holds && now - s_since < patience) return false;
+    if (!holds) s_failed++;
+    say(holds ? "ok: " : "FAIL: ", holds ? 0 : got);
+    return true;
+}
+static bool step(u32 now) {                                 /* true: on to the next line */
+    const char *p = s_line; char got[96]; window_t *w = front();
+    if (word(&p, "start") || word(&p, "term")) {
+        bool term = s_line[0] == 't';
+        static char l[256], out[2048]; kstrncpy(l, p, sizeof l - 1);
+        extern int linux_split_args(char *line, char **argv, int max);
+        char *av[16]; av[0] = (char *)"linux"; int n = linux_split_args(l, av + 1, 15);
+        if (term) { u32 t0 = timer_ms(); linux_command(0, n + 1, av, out, sizeof out); ksprintf(got, "back after %u ms, said:", timer_ms() - t0); say("", got); serial_write(out); serial_write("\n"); return true; }
+        int e = linux_start(av[1], n, av + 1, wl_win_env(), 0);
+        ksprintf(got, "error %d", e); if (e) s_failed++;
+        say(e ? "FAIL: " : "", e ? got : 0);
+        return true;
+    }
+    if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
+    if (word(&p, "windows")) { ksprintf(got, "%u", count()); return settled(count() == (u32)num(&p), now, 8000, got); }
+    if (word(&p, "popups")) { ksprintf(got, "%u", wl_popup_count()); return settled(wl_popup_count() == (u32)num(&p), now, 3000, got); }
+    if (word(&p, "title")) return settled(w && !kstrcmp(w->title, p), now, 3000, w ? w->title : "no window");
+    if (word(&p, "focus")) { window_t *f = wm_focused(); return settled((f && f->app == APP_LINUX) == (p[0] == 'a'), now, 3000, f ? f->title : "nothing"); }
+    if (word(&p, "size")) {
+        i32 a = num(&p), b = num(&p), cw = 0, ch = 0; wl_view_t v = { 0 };
+        if (w && w->wl) { wl_win_qa_size(w, &cw, &ch); wl_top_view(w->wl, &v); }
+        ksprintf(got, "window %dx%d, picture %dx%d", cw, ch, v.w, v.h);
+        return settled(cw == a && ch == b && v.w == a && v.h == b, now, 4000, got);
+    }
+    if (word(&p, "at")) { i32 x = num(&p); mouse_to(x, num(&p), 0); return true; }
+    if (word(&p, "move")) { i32 x = num(&p), y = num(&p); if (w) { rect_t r = wl_win_qa_rect(w, x, y); mouse_to(r.x, r.y, 0); } return true; }
+    if (word(&p, "down")) { s_btn |= (u8)(1u << num(&p)); mouse_to(s_x, s_y, 0); return true; }
+    if (word(&p, "up")) { s_btn &= (u8)~(1u << num(&p)); mouse_to(s_x, s_y, 0); return true; }
+    if (word(&p, "wheel")) { mouse_to(s_x, s_y, -num(&p)); return true; }
+    if (word(&p, "click") || word(&p, "drag")) {
+        bool drag = s_line[0] == 'd'; i32 x = num(&p), y = num(&p), dx = drag ? num(&p) : 0, dy = drag ? num(&p) : 0; u8 b = (u8)(drag ? 0 : num(&p));
+        static u32 phase; static rect_t from;
+        if (now - s_since < phase * 60) return false;
+        if (!phase) { if (!w) return true; from = wl_win_qa_rect(w, x, y); mouse_to(from.x, from.y, 0); }
+        else if (phase == 1) { s_btn |= (u8)(1u << b); mouse_to(from.x, from.y, 0); }
+        else if (drag && phase < 10) mouse_to(from.x + dx * ((i32)phase - 1) / 8, from.y + dy * ((i32)phase - 1) / 8, 0);
+        else { s_btn &= (u8)~(1u << b); mouse_to(from.x + dx, from.y + dy, 0); phase = 0; return true; }
+        phase++; return false;
+    }
+    if (word(&p, "keydown")) { scan(hex(&p), true); return true; }
+    if (word(&p, "keyup")) { scan(hex(&p), false); return true; }
+    if (word(&p, "key")) { u32 k[8], n = 0; while (*p && n < 8) k[n++] = hex(&p); for (u32 i = 0; i < n; i++) scan(k[i], true); while (n) scan(k[--n], false); return true; }
+    if (word(&p, "type")) { while (*p) typed(*p++); return true; }
+    if (word(&p, "pix")) {
+        i32 x = num(&p), y = num(&p); u32 want = hex(&p), is = 0;
+        if (w) { rect_t r = wl_win_qa_rect(w, x, y); if (r.x >= 0 && r.y >= 0 && r.x < (i32)SCREEN_W && r.y < (i32)SCREEN_H) is = g_screen_buf.pixels[(u32)r.y * SCREEN_W + (u32)r.x] & 0xFFFFFF; ksprintf(got, "%06x at %d,%d of the screen", is, r.x, r.y); }
+        bool same = w != 0; for (u32 s = 0; s < 24; s += 8) { i32 d = (i32)(is >> s & 255) - (i32)(want >> s & 255); same &= d > -9 && d < 9; }
+        return settled(same, now, 3000, w ? got : "no window");
+    }
+    if (word(&p, "cursor")) { wl_view_t v; i32 a, b; u32 sh, k = wl_cursor(&v, &a, &b, &sh); ksprintf(got, "%u", k); return settled(k == (u32)num(&p), now, 3000, got); }
+    if (word(&p, "fps")) {
+        if (s_since == now || !s_pics) { s_pics = wl_win_qa_pictures() + 1; return false; }
+        if (now - s_since < 2000) return false;
+        u32 n = (wl_win_qa_pictures() + 1 - s_pics) * 1000 / (now - s_since); s_pics = 0;
+        ksprintf(got, "%u pictures a second", n); bool ok = n >= (u32)num(&p); if (!ok) s_failed++;
+        say(ok ? "ok: " : "FAIL: ", got); return true;
+    }
+    if (word(&p, "clipis")) { u32 n = 0; const char *t = clip_kind() == CLIP_TEXT ? clip_text(&n) : 0; return settled(t && n == kstrlen(p) && !kstrncmp(t, p, n), now, 3000, t ? t : "nothing"); }
+    if (word(&p, "clip")) { clip_set_text(p, (u32)kstrlen(p), false); return true; }
+    if (word(&p, "heapis")) { u32 is = pmm_free_count(); i32 lost = ((i32)s_heap - (i32)is) * 4; ksprintf(got, "%d KB gone", lost); return settled(lost <= num(&p), now, 6000, got); }
+    if (word(&p, "heap")) { s_heap = pmm_free_count(); return true; }
+    if (word(&p, "shot")) { if (s_since == now) { say("", 0); } return now - s_since >= 1700; }
+    if (word(&p, "do")) {
+        if (word(&p, "logout")) { g_session_action = SESSION_ACT_LOGOUT; return true; }
+        if (!w) return true;
+        if (word(&p, "max")) wm_maximize(w); else if (word(&p, "min")) wm_minimize(w); else if (word(&p, "restore")) wm_focus(w); else if (word(&p, "close")) wm_close(w);
+        else if (word(&p, "full")) wm_set_fullscreen(w, !w->fullscreen); else if (word(&p, "snap")) wm_snap_focused(SNAP_LEFT);
+        gui_damage_all_qa();
+        return true;
+    }
+    s_failed++; say("FAIL: unknown: ", 0);
+    return true;
+}
+void wl_win_qa(void) {
+    static bool over, busy; u32 now = timer_ms();
+    if (over) return;
+    if (!s_at) { if (!s_wait) s_wait = now; if (now - s_wait < 800) return; script_load(); s_at = s_text; }
+    if (!busy) {
+        if (now - s_wait < 50) return;                       /* one thing at a time, as a person would */
+        do {
+            u32 n = 0;
+            if (s_at >= s_end) { ksprintf(s_line, "[wl-qa] done, %u failed\n", s_failed); serial_write(s_line); over = true; return; }
+            while (s_at < s_end && *s_at != '\n') { if (*s_at != '\r' && n < sizeof s_line - 1) s_line[n++] = *s_at; s_at++; }
+            s_at++; s_line[n] = 0;
+        } while (!s_line[0] || s_line[0] == '#');
+        busy = true; s_since = now;
+    }
+    if (step(now)) { busy = false; s_wait = timer_ms(); }
+}
+#endif

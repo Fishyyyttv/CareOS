@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "usb.h"
 #include "../kernel/kbd_layout.h"
+#include "keyraw.h"
 
 static u32 kb_layout = 0;   /* kbl_id_t; US unless the user picked another */
 void keyboard_set_layout(u32 l) { kb_layout = l < KBL_COUNT ? l : 0; }
@@ -69,6 +70,7 @@ void kb_push_char(char c) {
     if (next != kb_tail) {
         kb_buf[kb_head] = c; kb_mods[kb_head] = (u8)((ctrl_down ? 1 : 0) | (alt_down ? 2 : 0) | (shift_down ? 4 : 0) | (super_down ? 8 : 0));
         kb_head = next;
+        keyraw_char();
     }
 }
 
@@ -82,6 +84,7 @@ void keyboard_feed_scancode(u8 sc) {
 
     bool released = (sc & 0x80) != 0;
     u8   key      = sc & 0x7F;
+    keyraw_key((u8)(key | (e0_prefix ? 0x80 : 0)), !released, !released && key_held[key | (e0_prefix ? 0x80 : 0)]);
     key_held[key | (e0_prefix ? 0x80 : 0)] = !released;
 
     if (e0_prefix) {
@@ -160,7 +163,9 @@ bool keyboard_haschar(void) { return kb_head != kb_tail; }
 char keyboard_getchar(void) {
     while (!keyboard_haschar()) __asm__ volatile ("hlt");
     char c = kb_buf[kb_tail];
-    kb_tail = (kb_tail + 1) % KB_BUF_SIZE;
+    u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    kb_tail = (kb_tail + 1) % KB_BUF_SIZE; keyraw_read();
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     return c;
 }
 
@@ -169,7 +174,12 @@ char keyboard_peekchar(void) {
     return keyboard_haschar() ? kb_buf[kb_tail] : 0;
 }
 
-void keyboard_flush(void) { kb_head = kb_tail = 0; }
+void keyboard_flush(void) {
+    u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    kb_head = kb_tail = 0; keyraw_flush();
+    if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
+}
+bool keyboard_caps_on(void) { return caps_lock; }
 
 
 bool keyboard_ctrl_held(void) { return ctrl_down || (key_mods & 1); }

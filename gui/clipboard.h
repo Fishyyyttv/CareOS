@@ -48,6 +48,7 @@ bool clip_set_image(const u32 *px, u32 w, u32 h);   /* pixels are copied */
 void clip_set_source(app_id_t app);
 
 /* -- Paste ----------------------------------------------------------------- */
+u32  clip_serial(void);                                /* goes up whenever something is copied */
 clip_kind_t clip_kind(void);                        /* of the current entry */
 const char *clip_text(u32 *len);                    /* text or file path; NULL if none */
 const u32  *clip_image(u32 *w, u32 *h);             /* NULL unless current is an image */

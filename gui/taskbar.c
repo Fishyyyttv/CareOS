@@ -97,6 +97,7 @@ const char *shell_app_name(app_id_t app) {
         case APP_DOOM:     return "Doom";
         case APP_PIP:      return "Pip";
         case APP_CAREFLOW: return "CareFlow";
+        case APP_LINUX:    return "Linux programs";
         default:           return "App";
     }
 }

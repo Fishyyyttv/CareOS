@@ -1,0 +1,14 @@
+# real programs from the Linux disk
+start gtk3-widget-factory
+windows 1
+wait 1000
+shot widgets
+do close
+windows 0
+term gtk3-demo
+windows 1
+wait 800
+shot demo
+do logout
+wait 2000
+windows 0

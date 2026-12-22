@@ -113,6 +113,25 @@ static i64 lxp_write(lx_pipe_t *p, u32 flags, u64 ubuf, u64 n) {
     }
 }
 
+/* The kernel's own end: one try with a kernel buffer. */
+i64 lx_pipe_kio(lx_pipe_t *p, u8 *b, u32 n, bool write) {
+    u64 f; IRQ_OFF(f);
+    u32 room = write ? PIPE_CAP - p->len : p->len, k = n < room ? n : room;
+    i64 r = k;
+    if (write ? !p->readers : !k && !p->writers) r = write ? -LX_EPIPE : 0;
+    else if (!k) r = -LX_EAGAIN;
+    else if (write) {
+        for (u32 i = 0; i < k; i++) p->buf[(p->head + p->len + i) % PIPE_CAP] = b[i];
+        p->len += k;
+        lx_waitq_wake_in(&p->wq);
+    } else {
+        for (u32 i = 0; i < k; i++) b[i] = p->buf[(p->head + i) % PIPE_CAP];
+        p->head = (p->head + k) % PIPE_CAP; p->len -= k;
+        lx_waitq_wake_out(&p->wq);
+    }
+    IRQ_ON(f);
+    return r;
+}
 static u32 lxp_poll(lx_pipe_t *p, bool write_end, bool sub) {
     u32 ev = 0;
     if (write_end) {
