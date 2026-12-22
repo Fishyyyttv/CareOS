@@ -1,9 +1,7 @@
 # mem 4096
-# Firefox with a page that does nothing leaves the processor alone
+# Firefox with a page that does nothing leaves the processor alone, once it has fetched
+# its lists (half a minute after its very first start, for half a minute): needs T=110
 start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/use
 windows 1 30000
-wait 15000
-threads
-busy 100
-threads
-busy 25
+wait 75000
+busy 10
