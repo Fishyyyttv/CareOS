@@ -168,10 +168,30 @@ static void t_picture(void) {
     stop(&K); CHECK(s_live == live && s_gone == 1);
     start(&K, &s_con); p = pool(&K, 400); b1 = buffer(&K, p, 0, 10, 10, 0); w = toplevel(&K); show(&K, w.s, b1); CHECK(died(&K, w.xs, 3)); stop(&K);  /* a picture before it was told a size */
 }
+/* Who decides a window's size: CareOS sees when the program has caught up with the last configure. */
+static void t_settled(void) {
+    reset(); start(&K, &s_con); u32 p = pool(&K, 80000), b = buffer(&K, p, 0, 100, 100, 0), b2 = buffer(&K, p, 40000, 100, 50, 0); win_t w = window(&K, b);
+    CHECK(wl_top_settled(s_top));
+    wl_top_configure(s_top, 100, 50, 0); wl_client_flush(K.c); CHECK(!wl_top_settled(s_top));
+    show(&K, w.s, b); CHECK(!wl_top_settled(s_top));                               /* drawn before it knew */
+    ack(&K, w.xs); CHECK(!wl_top_settled(s_top)); show(&K, w.s, b2); CHECK(wl_top_settled(s_top));
+    show(&K, w.s, b); CHECK(wl_top_settled(s_top));                                /* now it wants another size itself */
+    u32 n = K.io->n; wl_top_adopt(s_top); wl_top_configure(s_top, 100, 100, 0); wl_client_flush(K.c); CHECK(K.io->n == n);       /* its own size is no news to it */
+    msg(&K, w.xt, 9, ""); clear(&K); wl_top_configure(s_top, 100, 100, 0); wl_client_flush(K.c); CHECK(find(&K, w.xt, 0));       /* it asked: it is answered, even with no */
+    n = K.io->n; wl_top_configure(s_top, 100, 100, 0); wl_client_flush(K.c); CHECK(K.io->n == n);
+    /* does it still answer? */
+    CHECK(!wl_client_silent(K.c, 5000)); wl_client_ping(K.c, 1000); wl_client_ping(K.c, 1500); wl_client_flush(K.c);
+    ev_t *e = ev(&K, K.wm, 0); CHECK(e && !ev(&K, K.wm, 0) && wl_client_silent(K.c, 4000) == 3000);
+    if (e) msg(&K, K.wm, 3, "u", e->w[0] + 1);
+    CHECK(wl_client_silent(K.c, 4000) == 3000); if (e) msg(&K, K.wm, 3, "u", e->w[0]);
+    CHECK(!wl_client_silent(K.c, 4000));
+    stop(&K);
+}
 static void t_configure(void) {
     reset(); start(&K, &s_con); u32 p = pool(&K, 40000), b = buffer(&K, p, 0, 100, 100, 0); win_t w = window(&K, b);
     clear(&K); wl_top_configure(s_top, 300, 200, WL_ST_ACTIVE | WL_ST_MAX); wl_client_flush(K.c); ev_t *e = find(&K, w.xt, 0);
-    CHECK(e && e->w[0] == 300 && e->w[1] == 200 && e->w[2] == 8 && find(&K, w.xs, 0)); if (e) { u32 a = e->w[3], c = e->w[4]; CHECK((a == 1 && c == 4) || (a == 4 && c == 1)); }
+    u32 set = 0; for (u32 i = 0; e && i < e->w[2] / 4 && i < 8; i++) set |= 1u << e->w[3 + i];
+    CHECK(e && e->w[0] == 300 && e->w[1] == 200 && e->w[2] == 24 && find(&K, w.xs, 0) && set == (1u << 1 | 1u << 4 | 0xFu << 5));   /* maximized, active; "tiled" on every side: CareOS draws the frame */
     u32 n = K.io->n; wl_top_configure(s_top, 300, 200, WL_ST_ACTIVE | WL_ST_MAX); wl_client_flush(K.c); CHECK(K.io->n == n);
     wl_top_close(s_top); wl_client_flush(K.c); CHECK(find(&K, w.xt, 1));
     s_ch = 0; msg(&K, w.xt, 9, ""); CHECK(s_ch & WL_CH_MAX); msg(&K, w.xt, 13, ""); CHECK(s_ch & WL_CH_MIN);
@@ -315,7 +335,7 @@ static void t_fuzz(void) {
 }
 int main(void) {
     wl_init(&OPS, 1280, 720);
-    t_registry(); t_wire(); t_shm(); t_picture(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_limits(); t_fuzz();
+    t_registry(); t_wire(); t_shm(); t_picture(); t_settled(); t_configure(); t_sub(); t_popup(); t_pointer(); t_keys(); t_clip(); t_limits(); t_fuzz();
     printf(fails ? "test_wl_core: %d failed\n" : "test_wl_core: ok\n", fails);
     return fails != 0;
 }

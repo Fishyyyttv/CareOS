@@ -107,7 +107,10 @@ chroot "$T" $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache
 chroot "$T" $L/libgtk-3-0t64/gtk-query-immodules-3.0 --update-cache
 chroot "$T" /usr/bin/update-mime-database /usr/share/mime >/dev/null
 for i in Adwaita hicolor; do chroot "$T" /usr/bin/gtk-update-icon-cache -q -f /usr/share/icons/$i; done
-rm -rf "$T/usr/share/doc" "$T/usr/share/man"
+# Documentation goes, except what the licences ask to be kept.
+find "$T/usr/share/doc" -mindepth 1 \( -type f -o -type l \) ! -name copyright -delete
+find "$T/usr/share/doc" -mindepth 1 -type d -empty -delete
+rm -rf "$T/usr/share/man"
 
 echo "  LXROOT image $IMG_SIZE"
 rm -f "$WORK/careos-linux.img"

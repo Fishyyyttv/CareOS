@@ -23,6 +23,7 @@ struct wl_client {
     void *fds[WL_FDS_MAX]; u32 nfds;   /* came, not asked for yet */
     u8 *out; u32 outlen, outcap; void *ofds[WL_FDS_MAX]; u32 nofds;
     u64 mem;
+    u32 ping, ping_ms; bool pinged;
 };
 
 typedef struct { u32 refs; void *fd; u32 size; } wl_poold_t;
@@ -65,14 +66,14 @@ typedef struct { wl_obj_t h; i32 w, hgt, ax, ay, aw, ah, ox, oy; u32 anchor, gra
 struct wl_tl; struct wl_pop;
 typedef struct wl_xs {
     wl_obj_t h; wl_surf_t *s; struct wl_tl *tl; struct wl_pop *pop;
-    bool configured, acked, geo_set, pgeo_set; u32 last;
+    bool configured, acked, geo_set, pgeo_set; u32 last, ack;
     wl_rect_t geo, pgeo;
     u32 *comp; i32 cw, ch; bool dirty, comp_opaque;
 } wl_xs_t;
 typedef struct wl_tl {
     wl_obj_t h; wl_top_t t; wl_xs_t *xs; struct wl_tl *next;
     bool mapped; u32 want; i32 vw, vh; i32 lim[4]; bool lim_set;
-    i32 cw, ch; u32 cst;               /* the last configure */
+    i32 cw, ch; u32 cst; bool settled, asked;      /* the last configure; the program drew after it; asked for one */
 } wl_tl_t;
 typedef struct wl_pop { wl_obj_t h; wl_xs_t *xs, *parent; wl_pos_t pos; wl_rect_t r; bool grab, over, shown; } wl_pop_t;
 

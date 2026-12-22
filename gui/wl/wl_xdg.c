@@ -45,20 +45,34 @@ bool wl_top_view(wl_top_t *t, wl_view_t *v) { return wl_xs_view(TL_OF(t)->xs, v)
 /* ── configure ────────────────────────────────────────────────────────────── */
 static void xs_configure(wl_xs_t *x) { x->last = ++wl_serial; x->configured = true; wl_ev(&x->h, EV_xdg_surface_configure, "u", x->last); }
 static void tl_configure(wl_tl_t *t) {
-    u32 st[4], n = 0;
+    u32 st[8], n = 0;
     if (t->cst & WL_ST_MAX) st[n++] = 1;
     if (t->cst & WL_ST_FULL) st[n++] = 2;
     if (t->cst & WL_ST_RESIZE) st[n++] = 3;
     if (t->cst & WL_ST_ACTIVE) st[n++] = 4;
+    /* CareOS's frame is the only one: "tiled" on every side makes toolkits leave
+     * out their own shadow and round corners. */
+    if (t->h.ver >= 2) for (u32 k = 5; k <= 8; k++) st[n++] = k;
     wl_ev(&t->h, EV_xdg_toplevel_configure, "uua", (u32)t->cw, (u32)t->ch, st, n);
     xs_configure(t->xs);
 }
 void wl_top_configure(wl_top_t *tp, i32 w, i32 h, u32 states) {
     wl_tl_t *t = TL_OF(tp);
-    if (!t->xs || !t->xs->configured || (t->cw == w && t->ch == h && t->cst == states)) return;
-    t->cw = w; t->ch = h; t->cst = states;
+    if (!t->xs || !t->xs->configured || (!t->asked && t->cw == w && t->ch == h && t->cst == states)) return;
+    t->cw = w; t->ch = h; t->cst = states; t->asked = t->settled = false;
     tl_configure(t);
 }
+bool wl_top_settled(wl_top_t *t) { return TL_OF(t)->settled; }
+void wl_top_adopt(wl_top_t *t) { TL_OF(t)->cw = TL_OF(t)->vw; TL_OF(t)->ch = TL_OF(t)->vh; }
+void wl_client_ping(wl_client_t *c, u32 ms) {
+    if (c->dead || c->pinged) return;
+    for (u32 i = 0; i < c->cap; i++) if (c->tab[i] && c->tab[i]->iface == WLI_xdg_wm_base) {
+        c->ping = ++wl_serial; c->ping_ms = ms; c->pinged = true;
+        wl_ev(c->tab[i], EV_xdg_wm_base_ping, "u", c->ping);
+        return;
+    }
+}
+u32 wl_client_silent(const wl_client_t *c, u32 ms) { return !c->pinged ? 0 : ms - c->ping_ms ? ms - c->ping_ms : 1; }
 void wl_top_close(wl_top_t *t) { wl_ev(&TL_OF(t)->h, EV_xdg_toplevel_close, ""); }
 
 /* ── menus ────────────────────────────────────────────────────────────────── */
@@ -215,6 +229,7 @@ void wl_xdg_commit(wl_surf_t *s) {
         pops_changed();
         return;
     }
+    t->settled = x->ack == x->last;
     if (!t->mapped) {
         t->mapped = true;
         wl_rect_t g = geometry(x); t->vw = g.w; t->vh = g.h;
@@ -235,6 +250,7 @@ static void copy_text(char *to, u32 cap, const char *from) {         /* cut betw
     kmemcpy(to, from, n); to[n] = 0;
 }
 static void ask(wl_tl_t *t, u32 what) {
+    if (what & ~WL_CH_MIN) t->asked = true;                    /* it gets a configure even if nothing changes */
     if (t->mapped) { wl_ops->top_changed(&t->t, what); return; }
     if (what & (WL_CH_MAX | WL_CH_UNMAX)) t->want &= ~(WL_CH_MAX | WL_CH_UNMAX);
     if (what & (WL_CH_FULL | WL_CH_UNFULL)) t->want &= ~(WL_CH_FULL | WL_CH_UNFULL);
@@ -305,7 +321,7 @@ static void xs_req(wl_xs_t *x, u32 op, wl_arg_t *a) {
         break;
     case REQ_xdg_surface_ack_configure:
         if (!x->configured || (i32)(a[0].u - x->last) > 0) { wl_err(&x->h, 4, "no such configure"); break; }
-        x->acked = true;
+        x->acked = true; x->ack = a[0].u;
         break;
     }
 }
@@ -344,6 +360,7 @@ void wl_xdg_req(wl_obj_t *o, u32 op, wl_arg_t *a) {
     switch (o->iface) {
     case WLI_xdg_wm_base:
         if (op == REQ_xdg_wm_base_destroy) wl_destroy(o);
+        else if (op == REQ_xdg_wm_base_pong) { if (a[0].u == c->ping) c->pinged = false; }
         else if (op == REQ_xdg_wm_base_create_positioner) wl_make(c, a[0].u, WLI_xdg_positioner, o->ver, sizeof(wl_pos_t));
         else if (op == REQ_xdg_wm_base_get_xdg_surface) {
             wl_surf_t *s = a[1].o->iface == WLI_wl_surface ? (wl_surf_t *)a[1].o : 0;

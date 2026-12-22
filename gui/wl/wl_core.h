@@ -70,11 +70,15 @@ void wl_client_flush(wl_client_t *c);
 bool wl_client_dead(const wl_client_t *c);     /* it broke the rules, or its connection is gone: free it */
 void wl_client_free(wl_client_t *c);           /* its windows go first (top_gone) */
 void *wl_client_io(const wl_client_t *c);
+void wl_client_ping(wl_client_t *c, u32 ms);   /* "are you there?", unless one is unanswered */
+u32  wl_client_silent(const wl_client_t *c, u32 ms);   /* so long it has not answered; 0: it has */
 bool wl_client_waiting(const wl_client_t *c);  /* events that did not fit yet */
 
 /* ── windows ─────────────────────────────────────────────────────────────── */
 bool wl_top_view(wl_top_t *t, wl_view_t *v);
 void wl_top_configure(wl_top_t *t, i32 w, i32 h, u32 states);   /* only sent when it changes something */
+bool wl_top_settled(wl_top_t *t);              /* its picture was drawn knowing the last configure */
+void wl_top_adopt(wl_top_t *t);                /* the size it has now is the one it was told */
 void wl_top_close(wl_top_t *t);
 void wl_top_frame(wl_top_t *t, u32 ms);        /* it was shown: let it draw the next picture */
 void wl_top_popups_done(wl_top_t *t);          /* close its menus */

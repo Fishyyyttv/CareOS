@@ -22,7 +22,7 @@
 enum { W = 1024, H = 768, MAXW = 16 };
 static u32 s_px[W * H];
 static struct { wl_top_t *t; i32 x, y; bool full; } s_win[MAXW]; static int s_nwin;
-static struct { int fd; wl_client_t *c; } s_cl[16]; static int s_ncl;
+static struct { int fd; wl_client_t *c; bool left; } s_cl[16]; static int s_ncl;
 static char s_clip[65536]; static int s_take = -1; static u32 s_taken; static char s_got[65536];
 static i32 s_mx, s_my; static int s_failed, s_frames; static u32 s_buttons;
 #define FD(p) ((int)(intptr_t)(p)-1)
@@ -34,6 +34,7 @@ static i64 o_send(void *io, const u8 *b, u32 n, void **fds, u32 nfds) {
     struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1 };
     if (nfds) { m.msg_control = cb; m.msg_controllen = CMSG_SPACE(nfds * sizeof(int)); struct cmsghdr *c = CMSG_FIRSTHDR(&m); c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(nfds * sizeof(int)); for (u32 i = 0; i < nfds; i++) ((int *)CMSG_DATA(c))[i] = FD(fds[i]); }
     ssize_t r = sendmsg((int)(intptr_t)io, &m, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (r < 0 && errno != EAGAIN) for (int i = 0; i < s_ncl; i++) if (s_cl[i].fd == (int)(intptr_t)io) s_cl[i].left = true;
     return r >= 0 ? r : errno == EAGAIN ? 0 : -1;
 }
 static void o_drop(void *fd) { close(FD(fd)); }
@@ -99,7 +100,7 @@ static void run(int ls, u32 ms) {
         struct pollfd p[17] = { { .fd = ls, .events = POLLIN } };
         for (int i = 0; i < s_ncl; i++) p[i + 1] = (struct pollfd){ .fd = s_cl[i].fd, .events = (short)(POLLIN | (wl_client_waiting(s_cl[i].c) ? POLLOUT : 0)) };
         int n = s_ncl; poll(p, (nfds_t)n + 1, 5);
-        if (p[0].revents && s_ncl < 16) { int f = accept(ls, 0, 0); if (f >= 0) { s_cl[s_ncl].fd = f; s_cl[s_ncl++].c = wl_client_new((void *)(intptr_t)f); printf("client\n"); } }
+        if (p[0].revents && s_ncl < 16) { int f = accept(ls, 0, 0); if (f >= 0) { s_cl[s_ncl].fd = f; s_cl[s_ncl].left = false; s_cl[s_ncl++].c = wl_client_new((void *)(intptr_t)f); printf("client\n"); } }
         for (int i = n - 1; i >= 0; i--) {
             bool end_ = false;
             if (p[i + 1].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -109,7 +110,7 @@ static void run(int ls, u32 ms) {
                 if (r > 0) for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) for (u32 q = 0; q < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int); q++) fds[k++] = PT(((int *)CMSG_DATA(c))[q]);
                 if (r > 0) wl_client_input(s_cl[i].c, b, (u32)r, fds, k); else if (r == 0 || errno != EAGAIN) end_ = true;
             }
-            bool out = wl_client_dead(s_cl[i].c);                 /* a failed write is only: it left */
+            bool out = wl_client_dead(s_cl[i].c) && !s_cl[i].left;   /* a failed write is only: it left */
             wl_client_flush(s_cl[i].c);
             if (end_ || wl_client_dead(s_cl[i].c)) { printf("client ends (%s)\n", !out ? "it left" : "thrown out"); if (out) s_failed++; wl_client_free(s_cl[i].c); close(s_cl[i].fd); s_cl[i] = s_cl[--s_ncl]; }
         }
