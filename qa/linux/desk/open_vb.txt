@@ -1,0 +1,10 @@
+# nolinux
+# how long the first window takes to open right after signing in
+clean
+meter
+launch 3
+wait 1200
+mark
+rate 1
+wait 1500
+same 0
