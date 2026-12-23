@@ -1,0 +1,22 @@
+# nolinux
+# a window made larger draws its content for that size: nothing is stretched
+launch 9
+wait 800
+mark
+direct
+shot sharp_before
+corner
+down
+glide 1650 960 500
+up
+wait 500
+say
+direct
+shot sharp_larger
+win max
+wait 500
+direct
+win max
+wait 500
+win full
+wait 400

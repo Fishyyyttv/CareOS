@@ -11,6 +11,7 @@ void perf_frame_end(void);
 void perf_note_input(u64 tsc);   /* the input that came in at tsc is on the screen now */
 u32  perf_last_damage_permille(void);
 void perf_note_redraw_why(u32 mask);
+u32 perf_last_why(void);                 /* what the latest frame was drawn for */
 void perf_idle_begin(void);
 void perf_idle_end(void);
 void perf_tick(void);

@@ -23,31 +23,49 @@ bool wl_xs_view(wl_xs_t *x, wl_view_t *v) {
     kmemset(v, 0, sizeof *v);
     if (!x || !x->s || !x->s->px) return false;
     wl_surf_t *s = x->s; wl_rect_t g = geometry(x);
+    const wl_tl_t *tl = wl_xs_top(x, 0, 0);
+    /* In the window's pixels once the program draws for them, else in its own: they are enlarged smoothly later. */
+    const u32 z = tl && tl->scale > WL_ONE && wl_surf_dense(s) ? tl->scale : WL_ONE;
     v->w = g.w; v->h = g.h;
-    if (s->nk <= 1 && !s->scaled) {
-        i32 px = (s->sx >> 8) + g.x, py = (s->sy >> 8) + g.y;
-        if (px + g.w <= s->pw && py + g.h <= s->ph) { v->px = s->px + (u64)(u32)py * (u32)s->pw + (u32)px; v->stride = (u32)s->pw; v->opaque = !s->alpha; return true; }
+    const i32 gx = wl_at(g.x, z), gy = wl_at(g.y, z);
+    v->pw = wl_at(g.w, z); v->ph = wl_at(g.h, z);
+    if (s->nk <= 1 && (z == WL_ONE ? !s->scaled : !((s->sx | s->sy) & 255) && maxi(s->sw / 256 - wl_at(s->w, z), wl_at(s->w, z) - s->sw / 256) <= 1 && maxi(s->sh / 256 - wl_at(s->h_, z), wl_at(s->h_, z) - s->sh / 256) <= 1)) {
+        i32 px = (s->sx >> 8) + gx, py = (s->sy >> 8) + gy;
+        if (z != WL_ONE) { v->pw = mini(v->pw, s->pw - px); v->ph = mini(v->ph, s->ph - py); }      /* one less by rounding */
+        if (px + v->pw <= s->pw && py + v->ph <= s->ph) { v->px = s->px + (u64)(u32)py * (u32)s->pw + (u32)px; v->stride = (u32)s->pw; v->opaque = !s->alpha; return true; }
     }
-    bool fresh = x->cw != g.w || x->ch != g.h || !x->comp;
+    bool fresh = x->cw != v->pw || x->ch != v->ph || x->cz != z || !x->comp;
     if (fresh) {
         wl_pixels_free(x->h.c, x->comp, x->cw, x->ch); x->cw = x->ch = 0;
-        if (!(x->comp = wl_pixels(x->h.c, g.w, g.h))) return false;
-        x->cw = g.w; x->ch = g.h; x->dirty = true;
+        if (!(x->comp = wl_pixels(x->h.c, v->pw, v->ph))) return false;
+        x->cw = v->pw; x->ch = v->ph; x->cz = z; x->dirty = true;
     }
     if (x->dirty) {
-        wl_rect_t all = { 0, 0, g.w, g.h }, in = { 0, 0, 0, 0 };
+        wl_rect_t all = { 0, 0, v->pw, v->ph }, in = { 0, 0, 0, 0 };
         u64 laid = wl_surf_laid(s, -g.x, -g.y, 1);
         wl_surf_fresh(s, -g.x, -g.y, &in);
+        if (in.w && z != WL_ONE) {                          /* in pixels, and rather more than less */
+            i32 a = wl_at(in.x, z) - 2, b = wl_at(in.y, z) - 2;
+            in = (wl_rect_t){ a, b, wl_at(in.x + in.w, z) + 2 - a, wl_at(in.y + in.h, z) + 2 - b };
+        }
         if (fresh || laid != x->laid) in = all;             /* else only what changed */
-        i32 x0 = maxi(in.x, 0), x1 = mini(in.x + in.w, g.w), y1 = mini(in.y + in.h, g.h);
-        for (i32 y = maxi(in.y, 0); y < y1 && x0 < x1; y++) kmemset(x->comp + (u64)(u32)y * (u32)g.w + (u32)x0, 0, (size_t)(x1 - x0) * 4);
-        if (in.w) wl_surf_draw(s, x->comp, g.w, g.h, -g.x, -g.y, &in);
+        i32 x0 = maxi(in.x, 0), x1 = mini(in.x + in.w, v->pw), y1 = mini(in.y + in.h, v->ph);
+        for (i32 y = maxi(in.y, 0); y < y1 && x0 < x1; y++) kmemset(x->comp + (u64)(u32)y * (u32)v->pw + (u32)x0, 0, (size_t)(x1 - x0) * 4);
+        if (in.w) wl_surf_draw(s, x->comp, v->pw, v->ph, -g.x, -g.y, &in, z);
         x->laid = laid; x->dirty = false;
     }
     v->px = x->comp; v->stride = (u32)x->cw; v->opaque = !s->alpha;
     return true;
 }
 bool wl_top_view(wl_top_t *t, wl_view_t *v) { return wl_xs_view(TL_OF(t)->xs, v); }
+void wl_top_scale(wl_top_t *tp, u32 z) {
+    wl_tl_t *t = TL_OF(tp);
+    if (z < WL_ONE) z = WL_ONE;                              /* smaller: from its picture at 1, that is as sharp */
+    if (!t->scale && z == WL_ONE) return;
+    if (t->scale != z) { t->scale = z; if (t->xs) t->xs->dirty = true; wl_ops->top_changed(tp, WL_CH_PICTURE); }
+    if (t->xs && t->xs->s) wl_surf_scale(t->xs->s, z);
+    for (u32 i = 0; i < s_npops; i++) if (s_pops[i]->xs->s && wl_xs_top(s_pops[i]->xs, 0, 0) == t) wl_surf_scale(s_pops[i]->xs->s, z);
+}
 
 /* ── configure ────────────────────────────────────────────────────────────── */
 static void xs_configure(wl_xs_t *x) { x->last = ++wl_serial; x->configured = true; wl_ev(&x->h, EV_xdg_surface_configure, "u", x->last); }
@@ -121,7 +139,9 @@ static void pop_place(wl_pop_t *p) {
     p->r = r;
 }
 static void pop_configure(wl_pop_t *p) {
+    const wl_tl_t *t = wl_xs_top(p->xs, 0, 0);
     pop_place(p);
+    if (t && t->scale && p->xs->s) wl_surf_scale(p->xs->s, t->scale);      /* before it draws its first picture */
     wl_ev(&p->h, EV_xdg_popup_configure, "uuuu", (u32)p->r.x, (u32)p->r.y, (u32)p->r.w, (u32)p->r.h);
     xs_configure(p->xs);
 }

@@ -1,0 +1,9 @@
+# nolinux
+# a web page in a window made larger is painted for that size
+browser https://en.wikipedia.org/wiki/Typography
+wait 9000
+shot page_100
+enlarge 150
+wait 1500
+direct
+shot page_150

@@ -1,0 +1,23 @@
+# mem 4096
+# a page that asks for full screen itself, as a video does, and Escape
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/full
+windows 1 30000
+wait 4000
+mark
+click 500 400
+wait 1500
+is full
+isrect 0 0 1920 1080
+bar 0 2500
+direct
+glide 900 1079 200
+bar 1 3000
+shot page_full
+glide 900 400 200
+bar 0 2500
+key 1
+wait 1500
+is floating
+same
+bar 1
+direct

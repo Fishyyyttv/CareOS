@@ -1,0 +1,30 @@
+# nolinux
+# with less motion asked for, windows are where they belong at once
+reduce 1
+launch 3
+wait 500
+direct
+win max
+wait 60
+is max
+fit
+direct
+win max
+wait 60
+is floating
+win left
+wait 60
+is left
+direct
+win full
+wait 60
+is full
+bar 0 300
+glide 900 1079 200
+bar 1 3000
+glide 900 500 200
+bar 0 1000
+win full
+wait 60
+is left
+bar 1 300

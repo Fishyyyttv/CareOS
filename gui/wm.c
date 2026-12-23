@@ -40,6 +40,7 @@
 #include "damage.h"
 #include "inspect.h"
 #include "snapmath.h"
+#include "winfit.h"
 #include "snap_assist.h"
 #include "palette.h"
 #include "canvas.h"
@@ -208,6 +209,12 @@ void wm_damage_window(const window_t *w) {
 bool wm_drag_active(void) {
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].active && windows[i].dragging) return true;
+    return false;
+}
+
+bool wm_in_hand(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].active && (windows[i].dragging || windows[i].resizing)) return true;
     return false;
 }
 
@@ -413,8 +420,9 @@ void app_min_size(app_id_t app, i32 *w, i32 *h) {
     }
     if (mw < MIN_WIN_W) mw = MIN_WIN_W;
     if (mh < MIN_WIN_H) mh = MIN_WIN_H;
-    if (mw > (i32)SCREEN_W) mw = (i32)SCREEN_W;
-    if (mh > (i32)SCREEN_H - (i32)TOPBAR_H) mh = (i32)SCREEN_H - (i32)TOPBAR_H;
+    rect_t room = shell_free();                 /* on a small screen: what there is */
+    if (mw > room.w) mw = room.w;
+    if (mh > room.h) mh = room.h;
     *w = mw; *h = mh;
 }
 
@@ -446,6 +454,26 @@ static rect_t wm_in_view(rect_t r) {
 static rect_t wm_fill_rect(void) {
     canvas_unzoom();
     return wm_in_view(shell_free());
+}
+/* All of the screen, the bars' places too: a window in full screen. */
+static rect_t wm_full_rect(void) {
+    canvas_unzoom();
+    return wm_in_view(rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H));
+}
+static fit_t fit_of(rect_t r) { return (fit_t){ r.x, r.y, r.w, r.h }; }
+static rect_t rect_of(fit_t f) { return rect_make(f.x, f.y, f.w, f.h); }
+/* Where w is, or is on its way to. */
+static rect_t wm_place(const window_t *w) { return w->animating ? w->target_rect : w->rect; }
+
+/* w goes there: by itself, unless a transition is under way (that then ends there)
+ * or nothing should move. */
+static void wm_glide(window_t *w, rect_t to) {
+    w->target_rect = to;
+    w->glide_hand = false;
+    if (w->anim_kind != WM_ANIM_NONE) w->rect = to;
+    else if (motion_reduced()) { w->rect = to; w->animating = false; }
+    else { w->animating = true; w->anim_start_tick = timer_ms(); }
+    gui_damage_full();
 }
 
 /* -- Transitions -----------------------------------------------------------
@@ -594,8 +622,11 @@ window_t *wm_open(app_id_t app, const char *title,
         notify_push("CareStudio", "It isn't installed yet. Get it from Packages.", COL_ACCENT);
         app = APP_PKGMGR; title = "CareHub";
     }
-    {   /* Never open an app smaller than it can lay out. */
+    {   /* Never open an app smaller than it can lay out, nor larger than the room there is. */
         i32 mnw, mnh; app_min_size(app, &mnw, &mnh);
+        rect_t room = shell_free();
+        if (w > room.w) w = room.w;
+        if (h > room.h) h = room.h;
         if (w < mnw) w = mnw;
         if (h < mnh) h = mnh;
     }
@@ -647,17 +678,8 @@ window_t *wm_open(app_id_t app, const char *title,
 
         rect_t room = shell_free();
 
-        /* Keep windows fully on-screen (clean clamp, no weird snapping) */
-        if (fx < room.x) fx = room.x;
-        if (fy < room.y) fy = room.y;
-
-        if (fx + w > room.x + room.w)
-            fx = room.x + room.w - w;
-
-        if (fy + h > room.y + room.h)
-            fy = room.y + room.h - h;
-
-        win->rect         = wm_in_view(rect_make(fx, fy, w, h));
+        /* All of it between the bars. */
+        win->rect         = wm_in_view(rect_of(fit_inside((fit_t){ fx, fy, w, h }, fit_of(room))));
         win->restore_rect = win->rect;
         win->target_rect  = win->rect;
 
@@ -790,49 +812,57 @@ void wm_minimize(window_t *w) {
     if (w->focused) { w->focused = false; wm_refocus_after(w); }
 }
 
-/* True fullscreen for games: no title bar, no menu bar, the whole screen.
- * wm_maximize() (Ctrl+Alt+F) on a fullscreen window brings the chrome back. */
+static rect_t snap_place(const window_t *w, int mode);
+
+/* The whole screen for one window: no title bar, no bars (they come back when the
+ * pointer rests at the bottom: gui/barpeek.h). wm_maximize() (Ctrl+Alt+F) and F11
+ * lead out again, to what the window was before: floating, snapped or filled. */
 void wm_set_fullscreen(window_t *w, bool on) {
     if (!w || w->fullscreen == on) return;
     if (on) {
-        if (!w->maximized) w->restore_rect = w->rect;
-        w->rect = rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H);
-        w->target_rect = w->rect;
-        if (w->anim_kind == WM_ANIM_OPEN) w->anim_from = rect_scale_center(w->rect, 95);
-        w->maximized  = true;
-        w->fullscreen = true;
+        w->fs_max = w->maximized; w->fs_snap = w->snap; w->fs_rect = wm_place(w);
+        if (!w->maximized && !w->snap) w->restore_rect = w->fs_rect;
+        w->maximized = w->fullscreen = true;
+        w->snap = 0;
+        w->showing_snap_layouts = false;
+        wm_glide(w, wm_full_rect());
+        if (w->anim_kind == WM_ANIM_OPEN) w->anim_from = rect_scale_center(w->rect, canvas_on() ? 92 : 96);
     } else {
-        w->rect = w->target_rect = w->restore_rect;
-        w->maximized  = false;
         w->fullscreen = false;
+        w->maximized = w->fs_max;
+        w->snap = w->fs_max ? 0 : w->fs_snap;
+        wm_glide(w, w->maximized ? wm_fill_rect() : w->snap ? snap_place(w, w->snap) : w->fs_rect);
     }
+    wm_touch(w);
 }
 
-/* A fullscreen window on the current desktop owns the whole screen. */
-bool wm_chrome_hidden(void) {
+/* The window that has the whole screen: in full screen, with no other over it. */
+static window_t *wm_full_window(void) {
+    window_t *top = NULL;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
-        if (w->active && !w->minimized && w->fullscreen && w->anim_kind != WM_ANIM_MINIMIZE &&
-            wm_on_current_desktop(w)) return true;
+        if (!w->active || w->minimized || !wm_on_current_desktop(w)) continue;
+        if (w->anim_kind == WM_ANIM_MINIMIZE || w->anim_kind == WM_ANIM_CLOSE) continue;
+        if (!top || w->z_order >= top->z_order) top = w;
     }
-    return false;
+    return top && top->fullscreen ? top : NULL;
 }
+bool wm_chrome_hidden(void) { return wm_full_window() != NULL; }
 
 void wm_maximize(window_t *w) {
     if (!w) return;
     if (w->fullscreen) { wm_set_fullscreen(w, false); return; }
     if (w->maximized) {
-        w->rect      = w->restore_rect;
         w->maximized = false;
-    } else {
-        /* A snapped window keeps its floating rectangle to come back to. */
-        if (!w->snap) w->restore_rect = w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect;
-        /* Fill the screen above the Shelf: a window never sits under it. */
-        w->rect = wm_fill_rect();
-        w->maximized = true;
+        w->snap = 0;
+        wm_glide(w, w->restore_rect);
+        return;
     }
+    /* A snapped window keeps its floating rectangle to come back to. */
+    if (!w->snap) w->restore_rect = wm_place(w);
+    w->maximized = true;
     w->snap = 0;
-    if (w->anim_kind == WM_ANIM_NONE) { w->target_rect = w->rect; w->animating = false; }
+    wm_glide(w, wm_fill_rect());               /* above the Shelf: a window never sits under it */
 }
 
 rect_t wm_client_rect(window_t *w) {
@@ -886,6 +916,18 @@ void wm_cycle_focus(int dir) {
     wm_focus(&windows[order[nxt]]);
 }
 
+/* Where w goes in that zone, in the world. A zone smaller than the app's minimum
+ * grows to the minimum, staying on screen. */
+static rect_t snap_place(const window_t *w, int mode) {
+    rect_t room = shell_free();
+    snap_rect_t z = snap_zone(mode, room.w, room.h);
+    i32 mnw, mnh, mxw, mxh; win_limits(w, &mnw, &mnh, &mxw, &mxh);
+    if (z.w < mnw) { if (z.x + mnw > room.w) z.x = room.w - mnw; z.w = mnw; }
+    if (z.h < mnh) { if (z.y + mnh > room.h) z.y = room.h - mnh; z.h = mnh; }
+    canvas_unzoom();
+    return wm_in_view(rect_make(room.x + z.x, room.y + z.y, z.w, z.h));
+}
+
 /* Snap a window to a zone (gui/snapmath.h): halves, quarters, top/bottom
  * halves; SNAP_FULL fills; SNAP_NONE floats it again at its old size. The
  * floating rectangle stays in restore_rect while it is snapped, so dragging it
@@ -893,37 +935,18 @@ void wm_cycle_focus(int dir) {
 void wm_snap_window(window_t *w, int mode, bool animate) {
     if (!w || w->fullscreen) return;
     if (mode == SNAP_FULL) { if (!w->maximized) wm_maximize(w); return; }
-    rect_t room = shell_free();
-    i32 sw = room.w, uh = room.h;
-    rect_t from = w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect;
-    if (!w->snap && !w->maximized) w->restore_rect = from;       /* remember the floating size once */
-    if (w->maximized) { w->maximized = false; }
+    if (!w->snap && !w->maximized) w->restore_rect = wm_place(w);       /* remember the floating size once */
+    w->maximized = false;
     rect_t t;
     if (mode == SNAP_NONE) {
+        rect_t room = shell_free();
         t = w->restore_rect;
-        if (t.w < MIN_WIN_W || t.h < MIN_WIN_H) app_default_size(w->app, sw, (i32)SCREEN_H, &t.w, &t.h);
-        if (!canvas_on()) {
-            if (t.x + t.w > sw) t.x = sw - t.w;
-            if (t.y + t.h > uh) t.y = uh - t.h;
-            if (t.x < 0) t.x = 0;
-            if (t.y < 0) t.y = 0;
-        }
-    } else {
-        snap_rect_t z = snap_zone(mode, sw, uh);
-        t = rect_make(z.x, z.y, z.w, z.h);
-        /* A zone smaller than the app's minimum grows to the minimum, staying on screen. */
-        i32 mnw, mnh, mxw, mxh; win_limits(w, &mnw, &mnh, &mxw, &mxh);
-        if (t.w < mnw) { if (t.x + mnw > sw) t.x = sw - mnw; t.w = mnw; }
-        if (t.h < mnh) { if (t.y + mnh > uh) t.y = uh - mnh; t.h = mnh; }
-        canvas_unzoom();
-        t.x += room.x; t.y += room.y;
-        t = wm_in_view(t);
-    }
+        if (t.w < MIN_WIN_W || t.h < MIN_WIN_H) app_default_size(w->app, room.w, (i32)SCREEN_H, &t.w, &t.h);
+        if (!canvas_on()) t = rect_of(fit_inside(fit_of(t), fit_of(room)));
+    } else t = snap_place(w, mode);
     w->snap = (u8)mode;
-    w->target_rect = t;
-    if (animate && w->anim_kind == WM_ANIM_NONE) { w->animating = true; w->anim_start_tick = timer_ms(); }
-    else if (w->anim_kind == WM_ANIM_NONE) { w->rect = t; w->animating = false; }
-    gui_damage_full();
+    wm_glide(w, t);
+    if (!animate) { w->rect = t; if (w->anim_kind == WM_ANIM_NONE) w->animating = false; }
 }
 
 void wm_snap_focused(int mode) {
@@ -942,22 +965,14 @@ void wm_snap_key(int dir) {
     int next = snap_key(cur, dir);
     if (next == SNAPM_MINIMIZE) { wm_minimize(w); return; }
     if (next == cur) return;
-    if (cur == SNAP_FULL && next == SNAP_NONE) {         /* out of a fill: glide back to the floating size */
-        rect_t back = w->restore_rect;
-        wm_maximize(w);
-        w->rect = wm_fill_rect();
-        w->target_rect = back;
-        w->animating = true; w->anim_start_tick = timer_ms();
-        gui_damage_full();
-        return;
-    }
+    if (cur == SNAP_FULL && next == SNAP_NONE) { wm_maximize(w); return; }         /* out of a fill */
     wm_snap_focused(next);
 }
 
 /* Center: back to a floating window in the middle of the usable area. */
 void wm_center(window_t *w) {
-    if (!w) return;
-    rect_t r = w->maximized ? w->restore_rect : w->rect;
+    if (!w || w->fullscreen) return;
+    rect_t r = w->maximized || w->snap ? w->restore_rect : wm_place(w);
     rect_t room = shell_free();
     i32 sw = room.w, uh = room.h;
     if (r.w < MIN_WIN_W || r.h < MIN_WIN_H || r.w > sw - 80 || r.h > uh - 60)
@@ -965,13 +980,12 @@ void wm_center(window_t *w) {
     if (r.w > sw - 16) r.w = sw - 16;
     if (r.h > uh - 16) r.h = uh - 16;
     r.x = room.x + (sw - r.w) / 2; r.y = room.y + (uh - r.h) / 2;
+    canvas_unzoom();
     r = wm_in_view(r);
-    if (w->maximized) { w->maximized = false; w->rect = wm_fill_rect(); }
+    w->maximized = false;
     w->snap = 0;
     w->restore_rect = r;
-    w->target_rect = r;
-    w->animating = true;
-    w->anim_start_tick = timer_ms();
+    wm_glide(w, r);
 }
 
 /* Tile every window of this Flow in a grid (8 px gutters). */
@@ -996,32 +1010,65 @@ void wm_tile_all(void) {
         i32 in_row = (row == rows - 1) ? n - row * cols : cols;      /* the last row shares the full width */
         i32 cw = (sw - g * (in_row + 1)) / in_row;
         window_t *w = list[k];
+        if (!w->maximized && !w->snap) w->restore_rect = wm_place(w);
         w->maximized = false;
         w->snap = 0;
-        w->restore_rect = w->rect;
-        w->target_rect = wm_in_view(rect_make(room.x + g + col * (cw + g), room.y + g + row * (ch + g), cw, ch));
-        w->animating = true;
-        w->anim_start_tick = timer_ms();
+        wm_glide(w, wm_in_view(rect_make(room.x + g + col * (cw + g), room.y + g + row * (ch + g), cw, ch)));
     }
 }
 
+/* A filled, snapped or full-screen window has its place again, at once. */
+static void wm_refit(window_t *w) {
+    rect_t t;
+    if (w->fullscreen) t = wm_full_rect();
+    else if (w->maximized) t = wm_fill_rect();
+    else if (w->snap) t = snap_place(w, w->snap);
+    else return;
+    w->rect = w->target_rect = t;
+    if (w->anim_kind == WM_ANIM_NONE) w->animating = false;
+}
+
 void wm_bring_home(void) {
-    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
+    rect_t room = shell_free();
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
         if (!w->active) continue;
-        rect_t *all[3] = { &w->rect, &w->target_rect, &w->restore_rect };
-        for (int k = 0; k < 3; k++) {
-            if (all[k]->x > sw - 120) all[k]->x = sw - 120;
-            if (all[k]->x < 120 - all[k]->w) all[k]->x = 120 - all[k]->w;
-            if (all[k]->y > uh - TITLEBAR_H) all[k]->y = uh - TITLEBAR_H;
-            if (all[k]->y < 0) all[k]->y = 0;
-        }
-        if (w->fullscreen) w->rect = w->target_rect = rect_make(0, 0, sw, (i32)SCREEN_H);
-        else if (w->maximized) w->rect = w->target_rect = rect_make(0, 0, sw, uh);
-        else if (w->snap) wm_snap_window(w, w->snap, false);
+        rect_t *all[4] = { &w->rect, &w->target_rect, &w->restore_rect, &w->fs_rect };
+        for (int k = 0; k < 4; k++) *all[k] = rect_of(fit_reachable(fit_of(*all[k]), fit_of(room), TITLEBAR_H, 120));
+        wm_refit(w);
     }
     gui_damage_full();
+}
+
+/* The screen has another size (Settings, Display): what filled it fills it again,
+ * and what floated in sight is all in sight. */
+bool wm_screen_changed(void) {
+    static u32 s_w, s_h; static rect_t s_room; static bool s_canvas;
+    if (s_w == SCREEN_W && s_h == SCREEN_H) { s_room = shell_free(); s_canvas = canvas_on(); return false; }
+    bool first = !s_w;
+    rect_t was = s_room;
+    i32 ow = (i32)s_w, oh = (i32)s_h;
+    s_w = SCREEN_W; s_h = SCREEN_H; s_room = shell_free();
+    if (first || s_canvas != canvas_on()) return false;
+    canvas_screen_changed();
+    was = wm_in_view(was);                                  /* the view's corner stays where it is in the world */
+    rect_t now = wm_in_view(s_room), view = wm_in_view(rect_make(0, 0, ow, oh));
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (!w->active) continue;
+        if (!w->animating) w->target_rect = w->rect;
+        rect_t *all[4] = { &w->rect, &w->target_rect, &w->restore_rect, &w->fs_rect };
+        for (int k = 0; k < 4; k++) {
+            rect_t *r = all[k];
+            if (canvas_on() && (r->x >= view.x + view.w || r->x + r->w <= view.x || r->y >= view.y + view.h || r->y + r->h <= view.y)) continue;   /* somewhere else on the canvas */
+            *r = rect_of(fit_moved(fit_of(*r), fit_of(was), fit_of(now)));
+        }
+        if (w->anim_kind == WM_ANIM_NONE) { w->animating = w->glide.on = w->glide_hand = false; w->rect = w->target_rect; }
+        wm_refit(w);
+        wm_touch(w);
+    }
+    gui_damage_full();
+    return true;
 }
 
 /* -- Detect resize edge under cursor. A wider zone is much easier to grab, and
@@ -1168,10 +1215,12 @@ bool wm_animate_all(void) {
 /* ---- Arrange menu ------------------------------------------------------------
  * The middle capsule button opens it: fill, halves, center, and "Tile every
  * window". A popover hanging 8 px in from the window's right edge. */
-static rect_t wm_snap_rect(const window_t *w) {
-    return rect_make(wm_snap_x(w->rect.x, w->rect.w, (i32)SCREEN_W),
-                     w->rect.y + TITLEBAR_H + 4, WM_SNAP_WIDTH, WM_SNAP_HEIGHT);
+static rect_t wm_snap_rect(const window_t *w) {                 /* on the screen */
+    rect_t a = canvas_rect(w->rect);
+    fit_t r = { wm_snap_x(a.x, a.w, (i32)SCREEN_W), a.y + TITLEBAR_H + 4, WM_SNAP_WIDTH, WM_SNAP_HEIGHT };
+    return rect_of(fit_inside(r, fit_of(shell_free())));
 }
+static i32 s_scr_x, s_scr_y;               /* the pointer on the screen (menus open there) */
 
 static rect_t wm_snap_row_rect(rect_t menu, i32 row) {
     i32 y = menu.y + WM_SNAP_PAD + row * WM_SNAP_ROW + (row == 4 ? WM_SNAP_SEP : 0);
@@ -1188,7 +1237,7 @@ void wm_draw_snap_layouts(window_t *w) {
     ui_pop(r);
     for (i32 i = 0; i < WM_SNAP_ROWS; i++) {
         rect_t row = wm_snap_row_rect(r, i);
-        ui_row(row, GLYPH[i], LABEL[i], rect_contains(row, s_wm_mouse_x, s_wm_mouse_y), false, g_theme->pop);
+        ui_row(row, GLYPH[i], LABEL[i], rect_contains(row, s_scr_x, s_scr_y), false, g_theme->pop);
     }
     gfx_hline(r.x + 12, r.y + WM_SNAP_PAD + 4 * WM_SNAP_ROW + WM_SNAP_SEP / 2, r.w - 24, tk_hair(g_theme->pop));
 }
@@ -1278,6 +1327,10 @@ static void wm_title_split(const window_t *w, char *nm, u32 cap, const char **su
 u32 wm_content_scale(const window_t *w) {
     return w->fullscreen ? CSCALE_ONE : cscale_get(w->cscale);
 }
+/* Every pixel of the content is drawn for the pixel it covers: nothing is stretched. */
+bool wm_content_direct(const window_t *w) {
+    return wm_content_scale(w) == CSCALE_ONE || (w->app == APP_LINUX ? wl_win_direct(w) : true);
+}
 typedef struct { bool on; rect_t real, logical; i32 x, y; struct cs_view *prev; } cs_save_t;
 /* While an app of a scaled window draws or takes input, wm_pointer answers in
  * its content's positions too, so hover states land under the pointer. */
@@ -1305,6 +1358,51 @@ static void cs_leave(window_t *w, mouse_t *m, cs_save_t *sv) {
     if (m) { m->x = sv->x; m->y = sv->y; }
     if (w->rect.x == sv->logical.x && w->rect.y == sv->logical.y &&
         w->rect.w == sv->logical.w && w->rect.h == sv->logical.h) w->rect = sv->real;   /* unless the app moved it */
+}
+
+/* The app's content, into the client area. */
+static void app_paint(window_t *w) {
+    APP_GUARD_BEGIN(w, false)
+    switch (w->app) {
+    case APP_TERMINAL: app_terminal_draw(w); break;
+    case APP_NOTES:    app_notes_draw(w);    break;
+    case APP_FILES:    app_files_draw(w);    break;
+    case APP_SYSMON:   app_sysmon_draw(w);   break;
+    case APP_CALC:     app_calc_draw(w);     break;
+    case APP_ABOUT:    app_about_draw(w);    break;
+    case APP_SETTINGS: app_settings_draw(w); break;
+    case APP_BROWSER:  app_browser_draw(w);  break;
+    case APP_PKGMGR:   app_pkgmgr_draw(w);  break;
+    case APP_EDITOR:   app_editor_draw(w);   break;
+    case APP_SCRIPT:   app_script_draw(w);   break;
+    case APP_PAINT:    app_paint_draw(w);    break;
+    case APP_PHOTOS:   app_photos_draw(w);   break;
+    case APP_TIMELINE: app_timeline_draw(w); break;
+    case APP_THEMESTUDIO: app_themestudio_draw(w); break;
+    case APP_CLOCK:    app_clock_draw(w);    break;
+    case APP_CALENDAR: app_calendar_draw(w); break;
+    case APP_NETMON:   app_netmon_draw(w);   break;
+    case APP_USERS:    app_users_draw(w);    break;
+    case APP_MAZE:     app_maze_draw(w);     break;
+    case APP_3D:       app_3d_draw(w);       break;
+    case APP_DOOM:     app_doom_draw(w);     break;
+    case APP_PIP:      app_pip_draw(w);      break;
+    case APP_CAREFLOW: app_careflow_draw(w); break;
+    case APP_HELP:     app_help_draw(w);     break;
+    case APP_LINUX:    app_linux_draw(w);    break;
+    default: break;
+    }
+    APP_GUARD_END()
+}
+/* In full screen: just the app. What it does not cover is black for a game, a film
+ * or a Linux program, and the window's own colour for the rest. */
+static void full_paint(window_t *w) {
+    rect_t r = w->rect;
+    bool black = w->app == APP_DOOM || w->app == APP_BROWSER || w->app == APP_LINUX || w->app == APP_PHOTOS;
+    gfx_rect(r.x, r.y, r.w, r.h, black ? COL_BLACK : theme_window_chrome()->body);
+    gfx_set_clip_base(r.x, r.y, r.w, r.h);
+    if (hang_is_hung(w)) hang_draw(w, r.x, r.y, r.w, r.h); else app_paint(w);
+    gfx_clear_clip_base();
 }
 
 /* -- Draw one window (direct-to-screen, no intermediate buffer) ------------- */
@@ -1510,13 +1608,10 @@ static void draw_window(int at) {
     bool transition = !wm_has_picture(w) && wm_in_transition(w);
 
     /* Fullscreen: just the app on black. No chrome, shadow, or cache. */
-    if (w->fullscreen && !transition) {
-        gfx_rect(a.x, a.y, a.w, a.h, COL_BLACK);
-        gfx_set_clip_base(a.x, a.y, a.w, a.h);
-        if (w->app == APP_DOOM) app_doom_draw(w);
-        else if (w->app == APP_BROWSER) app_browser_draw(w);   /* a video or a page in full screen */
-        else if (w->app == APP_LINUX) app_linux_draw(w);
-        gfx_clear_clip_base();
+    if (w->fullscreen && !transition && !wm_in_transition(w)) {
+        w->rect = a;                           /* straight to the screen: at its place there */
+        full_paint(w);
+        w->rect = world;
         return;
     }
 
@@ -1566,6 +1661,7 @@ static void draw_window(int at) {
 /* The window itself, square corners and all, at its own place in the current
  * target: frame, bar and (not during a transition) the app's content. */
 static void window_paint(window_t *w, bool transition) {
+    if (w->fullscreen && !transition) { full_paint(w); return; }
     i32 wx = w->rect.x, wy = w->rect.y, wd = w->rect.w, ht = w->rect.h;
     const wm_chrome_palette_t *chrome = theme_window_chrome();
     /* Opaque scanline fill: avoid alpha arithmetic across the whole window.
@@ -1625,71 +1721,18 @@ static void window_paint(window_t *w, bool transition) {
     inspect_container(wx, wy, wd, ht);
     inspect_container(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
     gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
-    /* Scaled content: the app draws at its logical size into a buffer of its
-     * own, which is then stretched over the client area. */
-    cs_save_t cs; gfx_ctx_t cs_ctx; u32 *cs_px = NULL; i32 cs_w = 0, cs_h = 0;
-    u32 cs_s = wm_content_scale(w);
-    if (cs_s != CSCALE_ONE && !hang_is_hung(w)) {
-        static u32 *s_cs_buf; static size_t s_cs_cap;
-        cs_w = cscale_logical(wd, cs_s); cs_h = cscale_logical(ht - TITLEBAR_H, cs_s);
-        size_t need = (size_t)cs_w * (size_t)cs_h;
-        if (need > s_cs_cap && need <= (size_t)4096 * 2400) {
-            if (s_cs_buf) kfree(s_cs_buf);
-            s_cs_buf = kmalloc(need * 4u); s_cs_cap = s_cs_buf ? need : 0;
-        }
-        if (s_cs_buf && need <= s_cs_cap) {
-            cs_px = s_cs_buf;
-            static gfx_buffer_t t;
-            t = (gfx_buffer_t){ cs_px, (u32)cs_w, (u32)cs_h, (u32)cs_w * 4u, wx, wy + TITLEBAR_H };
-            gfx_target_begin(&t, &cs_ctx);
-            gfx_rect(wx, wy + TITLEBAR_H, cs_w, cs_h, chrome->body);
-            cs_enter(w, NULL, &cs);
-            gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, cs_w - 2, cs_h);
-        }
-    }
+    /* Scaled content: the app lays out at its logical size, and what it draws comes
+     * out at the window's (gfx_zoom_begin): larger, not stretched. */
     if (hang_is_hung(w)) hang_draw(w, wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);   /* not responding */
-    else APP_GUARD_BEGIN(w, false)
-    switch (w->app) {
-    case APP_TERMINAL: app_terminal_draw(w); break;
-    case APP_NOTES:    app_notes_draw(w);    break;
-    case APP_FILES:    app_files_draw(w);    break;
-    case APP_SYSMON:   app_sysmon_draw(w);   break;
-    case APP_CALC:     app_calc_draw(w);     break;
-    case APP_ABOUT:    app_about_draw(w);    break;
-    case APP_SETTINGS: app_settings_draw(w); break;
-    case APP_BROWSER:  app_browser_draw(w);  break;
-    case APP_PKGMGR:   app_pkgmgr_draw(w);  break;
-    case APP_EDITOR:   app_editor_draw(w);   break;
-    case APP_SCRIPT:   app_script_draw(w);   break;
-    case APP_PAINT:    app_paint_draw(w);    break;
-    case APP_PHOTOS:   app_photos_draw(w);   break;
-    case APP_TIMELINE: app_timeline_draw(w); break;
-    case APP_THEMESTUDIO: app_themestudio_draw(w); break;
-    case APP_CLOCK:    app_clock_draw(w);    break;
-    case APP_CALENDAR: app_calendar_draw(w); break;
-    case APP_NETMON:   app_netmon_draw(w);   break;
-    case APP_USERS:    app_users_draw(w);    break;
-    case APP_MAZE:     app_maze_draw(w);     break;
-    case APP_3D:       app_3d_draw(w);       break;
-    case APP_DOOM:     app_doom_draw(w);     break;
-    case APP_PIP:      app_pip_draw(w);      break;
-    case APP_CAREFLOW: app_careflow_draw(w); break;
-    case APP_HELP:     app_help_draw(w);     break;
-    case APP_LINUX:    app_linux_draw(w);    break;
-    default: break;
-    }
-    APP_GUARD_END()
-    gfx_clear_clip_base();
-    if (cs_px) {
+    else {
+        cs_save_t cs;
+        cs_enter(w, NULL, &cs);
+        if (cs.on) gfx_zoom_begin(wx, wy + TITLEBAR_H, wm_content_scale(w));
+        app_paint(w);
+        gfx_zoom_end();
         cs_leave(w, NULL, &cs);
-        gfx_target_end(&cs_ctx);
-        u32 du = (u32)(((u64)CSCALE_ONE << 16) / cs_s);       /* source pixels per window pixel, Q16 */
-        i64 u0 = (i64)du / 2 - 32768;                          /* pixel middles line up */
-        gfx_set_clip_base(wx + 1, wy + TITLEBAR_H, wd - 2, ht - TITLEBAR_H - 1);
-        gfx_blit_surface_scaled(wx, wy + TITLEBAR_H, wd, ht - TITLEBAR_H, cs_px, cs_w, cs_h, (u32)cs_w,
-                                u0, u0, du, 0, cs_s < CSCALE_ONE);
-        gfx_clear_clip_base();
     }
+    gfx_clear_clip_base();
     }
 
     /* The focused window's edge carries the Flow accent (drawn by draw_edge on the canvas). */
@@ -1707,7 +1750,7 @@ void wm_pointer(i32 *x, i32 *y) {
 
 /* Snap preview while a window is dragged to an edge (set by wm_handle_mouse,
  * drawn above the windows): accent tint with a 2 px accent edge. */
-static struct { bool on; rect_t r; int mode; } s_ghost;
+static struct { bool on; int mode; rect_t at, to; spring_t fade; glide_t glide; u64 us; } s_ghost;
 static i32 s_hover_px, s_hover_py;
 
 /* A title-bar press on a filled or snapped window: it comes off at its floating
@@ -1724,9 +1767,9 @@ static void wm_unsnap_for_drag(window_t *w) {
         if (r.x < 0) r.x = 0;
         if (r.x + r.w > (i32)SCREEN_W) r.x = (i32)SCREEN_W - r.w;
     }
-    r.y = w->maximized && !canvas_on() ? 0 : w->rect.y;
-    w->rect = w->target_rect = r;
-    if (w->anim_kind == WM_ANIM_NONE) w->animating = false;
+    r.y = w->rect.y;
+    if (canvas_on()) wm_lead(w, r);            /* it shrinks into the hand */
+    else { w->rect = w->target_rect = r; if (w->anim_kind == WM_ANIM_NONE) w->animating = false; }
     w->maximized = false;
     w->snap = 0;
     w->drag_ox = s_unsnap.px - r.x;
@@ -1735,11 +1778,51 @@ static void wm_unsnap_for_drag(window_t *w) {
 }
 
 static void wm_draw_ghost(void) {
-    if (!s_ghost.on) return;
-    rect_t r = s_ghost.r;
-    gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->ac, g_theme->is_dark ? TK_SOFT_DARK : TK_SOFT_LIGHT);
-    gfx_rect_rounded_outline(r.x, r.y, r.w, r.h, TK_R_POP, tk_line(g_theme->ground));
-    gfx_rect_rounded_outline(r.x + 1, r.y + 1, r.w - 2, r.h - 2, TK_R_POP - 1, tk_line(g_theme->ground));
+    if (!s_ghost.on && !s_ghost.fade.pos) return;
+    rect_t r = s_ghost.at;
+    u32 k = (u32)(s_ghost.fade.pos < 0 ? 0 : s_ghost.fade.pos > SPRING_ONE ? SPRING_ONE : s_ghost.fade.pos);
+    gfx_rect_rounded_blend(r.x, r.y, r.w, r.h, TK_R_POP, g_theme->ac, (u8)((g_theme->is_dark ? TK_SOFT_DARK : TK_SOFT_LIGHT) * k >> 16));
+    for (i32 i = 0; i < 2; i++) gfx_ring_blend(r.x + i, r.y + i, r.w - 2 * i, r.h - 2 * i, TK_R_POP - i, g_theme->ac, (u8)(255u * k >> 16));
+}
+
+/* The drop place for a drag with the pointer there on the screen. It grows out of
+ * the window, moves from one place to the next, and fades when there is none. */
+static void ghost_aim(const window_t *w, int mode) {
+    if (mode == SNAP_NONE) {
+        if (s_ghost.on) motion_go(&s_ghost.fade, 0, MOTION_EXIT);
+        s_ghost.on = false;
+        return;
+    }
+    rect_t room = shell_free();
+    snap_rect_t z = snap_zone(mode, room.w, room.h);
+    s_ghost.to = rect_make(room.x + z.x + 6, room.y + z.y + 6, z.w - 12, z.h - 12);
+    if (!s_ghost.on) {
+        if (!s_ghost.fade.pos) { s_ghost.at = canvas_rect(w->rect); motion_init(&s_ghost.fade, 0, MOTION_STANDARD); s_ghost.glide.on = false; s_ghost.us = perf_now_us(); }
+        motion_go(&s_ghost.fade, SPRING_ONE, MOTION_STANDARD);
+        shell_sound(2 /* UI_SND_SNAP */);
+    }
+    s_ghost.on = true; s_ghost.mode = mode;
+}
+static void ghost_damage(void) { rect_t r = s_ghost.at; gui_damage(r.x - 2, r.y - 2, r.w + 4, r.h + 4); }
+bool wm_ghost_tick(void) {
+    bool fades = !spring_settled(&s_ghost.fade), moves = s_ghost.on && (s_ghost.at.x != s_ghost.to.x || s_ghost.at.y != s_ghost.to.y || s_ghost.at.w != s_ghost.to.w || s_ghost.at.h != s_ghost.to.h);
+    u64 us = perf_now_us(), dt = us - s_ghost.us;
+    if (!fades && !moves) return false;
+    if (dt < 4000) return false;                             /* the loop turns faster than anything can be seen */
+    s_ghost.us = us;
+    ghost_damage();
+    if (fades) {
+        spring_step(&s_ghost.fade, motion_scale((u32)(dt / 1000)));
+        if (motion_reduced() || spring_settled(&s_ghost.fade)) s_ghost.fade.pos = s_ghost.fade.target;
+    }
+    if (moves) {
+        rect_t a = s_ghost.at, t = s_ghost.to;
+        i32 e[4] = { a.x, a.y, a.x + a.w, a.y + a.h }, to[4] = { t.x, t.y, t.x + t.w, t.y + t.h };
+        bool more = !motion_reduced() && glide_step(&s_ghost.glide, e, to, GLIDE_SNAP, dt > FLIGHT_DT_MAX_US ? FLIGHT_DT_MAX_US : (u32)dt);
+        s_ghost.at = more ? rect_make(e[0], e[1], e[2] - e[0], e[3] - e[1]) : t;
+    }
+    ghost_damage();
+    return true;
 }
 
 /* The windows on show, bottom to top: those of this desktop and the sticky
@@ -1786,7 +1869,7 @@ void wm_touch_input(bool act) {
 /* A picture that has a surface: not mid-transition, not full screen (that is
  * drawn straight to the screen). */
 static bool wm_has_picture(const window_t *w) {
-    return (canvas_on() || !wm_in_transition(w)) && !w->fullscreen;
+    return wm_in_transition(w) ? canvas_on() : !w->fullscreen;
 }
 
 /* Would a frame now show something new in a window? Apps that move on their own
@@ -1845,11 +1928,10 @@ void wm_draw_all(void) {
 
 static void wm_mouse_world(mouse_t *m);
 static i32 s_group_x, s_group_y;           /* where the lead window of a group drag was */
-static i32 s_scr_x, s_scr_y;               /* the pointer on the screen (menus open there) */
 void wm_pointer_screen(i32 *x, i32 *y) { *x = s_scr_x; *y = s_scr_y; }
 
 /* -- The window menu (right-click on a title bar) ------------------------- */
-enum { WMI_MIN = 1, WMI_MAX, WMI_LEFT, WMI_RIGHT, WMI_CENTER, WMI_PIN, WMI_CLOSE, WMI_SIZE = 32 };
+enum { WMI_MIN = 1, WMI_MAX, WMI_LEFT, WMI_RIGHT, WMI_CENTER, WMI_PIN, WMI_CLOSE, WMI_FULL, WMI_SIZE = 32 };
 static const u32 WM_SIZES[] = { 65536u, 81920u, 98304u, 131072u, 196608u };   /* 100 125 150 200 300 % */
 static cm_item_t s_size_items[5] = {
     { "100 %", NULL,     UI_GLYPH_NONE, WMI_SIZE + 0, 0, 0, 0 }, { "125 %", NULL, UI_GLYPH_NONE, WMI_SIZE + 1, 0, 0, 0 },
@@ -1865,12 +1947,13 @@ static void winmenu_pick(void *ctx, u16 id) {
     case WMI_LEFT:   wm_snap_window(w, SNAP_LEFT, true); break;
     case WMI_RIGHT:  wm_snap_window(w, SNAP_RIGHT, true); break;
     case WMI_CENTER: wm_center(w); break;
+    case WMI_FULL:   wm_set_fullscreen(w, true); break;
     case WMI_PIN:    wm_pin(w, !w->pinned); break;
     case WMI_CLOSE:  wm_close(w); break;
     default:
         if (id >= WMI_SIZE && id < WMI_SIZE + 5) {
             u32 s = WM_SIZES[id - WMI_SIZE];
-            w->cscale = s == CSCALE_ONE ? 0 : s;
+            w->cscale = s == CSCALE_ONE ? 0 : cscale_step(s);
             wm_touch(w);
         }
         break;
@@ -1879,13 +1962,14 @@ static void winmenu_pick(void *ctx, u16 id) {
 }
 static void winmenu_open(window_t *w, i32 x, i32 y) {
     for (u32 i = 0; i < 5; i++)
-        s_size_items[i].flags = cscale_get(w->cscale) == WM_SIZES[i] ? CM_CHECK : 0;
-    cm_item_t it[8] = {
+        s_size_items[i].flags = cscale_get(w->cscale) == cscale_step(WM_SIZES[i]) ? CM_CHECK : 0;
+    cm_item_t it[9] = {
         { "Content size",                      NULL,     UI_GLYPH_ZOOM,    0, CM_SUB, 5, s_size_items },
         { "Minimize",                          NULL,     UI_GLYPH_MINUS,   WMI_MIN,    CM_SEP, 0, 0 },
         { w->maximized ? "Restore" : "Maximize", NULL,   UI_GLYPH_FULL,    WMI_MAX,    0, 0, 0 },
-        { "Snap left",                         "Win+Left",  UI_GLYPH_ARRANGE, WMI_LEFT, CM_SEP, 0, 0 },
-        { "Snap right",                        "Win+Right", UI_GLYPH_ARRANGE, WMI_RIGHT, 0, 0, 0 },
+        { "Full screen",  w->app == APP_LINUX ? "Ctrl+Alt+F" : "F11", UI_GLYPH_NONE, WMI_FULL, 0, 0, 0 },
+        { "Snap left",                         canvas_on() ? "Win+Shift+Left" : "Win+Left",  UI_GLYPH_ARRANGE, WMI_LEFT, CM_SEP, 0, 0 },
+        { "Snap right",                        canvas_on() ? "Win+Shift+Right" : "Win+Right", UI_GLYPH_ARRANGE, WMI_RIGHT, 0, 0, 0 },
         { "Center",                            NULL,     UI_GLYPH_NONE,    WMI_CENTER, 0, 0, 0 },
         { canvas_on() ? "Keep in view" : "Show in every Flow", NULL, UI_GLYPH_NONE, WMI_PIN,
           (u8)(CM_SEP | (w->pinned ? CM_CHECK : 0)), 0, 0 },
@@ -1893,7 +1977,7 @@ static void winmenu_open(window_t *w, i32 x, i32 y) {
     };
     (void)x; (void)y;
     wm_pointer_screen(&x, &y);                 /* x, y are world positions on the canvas */
-    ctxmenu_open(x, y, it, 8, winmenu_pick, (void *)(uintptr_t)w->instance_id);
+    ctxmenu_open(x, y, it, 9, winmenu_pick, (void *)(uintptr_t)w->instance_id);
 }
 
 void wm_handle_mouse(mouse_t *m) {
@@ -1983,7 +2067,7 @@ static void wm_mouse_world(mouse_t *m) {
             /* On the canvas the content grows with the window; on the classic
              * desktop it reflows. Shift does the other one. */
             bool stretch = canvas_on() != keyboard_shift_held();
-            u32 ns = cscale_after_resize(w->resize_s0, w->restore_rect.w, r.w, stretch);
+            u32 ns = cscale_step(cscale_after_resize(w->resize_s0, w->restore_rect.w, r.w, stretch));
             if (ns != cscale_get(w->cscale)) { w->cscale = ns == CSCALE_ONE ? 0 : ns; wm_touch(w); }
             if (canvas_on()) wm_lead(w, r);
             else w->rect = r;
@@ -2001,10 +2085,8 @@ static void wm_mouse_world(mouse_t *m) {
             if (s_unsnap.on) {
                 if (kabs(m->x - s_unsnap.px) < 6 && kabs(m->y - s_unsnap.py) < 6) return;   /* not a drag yet */
                 wm_unsnap_for_drag(w);
-                s_group_x = w->rect.x; s_group_y = w->rect.y;
+                s_group_x = w->target_rect.x; s_group_y = w->target_rect.y;
             }
-            rect_t was = w->rect;
-            bool ghost_was = s_ghost.on; int ghost_mode = s_ghost.mode;
             wm_damage_window(w);                     /* where it was */
             i32 nx = m->x - w->drag_ox;
             i32 ny = m->y - w->drag_oy;
@@ -2031,18 +2113,14 @@ static void wm_mouse_world(mouse_t *m) {
                     w->rect.y = (i32)SCREEN_H - (i32)TASKBAR_H - TITLEBAR_H;
             }
 
-            /* Drag to an edge to snap: the top edge fills, the left and
-             * right edges take a half, the corners a quarter (snapmath.c).
-             * The ghost shows where it will land, inset 6 px. The canvas has no edges. */
-            if (!canvas_on()) {
-                i32 uh = (i32)SCREEN_H - (i32)TASKBAR_H, sw = (i32)SCREEN_W;
-                int mode = snap_mode_at(m->x, m->y, sw, uh, snap_corner_size(sw, uh));
-                s_ghost.on = mode != SNAP_NONE;
-                if (s_ghost.on) {
-                    snap_rect_t z = snap_zone(mode, sw, uh);
-                    s_ghost.mode = mode;
-                    s_ghost.r = rect_make(z.x + 6, z.y + 6, z.w - 12, z.h - 12);
-                }
+            /* Drag to an edge of the screen to snap: the top edge fills, the left
+             * and right edges take a half, the corners a quarter (snapmath.c).
+             * The ghost shows where it will land, inset 6 px. Seen from further
+             * away the canvas has no edges. */
+            {
+                i32 sw = (i32)SCREEN_W, uh = canvas_on() ? (i32)SCREEN_H : (i32)SCREEN_H - (i32)TASKBAR_H;
+                bool near = canvas_camera()->zoom == CAMERA_ONE && !w->selected;
+                ghost_aim(w, near ? snap_mode_at(s_scr_x, s_scr_y, sw, uh, snap_corner_size(sw, uh)) : SNAP_NONE);
             }
             wm_damage_window(w);                     /* where it is now */
             if (w->selected) {                       /* the other selected windows come along */
@@ -2057,10 +2135,6 @@ static void wm_mouse_world(mouse_t *m) {
                     s_group_x = lx; s_group_y = ly;
                 }
             }
-            /* The snap ghost covers half the screen or more: when it appears,
-             * changes or goes, compose the whole frame. */
-            if (s_ghost.on != ghost_was || (s_ghost.on && s_ghost.mode != ghost_mode)) gui_damage_full();
-            (void)was;
         } else {
             gui_damage_full();                       /* drop: focus, snap, cache refresh */
             w->dragging = false;
@@ -2071,15 +2145,23 @@ static void wm_mouse_world(mouse_t *m) {
                 if (at >= 0 && (u32)at != w->desktop) { w->desktop = (u32)at; wm_focus(w); }
             }
             if (s_ghost.on) {
-                s_ghost.on = false;
+                int mode = s_ghost.mode;
+                ghost_aim(w, SNAP_NONE);
                 wm_focus(w);
-                if (s_ghost.mode == SNAP_FULL) wm_maximize(w);
-                else wm_snap_focused(s_ghost.mode);
+                /* What it comes back to: this size, with all of it in sight. */
+                rect_t back = wm_place(w), room = wm_in_view(shell_free());
+                if (canvas_on()) back = rect_of(fit_inside(fit_of(back), fit_of(room)));
+                if (mode == SNAP_FULL) wm_maximize(w);
+                else wm_snap_focused(mode);
+                w->restore_rect = back;
+            } else if (canvas_on() && canvas_camera()->zoom == CAMERA_ONE && !w->selected) {   /* its title bar stays in reach */
+                rect_t at = wm_place(w), to = rect_of(fit_reachable(fit_of(at), fit_of(wm_in_view(shell_free())), TITLEBAR_H, 120));
+                if (to.x != at.x || to.y != at.y) wm_glide(w, to);
             }
         }
         return;
     }
-    s_ghost.on = false;
+    if (s_ghost.on) ghost_aim(NULL, SNAP_NONE);
 
     /* -- 3. Find topmost window under cursor ------------------------------ */
     window_t *hit = NULL; u32 hz = 0;
@@ -2090,6 +2172,8 @@ static void wm_mouse_world(mouse_t *m) {
             hit = w; hz = w->z_order;
         }
     }
+    for (int i = 0; i < MAX_WINDOWS; i++)      /* its arrange menu may hang past the window */
+        if (windows[i].active && windows[i].showing_snap_layouts && rect_contains(wm_snap_rect(&windows[i]), s_scr_x, s_scr_y)) hit = &windows[i];
 
     /* The arrange menu belongs to one window; it closes on any click that is
      * not inside it (handled below) and when another window is under a click. */
@@ -2098,7 +2182,7 @@ static void wm_mouse_world(mouse_t *m) {
             if (&windows[i] != hit) windows[i].showing_snap_layouts = false;
 
     /* A Linux program's window: all that happens over its content is the program's. */
-    if (hit && hit->app == APP_LINUX && (hit->maximized || detect_resize_edge(hit, m->x, m->y) == RESIZE_NONE) && wl_win_mouse(hit, m)) {
+    if (hit && hit->app == APP_LINUX && !hit->showing_snap_layouts && (hit->maximized || detect_resize_edge(hit, m->x, m->y) == RESIZE_NONE) && wl_win_mouse(hit, m)) {
         if (m->left_clicked && !hit->selected) deskdrag_select_none();
         return;
     }
@@ -2219,8 +2303,8 @@ static void wm_mouse_world(mouse_t *m) {
     /* Click in the arrange menu */
     if (hit->showing_snap_layouts) {
         rect_t sr = wm_snap_rect(hit);
-        if (rect_contains(sr, m->x, m->y)) {
-            i32 row = wm_snap_row(m->y - sr.y);
+        if (rect_contains(sr, s_scr_x, s_scr_y)) {
+            i32 row = wm_snap_row(s_scr_y - sr.y);
             if (row < 0) return;                 /* padding belongs to the menu, not the app underneath */
             hit->showing_snap_layouts = false;
             switch (row) {
@@ -2243,7 +2327,7 @@ static void wm_mouse_world(mouse_t *m) {
             if (control == WM_CONTROL_CLOSE) wm_close(hit);
             if (control == WM_CONTROL_MIN) wm_minimize(hit);
             if (control == WM_CONTROL_MAX) {
-                if (canvas_on()) canvas_show(hit);            /* the arrange menu is about the screen's edges */
+                if (canvas_camera()->zoom != CAMERA_ONE) canvas_show(hit);   /* from further away: go to it first */
                 else hit->showing_snap_layouts = !was;
             }
             return;
@@ -2276,7 +2360,7 @@ static void wm_mouse_world(mouse_t *m) {
         u32 now = timer_ms();
         if (last_id == hit->instance_id && now - last_ms < 400) {
             last_id = 0;
-            if (canvas_on()) canvas_show(hit);               /* go to it, at 100 % */
+            if (canvas_camera()->zoom != CAMERA_ONE) canvas_show(hit);       /* go to it, at 100 % */
             else wm_maximize(hit);
             return;
         }
@@ -2388,11 +2472,11 @@ void desktop_handle_mouse(mouse_t *m) {
 }
 
 void wm_minimize_all(void) {
-    for (int i = 0; i < MAX_WINDOWS; i++)
-        if (windows[i].active && !windows[i].minimized && wm_on_current_desktop(&windows[i])) {
-            windows[i].minimized = true;
-            windows[i].focused   = false;
-        }
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (w->active && !w->minimized && w->anim_kind != WM_ANIM_MINIMIZE && w->anim_kind != WM_ANIM_CLOSE && wm_on_current_desktop(w)) wm_minimize(w);
+    }
+    wm_unfocus();
 }
 
 /* -- App Launcher overlay (Now in launcher.c) ----------------------------- */
@@ -2613,11 +2697,7 @@ bool wm_busy(void) {
     return snap_assist_active();
 }
 
-bool wm_direct_active(void) {
-    for (int i = 0; i < MAX_WINDOWS; i++)
-        if (windows[i].active && !windows[i].minimized && windows[i].fullscreen && wm_on_current_desktop(&windows[i])) return true;
-    return false;
-}
+bool wm_direct_active(void) { return wm_full_window() != NULL; }
 
 bool wm_flyout_open(void) {
     for (int i = 0; i < MAX_WINDOWS; i++)

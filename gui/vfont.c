@@ -42,7 +42,7 @@ typedef struct { bool ok; stbtt_fontinfo info; i32 up, down, gap, cap; } vface_t
 static vface_t s_face[VF_COUNT];
 
 /* ---- The store: an open hash, emptied as a whole when it is full ------------------------ */
-#define SLOTS 2048u
+#define SLOTS 4096u
 typedef struct { u32 key, cp; u8 *cov; i16 w, h, ox, oy; i32 adv; int gid; u32 from; } slot_t;      /* from: the face that had it */
 static slot_t s_slot[SLOTS];
 static u32 s_n, s_bytes, s_made;
@@ -81,10 +81,11 @@ bool vfont_metrics(u32 face, i32 px, vmetrics_t *m) {
     return true;
 }
 
-static const slot_t *glyph(u32 face, i32 px, u32 cp) {
+/* quarter: how many quarters of a pixel further right it is drawn. */
+static const slot_t *glyph_at(u32 face, i32 px, u32 quarter, u32 cp) {
     const vface_t *f = face_at(face);
     if (!f) return 0;
-    u32 key = 0x80000000u | face << 16 | (u32)px, at = (key * 2654435761u ^ cp * 40503u) % SLOTS;
+    u32 key = 0x80000000u | face << 16 | quarter << 12 | (u32)px, at = (key * 2654435761u ^ cp * 40503u) % SLOTS;
     for (u32 i = 0; i < SLOTS; i++, at = (at + 1) % SLOTS) {
         if (!s_slot[at].key) break;
         if (s_slot[at].key == key && s_slot[at].cp == cp) return &s_slot[at];
@@ -98,10 +99,10 @@ static const slot_t *glyph(u32 face, i32 px, u32 cp) {
         int id = o ? stbtt_FindGlyphIndex(&o->info, (int)cp) : 0;
         if (id) { f = o; g.gid = id; g.from = OTHER[i]; }
     }
-    float k = scale_of(f, px);
+    float k = scale_of(f, px), shift = (float)quarter * 0.25f;
     int adv, lsb, x0, y0, x1, y1;
     stbtt_GetGlyphHMetrics(&f->info, g.gid, &adv, &lsb);
-    stbtt_GetGlyphBitmapBox(&f->info, g.gid, k, k, &x0, &y0, &x1, &y1);
+    stbtt_GetGlyphBitmapBoxSubpixel(&f->info, g.gid, k, k, shift, 0, &x0, &y0, &x1, &y1);
     g.adv = ifloor((float)adv * k * 64.0f + 0.5f);
     u32 bytes = 0;
     if (x1 > x0 && y1 > y0 && x1 - x0 <= 4 * VF_MAX && y1 - y0 <= 4 * VF_MAX) {
@@ -109,7 +110,7 @@ static const slot_t *glyph(u32 face, i32 px, u32 cp) {
         if ((g.cov = (u8 *)kmalloc(bytes))) {
             g.w = (i16)(x1 - x0); g.h = (i16)(y1 - y0); g.ox = (i16)x0; g.oy = (i16)y0;
             __builtin_memset(g.cov, 0, bytes);
-            stbtt_MakeGlyphBitmap(&f->info, g.cov, g.w, g.h, g.w, k, k, g.gid);
+            stbtt_MakeGlyphBitmapSubpixel(&f->info, g.cov, g.w, g.h, g.w, k, k, shift, 0, g.gid);
         } else bytes = 0;
     }
     s_made++;
@@ -120,6 +121,8 @@ static const slot_t *glyph(u32 face, i32 px, u32 cp) {
     s_slot[at] = g; s_n++; s_bytes += bytes;
     return &s_slot[at];
 }
+
+static const slot_t *glyph(u32 face, i32 px, u32 cp) { return glyph_at(face, px, 0, cp); }
 
 bool vfont_glyph(u32 face, i32 px, u32 cp, vglyph_t *g) {
     const slot_t *s = glyph(face, fit(px), cp);
@@ -168,6 +171,25 @@ static i32 walk(u32 face, i32 px, i32 track, i32 x, i32 base, const char *s, u32
 }
 i32 vfont_width(u32 face, i32 px, i32 track, const char *s, u32 n) { return (walk(face, px, track, 0, 0, s, n, 0, 0, 0, 0) + 32) >> 6; }
 void vfont_draw(u32 face, i32 px, i32 track, i32 x, i32 base, const char *s, u32 n, vfont_put_t put, void *u) { walk(face, px, track, x, base, s, n, put, u, 0, 0); }
+
+void vfont_draw_wide(u32 face, i32 px, i32 track, i32 x, i32 base, const char *s, u32 n, i32 width, vfont_put_t put, void *u) {
+    const vface_t *f = face_at(face);
+    if (!f || !s) return;
+    px = fit(px);
+    u32 len = 0, all = 0; while (len < n && s[len]) len++;
+    const char *end = s + len;
+    for (const char *p = s; vfont_utf8(&p, end); ) all++;
+    i32 more = width && all ? width - walk(face, px, track, 0, 0, s, len, 0, 0, 0, 0) : 0, extra = px * track * 64 / 1000, pen = x;
+    float k = scale_of(f, px); int last = 0; u32 last_from = face;
+    for (u32 cp, i = 0; (cp = vfont_utf8(&s, end)); i++) {
+        const slot_t *g = glyph(face, px, cp);
+        if (!g) return;
+        if (last && last_from == face && g->from == face) pen += ifloor((float)stbtt_GetGlyphKernAdvance(&f->info, last - 1, g->gid) * k * 64.0f + 0.5f);
+        i32 at = pen + (i32)((i64)more * (i32)i / (i32)all) + 8, adv = g->adv; last = g->gid + 1; last_from = g->from;
+        if (g->cov && (g = glyph_at(face, px, (u32)(at >> 4) & 3u, cp)) && g->cov) put(u, (at >> 6) + g->ox, base + g->oy, g->cov, g->w, g->h);
+        pen += adv + extra;
+    }
+}
 
 static u32 line(const char *s) { u32 n = 0; while (s[n] && s[n] != '\n') n++; return n; }
 u32 vfont_fit(u32 face, i32 px, i32 track, const char *s, i32 w) {

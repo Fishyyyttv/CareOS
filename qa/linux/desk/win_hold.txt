@@ -1,0 +1,19 @@
+# nolinux
+# in full screen the taskbar stays while something it opened is open, and goes once that is closed
+launch 8
+wait 1200
+win full
+is full
+bar 0 1500
+glide 960 1079 200
+bar 1 3000
+at 850 1042
+tap
+wait 400
+glide 960 300 200
+barheld 1 2500
+shot hold_menu
+key 1
+bar 0 2500
+is full
+shot hold_gone

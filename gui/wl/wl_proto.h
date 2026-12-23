@@ -37,6 +37,8 @@ enum {
     WLI_zxdg_toplevel_decoration_v1,
     WLI_org_kde_kwin_server_decoration_manager,
     WLI_org_kde_kwin_server_decoration,
+    WLI_wp_fractional_scale_manager_v1,
+    WLI_wp_fractional_scale_v1,
     WLI_COUNT
 };
 enum { REQ_wl_display_sync = 0, REQ_wl_display_get_registry = 1 };
@@ -92,6 +94,9 @@ enum { REQ_org_kde_kwin_server_decoration_manager_create = 0 };
 enum { EV_org_kde_kwin_server_decoration_manager_default_mode = 0 };
 enum { REQ_org_kde_kwin_server_decoration_release = 0, REQ_org_kde_kwin_server_decoration_request_mode = 1 };
 enum { EV_org_kde_kwin_server_decoration_mode = 0 };
+enum { REQ_wp_fractional_scale_manager_v1_destroy = 0, REQ_wp_fractional_scale_manager_v1_get_fractional_scale = 1 };
+enum { REQ_wp_fractional_scale_v1_destroy = 0 };
+enum { EV_wp_fractional_scale_v1_preferred_scale = 0 };
 #ifdef WL_PROTO_TABLES
 static const char *const wlr_wl_display[] = { "n", "n" };
 static const char *const wlr_wl_registry[] = { "usun" };
@@ -125,6 +130,8 @@ static const char *const wlr_zxdg_decoration_manager_v1[] = { "", "no" };
 static const char *const wlr_zxdg_toplevel_decoration_v1[] = { "", "u", "" };
 static const char *const wlr_org_kde_kwin_server_decoration_manager[] = { "no" };
 static const char *const wlr_org_kde_kwin_server_decoration[] = { "", "u" };
+static const char *const wlr_wp_fractional_scale_manager_v1[] = { "", "no" };
+static const char *const wlr_wp_fractional_scale_v1[] = { "" };
 static const wl_iface_t wl_ifaces[WLI_COUNT] = {
     [WLI_wl_display] = { "wl_display", 1, 2, wlr_wl_display },
     [WLI_wl_registry] = { "wl_registry", 1, 1, wlr_wl_registry },
@@ -159,6 +166,8 @@ static const wl_iface_t wl_ifaces[WLI_COUNT] = {
     [WLI_zxdg_toplevel_decoration_v1] = { "zxdg_toplevel_decoration_v1", 1, 3, wlr_zxdg_toplevel_decoration_v1 },
     [WLI_org_kde_kwin_server_decoration_manager] = { "org_kde_kwin_server_decoration_manager", 1, 1, wlr_org_kde_kwin_server_decoration_manager },
     [WLI_org_kde_kwin_server_decoration] = { "org_kde_kwin_server_decoration", 1, 2, wlr_org_kde_kwin_server_decoration },
+    [WLI_wp_fractional_scale_manager_v1] = { "wp_fractional_scale_manager_v1", 1, 2, wlr_wp_fractional_scale_manager_v1 },
+    [WLI_wp_fractional_scale_v1] = { "wp_fractional_scale_v1", 1, 1, wlr_wp_fractional_scale_v1 },
 };
 #endif
 #endif

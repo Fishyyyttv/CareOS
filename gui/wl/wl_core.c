@@ -13,7 +13,7 @@ static u64 s_mem;                                          /* of all clients */
 static const struct { u8 iface, ver; } GLOBALS[] = {
     { WLI_wl_compositor, 6 }, { WLI_wl_subcompositor, 1 }, { WLI_wl_shm, 1 }, { WLI_wl_output, 4 }, { WLI_wl_seat, 8 },
     { WLI_wl_data_device_manager, 3 }, { WLI_xdg_wm_base, 6 }, { WLI_wp_viewporter, 1 }, { WLI_wp_cursor_shape_manager_v1, 1 },
-    { WLI_zxdg_decoration_manager_v1, 1 }, { WLI_org_kde_kwin_server_decoration_manager, 1 },
+    { WLI_zxdg_decoration_manager_v1, 1 }, { WLI_org_kde_kwin_server_decoration_manager, 1 }, { WLI_wp_fractional_scale_manager_v1, 1 },
 };
 #define NGLOBALS (sizeof GLOBALS / sizeof GLOBALS[0])
 
@@ -219,6 +219,7 @@ void wl_destroy(wl_obj_t *o) {
     case WLI_wl_surface: wl_surface_end((wl_surf_t *)o); break;
     case WLI_wl_subsurface: wl_subs_end((wl_subs_t *)o); break;
     case WLI_wp_viewport: wl_vp_end((wl_vp_t *)o); break;
+    case WLI_wp_fractional_scale_v1: wl_frac_end((wl_frac_t *)o); break;
     case WLI_xdg_surface: case WLI_xdg_toplevel: case WLI_xdg_popup: wl_xdg_end(o); break;
     case WLI_wl_pointer: case WLI_wl_keyboard: case WLI_wl_data_device: case WLI_wl_data_source: case WLI_wl_data_offer: wl_seat_end(o); break;
     }
@@ -252,7 +253,8 @@ static void request(wl_obj_t *o, u32 op, wl_arg_t *a) {
     case WLI_xdg_wm_base: case WLI_xdg_positioner: case WLI_xdg_surface: case WLI_xdg_toplevel: case WLI_xdg_popup:
     case WLI_zxdg_decoration_manager_v1: case WLI_zxdg_toplevel_decoration_v1:
     case WLI_org_kde_kwin_server_decoration_manager: case WLI_org_kde_kwin_server_decoration: wl_xdg_req(o, op, a); break;
-    case WLI_wl_buffer: case WLI_wl_output: wl_destroy(o); break;              /* their only request */
+    case WLI_wp_fractional_scale_manager_v1: if (op) wl_frac_new(o, a); else wl_destroy(o); break;
+    case WLI_wl_buffer: case WLI_wl_output: case WLI_wp_fractional_scale_v1: wl_destroy(o); break;              /* their only request */
     default: wl_seat_req(o, op, a); break;
     }
 }

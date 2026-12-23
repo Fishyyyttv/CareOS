@@ -968,7 +968,15 @@ void gui_run(void) {
                 activity = true;
             }
 
-            mouse_set_relative(app_doom_wants_mouse() && !launcher_open);
+            mouse_set_relative(app_doom_wants_mouse() && !launcher_open && !shelf_popover_open());
+            {   /* F11: a CareOS window takes the whole screen, or gives it back. A Linux
+                 * program gets the key itself. */
+                static bool s_f11;
+                bool f11 = keyboard_key_held(0x57);
+                window_t *fw = wm_focused();
+                if (f11 && !s_f11 && fw && fw->app != APP_LINUX && fw->app != APP_DOOM && !launcher_open && !overview_visible()) { wm_set_fullscreen(fw, !fw->fullscreen); activity = true; }
+                s_f11 = f11;
+            }
             mouse_update(&mouse);
             { extern i32 g_pointer_x, g_pointer_y; g_pointer_x = mouse.x; g_pointer_y = mouse.y; }
             bool middle = mouse.middle_clicked || mouse.middle_released;
@@ -977,7 +985,7 @@ void gui_run(void) {
                  * damages the window's old and new place, so only that box
                  * is composed (v0.10). Buttons, clicks and wheel stay full. */
                 mouse_changed = true;
-                bool drag_motion = wm_drag_active() && mouse.left == lb && mouse.left && !mouse.left_clicked &&
+                bool drag_motion = (canvas_on() ? wm_in_hand() : wm_drag_active()) && mouse.left == lb && mouse.left && !mouse.left_clicked &&
                                    !mouse.right_clicked && mouse.scroll_delta == 0 && !middle;
                 bool pure = mouse.left == lb && !mouse.left_clicked && !mouse.right_clicked && mouse.scroll_delta == 0 && !middle;
                 if (drag_motion) { partial_req = true; g_redraw_why |= 1u << 19; }
@@ -1019,11 +1027,14 @@ void gui_run(void) {
             /* Step window open/close/minimise animations every frame so they
              * read as smooth motion instead of the 5 Hz steps the old 200 ms
              * gate produced. */
+            if (wm_screen_changed()) { activity = true; needs_redraw = true; }  /* another resolution */
             if (canvas_tick()) { activity = true; g_redraw_why |= 1u << 23; }   /* the camera moved */
             if (wm_animate_all()) { activity = true; g_redraw_why |= 1u << 1; }
             if (wm_glided()) { partial_req = true; g_redraw_why |= 1u << 19; }      /* a window moves on the canvas */
             if (launcher_animating()) { activity = true; g_redraw_why |= 1u << 2; }
             if (wm_ring_tick()) { partial_req = true; g_redraw_why |= 1u << 24; }   /* a focus ring fades */
+            if (wm_ghost_tick()) { partial_req = true; g_redraw_why |= 1u << 19; }  /* where a dragged window would go */
+            if (shell_bars_slide(&mouse)) { partial_req = true; g_redraw_why |= 1u << 20; }     /* full screen: the taskbar goes, or comes */
             if (launcher_caret_tick()) { partial_req = true; g_redraw_why |= 1u << 2; }
             usearch_tick();                         /* background file index, a few nodes a frame */
             if (wallpics_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }       /* a thumbnail for Settings > Appearance */
@@ -1212,6 +1223,8 @@ void gui_run(void) {
                 if (mouse_changed) needs_redraw = true;
             } else if (wl_win_pointer_held(&mouse)) {              /* pressed in a Linux program: its drag */
                 if (hover_motion) { partial_req = true; hover_motion = false; }
+            } else if (wm_in_hand()) {                             /* a window in the hand: over the bars too */
+                wm_handle_mouse(&mouse);
             } else if (canvas_handle_mouse(&mouse, care_held())) {  /* zooming and panning */
                 if (care_held()) care_use();
                 desktop_clear_hover();

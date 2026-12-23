@@ -1,0 +1,46 @@
+# nolinux
+# full screen: the taskbar goes, comes back for a pointer that rests at the bottom, and goes again
+launch 8
+wait 1200
+mark
+bar 1
+win full
+is full
+bar 0 1500
+shot full_hidden
+at 960 500
+glide 960 1079 200
+barheld 0 1500
+bar 1 1500
+wait 400
+shot full_bar
+barheld 1 1500
+glide 960 500 200
+bar 0 1500
+# a quick pass does not call it
+glide 700 1079 150
+wait 600
+glide 700 600 150
+barheld 0 2500
+# leaving gives the old size back
+win full
+is floating
+same 0
+bar 1
+# from a half: back to that half
+win left
+wait 500
+mark
+win full
+bar 0
+win full
+is left
+same 0
+# from a filled one: still filled
+win max
+wait 500
+mark
+win full
+win full
+is max
+same 0

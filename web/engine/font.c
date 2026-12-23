@@ -178,11 +178,13 @@ static inline u32 blend(u32 dst, u32 src, u32 a) {
     return 0xFF000000u | rb | g;
 }
 
-void font_draw(font_t *f, u32 *cv, int cw, int ch, int stride, const int clip[4],
+void font_draw(font_t *f, float zoom, u32 *cv, int cw, int ch, int stride, const int clip[4],
                float x, float by, const char *s, u32 n, u32 color, float ls,
                u8 italic, float alpha) {
     (void)cw; (void)ch;
     if (f->face < 0) return;
+    font_t big;                             /* only while drawing: the slots are for what pages are laid out with */
+    if (zoom != 1.0f) { big = *f; big.px *= zoom; big.scale *= zoom; ls *= zoom; f = &big; }
     u32 ca = (u32)(((color >> 24) & 0xFF) * alpha);
     if (ca == 0) return;
     color &= 0xFFFFFF;

@@ -341,7 +341,11 @@ void ui_app_icon(ui_icon_t icon, i32 x, i32 y, i32 size) {
     if ((u32)icon >= UI_ICON_COUNT) icon = UI_ICON_CARE;
     if (size > UI_ICON_MAX_SIZE) size = UI_ICON_MAX_SIZE;
     if (size < 12) return;
-    const u32 *px = icon_pixels((u32)icon, (u32)size);
-    if (px) gfx_blend_argb(x, y, px, size, size);
+    i32 real = size, h = size, rx = x, ry = y;
+    gfx_zoom_box(&rx, &ry, &real, &h);                       /* enlarged: drawn at the size it will have */
+    if (real > UI_ICON_MAX_SIZE) real = UI_ICON_MAX_SIZE;
+    if (real < 12) real = 12;
+    const u32 *px = icon_pixels((u32)icon, (u32)real);
+    if (px) gfx_blend_argb_box(x, y, size, size, px, real, real);
 }
 ui_icon_t ui_icon_for_app(app_id_t app) { return (ui_icon_t)ui_icon_key_for_app((u32)app); }

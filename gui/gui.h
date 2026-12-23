@@ -388,7 +388,8 @@ typedef struct window {
     i32   browser_links_wx, browser_links_wy;
     /* Rendered page-area cache: skip HTML re-layout while nothing changed. */
     u32  *bview_px;
-    i32   bview_w, bview_h, bview_scroll;
+    i32   bview_w, bview_h, bview_scroll;      /* as the page is laid out */
+    i32   bview_rw, bview_rh;                  /* the picture's own size: larger with enlarged content (gfx_zoom) */
     u32   bview_ver, bview_theme, bview_font;
     bool  bview_valid;
     /* Each tab keeps its loaded page, so switching tabs does not re-fetch. */
@@ -453,6 +454,9 @@ typedef struct window {
     bool   fullscreen;      /* borderless, covers the whole screen (games) */
     rect_t restore_rect;
     u8     snap;            /* SNAP_* zone it is snapped to (0 floating); restore_rect is the floating rect */
+    bool   fs_max;          /* what it was before it took the whole screen: filled, */
+    u8     fs_snap;         /* snapped there, */
+    rect_t fs_rect;         /* or floating here */
 
     /* Animation state */
     bool   animating;
@@ -792,6 +796,9 @@ u32  wm_plan_drawn(void);                  /* windows with something to show in 
 void wm_bring_home(void);                  /* every window back within reach on the screen */
 bool wm_direct_active(void);               /* a window fills the screen */
 bool wm_ring_tick(void);                   /* focus rings on the canvas fade: true while one does */
+bool wm_in_hand(void);                     /* a window is being dragged or resized */
+bool wm_ghost_tick(void);                  /* the drop place of a drag moves or fades (its box is damaged) */
+bool wm_screen_changed(void);              /* another resolution: the windows fit it now; true when that was so */
 bool wm_pointer_owner(i32 x, i32 y);       /* busy, or a visible window is under (x,y) */
 void desktop_clear_hover(void);
 
@@ -1008,9 +1015,20 @@ void gfx_set_target(gfx_buffer_t *target);
  * middle of a frame; gfx_target_end puts target, clip and frame box back. */
 typedef struct {
     gfx_buffer_t *target;
-    i32  clip[4], base[4], box[4];
+    i32  clip[4], base[4], box[4], zoom[3];
     bool clip_on, base_on, box_on;
 } gfx_ctx_t;
+/* Everything drawn until gfx_zoom_end comes out s (Q16) times as large, around
+ * (ox, oy), as sharp as at 1. Positions, sizes and gfx_get_clip stay the drawer's own. */
+void gfx_zoom_begin(i32 ox, i32 oy, u32 s);
+void gfx_zoom_end(void);
+u32  gfx_zoom(void);                                     /* 65536: not enlarged */
+u32  gfx_zoom_pause(void);                               /* real pixels for a moment ... */
+void gfx_zoom_resume(u32 was);                           /* ... until this, with what pause returned */
+i32  gfx_zoom_x64(i32 x);                                /* the real place of x, in 1/64 px */
+void gfx_zoom_box(i32 *x, i32 *y, i32 *w, i32 *h);       /* the real pixels of a box */
+/* src (alpha = coverage), sw x sh, fills the box. */
+void gfx_blend_argb_box(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh);
 void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *saved);
 void gfx_target_end(const gfx_ctx_t *saved);
 void gfx_ctx_save(gfx_ctx_t *saved);                     /* as they are now, for a later gfx_target_end */

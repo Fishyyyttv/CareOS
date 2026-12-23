@@ -259,12 +259,14 @@ void app_doom_draw(window_t *w) {
     if (!w->win_buffer.pixels || !g_target || !g_target->pixels) return;
 
     rect_t cr = wm_client_rect(w);
+    bool enlarged = gfx_zoom() != 65536u;
+    gfx_zoom_box(&cr.x, &cr.y, &cr.w, &cr.h);       /* what follows writes real pixels */
 
     const i32 src_w = DOOMGENERIC_RESX;
     const i32 src_h = DOOMGENERIC_RESY;
     u32 sp = w->win_buffer.pitch / 4;   /* src stride in pixels */
 
-    if (w->maximized) {
+    if (w->maximized || enlarged) {
         /* Scale the frame up to fill the client area, keeping the aspect ratio
          * and centring it (black bars). Nearest-neighbour keeps the pixels crisp. */
         static u16 xmap[2048];

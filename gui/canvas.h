@@ -18,6 +18,7 @@ void canvas_look(i64 x, i64 y, u32 zoom);     /* at once; world point for the mi
 /* These fly there (gui/flight.h), or go at once with Reduce motion. */
 void canvas_unzoom(void);                     /* zoom 1 around the same point */
 void canvas_show(const window_t *w);          /* zoom 1, w in the middle */
+void canvas_screen_changed(void);             /* another resolution: the view keeps its corner */
 void canvas_fit(void);                        /* every window of this Flow in view */
 void canvas_see_all(void);                    /* the overview: this Flow, and from there all of them */
 void canvas_tidy(void);                       /* lays this Flow's windows out without overlaps and shows them */

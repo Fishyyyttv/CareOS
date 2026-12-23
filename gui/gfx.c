@@ -18,6 +18,7 @@
 #include "frost.h"
 #include "perf.h"
 #include "render_backend.h"
+#include "vtext.h"
 #define GFX_TRANSPARENT 0xFFFFFFFF  /* internal skip-pixel sentinel */
 
 u32  SCREEN_W     = 1920;
@@ -78,6 +79,40 @@ static i32  fc_x, fc_y, fc_w, fc_h;
 #define FC_MAX 4
 static struct { i32 x, y, w, h; } fc_list[FC_MAX];   /* every box composed this frame */
 static u32  fc_n = 0;
+
+/* -- Drawing enlarged -----------------------------------------------------------
+ * A window whose content is shown at another size (gui/cscale.h) is not stretched:
+ * the app lays out as always, and between gfx_zoom_begin and gfx_zoom_end every
+ * position it draws at is turned into the pixels it covers. Shapes get their real
+ * size, text comes from the outlines (gui/vfont.h), so all of it is as sharp as at
+ * 1:1. The target and the clip are always in real pixels; ZOOMED runs the body of a
+ * function again, one to one, once its arguments are real. */
+static struct { u32 s; i32 ox, oy; } s_zoom;             /* s Q16, 0: off; ox, oy stay where they are */
+#define ZOOMED(call) do { u32 zs_ = s_zoom.s; s_zoom.s = 0; call; s_zoom.s = zs_; } while (0)
+static inline i32 zx(i32 v) { return s_zoom.ox + (i32)(((i64)(v - s_zoom.ox) * s_zoom.s + 32768) >> 16); }
+static inline i32 zy(i32 v) { return s_zoom.oy + (i32)(((i64)(v - s_zoom.oy) * s_zoom.s + 32768) >> 16); }
+static inline i32 zlen(i32 n) { i32 v = (i32)(((i64)n * s_zoom.s + 32768) >> 16); return n > 0 && v < 1 ? 1 : v; }
+/* Neighbours stay neighbours; hairlines are all equally thick. */
+static void zbox(i32 *x, i32 *y, i32 *w, i32 *h) {
+    i32 a = zx(*x), b = zy(*y);
+    bool dot = *w <= 2 && *h <= 2;
+    *w = *w > 2 || (dot && *w > 0) ? zx(*x + *w) - a : *w > 0 ? zlen(*w) : 0;
+    *h = *h > 2 || (dot && *h > 0) ? zy(*y + *h) - b : *h > 0 ? zlen(*h) : 0;
+    *x = a; *y = b;
+}
+/* The same without the hairlines: see-through rows must neither overlap nor leave gaps. */
+static void zbox_flush(i32 *x, i32 *y, i32 *w, i32 *h) {
+    i32 a = zx(*x), b = zy(*y);
+    *w = *w > 0 ? zx(*x + *w) - a : 0; *h = *h > 0 ? zy(*y + *h) - b : 0;
+    *x = a; *y = b;
+}
+void gfx_zoom_begin(i32 ox, i32 oy, u32 s) { s_zoom.ox = ox; s_zoom.oy = oy; s_zoom.s = s == 65536u ? 0 : s; }
+void gfx_zoom_end(void) { s_zoom.s = 0; }
+u32  gfx_zoom_pause(void) { u32 s = s_zoom.s; s_zoom.s = 0; return s; }
+void gfx_zoom_resume(u32 s) { s_zoom.s = s; }
+u32  gfx_zoom(void) { return s_zoom.s ? s_zoom.s : 65536u; }
+i32  gfx_zoom_x64(i32 x) { return s_zoom.s ? s_zoom.ox * 64 + (i32)((i64)(x - s_zoom.ox) * 64 * s_zoom.s >> 16) : x * 64; }
+void gfx_zoom_box(i32 *x, i32 *y, i32 *w, i32 *h) { if (s_zoom.s) zbox(x, y, w, h); }
 
 /* Clamp [x0,x1) x [y0,y1) to the active clip. False when nothing is left. */
 static bool clip_box(i32 *x0, i32 *y0, i32 *x1, i32 *y1) {
@@ -290,6 +325,17 @@ void gfx_flip(void) {
 void gfx_blit_argb(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh,
                    i32 cx, i32 cy, i32 cw, i32 ch) {
     if (!g_target || !g_target->pixels || !src || sw <= 0 || sh <= 0) return;
+    if (gfx_zoom() != 65536u) {
+        u32 z = gfx_zoom(), step = (u32)(((u64)1 << 32) / z);
+        i32 w = sw, h = sh;
+        gfx_zoom_box(&dx, &dy, &w, &h); gfx_zoom_box(&cx, &cy, &cw, &ch);
+        i32 bx = dx > cx ? dx : cx, by = dy > cy ? dy : cy, ex = dx + w < cx + cw ? dx + w : cx + cw, ey = dy + h < cy + ch ? dy + h : cy + ch;
+        i64 half = ((i64)step - 65536) / 2;
+        gfx_zoom_pause();
+        gfx_blit_surface_scaled(bx, by, ex - bx, ey - by, src, sw, sh, (u32)sw, (i64)(bx - dx) * step + half, (i64)(by - dy) * step + half, step, 0, z < 65536u);
+        gfx_zoom_resume(z);
+        return;
+    }
     i32 x0 = dx > cx ? dx : cx, y0 = dy > cy ? dy : cy;
     i32 x1 = dx + sw < cx + cw ? dx + sw : cx + cw, y1 = dy + sh < cy + ch ? dy + sh : cy + ch;
     if (!target_cut(&x0, &y0, &x1, &y1)) return;
@@ -302,6 +348,10 @@ void gfx_blit_argb(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh,
  * pixels outside the target come back as 0. */
 void gfx_snapshot_rect(i32 x, i32 y, i32 w, i32 h, u32 *dst) {
     if (!dst || w <= 0 || h <= 0) return;
+    if (s_zoom.s) {                          /* as many pixels as asked for, each from the middle of what it covers */
+        for (i32 r = 0; r < h; r++) for (i32 c = 0; c < w; c++) dst[(u64)(u32)r * (u32)w + (u32)c] = gfx_getpixel(x + c, y + r);
+        return;
+    }
     kmemset(dst, 0, (size_t)w * (size_t)h * 4u);
     if (!g_target || !g_target->pixels) return;
     i32 x0 = x < gfx_tx0() ? gfx_tx0() : x, y0 = y < gfx_ty0() ? gfx_ty0() : y;
@@ -476,6 +526,7 @@ void gfx_set_target(gfx_buffer_t *target) {
 static void clip_apply_frame(void);
 void gfx_ctx_save(gfx_ctx_t *s) {
     s->target = g_target;
+    s->zoom[0] = (i32)s_zoom.s; s->zoom[1] = s_zoom.ox; s->zoom[2] = s_zoom.oy;
     s->clip[0] = clip_x; s->clip[1] = clip_y; s->clip[2] = clip_w; s->clip[3] = clip_h; s->clip_on = clip_active;
     s->base[0] = cb_x; s->base[1] = cb_y; s->base[2] = cb_w; s->base[3] = cb_h; s->base_on = clip_base_active;
     s->box[0] = fc_x; s->box[1] = fc_y; s->box[2] = fc_w; s->box[3] = fc_h; s->box_on = fc_on;
@@ -483,10 +534,12 @@ void gfx_ctx_save(gfx_ctx_t *s) {
 void gfx_target_begin(gfx_buffer_t *t, gfx_ctx_t *s) {
     gfx_ctx_save(s);
     clip_active = clip_base_active = fc_on = false;
+    s_zoom.s = 0;
     g_target = t;
 }
 void gfx_target_end(const gfx_ctx_t *s) {
     g_target = s->target;
+    s_zoom.s = (u32)s->zoom[0]; s_zoom.ox = s->zoom[1]; s_zoom.oy = s->zoom[2];
     clip_x = s->clip[0]; clip_y = s->clip[1]; clip_w = s->clip[2]; clip_h = s->clip[3]; clip_active = s->clip_on;
     cb_x = s->base[0]; cb_y = s->base[1]; cb_w = s->base[2]; cb_h = s->base[3]; clip_base_active = s->base_on;
     fc_x = s->box[0]; fc_y = s->box[1]; fc_w = s->box[2]; fc_h = s->box[3]; fc_on = s->box_on;
@@ -580,6 +633,7 @@ static inline u32 color_blend(u32 bg, u32 fg, u8 alpha) {
 
 void gfx_setpixel(i32 x, i32 y, u32 col) {
     if (!g_target) return;
+    if (s_zoom.s) { i32 a = zx(x), b = zy(y), w = zx(x + 1) - a, h = zy(y + 1) - b; ZOOMED(gfx_rect(a, b, w > 0 ? w : 1, h > 0 ? h : 1, col)); return; }
     if (x < gfx_tx0() || x >= gfx_tx1() || y < gfx_ty0() || y >= gfx_ty1()) return;
     if (clip_active && (x < clip_x || x >= clip_x + clip_w || y < clip_y || y >= clip_y + clip_h)) return;
     *gfx_tpx(x, y) = col;
@@ -609,6 +663,7 @@ static inline void gfx_hline_raw(i32 x, i32 y, i32 len, u32 color) {
 }
 
 void gfx_hline(i32 x, i32 y, i32 len, u32 color) {
+    if (s_zoom.s) { gfx_rect(x, y, len, 1, color); return; }
     gfx_hline_raw(x, y, len, color);
     i32 x1 = x < 0 ? 0 : x;
     i32 x2 = (x+len) > (i32)SCREEN_W ? (i32)SCREEN_W : (x+len);
@@ -616,11 +671,13 @@ void gfx_hline(i32 x, i32 y, i32 len, u32 color) {
 }
 
 void gfx_vline(i32 x, i32 y, i32 len, u32 color) {
+    if (s_zoom.s) { gfx_rect(x, y, 1, len, color); return; }
     for (i32 i = 0; i < len; i++) gfx_setpixel(x, y+i, color);
     gfx_dirty(x, y, 1, len);
 }
 
 void gfx_rect(i32 x, i32 y, i32 w, i32 h, u32 color) {
+    if (s_zoom.s) { zbox(&x, &y, &w, &h); ZOOMED(gfx_rect(x, y, w, h, color)); return; }
     for (i32 i = 0; i < h; i++) gfx_hline_raw(x, y+i, w, color);
     gfx_dirty(x, y, w, h);
 }
@@ -629,6 +686,7 @@ void gfx_rect_blend(i32 x, i32 y, i32 w, i32 h, u32 color, u8 alpha) {
     if (alpha <= 2) return;
     if (alpha >= 253) { gfx_rect(x, y, w, h, color); return; }
     if (!g_target || !g_target->pixels) return;
+    if (s_zoom.s) { zbox_flush(&x, &y, &w, &h); ZOOMED(gfx_rect_blend(x, y, w, h, color, alpha)); return; }
     i32 bx1 = x + w, by1 = y + h;
     if (!target_cut(&x, &y, &bx1, &by1)) return;
     w = bx1 - x; h = by1 - y;
@@ -655,7 +713,13 @@ void gfx_rect_alpha(i32 x, i32 y, i32 w, i32 h, u32 color, u8 alpha) {
     gfx_rect_blend(x, y, w, h, color, alpha);
 }
 
+/* An outline as thick as a hairline is now. */
+static void ring(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, i32 t) {
+    if (r > AA_MAX_R) r = AA_MAX_R;
+    for (i32 i = 0; i < t && w - 2 * i > 2 && h - 2 * i > 2; i++) gfx_rect_rounded_outline(x + i, y + i, w - 2 * i, h - 2 * i, r > i ? r - i : 0, color);
+}
 void gfx_rect_outline(i32 x, i32 y, i32 w, i32 h, u32 color) {
+    if (s_zoom.s) { i32 t = zlen(1); zbox(&x, &y, &w, &h); ZOOMED(ring(x, y, w, h, 0, color, t)); return; }
     gfx_hline(x, y, w, color); gfx_hline(x, y+h-1, w, color);
     gfx_vline(x, y, h, color); gfx_vline(x+w-1, y, h, color);
 }
@@ -741,6 +805,7 @@ static void aa_corners(i32 x, i32 y, i32 w, i32 h, i32 r, const u8 *m, u32 color
 
 void gfx_rect_rounded_blend(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, u8 alpha) {
     if (w <= 0 || h <= 0 || alpha == 0) return;
+    if (s_zoom.s) { inspect_note(x, y, w, h); r = zlen(r); zbox(&x, &y, &w, &h); ZOOMED(gfx_rect_rounded_blend(x, y, w, h, r > AA_MAX_R ? AA_MAX_R : r, color, alpha)); return; }
     inspect_note(x, y, w, h);
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
@@ -761,6 +826,7 @@ void gfx_rect_rounded_blend(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, u8 alp
  * frame. The result is identical to the naive box blur. */
 void gfx_blur_region(i32 x, i32 y, i32 w, i32 h, i32 rad) {
     if (rad < 1 || !g_target || !g_target->pixels) return;
+    if (s_zoom.s) { rad = zlen(rad); zbox(&x, &y, &w, &h); ZOOMED(gfx_blur_region(x, y, w, h, rad)); return; }
     i32 st = (i32)(g_target->pitch / 4);
     {   /* honour the clip (partial frames must not write outside their box) */
         i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
@@ -809,6 +875,7 @@ void gfx_blur_region(i32 x, i32 y, i32 w, i32 h, i32 rad) {
 static void shadow_single_pass(i32 x, i32 y, i32 w, i32 h, i32 r, i32 blur, u8 alpha,
                                i32 dy, bool hollow) {
     if (w <= 0 || h <= 0 || blur <= 0 || alpha == 0) return;
+    if (s_zoom.s) { r = zlen(r); blur = zlen(blur); dy = zlen(dy); zbox(&x, &y, &w, &h); ZOOMED(shadow_single_pass(x, y, w, h, r, blur, alpha, dy, hollow)); return; }
     /* One ring per ~3 px of reach, so a wide shadow (the focused window's
      * --sh3) fades smoothly instead of showing 7 px bands. */
     i32 L = blur / 3;
@@ -848,6 +915,7 @@ void gfx_read_clipped(i32 x, i32 y, i32 w, i32 h, u32 *dst) {
 
 void gfx_blit_surface(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh, u32 stride, i32 r) {
     if (!g_target || !g_target->pixels || !src || sw <= 0 || sh <= 0) return;
+    if (s_zoom.s) { gfx_blit_surface_scaled(dx, dy, sw, sh, src, sw, sh, stride, 0, 0, 65536u, r, true); return; }
     if (r * 2 > sw) r = sw / 2;
     if (r * 2 > sh) r = sh / 2;
     i32 bx0 = dx, by0 = dy, bx1 = dx + sw, by1 = dy + sh;
@@ -869,6 +937,13 @@ void gfx_blit_surface(i32 dx, i32 dy, const u32 *src, i32 sw, i32 sh, u32 stride
 void gfx_blit_surface_scaled(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
                              i64 u, i64 v, u32 du, i32 r, bool smooth) {
     if (!g_target || !g_target->pixels || !src || w <= 0 || h <= 0) return;
+    if (s_zoom.s) {                                          /* u and v are at a pixel's middle, and the pixels are others now */
+        u32 d = (u32)(((u64)du << 16) / s_zoom.s);
+        i64 half = ((i64)d - (i64)du) / 2;
+        r = zlen(r); zbox(&dx, &dy, &w, &h);
+        ZOOMED(gfx_blit_surface_scaled(dx, dy, w, h, src, sw, sh, stride, u + half, v + half, d, r > AA_MAX_R ? AA_MAX_R : r, smooth));
+        return;
+    }
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
     i32 bx0 = dx, by0 = dy, bx1 = dx + w, by1 = dy + h, ox = gfx_tx0(), oy = gfx_ty0();
@@ -1013,6 +1088,11 @@ void gfx_shadow9(i32 x, i32 y, i32 w, i32 h, i32 r, const shadow9_t *t, u32 zoom
 
 void gfx_ring_blend(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color, u8 alpha) {
     if (w <= 2 || h <= 2 || !alpha) return;
+    if (s_zoom.s) {
+        i32 t = zlen(1); r = zlen(r); zbox(&x, &y, &w, &h);
+        for (i32 i = 0; i < t; i++) ZOOMED(gfx_ring_blend(x + i, y + i, w - 2 * i, h - 2 * i, r > i ? r - i : 0, color, alpha));
+        return;
+    }
     r = fit_radius(w, h, r);
     const u8 *m = aa_mask(r, true);
     if (!m) r = 0;
@@ -1060,6 +1140,7 @@ i32 cdl_lerp(i32 a, i32 b, u32 t256) {
 
 void gfx_rect_rounded(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color) {
     if (w <= 0 || h <= 0) return;
+    if (s_zoom.s) { inspect_note(x, y, w, h); r = zlen(r); zbox(&x, &y, &w, &h); ZOOMED(gfx_rect_rounded(x, y, w, h, r > AA_MAX_R ? AA_MAX_R : r, color)); return; }
     inspect_note(x, y, w, h);
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
@@ -1073,6 +1154,13 @@ void gfx_rect_rounded(i32 x, i32 y, i32 w, i32 h, i32 r, u32 color) {
 
 
 void gfx_circle(i32 cx, i32 cy, i32 r, u32 color) {
+    if (s_zoom.s) {
+        i32 t = zlen(1), x = cx - r, y = cy - r, w = 2 * r + 1, h = w;
+        zbox(&x, &y, &w, &h);
+        if (w / 2 <= AA_MAX_R) ZOOMED(ring(x, y, w, h, w / 2, color, t));
+        else for (i32 i = 0; i < t; i++) ZOOMED(gfx_circle(x + w / 2, y + h / 2, w / 2 - i, color));
+        return;
+    }
     i32 x=r,y=0,err=0;
     while(x>=y){
         gfx_setpixel(cx+x,cy+y,color);gfx_setpixel(cx+y,cy+x,color);
@@ -1088,6 +1176,13 @@ void gfx_circle_fill(i32 cx, i32 cy, i32 r, u32 color) {
     /* Anti-aliased disc around pixel (cx, cy), covering what the old midpoint
      * fill did (pixels within r of the centre pixel) with a soft edge. */
     if (r < 0) return;
+    if (s_zoom.s) {
+        i32 x = cx - r, y = cy - r, w = 2 * r + 1, h = w;
+        zbox(&x, &y, &w, &h);
+        if (w / 2 <= AA_MAX_R) ZOOMED(gfx_rect_rounded(x, y, w, h, w / 2, color));
+        else ZOOMED(gfx_circle_fill(x + w / 2, y + h / 2, w / 2, color));
+        return;
+    }
     i32 r8 = r * 256;                       /* edge at r + 0.5: the old 2r+1 diameter */
     for (i32 dy = -r - 1; dy <= r + 1; dy++)
         for (i32 dx = -r - 1; dx <= r + 1; dx++) {
@@ -1167,8 +1262,56 @@ i32 gfx_str_face_width_n(const char *s, u32 n, const font_face_t *f) {
     return w * (i32)GFX_FONT_SCALE;
 }
 
+/* One glyph's coverage, w x h, drawn dw x dh. */
+static void mask_scaled(i32 x, i32 y, i32 dw, i32 dh, const u8 *m, i32 w, i32 h, u32 color) {
+    if (dw <= 0 || dh <= 0) return;
+    u32 du = (u32)(((u64)(u32)w << 16) / (u32)dw), dv = (u32)(((u64)(u32)h << 16) / (u32)dh);
+    for (i32 r = 0; r < dh; r++) {
+        i64 v = (i64)r * dv + dv / 2 - 32768; if (v < 0) v = 0;
+        i32 v0 = (i32)(v >> 16), v1 = v0 + 1 < h ? v0 + 1 : v0, fv = (i32)(v >> 8 & 255);
+        for (i32 c = 0; c < dw; c++) {
+            i64 u = (i64)c * du + du / 2 - 32768; if (u < 0) u = 0;
+            i32 u0 = (i32)(u >> 16), u1 = u0 + 1 < w ? u0 + 1 : u0, fu = (i32)(u >> 8 & 255);
+            i32 a = m[v0 * w + u0] * (256 - fu) + m[v0 * w + u1] * fu, b = m[v1 * w + u0] * (256 - fu) + m[v1 * w + u1] * fu;
+            i32 k = (a * (256 - fv) + b * fv) >> 16;
+            if (k) gfx_setpixel_blend(x + c, y + r, color, (u8)k);
+        }
+    }
+    gfx_dirty(x, y, dw, dh);
+}
+/* Text enlarged: every letter where the ready-made face puts it, so that it fits what
+ * was measured with it, and drawn from the outline of the same typeface. */
+static void put_letter(void *u, i32 x, i32 y, const u8 *cov, i32 w, i32 h) { ZOOMED(gfx_blend_mask(x, y, cov, w, h, *(const u32 *)u)); }
+static void draw_text_zoomed(i32 x, i32 y, const char *s, u32 fg, u32 bg, const font_face_t *f) {
+    u32 z = s_zoom.s, face = 0; bool outline = font_outline(f, &face) && vtext_ready(face);
+    i32 px = (i32)(((u64)f->px * z + 32768) >> 16);
+    if (px < VF_MIN || px > VF_MAX) outline = false;
+    for (i32 cy = y; ; cy += (i32)f->line_h) {
+        const char *e = s; i32 pen = 0; bool plain = outline;
+        for (; *e && *e != '\n'; pen += glyph_adv(f, (u8)*e++)) if (*e < FONT_FIRST_CH || *e > FONT_LAST_CH) plain = false;
+        if (bg != COL_TRANSPARENT) gfx_rect(x, cy, pen, (i32)f->line_h, bg);
+        i32 base = zy(cy + (i32)f->baseline);
+        if (plain) vfont_draw_wide(face, px, 0, gfx_zoom_x64(x), base, s, (u32)(e - s), gfx_zoom_x64(x + pen) - gfx_zoom_x64(x), put_letter, &fg);
+        pen = 0;
+        for (const char *p = s; !plain && p < e; pen += glyph_adv(f, (u8)*p++)) {
+            if (*p <= FONT_FIRST_CH || *p > FONT_LAST_CH) continue;
+            const glyph_t *g = &f->glyphs[(u8)*p - FONT_FIRST_CH];
+            vglyph_t v; i32 at = zx(x + pen);
+            if (outline && vfont_glyph(face, px, (u8)*p, &v)) {
+                if (v.cov) ZOOMED(gfx_blend_mask(at + v.ox, base + v.oy, v.cov, v.w, v.h, fg));
+            } else if (g->w && g->h) {
+                i32 gx = x + pen + g->bearing_x, gy = cy + (i32)f->baseline - g->bearing_y, gw = zx(gx + g->w) - zx(gx), gh = zy(gy + g->h) - zy(gy);
+                mask_scaled(zx(gx), zy(gy), gw, gh, f->coverage + g->offset, g->w, g->h, fg);
+            }
+        }
+        if (!*e) return;
+        s = e + 1;
+    }
+}
+
 static void draw_text_face(i32 x, i32 y, const char *s, u32 fg, u32 bg,
                            const font_face_t *f) {
+    if (s_zoom.s && GFX_FONT_SCALE == 1) { draw_text_zoomed(x, y, s, fg, bg, f); return; }
     i32 sc = (i32)GFX_FONT_SCALE;
     i32 lh  = (i32)f->line_h  * sc;
     i32 cy = y, start_x = x, start_y = y, max_x = x;
@@ -1282,6 +1425,7 @@ static void clip_apply_frame(void) {
 }
 
 void gfx_set_clip(i32 x,i32 y,i32 w,i32 h){
+    if (s_zoom.s) zbox(&x, &y, &w, &h);
     if (clip_base_active) {
         /* Coordinates may be negative: a window can hang over the screen's edge. */
         i32 x0 = x > cb_x ? x : cb_x, y0 = y > cb_y ? y : cb_y;
@@ -1303,6 +1447,7 @@ void gfx_clear_clip(void){
     clip_apply_frame();
 }
 void gfx_set_clip_base(i32 x, i32 y, i32 w, i32 h){
+    if (s_zoom.s) zbox(&x, &y, &w, &h);
     cb_x = x; cb_y = y; cb_w = w > 0 ? w : 0; cb_h = h > 0 ? h : 0;
     clip_base_active = true;
     gfx_clear_clip();
@@ -1338,6 +1483,13 @@ void gfx_frame_clip_clear(void) {
 bool gfx_get_clip(rect_t *out){
     if (!clip_active) return false;
     if (out) { out->x = clip_x; out->y = clip_y; out->w = clip_w; out->h = clip_h; }
+    if (out && s_zoom.s) {                   /* in the app's own units, and rather more than less */
+        i64 z = s_zoom.s, x0 = (i64)(clip_x - s_zoom.ox) * 65536, y0 = (i64)(clip_y - s_zoom.oy) * 65536;
+        i64 x1 = x0 + (i64)clip_w * 65536, y1 = y0 + (i64)clip_h * 65536;
+        out->x = s_zoom.ox + (i32)(x0 >= 0 ? x0 / z : -((-x0 + z - 1) / z)); out->y = s_zoom.oy + (i32)(y0 >= 0 ? y0 / z : -((-y0 + z - 1) / z));
+        out->w = s_zoom.ox + (i32)((x1 + z - 1) / z) - out->x; out->h = s_zoom.oy + (i32)((y1 + z - 1) / z) - out->y;
+        if (!clip_w || !clip_h) out->w = out->h = 0;
+    }
     return true;
 }
 static inline bool in_clip(i32 x,i32 y){ if(!clip_active) return true; return x>=clip_x&&x<clip_x+clip_w&&y>=clip_y&&y<clip_y+clip_h; }
@@ -1347,11 +1499,18 @@ static inline void put_px(i32 x, i32 y, u32 c){
 }
 
 u32 gfx_getpixel(i32 x, i32 y){
+    if (s_zoom.s) { i32 a = (zx(x) + zx(x + 1)) / 2, b = (zy(y) + zy(y + 1)) / 2; u32 c; ZOOMED(c = gfx_getpixel(a, b)); return c; }
     if (!g_target || !g_target->pixels || x < gfx_tx0() || y < gfx_ty0() || x >= gfx_tx1() || y >= gfx_ty1()) return 0;
     return *gfx_tpx(x, y);
 }
 
 void gfx_line(i32 x0, i32 y0, i32 x1, i32 y1, u32 c){
+    if (s_zoom.s) {
+        i32 t = zlen(1); x0 = zx(x0); y0 = zy(y0); x1 = zx(x1); y1 = zy(y1);
+        bool flat = kabs(x1 - x0) > kabs(y1 - y0);
+        for (i32 i = 0; i < t; i++) ZOOMED(gfx_line(x0 + (flat ? 0 : i), y0 + (flat ? i : 0), x1 + (flat ? 0 : i), y1 + (flat ? i : 0), c));
+        return;
+    }
     int dx=x1-x0<0?x0-x1:x1-x0, dy=y1-y0<0?y0-y1:y1-y0;
     int sx=x0<x1?1:-1, sy=y0<y1?1:-1, err=dx-dy;
     while(1){ put_px(x0,y0,c); if(x0==x1&&y0==y1) break;
@@ -1360,6 +1519,7 @@ void gfx_line(i32 x0, i32 y0, i32 x1, i32 y1, u32 c){
 }
 
 void gfx_triangle_fill(i32 x0, i32 y0, i32 x1, i32 y1, i32 x2, i32 y2, u32 c){
+    if (s_zoom.s) { x0 = zx(x0); y0 = zy(y0); x1 = zx(x1); y1 = zy(y1); x2 = zx(x2); y2 = zy(y2); ZOOMED(gfx_triangle_fill(x0, y0, x1, y1, x2, y2, c)); return; }
     if(y0>y1){i32 t=y0;y0=y1;y1=t;t=x0;x0=x1;x1=t;}
     if(y0>y2){i32 t=y0;y0=y2;y2=t;t=x0;x0=x2;x2=t;}
     if(y1>y2){i32 t=y1;y1=y2;y2=t;t=x1;x1=x2;x2=t;}
@@ -1373,6 +1533,7 @@ void gfx_triangle_fill(i32 x0, i32 y0, i32 x1, i32 y1, i32 x2, i32 y2, u32 c){
 }
 
 void gfx_gradient_rect(i32 x, i32 y, i32 w, i32 h, u32 top, u32 bot){
+    if (s_zoom.s) { zbox(&x, &y, &w, &h); ZOOMED(gfx_gradient_rect(x, y, w, h, top, bot)); return; }
     for(i32 row=0;row<h;row++){
         u32 t=(u32)row*255/(u32)(h?h:1);
         u8 r=(u8)(((top>>16&0xff)*(255-t)+(bot>>16&0xff)*t)>>8);
@@ -1384,6 +1545,7 @@ void gfx_gradient_rect(i32 x, i32 y, i32 w, i32 h, u32 top, u32 bot){
 
 void gfx_rect_rounded_outline(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c){
     if (w <= 0 || h <= 0) return;
+    if (s_zoom.s) { i32 t = zlen(1); inspect_note(x, y, w, h); r = zlen(r); zbox(&x, &y, &w, &h); ZOOMED(ring(x, y, w, h, r, c, t)); return; }
     inspect_note(x, y, w, h);
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
@@ -1589,6 +1751,7 @@ void gfx_blit(gfx_buffer_t *src, i32 dx, i32 dy) {
  * Honours the clip rect; used by the UI kit's glyph cache. */
 void gfx_blend_mask(i32 x, i32 y, const u8 *mask, i32 w, i32 h, u32 color) {
     if (!mask || w <= 0 || h <= 0) return;
+    if (s_zoom.s) { i32 dx = zx(x), dy = zy(y); mask_scaled(dx, dy, zx(x + w) - dx, zy(y + h) - dy, mask, w, h, color); return; }
     for (i32 r = 0; r < h; r++) {
         const u8 *row = mask + (u32)r * (u32)w;
         for (i32 c = 0; c < w; c++)
@@ -1601,6 +1764,7 @@ void gfx_blend_mask(i32 x, i32 y, const u8 *mask, i32 w, i32 h, u32 color) {
  * Honours the clip rect; used for the UI kit's anti-aliased app icons. */
 void gfx_blend_argb(i32 x, i32 y, const u32 *src, i32 w, i32 h) {
     if (!src || !g_target || !g_target->pixels || w <= 0 || h <= 0) return;
+    if (s_zoom.s) { gfx_blend_argb_box(x, y, w, h, src, w, h); return; }
     i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     if (!target_cut(&x0, &y0, &x1, &y1)) return;
     for (i32 r = y0; r < y1; r++) {
@@ -1627,8 +1791,42 @@ static inline u32 mix_px(u32 p, u32 q, u32 t) {              /* all four channel
     u32 b = ((p >> 8 & 0xFF00FFu) * (256u - t) + (q >> 8 & 0xFF00FFu) * t) & 0xFF00FF00u;
     return a | b;
 }
+/* src (alpha = coverage), sw x sh, over the box. */
+void gfx_blend_argb_box(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 sh) {
+    if (!src || !g_target || !g_target->pixels || sw <= 0 || sh <= 0) return;
+    if (s_zoom.s) zbox(&x, &y, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    if (w == sw && h == sh) { ZOOMED(gfx_blend_argb(x, y, src, w, h)); return; }
+    i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (!target_cut(&x0, &y0, &x1, &y1)) return;
+    u32 du = (u32)(((u64)(u32)sw << 16) / (u32)w), dv = (u32)(((u64)(u32)sh << 16) / (u32)h);
+    for (i32 r = y0; r < y1; r++) {
+        i64 v = (i64)(r - y) * dv + dv / 2 - 32768; if (v < 0) v = 0;
+        i32 v0 = (i32)(v >> 16), v1 = v0 + 1 < sh ? v0 + 1 : v0; u32 fv = (u32)(v >> 8 & 255);
+        const u32 *a = src + (size_t)v0 * (u32)sw, *b = src + (size_t)v1 * (u32)sw;
+        u32 *d = gfx_tpx(x0, r);
+        for (i32 c = 0; c < x1 - x0; c++) {
+            i64 u = (i64)(x0 - x + c) * du + du / 2 - 32768; if (u < 0) u = 0;
+            i32 u0 = (i32)(u >> 16), u1 = u0 + 1 < sw ? u0 + 1 : u0; u32 fu = (u32)(u >> 8 & 255);
+            const u32 p[4] = { a[u0], a[u1], b[u0], b[u1] }, k[4] = { (256 - fu) * (256 - fv), fu * (256 - fv), (256 - fu) * fv, fu * fv };
+            u32 al = 0, rr = 0, gg = 0, bb = 0;              /* each colour counts as much as it covers */
+            for (u32 i = 0; i < 4; i++) { u32 q = (p[i] >> 24) * (k[i] >> 8); al += q; rr += (p[i] >> 16 & 255) * (q >> 4); gg += (p[i] >> 8 & 255) * (q >> 4); bb += (p[i] & 255) * (q >> 4); }
+            u32 n = 0; for (u32 i = 0; i < 4; i++) n += (p[i] >> 24) * (k[i] >> 8) >> 4;
+            if (!n) continue;
+            al = (al + 128) >> 8;
+            d[c] = color_blend(d[c], rr / n << 16 | gg / n << 8 | bb / n, (u8)(al > 255 ? 255 : al));
+        }
+    }
+    gfx_dirty(x0, y0, x1 - x0, y1 - y0);
+}
 void gfx_blend_premul(i32 x, i32 y, i32 dw, i32 dh, const u32 *src, i32 sw, i32 sh, u32 stride, bool opaque) {
     if (!src || !g_target || !g_target->pixels || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
+    if (s_zoom.s) {
+        zbox(&x, &y, &dw, &dh);
+        if (kabs(dw - sw) <= 1 && kabs(dh - sh) <= 1) { dw = sw; dh = sh; }      /* the picture was made for this place */
+        ZOOMED(gfx_blend_premul(x, y, dw, dh, src, sw, sh, stride, opaque));
+        return;
+    }
     i32 x0 = x, y0 = y, x1 = x + dw, y1 = y + dh;
     if (!target_cut(&x0, &y0, &x1, &y1)) return;
     bool plain = dw == sw && dh == sh;
@@ -1658,6 +1856,7 @@ void gfx_blend_premul(i32 x, i32 y, i32 dw, i32 dh, const u32 *src, i32 sw, i32 
  * to fade a prepared backdrop in or out without rebuilding it. */
 void gfx_blend_image(i32 x, i32 y, const u32 *src, i32 w, i32 h, u8 alpha) {
     if (!src || !g_target || !g_target->pixels || w <= 0 || h <= 0 || alpha == 0) return;
+    if (s_zoom.s) { i32 cx = (zx(x) + zx(x + w)) / 2, cy = (zy(y) + zy(y + h)) / 2; u32 z = s_zoom.s; ZOOMED(gfx_blit_argb_scaled(cx, cy, src, w, h, z, alpha)); return; }
     i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     if (!target_cut(&x0, &y0, &x1, &y1)) return;
     for (i32 r = y0; r < y1; r++) {
@@ -1674,6 +1873,7 @@ void gfx_blend_image(i32 x, i32 y, const u32 *src, i32 w, i32 h, u8 alpha) {
  * multiplied by the global alpha. For short zoom animations. */
 void gfx_blit_argb_scaled(i32 cx, i32 cy, const u32 *src, i32 w, i32 h, u32 scale, u8 alpha) {
     if (!src || !g_target || !g_target->pixels || w <= 0 || h <= 0 || scale < 1024 || alpha == 0) return;
+    if (s_zoom.s) { cx = zx(cx); cy = zy(cy); scale = (u32)(((u64)scale * s_zoom.s) >> 16); ZOOMED(gfx_blit_argb_scaled(cx, cy, src, w, h, scale, alpha)); return; }
     i32 dw = (i32)(((i64)w * scale) >> 16), dh = (i32)(((i64)h * scale) >> 16);
     if (dw <= 0 || dh <= 0) return;
     i32 dx = cx - dw / 2, dy = cy - dh / 2;

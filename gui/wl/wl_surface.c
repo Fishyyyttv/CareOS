@@ -86,6 +86,7 @@ static void unite(wl_rect_t *u, i64 x0, i64 y0, i64 x1, i64 y1) {
 /* Pixels g of its picture changed: which of what is shown do they touch? */
 static void freshen(wl_surf_t *s, wl_rect_t g) {
     i64 x0 = (i64)g.x * 256 - s->sx, y0 = (i64)g.y * 256 - s->sy, x1 = x0 + (i64)g.w * 256, y1 = y0 + (i64)g.h * 256;
+    if (s->scaled) { x0 -= 256; y0 -= 256; x1 += 256; y1 += 256; }      /* a pixel shows in what lies next to it as well */
     if (s->scaled) { x0 = x0 * s->w / s->sw - 2; x1 = x1 * s->w / s->sw + 2; y0 = y0 * s->h_ / s->sh - 2; y1 = y1 * s->h_ / s->sh + 2; }
     else { x0 >>= 8; y0 >>= 8; x1 >>= 8; y1 >>= 8; }
     unite(&s->fresh, x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > s->w ? s->w : x1, y1 > s->h_ ? s->h_ : y1);
@@ -178,19 +179,57 @@ static inline u32 over(u32 d, u32 s) {
     return (rb & 0xff00ff) | (ag & 0xff00ff) << 8;
 }
 static inline void put(u32 *d, u32 p) { if (p >= 0xff000000u) *d = p; else if (p) *d = over(*d, p); }
-static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in) {
-    i32 x0 = maxi(maxi(x, 0), in->x), y0 = maxi(maxi(y, 0), in->y), x1 = mini(mini(sat((i64)x + s->w), w), sat((i64)in->x + in->w)), y1 = mini(mini(sat((i64)y + s->h_), h), sat((i64)in->y + in->h));
-    if (!s->scaled) { i64 e = (i64)x + s->pw - (s->sx >> 8); if (e < x1) x1 = sat(e); }     /* no further than its picture */
+i32 wl_at(i32 v, u32 z) {
+    if (z == WL_ONE) return v;
+    i64 n = (i64)v * z * 2 + WL_ONE, d = 2 * WL_ONE, q = n / d;
+    return sat(n % d < 0 ? q - 1 : q);
+}
+/* Between four pixels: for a picture that has fewer than it covers. u, v 24.8, at a pixel's middle. */
+static inline u32 mix(u32 a, u32 b, u32 t) {
+    return (((a & 0xff00ff) * (256 - t) + (b & 0xff00ff) * t) >> 8 & 0xff00ff) | (((a >> 8 & 0xff00ff) * (256 - t) + (b >> 8 & 0xff00ff) * t) & 0xff00ff00);
+}
+static void draw_soft(const wl_surf_t *s, u32 *to, i32 w, i32 x0, i32 y0, i32 x1, i32 y1, i32 x, i32 y, i32 sw, i32 sh) {
+    const i32 l = s->sx >> 8, t = s->sy >> 8, r = mini((s->sx + s->sw + 255) >> 8, s->pw) - 1, b = mini((s->sy + s->sh + 255) >> 8, s->ph) - 1;
+    for (i32 j = y0; j < y1; j++) {
+        i64 v = s->sy + ((i64)(j - y) * 2 + 1) * s->sh / (2 * (i64)sh) - 128;
+        i32 v0 = maxi((i32)(v >> 8), t), v1 = mini(maxi((i32)(v >> 8) + 1, t), b); u32 fv = (u32)(v & 255);
+        if (v0 > b) v0 = b;
+        const u32 *p = s->px + (i64)v0 * s->pw, *q = s->px + (i64)v1 * s->pw; u32 *d = to + (i64)j * w;
+        for (i32 i = x0; i < x1; i++) {
+            i64 u = s->sx + ((i64)(i - x) * 2 + 1) * s->sw / (2 * (i64)sw) - 128;
+            i32 u0 = mini(maxi((i32)(u >> 8), l), r), u1 = mini(maxi((i32)(u >> 8) + 1, l), r); u32 fu = (u32)(u & 255);
+            put(&d[i], mix(mix(p[u0], p[u1], fu), mix(q[u0], q[u1], fu), fv));
+        }
+    }
+}
+static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 lx, i32 ly, const wl_rect_t *in, u32 z) {
+    const i32 x = wl_at(lx, z), y = wl_at(ly, z);
+    i32 sw = wl_at(sat((i64)lx + s->w), z) - x, sh = wl_at(sat((i64)ly + s->h_), z) - y;     /* the pixels it covers */
+    bool scaled = s->scaled;
+    if (z != WL_ONE) {                                       /* drawn for this size, give or take a rounding: as it is */
+        i64 dw = (i64)s->sw - (i64)sw * 256, dh = (i64)s->sh - (i64)sh * 256;
+        scaled = dw < -256 || dw > 256 || dh < -256 || dh > 256 || ((s->sx | s->sy) & 255);
+        if (!scaled) { sw = s->sw >> 8; sh = s->sh >> 8; }
+    }
+    i32 x0 = maxi(maxi(x, 0), in->x), y0 = maxi(maxi(y, 0), in->y), x1 = mini(mini(sat((i64)x + sw), w), sat((i64)in->x + in->w)), y1 = mini(mini(sat((i64)y + sh), h), sat((i64)in->y + in->h));
+    if (!scaled) { i64 e = (i64)x + s->pw - (s->sx >> 8); if (e < x1) x1 = sat(e); }     /* no further than its picture */
     if (x0 >= x1) return;
-    const i64 den = 2 * (i64)s->w, first = ((i64)(x0 - x) * 2 + 1) * s->sw, dq = 2 * (i64)s->sw / den, dr = 2 * (i64)s->sw % den;
+    if (scaled && (z != WL_ONE || s->sw < sw * 256 || s->sh < sh * 256)) {  /* larger than it was drawn: smooth, not blocks */
+#ifdef HOST_TEST
+        if (y1 > y0) wl_drawn += (u64)(x1 - x0) * (u64)(y1 - y0);
+#endif
+        draw_soft(s, to, w, x0, y0, x1, y1, x, y, sw, sh);
+        return;
+    }
+    const i64 den = 2 * (i64)sw, first = ((i64)(x0 - x) * 2 + 1) * s->sw, dq = 2 * (i64)s->sw / den, dr = 2 * (i64)s->sw % den;
 #ifdef HOST_TEST
     if (x1 > x0 && y1 > y0) wl_drawn += (u64)(x1 - x0) * (u64)(y1 - y0);
 #endif
     for (i32 r = y0; r < y1; r++) {
-        i64 v = !s->scaled ? (s->sy >> 8) + (r - y) : (s->sy + ((i64)(r - y) * 2 + 1) * s->sh / (2 * (i64)s->h_)) >> 8;
+        i64 v = !scaled ? (s->sy >> 8) + (r - y) : (s->sy + ((i64)(r - y) * 2 + 1) * s->sh / (2 * (i64)sh)) >> 8;
         if (v < 0 || v >= s->ph) continue;
         const u32 *src = s->px + v * s->pw; u32 *d = to + (i64)r * w;
-        if (!s->scaled) {
+        if (!scaled) {
             src += (s->sx >> 8) - x;
             if (!s->alpha) kmemcpy(d + x0, src + x0, (size_t)(x1 - x0) * 4);
             else for (i32 c = x0; c < x1; c++) put(&d[c], src[c]);
@@ -205,11 +244,19 @@ static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, co
         }
     }
 }
-void wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in) {
+bool wl_surf_dense(const wl_surf_t *s) {
+    if (!s->nk) return s->px && s->sw > s->w * 256 + 128;
+    for (u32 i = 0; i < s->nk; i++) {
+        const wl_surf_t *k = s->kids[i];
+        if (k ? k->sub && wl_surf_dense(k) : s->px && s->sw > s->w * 256 + 128) return true;
+    }
+    return false;
+}
+void wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in, u32 z) {
     for (u32 i = 0; i < (s->nk ? s->nk : 1); i++) {
         wl_surf_t *k = s->nk ? s->kids[i] : 0;
-        if (k) { if (k->sub) wl_surf_draw(k, to, w, h, sat((i64)x + k->sub->x), sat((i64)y + k->sub->y), in); }
-        else if (s->px) draw_one(s, to, w, h, x, y, in);
+        if (k) { if (k->sub) wl_surf_draw(k, to, w, h, sat((i64)x + k->sub->x), sat((i64)y + k->sub->y), in, z); }
+        else if (s->px) draw_one(s, to, w, h, x, y, in, z);
     }
 }
 u64 wl_surf_laid(const wl_surf_t *s, i32 x, i32 y, u64 h) {
@@ -285,6 +332,7 @@ void wl_surface_end(wl_surf_t *s) {
     if (s->xs) { wl_xs_t *x = s->xs; wl_xdg_unmap(x); x->s = 0; s->xs = 0; }
     unshow(s);
     if (s->vp) s->vp->s = 0;
+    if (s->frac) s->frac->s = 0;
     if (s->sub) s->sub->s = 0;
     if (s->parent) { list_del(s->parent->kids, &s->parent->nk, s); list_del(s->parent->pkids, &s->parent->npk, s); }
     for (u32 i = 0; i < s->npk; i++) if (s->pkids[i]) s->pkids[i]->parent = 0;
@@ -346,6 +394,27 @@ void wl_subs_req(wl_subs_t *u, u32 op, wl_arg_t *a) {
         break;
     }
 }
+
+/* ── scale ────────────────────────────────────────────────────────────────── */
+static void tell(wl_surf_t *s, u32 z) {
+    if (s->told == z) return;
+    s->told = z;
+    if (s->frac) wl_ev(&s->frac->h, EV_wp_fractional_scale_v1_preferred_scale, "u", z);
+    if (s->h.ver >= 6) wl_ev(&s->h, EV_wl_surface_preferred_buffer_scale, "u", (z + WL_ONE - 1) / WL_ONE);
+}
+void wl_surf_scale(wl_surf_t *s, u32 z) {
+    tell(s, z);
+    for (u32 i = 0; i < s->npk; i++) if (s->pkids[i]) wl_surf_scale(s->pkids[i], z);
+}
+void wl_frac_new(wl_obj_t *mgr, wl_arg_t *a) {
+    wl_surf_t *s = a[1].o->iface == WLI_wl_surface ? (wl_surf_t *)a[1].o : 0;
+    if (!s || s->frac) { wl_err(mgr, 0, "it has a scale already"); return; }
+    wl_frac_t *f = (wl_frac_t *)wl_make(mgr->c, a[0].u, WLI_wp_fractional_scale_v1, 1, sizeof *f);
+    if (!f) return;
+    f->s = s; s->frac = f;
+    wl_ev(&f->h, EV_wp_fractional_scale_v1_preferred_scale, "u", s->told ? s->told : WL_ONE);
+}
+void wl_frac_end(wl_frac_t *f) { if (f->s) f->s->frac = 0; }
 
 /* ── viewports ────────────────────────────────────────────────────────────── */
 void wl_vp_new(wl_obj_t *mgr, wl_arg_t *a) {

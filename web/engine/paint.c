@@ -2,7 +2,8 @@
 #include "engine.h"
 
 /* ------------------------------------------------------------------ */
-/*  Canvas primitives (all coordinates in document space)              */
+/*  Canvas primitives (all coordinates in document space; they turn    */
+/*  them into the canvas's pixels, c->s to one, themselves)            */
 /* ------------------------------------------------------------------ */
 
 static inline u32 blend_px(u32 dst, u32 src, u32 a) {
@@ -21,6 +22,7 @@ static inline u32 color_alpha(canvas_t *c, u32 color) {
 void cv_fill(canvas_t *c, float fx, float fy, float fw, float fh, u32 color) {
     u32 a = color_alpha(c, color);
     if (!a || fw <= 0 || fh <= 0) return;
+    fx *= c->s; fy *= c->s; fw *= c->s; fh *= c->s;
     int x0 = (int)floorf(fx - c->ox + 0.5f), y0 = (int)floorf(fy - c->oy + 0.5f);
     int x1 = (int)floorf(fx + fw - c->ox + 0.5f), y1 = (int)floorf(fy + fh - c->oy + 0.5f);
     if (x1 == x0 && fw > 0.3f) x1 = x0 + 1;
@@ -64,10 +66,12 @@ static void span_fill(canvas_t *c, u32 *row, float l, float r, u32 col, u32 a) {
     }
 }
 
-void cv_fill_rrect(canvas_t *c, float x, float y, float w, float h, const float r[4], u32 color) {
-    if (r[0] <= 0 && r[1] <= 0 && r[2] <= 0 && r[3] <= 0) { cv_fill(c, x, y, w, h, color); return; }
+void cv_fill_rrect(canvas_t *c, float x, float y, float w, float h, const float r0[4], u32 color) {
+    if (r0[0] <= 0 && r0[1] <= 0 && r0[2] <= 0 && r0[3] <= 0) { cv_fill(c, x, y, w, h, color); return; }
     u32 a = color_alpha(c, color);
     if (!a || w <= 0 || h <= 0) return;
+    const float r[4] = { r0[0] * c->s, r0[1] * c->s, r0[2] * c->s, r0[3] * c->s };
+    x *= c->s; y *= c->s; w *= c->s; h *= c->s;
     u32 col = color & 0xFFFFFF;
     int y0 = (int)floorf(y - c->oy), y1 = (int)ceilf(y + h - c->oy);
     if (y0 < c->clip[1]) y0 = c->clip[1];
@@ -80,10 +84,13 @@ void cv_fill_rrect(canvas_t *c, float x, float y, float w, float h, const float 
 }
 
 /* Ring between an outer rounded rect and an inner one (borders). */
-static void cv_ring(canvas_t *c, float x, float y, float w, float h, const float r[4],
-                    const float bw[4], u32 color) {
+static void cv_ring(canvas_t *c, float x, float y, float w, float h, const float r0[4],
+                    const float bw0[4], u32 color) {
     u32 a = color_alpha(c, color);
     if (!a) return;
+    float r[4], bw[4];
+    for (int i = 0; i < 4; i++) { r[i] = r0[i] * c->s; bw[i] = bw0[i] * c->s; }
+    x *= c->s; y *= c->s; w *= c->s; h *= c->s;
     u32 col = color & 0xFFFFFF;
     float ix = x + bw[3], iy = y + bw[0], iw = w - bw[1] - bw[3], ih = h - bw[0] - bw[2];
     float ir[4] = { r[0] - (bw[0] > bw[3] ? bw[0] : bw[3]), r[1] - (bw[0] > bw[1] ? bw[0] : bw[1]),
@@ -104,8 +111,10 @@ static void cv_ring(canvas_t *c, float x, float y, float w, float h, const float
     }
 }
 
+/* src, sw x sh of the canvas's pixels, at a document position. */
 static void cv_image(canvas_t *c, const u32 *src, int sw, int sh, float dx, float dy,
                      int clipx0, int clipy0, int clipx1, int clipy1) {
+    dx *= c->s; dy *= c->s;
     int x0 = (int)floorf(dx - c->ox + 0.5f), y0 = (int)floorf(dy - c->oy + 0.5f);
     int cx0 = clipx0 > c->clip[0] ? clipx0 : c->clip[0], cy0 = clipy0 > c->clip[1] ? clipy0 : c->clip[1];
     int cx1 = clipx1 < c->clip[2] ? clipx1 : c->clip[2], cy1 = clipy1 < c->clip[3] ? clipy1 : c->clip[3];
@@ -139,6 +148,7 @@ static void radii(const box_t *b, float r[4]) {
 }
 
 static void canvas_clip_rect(canvas_t *c, float x, float y, float w, float h, int out[4]) {
+    x *= c->s; y *= c->s; w *= c->s; h *= c->s;
     out[0] = (int)floorf(x - c->ox); out[1] = (int)floorf(y - c->oy);
     out[2] = (int)ceilf(x + w - c->ox); out[3] = (int)ceilf(y + h - c->oy);
 }
@@ -162,7 +172,9 @@ static void paint_bg_image(page_t *pg, canvas_t *c, const style_t *st, float x, 
     }
     if (iw < 1 || ih < 1 || iw > 8192 || ih > 8192) return;
     int siw = (int)(iw + 0.5f), sih = (int)(ih + 0.5f);
-    const u32 *px = img_scaled(im, siw, sih);
+    int piw = (int)(siw * c->s + 0.5f), pih = (int)(sih * c->s + 0.5f);
+    if (piw < 1 || pih < 1 || piw > 8192 || pih > 8192) return;
+    const u32 *px = img_scaled(im, piw, pih);
     if (!px) return;
     float px0 = x + len_px(st->bg_pos[0], w - iw, 0) ;
     float py0 = y + len_px(st->bg_pos[1], h - ih, 0);
@@ -176,9 +188,9 @@ static void paint_bg_image(page_t *pg, canvas_t *c, const style_t *st, float x, 
     if (ry) while (sy0 > y) sy0 -= sih;
     int guard = 0;
     for (float yy = sy0; yy < y + h && guard < 4000; yy += sih) {
-        if (yy + sih >= c->oy + c->clip[1] && yy <= c->oy + c->clip[3])
+        if ((yy + sih) * c->s >= c->oy + c->clip[1] && yy * c->s <= c->oy + c->clip[3])
             for (float xx = sx0; xx < x + w && guard < 4000; xx += siw) {
-                cv_image(c, px, siw, sih, xx, yy, clip[0], clip[1], clip[2], clip[3]);
+                cv_image(c, px, piw, pih, xx, yy, clip[0], clip[1], clip[2], clip[3]);
                 guard++;
                 if (!rx) break;
             }
@@ -227,15 +239,15 @@ static void paint_box_decor(page_t *pg, canvas_t *c, box_t *b, float x, float y)
     if (st->bg_color >> 24) cv_fill_rrect(c, x, y, w, h, r, st->bg_color);
     if (st->bg_grad) {
         if (st->grad_dir == 0) {
-            int n = (int)h; if (n > 2000) n = 2000;
+            int n = (int)(h * c->s); if (n > 2000) n = 2000;
             for (int i = 0; i < n; i++) {
                 float t = n > 1 ? (float)i / (n - 1) : 0;
                 float sy = y + h * i / n;
-                if (sy - c->oy > c->clip[3] || sy + h / n - c->oy < c->clip[1]) continue;
+                if (sy * c->s - c->oy > c->clip[3] || (sy + h / n) * c->s - c->oy < c->clip[1]) continue;
                 cv_fill(c, x, sy, w, h / n + 0.5f, lerp_color(st->grad_from, st->grad_to, t));
             }
         } else {
-            int n = (int)w; if (n > 2000) n = 2000;
+            int n = (int)(w * c->s); if (n > 2000) n = 2000;
             for (int i = 0; i < n; i++) {
                 float t = n > 1 ? (float)i / (n - 1) : 0;
                 cv_fill(c, x + w * i / n, y, w / n + 0.5f, h, lerp_color(st->grad_from, st->grad_to, t));
@@ -290,7 +302,7 @@ static void draw_text(canvas_t *c, const style_t *st, float x, float base, const
     font_t *f = style_font(st);
     int clip[4] = { c->clip[0], c->clip[1], c->clip[2], c->clip[3] };
     u32 color = st->color;
-    if (n) font_draw(f, c->px, c->w, c->h, c->stride, clip, x - c->ox, base - c->oy, s, n, color,
+    if (n) font_draw(f, c->s, c->px, c->w, c->h, c->stride, clip, x * c->s - c->ox, base * c->s - c->oy, s, n, color,
                      st->letter_spacing, st->italic, c->alpha);
     if (st->deco) {
         u32 dc = st->deco_color ? st->deco_color : color;
@@ -330,9 +342,9 @@ static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) 
     /* the <video> the platform's player plays: its picture, letterboxed in the box */
     if (b->rkind == 6 && b->el && b->el == pg->media_el && g_web.video_frame && lxb_dom_element_tag_id(b->el) == LXB_TAG_VIDEO) {
         int fw = 0, fh = 0;
-        const u32 *px = g_web.video_frame(g_web.ctx, (int)cw, (int)ch, &fw, &fh);
+        const u32 *px = g_web.video_frame(g_web.ctx, (int)(cw * c->s), (int)(ch * c->s), &fw, &fh);
         cv_fill(c, cx, cy, cw, ch, 0xFF000000u);
-        if (px && fw > 0 && fh > 0) cv_image(c, px, fw, fh, cx + (cw - fw) / 2, cy + (ch - fh) / 2, clip[0], clip[1], clip[2], clip[3]);
+        if (px && fw > 0 && fh > 0) cv_image(c, px, fw, fh, cx + (cw - fw / c->s) / 2, cy + (ch - fh / c->s) / 2, clip[0], clip[1], clip[2], clip[3]);
         return;
     }
     web_img_t *im = b->img;
@@ -346,7 +358,7 @@ static void paint_replaced(page_t *pg, canvas_t *c, box_t *b, float x, float y) 
                 dw = im->w * s; dh = im->h * s;
                 dx = cx + (cw - dw) / 2; dy = cy + (ch - dh) / 2;
             }
-            int iw = (int)(dw + 0.5f), ih = (int)(dh + 0.5f);
+            int iw = (int)(dw * c->s + 0.5f), ih = (int)(dh * c->s + 0.5f);
             if (b->rkind == 6 && b->el && lxb_dom_element_tag_id(b->el) == LXB_TAG_VIDEO) cv_fill(c, cx, cy, cw, ch, 0xFF000000u);
             if (iw > 0 && ih > 0 && iw <= 8192 && ih <= 8192) {
                 const u32 *px = img_scaled(im, iw, ih);
@@ -474,7 +486,7 @@ static void paint_frags(page_t *pg, canvas_t *c, box_t *b, float x, float y, sta
         if (bw[3] > 0) cv_fill(c, dx, y + d->y, bw[3], d->h, st->border_color[3]);
         if (bw[1] > 0) cv_fill(c, dx + dw - bw[1], y + d->y, bw[1], d->h, st->border_color[1]);
     }
-    float top = c->oy + c->clip[1], bottom = c->oy + c->clip[3];
+    float top = (c->oy + c->clip[1]) / c->s, bottom = (c->oy + c->clip[3]) / c->s;
     for (u32 i = 0; i < b->nfrag; i++) {
         frag_t *f = &b->frags[i];
         if (f->atomic) {

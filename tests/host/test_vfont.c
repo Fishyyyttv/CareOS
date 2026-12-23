@@ -22,6 +22,24 @@ static void put(void *u, i32 x, i32 y, const u8 *cov, i32 w, i32 h) {
     if (!b->n || y + h > b->y1) b->y1 = y + h;
     b->n++;
 }
+/* Where the ink of each letter is, in 1/64 px. */
+typedef struct { i32 at[64]; u32 n; } ink_t;
+static void ink(void *u, i32 x, i32 y, const u8 *cov, i32 w, i32 h) {
+    ink_t *k = u; i64 sum = 0, m = 0; (void)y;
+    for (i32 i = 0; i < w * h; i++) { sum += cov[i]; m += (i64)cov[i] * ((x + i % w) * 64 + 32); }
+    assert(sum && k->n < 64); k->at[k->n++] = (i32)(m / sum);
+}
+/* Made as wide as asked, the letters stay evenly spaced: no two gaps differ by more than a quarter of a pixel and a bit. */
+static void test_wide(void) {
+    static const char S[] = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn";
+    for (i32 px = 9; px < 40; px += 3) for (i32 more = -200; more <= 900; more += 73) {
+        i32 w = vfont_width(VF_UI, px, 0, S, 0xFFFFFFFFu) * 64 + more; ink_t k = { .n = 0 };
+        vfont_draw_wide(VF_UI, px, 0, 1000, 50, S, 0xFFFFFFFFu, w, ink, &k); assert(k.n == 40);
+        i32 lo = 1 << 30, hi = 0; for (u32 i = 1; i < k.n; i++) { i32 g = k.at[i] - k.at[i - 1]; if (g < lo) lo = g; if (g > hi) hi = g; }
+        assert(hi - lo <= 20);
+        i32 want = (i32)((i64)w * 39 / 40), is = k.at[39] - k.at[0]; assert(is - want <= 24 && want - is <= 24);
+    }
+}
 int main(void) {
     vglyph_t g; vmetrics_t m;
     assert(!vfont_metrics(VF_UI, 20, &m));                                /* nothing loaded yet */
@@ -102,6 +120,7 @@ int main(void) {
         assert(g.w != m_.w || g.h != m_.h);
     }
 
+    test_wide();
     /* Kept: the same again draws nothing new. The store never outgrows its limit. */
     u32 bytes, n, made, again;
     vfont_width(VF_UI, 33, 0, "The same words", ALL);

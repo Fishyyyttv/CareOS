@@ -49,6 +49,9 @@ const char        *font_choice_label(u32 pos);
 u32                font_choice_reg(u32 pos);            /* position -> registry index */
 u32                font_choice_pos(u32 reg);            /* registry index -> position */
 
+/* Which outline (VF_*, gui/vfont.h) a ready-made face was drawn from; false: none. */
+bool               font_outline(const font_face_t *f, u32 *vf);
+
 /* Draw / measure with an explicit face (gui/gfx.c); the role API in
  * gui/font_roles.c is built on these. (x,y) is the top-left of the line. */
 void gfx_str_face(i32 x, i32 y, const char *s, u32 fg, const font_face_t *f);

@@ -3,16 +3,18 @@
 # one machine per script in qa/linux/desk/, all at the same time, and checks what
 # the scripts check (gui/wl/wl_qa.c). "# want RE" / "# never RE" lines look at the
 # serial log. As root: bash qa/linux/wl.sh [SCRIPT...]     logs: /tmp/wlq/NAME.log
-SRC=/mnt/d/careos_work/linux; B=/root/cs/linux; Q=/tmp/wlq; mkdir -p $Q; cd "$SRC" || exit 1
+SRC=$(cd "$(dirname "$0")/../.." && pwd); N=$(basename "$SRC"); B=/root/cs/$N; Q=/tmp/wlq; [ $N = linux ] || Q=$Q-$N      # each worktree has its own build and logs
+LI=$B; [ -f $B/careos-linux.img ] || LI=/root/cs/linux                 # the Linux disk is only read: worktrees share it
+mkdir -p $Q; cd "$SRC" || exit 1
 [ -n "$NO_BUILD" ] || BUILD_ONLY=1 bash qa/linux/run.sh 1 LINUX_SELFTEST=0 QA_WL=1 > $Q/build.log 2>&1 || { grep -E '(error|undefined|check-colors).*' $Q/build.log | cut -c1-240 | sort -u | head -30; exit 1; }
 grep -E 'gui/wl.*warning' $Q/build.log | cut -c1-200
-IMG=/mnt/d/careos_work/linux-root/careos-linux.img; [ "$IMG" -nt $B/careos-linux.img ] && cp --sparse=always "$IMG" $B/careos-linux.img
+IMG=/mnt/d/careos_work/linux-root/careos-linux.img; [ $LI = $B ] && [ "$IMG" -nt $B/careos-linux.img ] && cp --sparse=always "$IMG" $B/careos-linux.img
 [ -f $B/careos.img ] || truncate -s 64M $B/careos.img
 one() {
   n=$1; at=; f=${n%%@*}; log=$Q/$n.log;                    # NAME@1 NAME@2: the same script twice
   rm -f "$log" "$Q/$n.sock"; tr -d '\r' < "qa/linux/desk/$f.txt" > "$Q/$n.txt"
   mem=$(sed -n 's/^# mem //p' "$Q/$n.txt")
-  li=$(sed -n 's/^# linux //p' "$Q/$n.txt"); lin=(-drive file=$B/${li:-careos-linux.img},format=raw,if=virtio,snapshot=$(grep -q '^# keep' "$Q/$n.txt" && echo off || echo on)); grep -q '^# ahci' "$Q/$n.txt" && lin=(-drive file=$B/${li:-careos-linux.img},format=raw,if=none,id=lxd,snapshot=on -device ide-hd,drive=lxd,bus=ahci0.1); grep -q '^# nolinux' "$Q/$n.txt" && lin=()      # a machine without the Linux disk
+  li=$(sed -n 's/^# linux //p' "$Q/$n.txt"); lin=(-drive file=$LI/${li:-careos-linux.img},format=raw,if=virtio,snapshot=$(grep -q '^# keep' "$Q/$n.txt" && echo off || echo on)); grep -q '^# ahci' "$Q/$n.txt" && lin=(-drive file=$LI/${li:-careos-linux.img},format=raw,if=none,id=lxd,snapshot=on -device ide-hd,drive=lxd,bus=ahci0.1); grep -q '^# nolinux' "$Q/$n.txt" && lin=()      # a machine without the Linux disk
   cad=$B/careos.img; if grep -q '^# ext2' "$Q/$n.txt"; then cad=$Q/$n.ext2; rm -f $cad; truncate -s 160M $cad; mkfs.ext2 -q -F -O ^resize_inode -b 1024 -I 128 -L CareOS $cad 159000; fi   # CareOS's own disk as `make` makes it
   snd=(); grep -qE '^# (tone |record)' "$Q/$n.txt" && { rm -f $Q/$n.wav; snd=(-audiodev wav,id=snd,path=$Q/$n.wav -device AC97,audiodev=snd); }      # what the speakers would play
   qemu-system-x86_64 -m ${mem:-2048}M -smp ${CPUS:-6} -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \

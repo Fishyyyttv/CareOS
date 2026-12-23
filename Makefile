@@ -376,7 +376,7 @@ C_SRC     := kernel/kernel.c       \
              gui/motion.c          \
              gui/desktops.c        \
              gui/flows.c           \
-             gui/snapmath.c gui/flowsave.c gui/wm_session.c gui/snap_assist.c gui/alttab.c gui/hang.c \
+             gui/snapmath.c gui/barpeek.c gui/winfit.c gui/flowsave.c gui/wm_session.c gui/snap_assist.c gui/alttab.c gui/hang.c \
              gui/shellprefs.c      \
              gui/hue.c             \
              gui/overview_layout.c \
@@ -1028,6 +1028,11 @@ $(HOST_TEST_DIR)/test_monstat: apps/monstat.h
 HT_SRC_hue := gui/hue.c
 HOST_TESTS    += overview_layout snapmath flowsave
 HT_SRC_snapmath := gui/snapmath.c
+HOST_TESTS    += barpeek winfit
+HT_SRC_barpeek := gui/barpeek.c
+HT_SRC_winfit := gui/winfit.c
+$(HOST_TEST_DIR)/test_barpeek: gui/barpeek.h
+$(HOST_TEST_DIR)/test_winfit: gui/winfit.h
 HT_SRC_flowsave := gui/flowsave.c
 $(HOST_TEST_DIR)/test_snapmath: gui/snapmath.h
 $(HOST_TEST_DIR)/test_flowsave: gui/flowsave.h

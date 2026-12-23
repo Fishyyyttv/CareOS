@@ -260,16 +260,21 @@ const char *web_page_title(web_page_t *pg) { return pg ? pg->title : ""; }
 int web_page_blocked(web_page_t *pg) { return pg ? pg->blocked : 0; }
 const char *web_page_url(web_page_t *pg) { return pg ? pg->url : ""; }
 
+void web_page_zoom(web_page_t *pg, float z) { if (pg) pg->zoom = z; }
+static float zoom_of(const web_page_t *pg) { return pg && pg->zoom > 0 ? pg->zoom : 1.0f; }
+
 void web_page_paint(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int sx, int sy) {
+    float z = zoom_of(pg);
     if (pg) pg->scroll_y = sy;
-    canvas_t c = { px, cw, ch, stride, sx, sy, { 0, 0, cw, ch }, 1.0f };
+    canvas_t c = { px, cw, ch, stride, (int)floorf(sx * z + 0.5f), (int)floorf(sy * z + 0.5f), { 0, 0, cw, ch }, 1.0f, z };
     paint_page(pg, &c);
 }
 
 void web_page_paint_region(web_page_t *pg, uint32_t *px, int cw, int ch, int stride, int rx, int ry, int scroll) {
     if (!pg || cw <= 0 || ch <= 0) return;
     pg->scroll_y = scroll;                 /* fixed boxes stay where the viewport has them */
-    canvas_t c = { px, cw, ch, stride, rx, scroll + ry, { 0, 0, cw, ch }, 1.0f };
+    float z = zoom_of(pg);
+    canvas_t c = { px, cw, ch, stride, rx, (int)floorf(scroll * z + 0.5f) + ry, { 0, 0, cw, ch }, 1.0f, z };
     paint_page(pg, &c);
 }
 

@@ -17,6 +17,7 @@
 #include "kernel.h"
 #include "gui.h"
 #include "canvas.h"
+#include "careshell.h"
 #include "flowsave.h"
 #include "snapmath.h"
 #include "damage.h"
@@ -70,6 +71,8 @@ static u32 stack_order(window_t **out, int flow) {
 /* The window as a record: its floating rectangle and how it is placed. */
 static void to_record(window_t *w, fsv_win_t *r) {
     kmemset(r, 0, sizeof *r);
+    bool full = w->fullscreen, max = full ? w->fs_max : w->maximized;        /* full screen is not kept, but what was before it is */
+    u8 snap = full ? w->fs_snap : w->snap;
     rect_t g = (w->maximized || w->snap) ? w->restore_rect
              : (w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect);
     if (w->anim_kind == WM_ANIM_MINIMIZE || w->anim_kind == WM_ANIM_RESTORE || w->anim_kind == WM_ANIM_OPEN)
@@ -80,15 +83,16 @@ static void to_record(window_t *w, fsv_win_t *r) {
     r->app = (u16)w->app; r->flow = (u8)flow;
     r->x = g.x - ox; r->y = g.y - oy; r->w = g.w; r->h = g.h;
     r->flags = (u8)((w->minimized || w->anim_kind == WM_ANIM_MINIMIZE ? FSV_MIN : 0) |
-                    (w->maximized ? FSV_MAX : 0) | (w->focused ? FSV_FOCUS : 0));
-    r->snap = w->maximized ? 0 : w->snap;
+                    (max ? FSV_MAX : 0) | (w->focused ? FSV_FOCUS : 0));
+    r->snap = max ? 0 : snap;
     kstrncpy(r->title, w->title, sizeof r->title - 1);
     session_doc(w, r->doc, sizeof r->doc);
 }
 
 /* Floating rectangle on this screen: the size it had, kept on screen. */
 static rect_t fit_rect(app_id_t app, i32 x, i32 y, i32 w, i32 h) {
-    i32 sw = (i32)SCREEN_W, uh = (i32)SCREEN_H - (i32)TASKBAR_H;
+    rect_t room = shell_free();
+    i32 sw = room.w, uh = room.h;
     i32 mnw, mnh; app_min_size(app, &mnw, &mnh);
     if (w < mnw) w = mnw;
     if (h < mnh) h = mnh;

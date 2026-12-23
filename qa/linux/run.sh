@@ -4,8 +4,8 @@
 # Usage (from Windows; root for /dev/kvm): wsl -d Ubuntu -u root -- bash /mnt/d/careos_work/linux/qa/linux/run.sh [timeout_s] [extra make vars]
 # Stops early once serial matches $DONE (default "[linux-test] done").
 set -e
-SRC=/mnt/d/careos_work/linux
-B=/root/cs/linux
+SRC=$(cd "$(dirname "$0")/../.." && pwd)
+B=/root/cs/$(basename "$SRC")
 T=${1:-180}; shift || true
 mkdir -p "$B"; t0=$(date +%s)
 rsync -a --delete --exclude .git --exclude .superpowers --exclude 'tests/linux/bin' \
@@ -21,12 +21,14 @@ if [ "$(cat .qa-vars 2>/dev/null)" != "flags: $*" ]; then
   echo "flags: $*" > .qa-vars
 fi
 mkdir -p tests/linux/bin
+if [ -z "$BUILD_ONLY" ] || [ ! -f tests/linux/bin/x_ca ]; then           # a build alone leaves another run's server be
 OLD=$(cat /tmp/lxqa-net.pid 2>/dev/null || true)                    # our own server, left behind by an interrupted run
 if [ -n "$OLD" ] && tr '\0' ' ' < "/proc/$OLD/cmdline" 2>/dev/null | grep -q qa/linux/netserver.py; then kill "$OLD"; sleep 0.3; fi
 python3 "$SRC/qa/linux/netserver.py" tests/linux/bin > /tmp/lxqa-net.log 2>&1 &
 NPID=$!; echo $NPID > /tmp/lxqa-net.pid; trap 'kill $NPID 2>/dev/null' EXIT
 for i in $(seq 50); do grep -q ready /tmp/lxqa-net.log && break; sleep 0.1; done
 grep -q ready /tmp/lxqa-net.log || { echo '[qa] the test server did not start'; tail -3 /tmp/lxqa-net.log; exit 1; }
+fi
 make -j12 LINUX_TESTS=1 LINUX_SELFTEST=1 QA_AUTOLOGIN=1 "$@" > build.log 2>&1 || { tail -40 build.log; exit 1; }
 echo "[qa] build $(( $(date +%s) - t0 ))s"; t0=$(date +%s)
 [ -n "$BUILD_ONLY" ] && exit 0

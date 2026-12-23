@@ -1,0 +1,39 @@
+# nolinux
+# windows open inside the room, never under a bar; a new resolution keeps them there
+launch 3
+wait 600
+fit
+launch 9
+wait 600
+fit
+launch 14
+wait 600
+fit
+launch 19
+wait 600
+fit
+win max
+wait 400
+fit
+win left
+wait 400
+fit
+shot size_1080
+res 1280 720
+wait 800
+fit
+shot size_720
+launch 13
+wait 600
+fit
+launch 25
+wait 600
+fit
+launch 2
+wait 600
+fit
+res 1920 1080
+wait 800
+fit
+is floating
+shot size_back

@@ -104,8 +104,10 @@ static bool settled(bool holds, u32 now, u32 patience, const char *got) {
     say(holds ? "ok: " : "FAIL: ", holds ? 0 : got);
     return true;
 }
+#include "wl_qa_win.inc"
 static bool step(u32 now) {                                 /* true: on to the next line */
     const char *p = s_line; char got[96]; window_t *w = front();
+    { int r = step_win(&p, now); if (r) return r == 2; }
     if (word(&p, "start") || word(&p, "term")) {
         bool term = s_line[0] == 't';
         static char l[256], out[2048]; kstrncpy(l, p, sizeof l - 1);

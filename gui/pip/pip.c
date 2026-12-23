@@ -179,8 +179,12 @@ void pip_draw(i32 x, i32 y, u32 size, u32 mood, bool still) {
         p.look_y = (i8)(dy > 40 ? 4 : dy < -40 ? -4 : dy * 4 / 40);
     }
     pip_frame_t f;
-    if (!pip_sprite_get(&g_b.look, &p, size, &f)) return;
+    i32 w = (i32)size, h = w;
+    gfx_zoom_box(&x, &y, &w, &h);                   /* enlarged: a sprite of the size it will have */
+    if (!pip_sprite_get(&g_b.look, &p, (u32)w, &f)) return;
+    u32 z = gfx_zoom_pause();
     gfx_blend_argb(x - f.ox, y - f.oy, f.px, f.w, f.h);
+    gfx_zoom_resume(z);
 }
 
 void pip_cameo(rect_t r, u32 kind) {
