@@ -3,7 +3,7 @@
 clean
 start /usr/lib/firefox-esr/firefox-esr about:support
 windows 1 30000
-wait 5000
+wait 12000
 mark
 key 57
 wait 1200

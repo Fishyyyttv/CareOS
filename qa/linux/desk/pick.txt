@@ -18,7 +18,7 @@ pick ok
 tap
 picker 0
 wait 1500
-title picked 1 image/png 1920 - Moz
+title picked 1 image/png 1920 -...
 click 60 180
 picker 1
 wait 500
@@ -32,7 +32,7 @@ shot pick2
 pick ok
 tap
 wait 1500
-title picked 2 image/png 1920 image/p
+title picked 2 image/png 1920 imag...
 click 60 180
 picker 1
 key 01

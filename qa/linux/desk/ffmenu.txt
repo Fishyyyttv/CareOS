@@ -3,7 +3,7 @@
 start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/use
 windows 1 30000
 wait 10000
-title Use
+title Use - Mozilla Firefox
 click 300 180 1
 popups 1
 key 1

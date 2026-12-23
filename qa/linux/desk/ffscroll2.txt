@@ -1,0 +1,11 @@
+# mem 4096
+# scrolling a page from this PC, Firefox settled: four readings (compare builds with it)
+clean
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/long
+windows 1 30000
+wait 15000
+move 700 500
+scrollfps 1
+scrollfps 1
+scrollfps 1
+scrollfps 1

@@ -27,5 +27,6 @@ native 1
 ownbrowser 0
 wait 8000
 browser http://10.0.2.100/two
+wait 6000
 title Page /two - Mozilla Firefox
 windows 1

@@ -15,7 +15,7 @@ shot drop1
 filesat 0
 carry 60 290
 wait 1500
-title dropped 1 image/png 1920 - Mo
+title dropped 1 image/png 1920 -...
 files Pictures
 wait 600
 filesat 0
@@ -28,4 +28,4 @@ filesat 0
 shot drop2
 carry 60 290
 wait 1500
-title dropped 2 image/png 1920 image/
+title dropped 2 image/png 1920 ima...

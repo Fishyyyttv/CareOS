@@ -424,8 +424,9 @@ static void work(int i) {
         int focus = -1;
         if (s_focus.e == i) for (u32 k = 0; k < now->n; k++) if (now->it[k].node == s_focus.node && now->it[k].row == s_focus.row) focus = (int)k;
         wdraw_t d = { now, s_hover.e == i ? s_hover.item : -1, focus, s_typed, g->img, 0 };
-        /* A rounded edge or a shadow may reach a pixel over its box. */
-        box = rect_make(box.x - 1, box.y - 1, box.w + 2, box.h + 2);
+        /* A rounded edge or a shadow may reach a pixel over its box, a letter as much as an eighth of its height. */
+        i32 over = 1 + box.h / 8;
+        box = rect_make(box.x - over, box.y - over, box.w + 2 * over, box.h + 2 * over);
         wdraw_box(&d, box, g->px);
         load_us = d.load_us;
         box = cut(box, rect_make(0, 0, r.w, r.h));

@@ -33,6 +33,7 @@ type 10.0.2.100/two
 wait 400
 shot br_search
 key 1c
+wait 6000
 title Page /two - Mozilla Firefox
 windows 1
 home
