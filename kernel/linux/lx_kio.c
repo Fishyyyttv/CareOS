@@ -45,6 +45,15 @@ struct lx_sock *lxk_accept(struct lx_sock *s, u32 *session) {
     return n;
 }
 void lxk_close(struct lx_sock *s) { lx_sock_release(s); }
+void lxk_wait(struct lx_sock *const *s, u32 n, u32 until) {
+    bool ready = false;
+    u64 f = lx_irq_save();                                 /* from the look to the sleep: no wake-up is lost */
+    for (u32 i = 0; i < n; i++) if (s[i]) { lx_waitq_add(&s[i]->wq); ready |= (s[i]->ops->poll(s[i]) & (LX_POLLIN | LX_POLLHUP | LX_POLLERR)) != 0; }
+    if (!ready) task_block_timed(until ? until : 1);
+    task_yield();
+    for (u32 i = 0; i < n; i++) if (s[i]) lx_waitq_del(&s[i]->wq);
+    lx_irq_restore(f);
+}
 
 i64 lxk_send(struct lx_sock *s, const u8 *b, u32 n, const lx_fd_t *fds, u32 nfds) {
     lx_skout_t o; kmemset(&o, 0, sizeof o);

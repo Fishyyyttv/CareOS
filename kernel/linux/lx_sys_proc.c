@@ -291,7 +291,7 @@ static i64 sleep_ms(u64 ms, u64 urem) {
     if (!dl) dl = 1;
     for (;;) {
         u64 fl; IRQ_OFF(fl);
-        u32 now = timer_ms();
+        u32 now = timer_ms_fine();
         if ((i32)(now - dl) >= 0) { IRQ_ON(fl); return 0; }
         if (lx_signal_pending_interrupts()) {
             IRQ_ON(fl);

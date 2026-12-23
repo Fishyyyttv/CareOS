@@ -86,6 +86,7 @@ typedef struct tcb {
     bool high;              /* runs before everyone else (sched_pick.h) */
     u32  wake_at;           /* timed block: timer_ms() deadline, 0 = none */
     sched_use_t use;        /* Linux threads: light sleepers go first */
+    bool fine;               /* wake_at counts between the ticks too */
     u8   beat;              /* ticks it still goes first: task_rest_until */
     bool glance;            /* this timed wake only looks around: no hurry */
 
@@ -227,6 +228,7 @@ void signal_send(u32 task_id, u32 sig) {
 }
 
 static sched_row_t s_row;
+static u64 s_lent;                                  /* the time others had since the desktop's beat began */
 static u64 s_far[MAX_TASKS], s_far_low;             /* the same as below for time on the other processors: a reckoning of its own */
 static u64 s_used[MAX_TASKS], s_low, s_since, s_ticklen = 1000000;      /* processor time, in TSC cycles */
 static inline u64 tsc(void) { u32 lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
@@ -234,6 +236,7 @@ static void charge(const registers_t *r, bool tick) {                /* the time
     static u64 last; u64 now = tsc();
     if (tick) { u64 d = now - last; if (last && d < s_ticklen * 64) s_ticklen = s_ticklen - s_ticklen / 16 + d / 16; last = now; }
     bool idled = r && !(r->cs & 3) && r->rip > 0x1000 && *(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4;
+    if (current_task && tasks[0].beat && tasks[0].state == TASK_READY && now > s_since) s_lent += now - s_since;
     if (!idled && now > s_since) { s_used[current_task] += now - s_since; if (tasks[current_task].burst) s_far[current_task] += now - s_since; }      /* its processor there is kept for it */
     s_since = now;
 }
@@ -347,6 +350,7 @@ bool sched_apart(void) { return s_idle != NOBODY; }
 static void bring(u32 i) { (void)i; }
 static bool sched_apart(void) { return false; }
 #endif
+static u32 s_ring;                                  /* when the own timer rings; 0: it is not set */
 static void scheduler_run(registers_t *r, int why) {
     const bool hardware_tick = why == RUN_TICK;
     (void)r;
@@ -366,6 +370,10 @@ static void scheduler_run(registers_t *r, int why) {
     /* Deliver pending fatal signals to ANY task (a blocked task is never `cur`),
      * and wake timed sleepers whose deadline has passed. Task 0 is the desktop:
      * no signal ends it, but it may sleep. */
+    const u32 now = timer_ms(), fine = timer_ms_fine();
+#ifdef CAREOS_SMP
+    u32 soon = 0;
+#endif
     for (u32 i = 0; i < task_count; i++) {
         tcb_t *t = &tasks[i];
         if (i && t->state != TASK_DEAD && !t->held && (t->pending_signals & ((1u << SIGKILL) | (1u << SIGTERM)))) {
@@ -375,12 +383,22 @@ static void scheduler_run(registers_t *r, int why) {
             ipc_task_exit((int)i);
             t->state           = TASK_DEAD;
         }
-        if (t->state == TASK_BLOCKED && t->wake_at && (i32)(timer_ms() - t->wake_at) >= 0) {
+        if (t->state == TASK_BLOCKED && t->wake_at && (i32)((t->fine ? fine : now) - t->wake_at) >= 0) {
             t->wake_at = 0;
             t->state   = TASK_READY;
             if (!t->glance) woke(i); else placed(i);
         }
+#ifdef CAREOS_SMP
+        else if (t->state == TASK_BLOCKED && t->wake_at && t->fine && (!soon || (i32)(t->wake_at - soon) < 0)) soon = t->wake_at;
+#endif
     }
+#ifdef CAREOS_SMP
+    /* The next one due before the tick after this: the processor's own timer rings then. */
+    if (apart && soon && soon != s_ring && soon - fine <= 1000u / PIT_HZ) {
+        u32 us = (soon - fine) * 1000 - (u32)(timer_us() % 1000);
+        if (smp_fine_arm(us < 100 || us > 4000 ? 100 : us)) s_ring = soon;
+    }
+#endif
     if (cur->pending_signals & (1u << SIGINT)) {
         cur->pending_signals &= ~(1u << SIGINT);
         kb_push_char(0x03);  /* ETX → shell sees Ctrl+C */
@@ -397,7 +415,8 @@ static void scheduler_run(registers_t *r, int why) {
     bool favour = sched_row_ok(&s_row);
     for (u32 i = 0; i < task_count; i++)
         view[i] = tasks[i].at_user || i == s_idle ? 0u : (u8)((tasks[i].state == TASK_READY || tasks[i].state == TASK_RUNNING ? SCHED_RUNNABLE : 0u) |
-                       (tasks[i].high || tasks[i].beat || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u));
+                       (tasks[i].high || tasks[i].beat || (favour && light(&tasks[i])) ? SCHED_HIGH : 0u) | (tasks[i].beat && !tasks[i].high ? SCHED_BEATS : 0u));
+    if (s_lent < SCHED_LEND(s_ticklen)) sched_lend(view, task_count);
 
     bool over = true;
     if (why == RUN_WOKEN && cur->state == TASK_RUNNING && !idling) {
@@ -491,8 +510,11 @@ static void bsp_idle(void) {
     }
 }
 static void bsp_ipi(registers_t *r) { smp_bsp_eoi(); scheduler_run(r, RUN_WOKEN); }
+static void bsp_fine(registers_t *r) { smp_bsp_eoi(); s_ring = 0; scheduler_run(r, RUN_WOKEN); }
 void smp_bsp_stub(void);
 __asm__(".global smp_bsp_stub\nsmp_bsp_stub:\n  pushq $0\n  pushq $0xF1\n  jmp isr_common_stub\n");
+void smp_fine_stub(void);
+__asm__(".global smp_fine_stub\nsmp_fine_stub:\n  pushq $0\n  pushq $0xF2\n  jmp isr_common_stub\n");
 /* From now on programs run on the other processors, if there are any. */
 void sched_go_apart(void) {
     if (!smp_user_cpus()) return;
@@ -501,6 +523,8 @@ void sched_go_apart(void) {
     tasks[i].state = TASK_BLOCKED;                                   /* picked when nobody is runnable, never otherwise */
     idt_set_gate(SMP_VEC_BSP, (u32)(uintptr_t)smp_bsp_stub, GDT_CODE_SEG, 0x8E);
     register_interrupt_handler(SMP_VEC_BSP, (isr_handler_t)bsp_ipi);
+    idt_set_gate(SMP_VEC_FINE, (u32)(uintptr_t)smp_fine_stub, GDT_CODE_SEG, 0x8E);
+    register_interrupt_handler(SMP_VEC_FINE, (isr_handler_t)bsp_fine);
     smp_spin = s_ticklen / 20;                                       /* 0.2 ms */
     __asm__ volatile ("" ::: "memory");
     s_idle = (u32)i;
@@ -514,6 +538,9 @@ void hang_irq(registers_t *r);          /* gui/hang.c: interrupts an app call th
 void careshell_irq(registers_t *r);     /* gui/careshell.c: the same for the desktop's own UI */
 void scheduler_tick(registers_t *r) {
     timer_tick_advance();
+#ifdef CAREOS_SMP
+    if (sched_apart()) smp_fine_tick();
+#endif
     hang_irq(r);
     careshell_irq(r);
     scheduler_run(r, RUN_TICK);
@@ -736,11 +763,12 @@ bool task_restart(int idx, task_func_t fn) {
     return true;
 }
 
-void task_rest_until(u32 ms) { tasks[current_task].beat = SCHED_BEAT; task_sleep_until(ms); }
+void task_rest_until(u32 ms) { tasks[current_task].beat = SCHED_BEAT; if (!current_task) s_lent = 0; task_sleep_until(ms); }
 void task_sleep_until(u32 ms) {
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     tasks[current_task].wake_at = ms ? ms : 1u;        /* 0 means "not timed" */
+    tasks[current_task].fine    = false;
     tasks[current_task].state   = TASK_BLOCKED;
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     task_yield();
@@ -762,6 +790,7 @@ bool task_wait_irq(volatile bool *flag, u32 ms) {
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     for (u32 end = timer_ms() + ms; !*flag && (i32)(end - timer_ms()) > 0;) {
         tasks[current_task].wake_at = end ? end : 1u;
+        tasks[current_task].fine = false;
         tasks[current_task].state = TASK_BLOCKED;
         task_yield();
     }
@@ -998,8 +1027,10 @@ int task_self_index(void) { return (int)current_task; }
  * must have interrupts off and must task_yield() right after. */
 void task_block_timed(u32 deadline_ms) {
     tasks[current_task].wake_at = deadline_ms;
+    tasks[current_task].fine    = false;
     tasks[current_task].state   = TASK_BLOCKED;
 }
+void task_block_fine(u32 deadline_ms) { task_block_timed(deadline_ms); tasks[current_task].fine = true; }
 
 u32 task_sig_pending(int idx) {
     return idx >= 0 && (u32)idx < task_count ? tasks[idx].pending_signals : 0;

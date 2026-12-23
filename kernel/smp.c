@@ -41,7 +41,11 @@ u32  smp_user_cpus(void) { return 0; }
 #define L_SVR   0x0F0
 #define L_ICRL  0x300
 #define L_ICRH  0x310
+#define L_TIMER 0x320
 #define L_LINT0 0x350
+#define L_TINIT 0x380
+#define L_TNOW  0x390
+#define L_TDIV  0x3E0
 #define L_LINT1 0x360
 
 extern void cpu_load_tables(void);
@@ -372,6 +376,26 @@ void smp_user_pull(u32 c) {
 }
 void smp_self_kick(void) { icr_send(bsp_lapic_id, 0x4000 | VEC_BSP); }
 void smp_bsp_eoi(void) { lwr(L_EOI, 0); }
+/* The local timer, for waits that end between two ticks. How fast it counts is
+ * measured against the ticks once. */
+#define FINE_SPAN 64u                    /* ticks */
+static u32 s_fine_at, s_fine_ms;         /* s_fine_ms: counts in a millisecond; 0: not known yet */
+void smp_fine_tick(void) {
+    if (s_fine_ms || !lapic) return;
+    u32 t = timer_get_ticks();
+    if (!s_fine_at) { lwr(L_TDIV, 0x3); lwr(L_TIMER, 0x10000 | SMP_VEC_FINE); lwr(L_TINIT, 0xFFFFFFFFu); s_fine_at = t; return; }      /* by 16, masked */
+    if (t - s_fine_at < FINE_SPAN) return;
+    u32 n = 0xFFFFFFFFu - lrd(L_TNOW), ms = (t - s_fine_at) * (1000u / PIT_HZ);
+    lwr(L_TINIT, 0); lwr(L_TIMER, SMP_VEC_FINE);
+    s_fine_ms = n / ms; if (!s_fine_ms) s_fine_ms = 1;
+    smp_log("[smp] own timer: %u counts in a millisecond\n", s_fine_ms);
+}
+bool smp_fine_arm(u32 us) {
+    if (s_fine_ms < 100) return false;
+    u32 n = (u32)((u64)us * s_fine_ms / 1000);
+    lwr(L_TINIT, n ? n : 1);
+    return true;
+}
 /* Nobody runs in this address space until smp_vm_go: its pages change. */
 u32 smp_vm_stop(u64 cr3) {
     u32 who = 0;

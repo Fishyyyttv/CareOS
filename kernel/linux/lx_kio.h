@@ -10,6 +10,7 @@ struct lx_sock *lxk_listen(const char *path, u32 uid, u32 gid);        /* NULL: 
 struct lx_sock *lxk_connect(const char *path, u32 uid, u32 gid);       /* to a guest's socket, as that person; NULL: nobody listens */
 void lxk_unlisten(struct lx_sock *s, const char *path);
 struct lx_sock *lxk_accept(struct lx_sock *s, u32 *session);           /* NULL: nobody; session of who connected (0: none) */
+void lxk_wait(struct lx_sock *const *s, u32 n, u32 until);            /* sleep until one of them (NULLs are skipped) has something, or timer_ms() is until */
 i64  lxk_send(struct lx_sock *s, const u8 *b, u32 n, const lx_fd_t *fds, u32 nfds);   /* bytes; 0: full; < 0: gone. fds are copied */
 i64  lxk_recv(struct lx_sock *s, u8 *b, u32 n, lx_fd_t **fds, u32 *nfds);             /* bytes; 0: nothing now; < 0: gone. *fds: release with lx_fds_release */
 void lxk_close(struct lx_sock *s);

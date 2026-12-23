@@ -194,6 +194,7 @@ void timer_init(u32 hz);
 u32  timer_get_ticks(void);
 u32  timer_ms(void);
 u64  timer_us(void);                            /* finer than a tick */
+u32  timer_ms_fine(void);                       /* the same clock as timer_ms(), between the ticks too */
 u32  timer_ms_up(void);                         /* timer_ms() rounded up: for the end of a wait */
 void timer_wait(u32 ms);
 void timer_tick_advance(void);
@@ -883,6 +884,7 @@ void signal_send(u32 task_id, u32 sig);
 /* -- Wait queues / IPC hooks (kernel/ipc.c, scheduler.c) ------------------- */
 int  task_self_index(void);
 void task_block_timed(u32 deadline_ms);
+void task_block_fine(u32 deadline_ms);          /* the same, to the millisecond: a program's own wait (timer_ms_fine) */
 u32  task_sig_pending(int idx);
 void task_sig_clear(int idx, u32 mask);
 u32  task_slots_used(void);

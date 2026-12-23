@@ -23,6 +23,7 @@ void smp_selftest(void);             /* CAREOS_BLK_SELFTEST */
 /* Threads of Linux programs on the other processors (only their own code: see
  * kernel/smp.c). For the scheduler, on the BSP, interrupts off. */
 #define SMP_VEC_BSP 0xF1
+#define SMP_VEC_FINE 0xF2            /* the BSP's own timer: someone is due between two ticks */
 #define SMP_PULLED  0xF0             /* int_no of a frame that was only brought back */
 u32  smp_user_cpus(void);            /* how many of them; they are 1 .. n. 0: programs run on the BSP */
 #ifdef CAREOS_SMP
@@ -36,6 +37,8 @@ u64  smp_user_cr2(u32 cpu);
 void smp_user_pull(u32 cpu);         /* bring it back soon */
 void smp_self_kick(void);
 void smp_bsp_eoi(void);
+void smp_fine_tick(void);            /* every tick: measures that timer at first */
+bool smp_fine_arm(u32 us);           /* once, in so many microseconds; false: cannot */
 u32  smp_vm_stop(u64 cr3);           /* around every change that takes something away from a program's pages */
 void smp_vm_go(u32 who);
 #else

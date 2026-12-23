@@ -80,12 +80,12 @@ static i64 wait(lx_vm_t *vm, u64 uaddr, u32 val, u32 deadline, u32 bitset) {
     w->key = key_of(vm, uaddr); w->bitset = bitset; w->woken = false; w->active = true;
     i64 rc = 0;
     while (!w->woken) {
-        u32 now = timer_ms();
+        u32 now = timer_ms_fine();
         if (deadline && (i32)(now - deadline) >= 0) { rc = -LX_ETIMEDOUT; break; }
         if (lx_signal_pending_interrupts()) { rc = -LX_EINTR; break; }
         u32 until = now + 20;                       /* recheck signals now and then */
         if (deadline && (i32)(deadline - until) < 0) until = deadline;
-        task_block_timed(until);
+        if (until == deadline) task_block_fine(until); else task_block_timed(until);
         task_yield();                               /* interrupts stay off until we run again */
     }
     w->active = false;

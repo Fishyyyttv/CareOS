@@ -1,0 +1,8 @@
+# record
+# file sprtt.py
+# want a question
+# want blocks of 5
+livewall 1
+wait 3000
+start /usr/bin/python3 /sprtt.py 6 256
+wait 24000

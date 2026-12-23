@@ -23,7 +23,7 @@ void lx_timer_forget(lx_event_t *e) { u64 f = lx_irq_save(); if (e->armed) unlis
 void lx_timer_arm(lx_event_t *e, u32 due) { e->due = due; e->armed = true; e->tnext = s_timers; s_timers = e; }
 /* Interrupts off. */
 void lx_timer_tick(lx_event_t *e) {
-    u32 now = timer_ms();
+    u32 now = timer_ms_fine();
     if (!e->armed || (i32)(now - e->due) < 0) return;
     u64 n = 1;
     if (e->every) { n += (now - e->due) / e->every; e->due += (u32)n * e->every; }
@@ -34,7 +34,7 @@ void lx_timer_tick(lx_event_t *e) {
 /* The first expiry to come, or `until` when that is earlier; now, once, when
  * one has just passed: whoever waits for it looks again. Interrupts off. */
 u32 lx_timer_soonest(u32 until) {
-    u32 now = timer_ms(); bool passed = false;
+    u32 now = timer_ms_fine(); bool passed = false;
     for (lx_event_t *e = s_timers, *next; e; e = next) {
         next = e->tnext;
         if ((i32)(now - e->due) >= 0) { lx_timer_tick(e); passed = true; }
@@ -66,7 +66,7 @@ static lx_event_t *timer_of(u64 fd, i64 *err) {        /* interrupts off */
 }
 static void spec_of(lx_event_t *e, spec_t *o) {
     lx_timer_tick(e);
-    u32 left = e->armed ? e->due - timer_ms() : 0;
+    u32 left = e->armed ? e->due - timer_ms_fine() : 0;
     if (e->armed && !left) left = 1;
     *o = (spec_t){ e->every / 1000, (i64)(e->every % 1000) * 1000000, left / 1000, (i64)(left % 1000) * 1000000 };
 }

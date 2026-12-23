@@ -1,0 +1,6 @@
+# record
+# file sprtt.py
+# want a question
+# want blocks of 5
+start /usr/bin/python3 -c "exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/sprtt').read())" 6 256
+wait 22000

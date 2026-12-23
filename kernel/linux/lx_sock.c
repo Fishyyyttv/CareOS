@@ -135,7 +135,7 @@ static lx_sock_t *get(u64 fd, i64 *err) {
 /* ── waiting ──────────────────────────────────────────────────────────────── */
 u32 lx_sock_deadline(u32 timeo) { u32 d = timeo ? timer_ms_up() + timeo : 0; return timeo && !d ? 1 : d; }
 int lx_sock_block(lx_sock_t *s, u32 deadline) {
-    if (deadline && (i32)(timer_ms() - deadline) >= 0) return -LX_EAGAIN;
+    if (deadline && (i32)(timer_ms_fine() - deadline) >= 0) return -LX_EAGAIN;
     if (lx_signal_pending_interrupts()) return deadline ? -LX_EINTR : -LX_ERESTARTSYS;
     lx_waitq_add(&s->wq);
     lx_block_slice(deadline);

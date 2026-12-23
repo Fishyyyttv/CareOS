@@ -72,6 +72,15 @@ static inline void sched_use_tick(sched_use_t *u, u32 ms) { sched_use_roll(u, ms
  * only for so many ticks; a longer job then takes turns like the rest. */
 #define SCHED_BEAT 3u
 static inline u8 sched_beat_tick(u8 left) { return left ? (u8)(left - 1) : 0; }
+/* While it does, short jobs may still cut in (who asks the sound server waits for
+ * several of them, one after the other): for so much of a tick altogether. */
+#define SCHED_BEATS 4u               /* with SCHED_HIGH: first only because of its beat */
+#define SCHED_LEND(tick) ((tick) * 3 / 4)
+static inline void sched_lend(u8 *t, u32 n) {
+    bool other = false;
+    for (u32 i = 0; i < n; i++) other |= sched_runs_first(t[i]) && !(t[i] & SCHED_BEATS);
+    if (other) for (u32 i = 0; i < n; i++) if (t[i] & SCHED_BEATS) t[i] &= (u8)~SCHED_HIGH;
+}
 /* A Linux thread's turn: many of them take turns, so it is short (the desktop's
  * own tasks keep 50 ms). */
 #define SCHED_LINUX_MS 8u

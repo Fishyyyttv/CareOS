@@ -1,0 +1,6 @@
+# record
+# file sprtt.py
+# want a question
+# want blocks of 5
+start /usr/bin/python3 /sprtt.py 6 256
+wait 22000

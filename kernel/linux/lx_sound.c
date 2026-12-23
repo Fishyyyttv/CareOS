@@ -59,7 +59,11 @@ static void sound(void) {
             }
             if (k->s) { serve(k); any = true; }
         }
-        task_sleep_until(timer_ms() + (any ? 4 : 40));
+        /* Who asks is answered at once: Spotify waits for answers while it hands its music over, and at one
+         * a turn of the timer it fell behind the music. */
+        struct lx_sock *w[CONS + 1]; w[CONS] = s_listen;
+        for (u32 i = 0; i < CONS; i++) w[i] = s_con[i].s;
+        lxk_wait(w, CONS + 1, timer_ms() + (any ? 4 : 40));
     }
 }
 void lx_sound_start(const char *run, u32 uid, u32 gid) {

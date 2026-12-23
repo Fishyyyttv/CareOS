@@ -11,6 +11,7 @@
  *   carry X Y (what the pointer is on is dragged to there) | there PATH [MIN] (a file of the person's, at least so large)
  *   fps MIN | scrollfps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
 #include "audio_mixer.h"
+#include "care_wallpaper.h"
 #include "wl_careos.h"
 #include "wl_apps.h"
 #ifndef CAREOS_QA_WL
@@ -217,6 +218,7 @@ static bool step(u32 now) {                                 /* true: on to the n
         if (now - s_since < 2000) return false;
         ksprintf(got, "%u ms at most", s_gap); bool ok = s_gap <= (u32)num(&p); if (!ok) s_failed++; say(ok ? "ok: " : "FAIL: ", got); return true;
     }
+    if (word(&p, "livewall")) { ((careos_settings_t *)(uintptr_t)settings_get())->wallpaper = WALLPAPER_CARE + CARE_WALL_LIVE + (u32)num(&p); gui_damage_all_qa(); return true; }     /* livewall STYLE: the background moves */
     if (word(&p, "threads")) { extern void lx_threads_dump(void); lx_threads_dump(); return true; }
     if (word(&p, "slowdisk")) { extern u32 blk_qa_delay; blk_qa_delay = (u32)num(&p); return true; }
     if (word(&p, "home")) { launcher_open = true; gui_damage_all_qa(); return true; }

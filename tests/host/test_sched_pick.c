@@ -88,6 +88,11 @@ int main(void) {
     /* All light ones together: a few ticks in a row, then somebody else has a turn. */
     { sched_row_t r = { 0 }; for (u32 i = 0; i < SCHED_FIRST_ROW; i++) { assert(sched_row_ok(&r)); sched_row_tick(&r, true); sched_row_next(&r, true); }
       assert(!sched_row_ok(&r)); sched_row_next(&r, true); assert(!sched_row_ok(&r)); sched_row_next(&r, false); assert(sched_row_ok(&r)); }
+    /* The desktop in its beat is not interrupted by who takes turns, but lends a moment to who goes first anyway; then it goes on. */
+    { u8 b = R | H | SCHED_BEATS, t[] = { b, R, R }; sched_lend(t, 3); assert(t[0] == b && !sched_preempts(t, 3, 0));
+      u8 s[] = { b, R, R | H }; assert(!sched_preempts(s, 3, 0)); sched_lend(s, 3); assert(sched_preempts(s, 3, 0));
+      u32 back = 0; assert(sched_pick(s, 3, 0, &back, false) == 2);
+      u8 a[] = { b, R, H }; sched_lend(a, 3); assert(sched_pick(a, 3, 2, &back, true) == 0); }
     puts("sched_pick: ok");
     return 0;
 }

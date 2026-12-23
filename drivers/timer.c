@@ -35,6 +35,7 @@ u64 timer_us(void) {
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     return t;
 }
+u32 timer_ms_fine(void) { return (u32)(timer_us() / 1000); }
 /* timer_ms(), but not before now: now + n of this is never early. */
 u32 timer_ms_up(void) { return (u32)((timer_us() + 999) / 1000); }
 

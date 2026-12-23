@@ -36,15 +36,15 @@ void lx_waitq_wake_in(lx_waitq_t *q) {
 /* Sleep until woken, the deadline (timer_ms value, 0 = none) or 20 ms pass.
  * Interrupts must be off; they are off again when this returns. */
 void lx_block_slice(u32 deadline) {
-    u32 look = timer_ms() + 20, until = look;
+    u32 look = timer_ms_fine() + 20, until = look;
     if (deadline && (i32)(deadline - until) < 0) until = deadline;
     until = lx_timer_soonest(until);
     task_glance(until == look);
     if (!until) until = 1;
-    task_block_timed(until);
+    if (until == look) task_block_timed(until); else task_block_fine(until);
     task_yield();
 }
-static bool past(u32 deadline) { return deadline && (i32)(timer_ms() - deadline) >= 0; }
+static bool past(u32 deadline) { return deadline && (i32)(timer_ms_fine() - deadline) >= 0; }
 
 /* ── readiness of one fd ──────────────────────────────────────────────────── */
 enum { POLL_LOOK, POLL_JOIN, POLL_LEAVE };

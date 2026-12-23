@@ -1,0 +1,5 @@
+# record
+# file spwait.py
+# want waits done
+start /usr/bin/python3 /spwait.py
+wait 22000

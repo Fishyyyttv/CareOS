@@ -11,6 +11,7 @@
 #define STREAMS   16u
 #define CHANS     8u
 #define BUF_MAX   1048576u                                  /* bytes waiting in a stream */
+#define LATE_US   40000u                                    /* the card still has more than that when the last of a stream has gone to it */
 #define LEAD_MS   90u                                       /* kept in the mixer: a late turn is not heard */
 #define NORM      0x10000u                                  /* full volume */
 
@@ -24,11 +25,13 @@ enum { F_U8 = 0, F_S16LE = 3, F_S16BE, F_F32LE, F_F32BE, F_S32LE, F_S32BE, F_S24
 
 typedef struct {
     bool used, corked, playing, trig, early, muted; char name[64];
+    u64 empty;                                              /* since when there is nothing left to hand on; 0: there is */
     u32 fmt, ch, rate, fs; u8 map[CHANS]; u32 vol[CHANS];
     u8 *buf; u32 cap, rd, n;                                /* a ring of whole frames */
     u32 tlength, prebuf, minreq;
     i64 asked;                                              /* requested and not here yet; below 0: more came than was asked for */
     u64 wrote, played, last;                                /* last: when it wrote, us */
+    u64 told, told_wrote; u32 blocks, dry;                  /* since the last line about it in the log: when, what it had written, in how many pieces; how often it ran dry */
     u8 part[32]; u32 npart;                                 /* part: a frame cut in two by a packet's end */
     int voice; bool draining; u32 drain_tag;
 } stream_t;
@@ -235,7 +238,7 @@ static void play_new(pl_client_t *c, u32 tg, rd_t *r) {
     close_pkt(c, at);
 }
 static void take(pl_client_t *c, stream_t *s, const u8 *b, u32 n) {
-    s->last = ops->now(); s->asked -= n;                                          /* the program counts what it sent too much, so this does */
+    s->last = ops->now(); s->blocks++; s->asked -= n;                                          /* the program counts what it sent too much, so this does */
     while (n) {
         u32 k;
         if (s->npart || n < s->fs) {                        /* only whole frames go into the ring */
@@ -254,6 +257,17 @@ static void take(pl_client_t *c, stream_t *s, const u8 *b, u32 n) {
         kmemcpy(s->buf + wr, b, k); s->n += k; s->wrote += k; b += k; n -= k;
     }
 }
+/* Said now and then only: the line itself takes time, and who is late must not be made later by it. */
+static void ran_dry(const pl_client_t *c, stream_t *s) {
+    u64 now = ops->now(); s->dry++;
+    if (s->told && now - s->told < 3000000) return;
+    u32 ms = s->told ? (u32)((now - s->told) / 1000) : 0, k = s->blocks ? s->blocks : 1;
+    char m[256];
+    ksprintf(m, "[linux] sound: a program was late: %s, buffer %u ms, wrote last %u ms ago; in %u ms it ran dry %u times, wrote %u ms of sound in %u pieces of %u bytes\n", c->name[0] ? c->name : "?",
+             (u32)(us(s, s->tlength) / 1000), (u32)((now - s->last) / 1000), ms, s->dry, (u32)(us(s, s->wrote - s->told_wrote) / 1000), s->blocks, (u32)((s->wrote - s->told_wrote) / k));
+    serial_write(m);
+    s->told = now; s->told_wrote = s->wrote; s->blocks = s->dry = 0;
+}
 static void run(pl_client_t *c, stream_t *s) {
     u32 ch = (u32)(s - c->st);
     if (!s->corked && !s->playing && (s->n || !s->prebuf) && (s->n >= s->prebuf || s->trig || s->draining)) {
@@ -269,9 +283,13 @@ static void run(pl_client_t *c, stream_t *s) {
             s->rd = (s->rd + done * s->fs) % s->cap; s->n -= done * s->fs; s->played += done * s->fs;
             if (done < want) break;
         }
-        if (!s->n && (s->voice < 0 || !ops->queued(s->voice))) {
+        /* Empty is not silent yet: a program that is told so may stop (Spotify does), so only who stays empty is late. */
+        bool none = !s->n && (s->voice < 0 || !ops->queued(s->voice));
+        if (!none) s->empty = 0; else if (!s->empty) s->empty = ops->now();
+        if (none && (s->draining || ops->now() - s->empty >= LATE_US)) {
+            s->empty = 0;
             s->playing = false;
-            if (!s->draining) { event(c, C_UNDERFLOW, ch); char m[224]; ksprintf(m, "[linux] sound: a program was late: %s, buffer %u ms, wrote last %u ms ago, %u bytes still asked for\n", c->name[0] ? c->name : "?", (u32)(us(s, s->tlength) / 1000), (u32)((ops->now() - s->last) / 1000), s->asked > 0 ? (u32)s->asked : 0); serial_write(m); }
+            if (!s->draining) { event(c, C_UNDERFLOW, ch); ran_dry(c, s); }
         }
     }
     if (s->draining && !s->n && !s->playing && !s->corked) { s->draining = false; ok(c, s->drain_tag); }

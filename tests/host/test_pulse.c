@@ -13,7 +13,8 @@ static void o_stop(int v) { (void)v; wait_ms = 0; }
 static void o_close(int v) { (void)v; closed++; }
 static void o_level(int v, u32 p, bool m) { (void)v; (void)m; CHECK(p <= 100); }
 static u32 o_master(bool *m) { *m = false; return 70; }
-static u64 o_now(void) { return 1234567; }
+static u64 clock_us = 1234567;
+static u64 o_now(void) { return clock_us; }
 static const pl_ops_t OPS = { o_send, o_open, o_write, o_q, o_q, o_stop, o_close, o_level, o_master, o_now };
 
 static u8 pk[4096]; static u32 np;
@@ -65,7 +66,9 @@ int main(void) {
     data(c, 401); pl_client_run(c); CHECK(opened == 1 && find(86) && nheard == 400);          /* the odd byte waits for its other half */
     data(c, 1); CHECK(heard[0] == 0x100 && heard[3] == 0x103);
     wait_ms = 0; pl_client_run(c); CHECK(nheard == 401 && find(61));                          /* asks for what was played */
-    wait_ms = 0; pl_client_run(c); CHECK(find(63)); pl_client_run(c); CHECK(!find(63));       /* ran dry: said once */
+    wait_ms = 0; pl_client_run(c); CHECK(!find(63));                                          /* empty, but the card still plays: not late yet */
+    clock_us += 39000; pl_client_run(c); CHECK(!find(63));
+    clock_us += 1000; pl_client_run(c); CHECK(find(63)); clock_us += 90000; pl_client_run(c); CHECK(!find(63));       /* ran dry: said once */
     begin(12, 9); L(0); send_on(c, ~0u); pl_client_run(c); CHECK(find(2) && arg(1) == 9);     /* nothing left: drained at once */
     data(c, 100); begin(12, 10); L(0); send_on(c, ~0u); wait_ms = 50; pl_client_run(c); CHECK(!find(2)); wait_ms = 0; pl_client_run(c); CHECK(find(2) && arg(1) == 10);
     begin(41, 11); L(0); p1('1'); send_on(c, ~0u); data(c, 1600); u32 h = nheard; pl_client_run(c); CHECK(nheard == h && closed == 1);      /* paused */
@@ -86,6 +89,12 @@ int main(void) {
     u32 asks = 0;
     for (int i = 0; i < 3; i++) { data(c, 2600); for (int k = 0; k < 40; k++) { wait_ms = 0; pl_client_run(c); while (find(61)) asks += arg(3); } }
     CHECK(asks == 3 * 2600);                                       /* all of it played: there is room for the full length again */
+    pl_client_free(c);
+
+    /* At the start the card takes piece after piece at once: that is not running dry. */
+    ngot = 0; wait_ms = 0; c = hello(); play(c, 8000, 3, 1, ~0u, 0); pl_client_run(c);
+    for (int i = 0; i < 50; i++) { data(c, 160); pl_client_run(c); wait_ms = 0; clock_us += 5000; pl_client_run(c); clock_us += 5000; pl_client_run(c); }
+    CHECK(!find(63));
     pl_client_free(c);
 
     ngot = 0; srand(1);                                            /* nonsense */
