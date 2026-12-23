@@ -1,24 +1,6 @@
 /* gui/flowmap.c -- see flowmap.h. */
 #include "flowmap.h"
 
-void flowmap_origin(u32 i, i32 *x, i32 *y) {
-    *x = (i32)(i % FLOWMAP_COLS) * FLOWMAP_W;
-    *y = (i32)(i / FLOWMAP_COLS) * FLOWMAP_H;
-}
-
-static i32 cell(i32 v, i32 size) { return v >= 0 ? v / size : -1; }
-
-int flowmap_at(i32 x, i32 y, u32 n, i32 sw, i32 sh) {
-    i32 c = cell(x - sw / 2 + FLOWMAP_W / 2, FLOWMAP_W), r = cell(y - sh / 2 + FLOWMAP_H / 2, FLOWMAP_H);
-    if (c < 0 || r < 0 || c >= (i32)FLOWMAP_COLS) return -1;
-    u32 i = (u32)r * FLOWMAP_COLS + (u32)c;
-    return i < n ? (int)i : -1;
-}
-
-bool flowmap_inside(u32 zoom, i32 sw, i32 sh) {
-    return (i64)sw * 65536 <= (i64)FLOWMAP_W * zoom && (i64)sh * 65536 <= (i64)FLOWMAP_H * zoom;
-}
-
 /* Rows no wider than `limit`; a row is as tall as its tallest box. */
 static void rows(flowmap_box_t *b, u32 n, i32 gap, i32 limit, i32 *w, i32 *h) {
     i32 x = 0, y = 0, tall = 0;

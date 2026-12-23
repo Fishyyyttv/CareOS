@@ -72,7 +72,7 @@ static const struct { app_id_t app; const char *title; } APPMAP[PA_COUNT] = {
 window_t *pip_open_app(u32 pa) {
     if (pa >= PA_COUNT) return NULL;
     app_id_t app = APPMAP[pa].app;
-    window_t *w = wm_find_app(app);
+    window_t *w = wm_app_here(app);
     if (w) {
         if (w->minimized) wm_minimize(w);                 /* minimized -> restore */
         wm_focus(w);
@@ -390,7 +390,7 @@ i32 pip_app_of_window(const window_t *w) {
 
 void pip_open_home(void) {
     if (!pip_brain()->enabled) return;
-    window_t *w = wm_find_app(APP_PIP);
+    window_t *w = wm_app_here(APP_PIP);
     if (w) { if (w->minimized) wm_minimize(w); wm_focus(w); return; }
     wm_open(APP_PIP, "Pip's Home", 120, 70, (i32)SCREEN_W * 70 / 100, (i32)SCREEN_H * 78 / 100);
 }

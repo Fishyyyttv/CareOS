@@ -16,6 +16,16 @@ int main(void) {
     CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nOnlyShowIn=GNOME;KDE;\n") && !d.shown);
     CHECK(!parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nHidden=true\n"));
     CHECK(!parse("[Desktop Entry]\nType=Link\nName=A\nExec=a\n") && !parse("[Desktop Entry]\nType=Application\nExec=a\n") && !parse("[Desktop Entry]\nType=Application\nName=A\n") && !parse(""));
+    /* More than one window: only a program that says it can open a new one, and not one that says it has just one. */
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nActions=private;new-window;\n") && d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nActions=new-empty-window\n") && d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nActions=PlayPause;Next;\n") && !d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\n") && !d.multi);
+    CHECK(parse("[Desktop Entry]\nSingleMainWindow=true\nType=Application\nName=A\nExec=a\nActions=new-window;\n") && !d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nActions=new-window;\nX-GNOME-SingleWindow=true\n") && !d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nCategories=Network;WebBrowser;\n") && d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nCategories=TerminalEmulator\n") && d.multi);
+    CHECK(parse("[Desktop Entry]\nType=Application\nName=A\nExec=a\nCategories=Audio;Music;Player;AudioVideo;\nActions=PlayPause;\n") && !d.multi);
     char big[600]; int n = sprintf(big, "[Desktop Entry]\nType=Application\nExec=a\nName=a");
     for (int i = 0; i < 100; i++) n += sprintf(big + n, "\xC3\xA9");
     CHECK(parse(big) && strlen(d.name) == sizeof d.name - 1 && (d.name[strlen(d.name) - 2] & 0xff) == 0xC3);   /* cut between letters */

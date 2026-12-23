@@ -1026,7 +1026,8 @@ $(HOST_TEST_DIR)/test_fileops: apps/fileops.h
 $(HOST_TEST_DIR)/test_fpath: apps/fpath.h
 $(HOST_TEST_DIR)/test_monstat: apps/monstat.h
 HT_SRC_hue := gui/hue.c
-HOST_TESTS    += overview_layout snapmath flowsave
+HOST_TESTS    += overview_layout snapmath flowsave flows
+HT_SRC_flows := gui/flows.c gui/desktops.c
 HT_SRC_snapmath := gui/snapmath.c
 HOST_TESTS    += barpeek winfit
 HT_SRC_barpeek := gui/barpeek.c

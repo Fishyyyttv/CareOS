@@ -1374,8 +1374,8 @@ static i32 sec_pip(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
 static i32 sec_flows(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     i32 y0 = y;
-    y += gfx_str_role_wrap(x, y, cw, "A Flow remembers its windows, where they sit, and its own accent. "
-                           "Three ship by default; make up to six.", p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2) + 8;
+    y += gfx_str_role_wrap(x, y, cw, "Each Flow is a desktop of its own: it keeps its windows, where they sit and how you left the view. "
+                           "Make up to six.", p->ink2, FONT_ROLE_UI, 1, FONT_W_REGULAR, 2) + 8;
     u32 n = wm_desktop_count();
     card(p, x, y, cw, (i32)n * SR);
     for (u32 i = 0; i < n; i++) {
@@ -1790,14 +1790,9 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
     case A_KEYRESET: keymap_reset(); s_km_capture = -1; break;
     case A_FLOW_ACCENT: wm_flow_set_accent((u32)h->arg, (wm_flow_accent((u32)h->arg) + 1) % TK_AC_COUNT); break;
     case A_FLOW_FOCUS:  wm_flow_set_focus((u32)h->arg, !wm_flow_focus((u32)h->arg)); break;
-    case A_FLOW_NEW:    { u32 back = g_current_desktop; if (wm_desktop_new() >= 0) wm_switch_desktop(back); } break;
-    case A_FLOW_DEL:    wm_desktop_delete((u32)h->arg); break;
-    case A_FLOW_RENAME: {
-        char name[DESK_NAME_MAX];
-        if (dialog_prompt("Rename Flow", "A short name for this Flow.", wm_desktop_name((u32)h->arg), name, sizeof name))
-            wm_desktop_rename((u32)h->arg, name);
-        break;
-    }
+    case A_FLOW_NEW:    shell_flow_new(false); break;
+    case A_FLOW_DEL:    shell_flow_remove((u32)h->arg); break;
+    case A_FLOW_RENAME: shell_flow_rename((u32)h->arg); break;
     case A_REDUCE:
         settings_set_glass(cfg->glass_alpha_pct, !cfg->reduce_transparency);
         theme_set_glass(cfg->glass_alpha_pct, cfg->reduce_transparency != 0);

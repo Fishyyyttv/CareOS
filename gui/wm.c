@@ -44,7 +44,6 @@
 #include "snap_assist.h"
 #include "palette.h"
 #include "canvas.h"
-#include "flowmap.h"
 #include "careshell.h"
 #include "perf.h"
 #include "frost.h"
@@ -74,8 +73,8 @@ bool g_clipboard_is_cut = false;
 
 /* -- Multi-desktop -------------------------------------------------------- */
 u32  g_current_desktop = 0;
-static flows_t g_flows = { { 3, { "Develop", "Study", "Create" } },
-                           { TK_AC_DEVELOP, TK_AC_STUDY, TK_AC_CREATE }, { 0 }, true, false, true, 0 };
+static flows_t g_flows = { { 3, { "Development", "Study", "Personal" } },
+                           { TK_AC_DEVELOP, TK_AC_STUDY, TK_AC_CREATE }, { 0 }, true, false, true, 0, 2 };
 #define g_desks (g_flows.desks)
 void wm_center(window_t *w);
 void wm_tile_all(void);
@@ -89,7 +88,7 @@ bool wm_on_current_desktop(const window_t *w) {
     return w->desktop == g_current_desktop || w->desktop == 0xFF;
 }
 
-bool wm_shown(const window_t *w) { return canvas_on() || wm_on_current_desktop(w); }
+bool wm_shown(const window_t *w) { return wm_on_current_desktop(w); }
 
 void wm_shift(window_t *w, i32 dx, i32 dy) {
     rect_t *all[4] = { &w->rect, &w->target_rect, &w->restore_rect, &w->anim_from };
@@ -98,8 +97,8 @@ void wm_shift(window_t *w, i32 dx, i32 dy) {
 }
 void wm_set_flow(window_t *w, u32 d) {
     if (w->desktop < FLOW_MAX && d < FLOW_MAX && w->desktop != d) {
-        i32 ax, ay, bx, by;
-        canvas_region(w->desktop, &ax, &ay); canvas_region(d, &bx, &by);
+        i32 ax, ay, bx, by;                             /* it sits on the screen there as it did here */
+        canvas_corner(w->desktop, &ax, &ay); canvas_corner(d, &bx, &by);
         wm_shift(w, bx - ax, by - ay);
     }
     w->desktop = d;
@@ -450,16 +449,17 @@ static rect_t wm_in_view(rect_t r) {
     i32 ox, oy; canvas_origin(&ox, &oy);
     return rect_make(r.x + ox, r.y + oy, r.w, r.h);
 }
+/* The same for a window that fills or snaps, also in a Flow that is not in front. */
+static rect_t wm_in_its_view(const window_t *w, rect_t r) {
+    i32 ox, oy;
+    if (wm_on_current_desktop(w)) { canvas_unzoom(); return wm_in_view(r); }
+    canvas_corner(w->desktop, &ox, &oy);
+    return rect_make(r.x + ox, r.y + oy, r.w, r.h);
+}
 /* The whole screen above the Shelf, which is what a filled window covers. */
-static rect_t wm_fill_rect(void) {
-    canvas_unzoom();
-    return wm_in_view(shell_free());
-}
+static rect_t wm_fill_rect(const window_t *w) { return wm_in_its_view(w, shell_free()); }
 /* All of the screen, the bars' places too: a window in full screen. */
-static rect_t wm_full_rect(void) {
-    canvas_unzoom();
-    return wm_in_view(rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H));
-}
+static rect_t wm_full_rect(const window_t *w) { return wm_in_its_view(w, rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H)); }
 static fit_t fit_of(rect_t r) { return (fit_t){ r.x, r.y, r.w, r.h }; }
 static rect_t rect_of(fit_t f) { return rect_make(f.x, f.y, f.w, f.h); }
 /* Where w is, or is on its way to. */
@@ -635,16 +635,12 @@ window_t *wm_open(app_id_t app, const char *title,
      * for a second window of an app that keeps its state per window. */
     bool force_new = s_force_new;
     s_force_new = false;
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        if (force_new) break;
-        if (windows[i].anim_kind == WM_ANIM_CLOSE) continue;   /* trust: closing (e.g. after a crash): open afresh */
-        if (windows[i].active && windows[i].app == app && app != APP_NONE && app != APP_SCRIPT) {   /* script apps run many at once */
-            if (!windows[i].pinned) wm_set_flow(&windows[i], g_current_desktop);
-            if (windows[i].minimized) wm_start_restore(&windows[i]); /* grow from dock */
-            else                    { wm_focus(&windows[i]); canvas_reveal(&windows[i]); }
-            serial_write("  [wm_open] restored existing window\n");
-            return &windows[i];
-        }
+    window_t *open = force_new || app == APP_NONE || app == APP_SCRIPT ? NULL : wm_app_here(app);     /* script apps run many at once */
+    if (open) {
+        if (open->minimized) wm_start_restore(open);            /* grow from dock */
+        else               { wm_focus(open); canvas_reveal(open); }
+        serial_write("  [wm_open] restored existing window\n");
+        return open;
     }
 
     /* Find free slot */
@@ -780,10 +776,10 @@ void wm_close_all(void) {
 
 void wm_focus(window_t *w) {
     if (!w) return;
+    if (!wm_on_current_desktop(w)) wm_switch_desktop(w->desktop);       /* somebody picked it: they want to be there */
     for (int i = 0; i < MAX_WINDOWS; i++) windows[i].focused = false;
     w->focused = true;
     w->z_order = wm_next_z++;
-    if (canvas_on() && !wm_on_current_desktop(w)) wm_arrive_flow(w->desktop);   /* a window of the Flow next door */
 }
 
 void wm_unfocus(void) { for (int i = 0; i < MAX_WINDOWS; i++) windows[i].focused = false; }
@@ -813,6 +809,7 @@ void wm_minimize(window_t *w) {
 }
 
 static rect_t snap_place(const window_t *w, int mode);
+static void wm_refit(window_t *w);
 
 /* The whole screen for one window: no title bar, no bars (they come back when the
  * pointer rests at the bottom: gui/barpeek.h). wm_maximize() (Ctrl+Alt+F) and F11
@@ -825,13 +822,13 @@ void wm_set_fullscreen(window_t *w, bool on) {
         w->maximized = w->fullscreen = true;
         w->snap = 0;
         w->showing_snap_layouts = false;
-        wm_glide(w, wm_full_rect());
+        wm_glide(w, wm_full_rect(w));
         if (w->anim_kind == WM_ANIM_OPEN) w->anim_from = rect_scale_center(w->rect, canvas_on() ? 92 : 96);
     } else {
         w->fullscreen = false;
         w->maximized = w->fs_max;
         w->snap = w->fs_max ? 0 : w->fs_snap;
-        wm_glide(w, w->maximized ? wm_fill_rect() : w->snap ? snap_place(w, w->snap) : w->fs_rect);
+        wm_glide(w, w->maximized ? wm_fill_rect(w) : w->snap ? snap_place(w, w->snap) : w->fs_rect);
     }
     wm_touch(w);
 }
@@ -862,7 +859,7 @@ void wm_maximize(window_t *w) {
     if (!w->snap) w->restore_rect = wm_place(w);
     w->maximized = true;
     w->snap = 0;
-    wm_glide(w, wm_fill_rect());               /* above the Shelf: a window never sits under it */
+    wm_glide(w, wm_fill_rect(w));               /* above the Shelf: a window never sits under it */
 }
 
 rect_t wm_client_rect(window_t *w) {
@@ -881,10 +878,37 @@ window_t *wm_focused(void) {
     return best;
 }
 
-window_t *wm_find_app(app_id_t app) {
-    for (int i = 0; i < MAX_WINDOWS; i++)
-        if (windows[i].active && windows[i].app == app) return &windows[i];
-    return NULL;
+/* The app's window: the last used one of this Flow, else of any. */
+window_t *wm_find_prog(app_id_t app, u32 prog) {
+    window_t *best = NULL; u32 most = 0;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = &windows[i];
+        if (!w->active || w->app != app || w->prog != prog || w->anim_kind == WM_ANIM_CLOSE) continue;
+        u32 v = w->z_order + 1 + (wm_on_current_desktop(w) ? 1u << 30 : 0);
+        if (v > most) { most = v; best = w; }
+    }
+    return best;
+}
+window_t *wm_find_app(app_id_t app) { return wm_find_prog(app, 0); }
+
+/* Brings w into the Flow in front, where one can see it. */
+void wm_bring_here(window_t *w) {
+    if (!w || wm_on_current_desktop(w)) return;
+    char msg[96]; ksprintf(msg, "It was in %s and is here now.", wm_desktop_name(w->desktop));
+    wm_desktop_move_window(w, g_current_desktop);
+    if (w->fullscreen || w->maximized || w->snap) wm_refit(w);
+    else {
+        rect_t r = wm_place(w), to = rect_of(fit_inside(fit_of(r), fit_of(wm_in_view(shell_free()))));
+        wm_shift(w, to.x - r.x, to.y - r.y);
+    }
+    if (w->app == APP_LINUX) notify_push(shell_win_name(w), msg, g_theme->ac); else notify_push_ex(w->app, shell_win_name(w), msg, NULL, NULL, NULL);
+}
+/* The window an app opens with: the one it has in this Flow; an app that has only
+ * one window comes over from wherever it is. NULL: a new one is due. */
+window_t *wm_app_here(app_id_t app) {
+    window_t *w = wm_find_app(app);
+    if (w && !wm_on_current_desktop(w)) { if (wm_app_multi(app)) return NULL; wm_bring_here(w); }
+    return w;
 }
 
 void wm_cycle_focus(int dir) {
@@ -924,8 +948,7 @@ static rect_t snap_place(const window_t *w, int mode) {
     i32 mnw, mnh, mxw, mxh; win_limits(w, &mnw, &mnh, &mxw, &mxh);
     if (z.w < mnw) { if (z.x + mnw > room.w) z.x = room.w - mnw; z.w = mnw; }
     if (z.h < mnh) { if (z.y + mnh > room.h) z.y = room.h - mnh; z.h = mnh; }
-    canvas_unzoom();
-    return wm_in_view(rect_make(room.x + z.x, room.y + z.y, z.w, z.h));
+    return wm_in_its_view(w, rect_make(room.x + z.x, room.y + z.y, z.w, z.h));
 }
 
 /* Snap a window to a zone (gui/snapmath.h): halves, quarters, top/bottom
@@ -1020,8 +1043,8 @@ void wm_tile_all(void) {
 /* A filled, snapped or full-screen window has its place again, at once. */
 static void wm_refit(window_t *w) {
     rect_t t;
-    if (w->fullscreen) t = wm_full_rect();
-    else if (w->maximized) t = wm_fill_rect();
+    if (w->fullscreen) t = wm_full_rect(w);
+    else if (w->maximized) t = wm_fill_rect(w);
     else if (w->snap) t = snap_place(w, w->snap);
     else return;
     w->rect = w->target_rect = t;
@@ -1912,7 +1935,6 @@ void wm_render_surfaces(u32 budget_us, bool live) {
 }
 
 void wm_draw_all(void) {
-    canvas_draw_regions();
     for (int i = 0; i < s_plan.cnt; i++) draw_window(i);      /* wm_plan_frame() ran before the backdrop */
     wm_draw_ghost();
     snap_assist_draw();
@@ -1925,7 +1947,7 @@ static i32 s_group_x, s_group_y;           /* where the lead window of a group d
 void wm_pointer_screen(i32 *x, i32 *y) { *x = s_scr_x; *y = s_scr_y; }
 
 /* -- The window menu (right-click on a title bar) ------------------------- */
-enum { WMI_MIN = 1, WMI_MAX, WMI_LEFT, WMI_RIGHT, WMI_CENTER, WMI_PIN, WMI_CLOSE, WMI_FULL, WMI_SIZE = 32 };
+enum { WMI_MIN = 1, WMI_MAX, WMI_LEFT, WMI_RIGHT, WMI_CENTER, WMI_PIN, WMI_CLOSE, WMI_FULL, WMI_NEW, WMI_SIZE = 32, WMI_FLOW = 48 };
 static const u32 WM_SIZES[] = { 65536u, 81920u, 98304u, 131072u, 196608u };   /* 100 125 150 200 300 % */
 static cm_item_t s_size_items[5] = {
     { "100 %", NULL,     UI_GLYPH_NONE, WMI_SIZE + 0, 0, 0, 0 }, { "125 %", NULL, UI_GLYPH_NONE, WMI_SIZE + 1, 0, 0, 0 },
@@ -1944,7 +1966,13 @@ static void winmenu_pick(void *ctx, u16 id) {
     case WMI_FULL:   wm_set_fullscreen(w, true); break;
     case WMI_PIN:    wm_pin(w, !w->pinned); break;
     case WMI_CLOSE:  wm_close(w); break;
+    case WMI_NEW:    if (w->app == APP_LINUX) wl_prog_start(w->prog); else shell_launch_new(w->app); break;
     default:
+        if (id >= WMI_FLOW && id < WMI_FLOW + FLOW_MAX && id - WMI_FLOW != w->desktop) {
+            char msg[64]; ksprintf(msg, "It is in %s now.", wm_desktop_name((u32)id - WMI_FLOW));
+            wm_desktop_move_window(w, (u32)id - WMI_FLOW);
+            notify_push(shell_win_name(w), msg, g_theme->ac);
+        }
         if (id >= WMI_SIZE && id < WMI_SIZE + 5) {
             u32 s = WM_SIZES[id - WMI_SIZE];
             w->cscale = s == CSCALE_ONE ? 0 : cscale_step(s);
@@ -1957,7 +1985,15 @@ static void winmenu_pick(void *ctx, u16 id) {
 static void winmenu_open(window_t *w, i32 x, i32 y) {
     for (u32 i = 0; i < 5; i++)
         s_size_items[i].flags = cscale_get(w->cscale) == cscale_step(WM_SIZES[i]) ? CM_CHECK : 0;
-    cm_item_t it[9] = {
+    static cm_item_t flows[FLOW_MAX]; static char names[FLOW_MAX][DESK_NAME_MAX];
+    u32 nf = wm_desktop_count();
+    for (u32 i = 0; i < nf; i++) {
+        kstrncpy(names[i], wm_desktop_name(i), DESK_NAME_MAX - 1);
+        flows[i] = (cm_item_t){ names[i], NULL, UI_GLYPH_NONE, (u16)(WMI_FLOW + i), i == w->desktop ? CM_CHECK : 0, 0, 0 };
+    }
+    cm_item_t all[11] = {
+        { "New window",                        NULL,     UI_GLYPH_PLUS,    WMI_NEW, 0, 0, 0 },
+        { "Move to Flow",                      NULL,     UI_GLYPH_LAYERS,  0, CM_SUB, (u8)nf, flows },
         { "Content size",                      NULL,     UI_GLYPH_ZOOM,    0, CM_SUB, 5, s_size_items },
         { "Minimize",                          NULL,     UI_GLYPH_MINUS,   WMI_MIN,    CM_SEP, 0, 0 },
         { w->maximized ? "Restore" : "Maximize", NULL,   UI_GLYPH_FULL,    WMI_MAX,    0, 0, 0 },
@@ -1971,7 +2007,10 @@ static void winmenu_open(window_t *w, i32 x, i32 y) {
     };
     (void)x; (void)y;
     wm_pointer_screen(&x, &y);                 /* x, y are world positions on the canvas */
-    ctxmenu_open(x, y, it, 9, winmenu_pick, (void *)(uintptr_t)w->instance_id);
+    bool more = w->app == APP_LINUX ? wl_prog_multi(w->prog) : wm_app_multi(w->app);
+    cm_item_t it[11]; u32 n = 0;
+    for (u32 i = 0; i < 11; i++) if ((i != 0 || more) && (i != 1 || nf > 1)) it[n++] = all[i];
+    ctxmenu_open(x, y, it, n, winmenu_pick, (void *)(uintptr_t)w->instance_id);
 }
 
 void wm_handle_mouse(mouse_t *m) {
@@ -2133,11 +2172,6 @@ static void wm_mouse_world(mouse_t *m) {
             gui_damage_full();                       /* drop: focus, snap, cache refresh */
             w->dragging = false;
             s_unsnap.on = false;
-            if (canvas_on() && !w->pinned) {         /* let go in another Flow: it belongs there now */
-                rect_t r = w->animating ? w->target_rect : w->rect;
-                int at = flowmap_at(r.x + r.w / 2, r.y + r.h / 2, wm_desktop_count(), (i32)SCREEN_W, (i32)SCREEN_H);
-                if (at >= 0 && (u32)at != w->desktop) { w->desktop = (u32)at; wm_focus(w); }
-            }
             if (s_ghost.on) {
                 int mode = s_ghost.mode;
                 ghost_aim(w, SNAP_NONE);
@@ -2496,6 +2530,7 @@ bool wm_flows_peek(const char *user, flows_t *out) {
     if (!f || !f->size || f->size >= FLOWS_FILE_MAX) return false;
     flows_init(out);
     flows_parse(out, vfs_file_str(f), f->size);
+    flows_upgrade(out);
     return true;
 }
 
@@ -2529,6 +2564,11 @@ void wm_desktops_load(void) {
     flows_init(&g_flows);
     fs_node_t *f = flows_file(false);
     if (f && f->size && f->size < FLOWS_FILE_MAX) flows_parse(&g_flows, vfs_file_str(f), f->size);
+    flows_t was = g_flows;
+    if (flows_upgrade(&g_flows)) {                   /* the names of today; what was saved under the old ones comes along */
+        for (u32 i = 0; i < g_desks.count; i++) if (kstrcmp(desks_name(&was.desks, i), desks_name(&g_desks, i))) wm_flow_layout_renamed(desks_name(&was.desks, i), desks_name(&g_desks, i));
+        desks_save();
+    }
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].active && windows[i].desktop != 0xFF && windows[i].desktop >= g_desks.count) windows[i].desktop = 0;
     if (g_current_desktop >= g_desks.count) g_current_desktop = 0;
@@ -2594,8 +2634,8 @@ bool wm_desktop_delete(u32 d) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
         if (!w->active || w->desktop == 0xFF) continue;
-        u32 now = w->desktop == d ? into : w->desktop;
-        wm_set_flow(w, now > d ? now - 1 : now);
+        if (w->desktop == d) wm_set_flow(w, into);
+        if (w->desktop > d) w->desktop--;            /* the same Flow under its new number */
     }
     canvas_flow_removed(d);
     u32 cur = g_current_desktop;
@@ -2615,7 +2655,8 @@ void wm_desktop_move_window(window_t *w, u32 d) {
     if (!w || d >= g_desks.count) return;
     if (w->pinned) wm_pin(w, false);
     wm_set_flow(w, d);
-    if (d != g_current_desktop && !canvas_on()) { w->focused = false; wm_refocus_after(w); }
+    if (d != g_current_desktop && w->focused) { w->focused = false; wm_refocus_after(w); }
+    gui_damage_full();
 }
 
 bool wm_desktop_switch_pending(u32 *from) {
@@ -2625,28 +2666,10 @@ bool wm_desktop_switch_pending(u32 *from) {
     return true;
 }
 
-void wm_arrive_flow(u32 d) {
-    if (d >= g_desks.count || d == g_current_desktop) return;
-    g_current_desktop = d;
-    window_t *f = NULL, *top = NULL; u32 bz = 0;
-    for (int i = 0; i < MAX_WINDOWS; i++) {
-        window_t *w = &windows[i];
-        if (!w->active || w->minimized || !wm_on_current_desktop(w)) continue;
-        if (w->focused) f = w;
-        if (w->z_order >= bz) { top = w; bz = w->z_order; }
-    }
-    if (!f) for (int i = 0; i < MAX_WINDOWS; i++) windows[i].focused = &windows[i] == top;
-    flow_apply();
-    gfx_desktop_cache_invalidate();
-    gui_damage_full();
-}
-
 void wm_switch_desktop(u32 d) {
     if (d >= g_desks.count) return;
-    {   /* the camera comes along, also when it only looks somewhere else */
-        i32 ox, oy; canvas_origin(&ox, &oy);
-        if (canvas_on() && (d != g_current_desktop || canvas_camera()->zoom != CAMERA_ONE)) canvas_flow_go(g_current_desktop, d);
-    }
+    if (d == g_current_desktop) canvas_unzoom();
+    canvas_flow_enter(d);                               /* the camera is where it was left there */
     if (d != g_current_desktop) {
         /* Not saved here: a file write mid-switch stalled the slide's first frame.
          * The session signature includes the current Flow, so gui.c's settle-and-

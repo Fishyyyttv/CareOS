@@ -471,10 +471,10 @@ static void scene_slide_begin(mouse_t *mouse, u32 now) {
     bool dye = !ov && ac_was != ac;
     if (dye) { theme_set_accent(ac_was); gfx_wallpaper_cache_invalidate(); gfx_desktop_cache_invalidate(); }
     g_current_desktop = from;
-    canvas_flow_swap();                             /* the camera is already there */
+    canvas_flow_enter(from);                        /* the camera is already there */
     u32 *a = ov ? (u32 *)kmalloc((size_t)SCREEN_W * SCREEN_H * 4u) : scene_snapshot(mouse, now);
     if (ov && a) { gfx_screen_copy(a); latecursor_lift(a); }
-    canvas_flow_swap();
+    canvas_flow_enter(to);
     g_current_desktop = to;
     if (dye) theme_set_accent(ac);
     gfx_wallpaper_cache_invalidate();               /* the new desktop has its own tint */
@@ -543,7 +543,6 @@ static void enter_desktop(mouse_t *mouse) {
     {
         u32 back = wm_session_restore();   /* the windows each Flow held last time */
         if (back) { char b[48]; ksprintf(b, "  [session] restored %u windows\n", back); serial_write(b); }
-        canvas_reveal(wm_focused());
     }
 #ifdef CAREOS_QA_SCRIPTAPP
     { extern void app_script_qa_autostart(void); app_script_qa_autostart(); }
@@ -908,7 +907,7 @@ void gui_run(void) {
                     continue;
                 }
                 if (keyboard_ctrl_held() && keyboard_shift_held() && (c == 'n' || c == 'N' || c == 0x0E)) {
-                    if (wm_desktop_new() < 0) notify_push("Flows", "Six Flows is the most there can be.", COL_ACCENT);
+                    shell_flow_new(true);
                     activity = true;
                     continue;
                 }

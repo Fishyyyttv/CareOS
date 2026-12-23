@@ -1,0 +1,46 @@
+# Linux programs and Flows: one with a single window comes over; one that starts slowly opens where it was started, and nobody is taken there
+clean
+canvas 1
+flow 0
+home
+wait 500
+type gtk demo
+wait 300
+key 1c
+windows 1
+wins 26 1 1
+flow 1
+wait 400
+home
+wait 500
+type gtk demo
+wait 300
+key 1c
+wait 900
+inflow 1
+windows 1
+wins 26 1 1
+wins 1 0 0
+shot flow_lin1
+flow 2
+wait 300
+home
+wait 500
+type widget fact
+wait 300
+key 1c
+wait 60
+flow 0
+launch 1
+wait 200
+windows 2
+wait 500
+inflow 0
+wins 26 0 2
+wins 1 1 1
+shot flow_lin2
+flow 2
+wait 500
+wins 26 1 2
+program Widget Factory
+seen 1

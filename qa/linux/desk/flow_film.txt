@@ -1,0 +1,24 @@
+# nolinux
+# Going to another Flow: the pictures in between, and how smooth it is
+clean
+canvas 1
+flow 0
+launch 3
+wait 500
+flow 1
+wait 500
+launch 1
+wait 500
+launch 2
+wait 800
+look 1200 700 70
+wait 500
+film 8 45
+flow 0
+wait 700
+sheet flow_film
+meter
+flow 1
+wait 700
+meter
+shot flow_after

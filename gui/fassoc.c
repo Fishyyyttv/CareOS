@@ -220,7 +220,7 @@ bool fassoc_type_at(u32 i, const char **ext, const char **mime, const char **lab
 
 /* -- Opening ---------------------------------------------------------------- */
 static window_t *open_app(app_id_t app, const char *title, i32 wpct, i32 hpct) {
-    window_t *w = wm_find_app(app);
+    window_t *w = wm_app_here(app);
     if (w) {
         if (w->minimized) wm_minimize(w);
         wm_focus(w);

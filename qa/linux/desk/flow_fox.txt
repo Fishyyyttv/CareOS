@@ -1,0 +1,32 @@
+# mem 4096
+# never did not start
+# Firefox in every Flow: a window of its own there, and an address opens where one is
+clean
+canvas 1
+flow 0
+browser http://10.0.2.100/one
+windows 1 40000
+wait 5000
+title Page /one - Mozilla Firefox
+flow 1
+wait 600
+browser
+windows 2 20000
+inflow 1
+wins 26 1 2
+wait 2500
+browser http://10.0.2.100/two
+title Page /two - Mozilla Firefox
+wins 26 1 2
+shot flow_fox1
+flow 2
+wait 600
+browser http://10.0.2.100/three
+windows 3 20000
+wins 26 1 3
+title Page /three - Mozilla Firefox
+flow 0
+wait 700
+title Page /one - Mozilla Firefox
+inflow 0
+shot flow_fox0

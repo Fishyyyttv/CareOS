@@ -51,17 +51,20 @@ static const hrow_t R_APPS[] = {
     { "Save (Notes saves on its own)", "Ctrl S" },
     { "Filter the folder in Files", "Ctrl F" },
     { "Another window of Files, Notes, Terminal, Photos...", "Shift-click its Shelf icon" },
-    { "Pin or unpin an app for this Flow", "Right-click its Shelf icon" },
+    { "Another window, pin or unpin an app", "Right-click its Shelf icon" },
     { "Put back what you just deleted in Files", "Undo on the toast" },
     { "Clear the Terminal", "Ctrl L" },
     { "Complete a command or path", "Tab" },
     { "Every Terminal command", "Type help" },
 };
 static const hrow_t R_FLOW[] = {
-    { "A Flow keeps its own windows, accent and Focus", "" },
+    { "Each Flow is a desktop of its own and stays as you left it", "" },
+    { "Apps open in the Flow you are in", "" },
+    { "Send a window to another Flow", "Right-click its title bar" },
     { "Notifications from another Flow wait in Later", "" },
     { "Windows come back in their Flows after you sign in", "" },
-    { "Rename Flows and set their accent", "Settings, Flows" },
+    { "Add, rename or remove Flows, up to six", "Click the Flow's name" },
+    { "Set their accent and Focus", "Settings, Flows" },
 };
 static const hsec_t SECS[] = {
     { "Getting around", R_MOVE, sizeof R_MOVE / sizeof R_MOVE[0] },

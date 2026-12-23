@@ -19,8 +19,11 @@ static camera_t s_cam;
 static flight_t s_fly;
 static bool s_pan;
 static i32 s_pan_x, s_pan_y;
-static struct { bool set; i64 x, y; } s_view[FLOW_MAX];      /* where the camera was in each Flow, from its corner */
-static camera_t s_before;                                    /* what it showed before a Flow switch */
+static struct { bool set; i64 x, y; u32 zoom; } s_view[FLOW_MAX];      /* how each Flow was left */
+#define NO_FLOW 0xFFu
+static u32 s_flow = NO_FLOW;                                 /* the one the camera is in */
+static camera_t s_last;                                      /* where it was when the pinned windows last followed */
+static struct { u32 flow, zoom; i64 x, y; } s_back = { NO_FLOW, 0, 0, 0 };     /* before one looked at everything */
 
 bool canvas_on(void) { return s_on; }
 bool canvas_moving(void) { return s_moving; }
@@ -46,9 +49,6 @@ static void settle(void) {
     const window_t *f = wm_focused();
     camera_snap(&s_cam, f ? f->rect.x : 0, f ? f->rect.y : 0);
     s_moving = false; s_changed = true;
-    /* Close enough to be in one Flow: that is the Flow we are in. */
-    int at = flowmap_at((i32)(s_cam.x >> 16), (i32)(s_cam.y >> 16), wm_desktop_count(), s_cam.sw, s_cam.sh);
-    if (at >= 0 && (u32)at != g_current_desktop && s_cam.zoom >= CAMERA_ONE / 2) wm_arrive_flow((u32)at);
 }
 
 /* Pinned windows keep their place on the screen. */
@@ -59,6 +59,12 @@ static void carry_pinned(const camera_t *was) {
         window_t *w = wm_get_window(i);
         if (w->active && w->pinned && !w->dragging && !w->fullscreen) wm_shift(w, dx, dy);
     }
+}
+
+static void carry(void) {
+    if (s_on && s_last.sw) carry_pinned(&s_last);
+    s_last = s_cam;
+    if (!s_on) s_last.sw = 0;
 }
 
 /* Where the camera will be once it rests. */
@@ -78,7 +84,7 @@ static void fly(i64 x, i64 y, u32 zoom, const window_t *on) {
 }
 
 bool canvas_tick(void) {
-    static u64 s_us; static camera_t s_last;
+    static u64 s_us;
     u64 us = perf_now_us(), dt = us - s_us;
     s_us = us;
     if (s_fly.on) {
@@ -86,9 +92,7 @@ bool canvas_tick(void) {
         s_moving = s_changed = true; s_moved_ms = timer_ms();
         if (!more) settle();
     } else if (s_moving && timer_ms() - s_moved_ms >= CANVAS_REST_MS) settle();   /* drawn once more, at full quality */
-    if (s_on && s_last.sw) carry_pinned(&s_last);
-    s_last = s_cam;
-    if (!s_on) s_last.sw = 0;
+    carry();
     bool c = s_changed;
     s_changed = false;
     return c;
@@ -96,7 +100,7 @@ bool canvas_tick(void) {
 
 void canvas_unzoom(void) {
     camera_t t = target();
-    if (s_on && t.zoom != CAMERA_ONE) fly(t.x, t.y, CAMERA_ONE, wm_focused());
+    if (s_on && s_flow == g_current_desktop && t.zoom != CAMERA_ONE) fly(t.x, t.y, CAMERA_ONE, wm_focused());
 }
 /* The screen has another size: the corner of the view stays where it is. */
 void canvas_screen_changed(void) {
@@ -126,17 +130,18 @@ static void look_at_box(i32 x0, i32 y0, i32 x1, i32 y1, i32 margin) {
     i64 ox = (i32)SCREEN_W - 2 * f.x - f.w, oy = (i32)SCREEN_H - 2 * f.y - f.h;       /* twice how far off the middle that is */
     fly((i64)(x0 + x1) * 32768 + ox * 2147483648ll / z, (i64)(y0 + y1) * 32768 + oy * 2147483648ll / z, z, NULL);
 }
+static bool same_look(const camera_t *a, const camera_t *b) {
+    return kabs((i32)(a->zoom - b->zoom)) <= 600 && kabs((i32)((a->x - b->x) >> 16)) <= 8 && kabs((i32)((a->y - b->y) >> 16)) <= 8;
+}
 void canvas_see_all(void) {
     if (!s_on) return;
-    u32 n = wm_desktop_count(), cols = n < FLOWMAP_COLS ? n : FLOWMAP_COLS, rows = (n + FLOWMAP_COLS - 1) / FLOWMAP_COLS;
     camera_t was = target();
-    if (was.zoom >= CAMERA_ONE / 4 && wm_flow_window_count(g_current_desktop)) {      /* first this Flow */
-        canvas_fit();
-        camera_t t = target();
-        if (kabs((i32)(t.zoom - was.zoom)) > 600 || kabs((i32)((t.x - was.x) >> 16)) > 8 || kabs((i32)((t.y - was.y) >> 16)) > 8) return;
-    }
-    i32 x = -(FLOWMAP_W - (i32)SCREEN_W) / 2, y = -(FLOWMAP_H - (i32)SCREEN_H) / 2;
-    look_at_box(x, y, x + (i32)cols * FLOWMAP_W, y + (i32)rows * FLOWMAP_H, 16);
+    if (wm_flow_window_count(g_current_desktop)) canvas_fit();
+    else fly((i64)SCREEN_W * 32768, (i64)SCREEN_H * 32768, CAMERA_ONE, NULL);       /* nothing here: where it began */
+    camera_t t = target();
+    if (!same_look(&t, &was)) { s_back.flow = s_flow; s_back.x = was.x; s_back.y = was.y; s_back.zoom = was.zoom; return; }
+    if (s_back.flow == s_flow) { fly(s_back.x, s_back.y, s_back.zoom, NULL); s_back.flow = NO_FLOW; }     /* it was all in view: back */
+    else if (wm_focused()) canvas_show(wm_focused());
 }
 void canvas_tidy(void) {
     flowmap_box_t b[MAX_WINDOWS]; window_t *list[MAX_WINDOWS]; u32 n = 0;
@@ -163,7 +168,7 @@ void canvas_tidy(void) {
     i32 w, h, ox, oy;
     rect_t f = shell_free();
     flowmap_tidy(b, n, 32, f.w, f.h, &w, &h);
-    canvas_region(g_current_desktop, &ox, &oy);
+    canvas_origin(&ox, &oy);                          /* around where one is */
     ox += f.x + (f.w - w) / 2; oy += f.y + (f.h - h) / 2;
     for (u32 i = 0; i < n; i++) {
         list[i]->maximized = false; list[i]->snap = 0;
@@ -173,57 +178,54 @@ void canvas_tidy(void) {
     look_at_box(ox, oy, ox + w, oy + h, 24);
 }
 
-void canvas_region(u32 flow, i32 *x, i32 *y) {
-    *x = *y = 0;
-    if (s_on) flowmap_origin(flow, x, y);
+/* How Flow `flow` was left, or how it starts. */
+static void left_at(u32 flow, i64 *x, i64 *y, u32 *zoom) {
+    if (flow < FLOW_MAX && s_view[flow].set) { *x = s_view[flow].x; *y = s_view[flow].y; *zoom = s_view[flow].zoom; return; }
+    *x = (i64)SCREEN_W * 32768; *y = (i64)SCREEN_H * 32768; *zoom = CAMERA_ONE;
 }
-static void region_home(u32 flow, i64 *x, i64 *y) {
-    i32 ox, oy; flowmap_origin(flow, &ox, &oy);
-    if (flow < FLOW_MAX && s_view[flow].set) { *x = ((i64)ox << 16) + s_view[flow].x; *y = ((i64)oy << 16) + s_view[flow].y; return; }
-    *x = (i64)(2 * ox + (i32)SCREEN_W) * 32768; *y = (i64)(2 * oy + (i32)SCREEN_H) * 32768;
-}
-void canvas_flow_go(u32 from, u32 to) {
-    if (!s_on) return;
+static void keep(void) {
+    if (!s_on || s_flow >= FLOW_MAX) return;
     camera_t t = target();
-    s_before = s_cam;
-    if (from < FLOW_MAX && t.zoom == CAMERA_ONE &&
-        flowmap_at((i32)(t.x >> 16), (i32)(t.y >> 16), wm_desktop_count(), (i32)SCREEN_W, (i32)SCREEN_H) == (int)from) {
-        i32 ox, oy; flowmap_origin(from, &ox, &oy);
-        s_view[from].set = true; s_view[from].x = t.x - ((i64)ox << 16); s_view[from].y = t.y - ((i64)oy << 16);
-    }
-    i64 x, y; region_home(to, &x, &y);
+    s_view[s_flow].set = true; s_view[s_flow].x = t.x; s_view[s_flow].y = t.y; s_view[s_flow].zoom = t.zoom;
+}
+void canvas_flow_enter(u32 flow) {
+    if (!s_on || flow == s_flow) return;
+    keep();
+    s_flow = flow;
+    i64 x, y; u32 zoom; left_at(flow, &x, &y, &zoom);
+    flight_stop(&s_fly);
     s_cam.sw = (i32)SCREEN_W; s_cam.sh = (i32)SCREEN_H;
-    canvas_look(x, y, CAMERA_ONE);
-    s_moving = false;
+    camera_set(&s_cam, x, y, zoom);
+    carry();
+    s_pan = s_moving = false; s_changed = true;
 }
-void canvas_flow_swap(void) { if (s_on) { camera_t t = s_cam; s_cam = s_before; s_before = t; } }
 void canvas_flow_removed(u32 flow) {
+    keep();
     for (u32 i = flow; i + 1 < FLOW_MAX; i++) s_view[i] = s_view[i + 1];
-    if (FLOW_MAX) s_view[FLOW_MAX - 1].set = false;
+    s_view[FLOW_MAX - 1].set = false;
+    s_back.flow = NO_FLOW;
+    if (s_flow == flow) s_flow = NO_FLOW; else if (s_flow != NO_FLOW && s_flow > flow) s_flow--;
 }
-
-void canvas_draw_regions(void) {
-    const camera_t *c = canvas_camera();
-    if (!s_on || wm_direct_active() || c->zoom >= CAMERA_ONE * 45u / 100u) return;
-    for (u32 i = 0; i < wm_desktop_count(); i++) {
-        i32 x, y; flowmap_origin(i, &x, &y);
-        x -= (FLOWMAP_W - (i32)SCREEN_W) / 2; y -= (FLOWMAP_H - (i32)SCREEN_H) / 2;
-        camera_box_t b = camera_box(c, x, y, FLOWMAP_W, FLOWMAP_H);
-        rect_t r = rect_make(b.x0 + 8, b.y0 + 8, b.x1 - b.x0 - 16, b.y1 - b.y0 - 16);
-        if (r.x >= (i32)SCREEN_W || r.y >= (i32)SCREEN_H || r.x + r.w <= 0 || r.y + r.h <= 0) continue;
-        u32 ac = theme_accent_color(wm_flow_accent(i), g_theme->is_dark);
-        u32 edge = i == g_current_desktop ? ac : tk_hair2(g_theme->ground);
-        gfx_hline(r.x, r.y, r.w, edge); gfx_hline(r.x, r.y + r.h - 1, r.w, edge);
-        gfx_rect(r.x, r.y, 1, r.h, edge); gfx_rect(r.x + r.w - 1, r.y, 1, r.h, edge);
-        const char *nm = wm_desktop_name(i);
-        i32 tw = gfx_str_role_width(nm, FONT_ROLE_UI, 2, FONT_W_BOLD);
-        rect_t tag = rect_make(r.x + 10, r.y + 10, tw + 40, 30);
-        gfx_rect_rounded(tag.x, tag.y, tag.w, tag.h, TK_R_TILE, g_theme->surface);
-        gfx_rect_rounded_outline(tag.x, tag.y, tag.w, tag.h, TK_R_TILE, tk_hair(g_theme->surface));
-        ui_dot(tag.x + 16, tag.y + tag.h / 2, 4, ac);
-        gfx_str_role(tag.x + 28, gfx_role_label_y(tag.y, tag.h, FONT_ROLE_UI, 2, FONT_W_BOLD), nm, g_theme->ink, FONT_ROLE_UI, 2, FONT_W_BOLD);
-    }
+void canvas_views_clear(void) { kmemset(s_view, 0, sizeof s_view); s_flow = s_back.flow = NO_FLOW; }
+bool canvas_view_get(u32 flow, i32 *x, i32 *y, u32 *zoom) {
+    if (!s_on || flow >= FLOW_MAX) return false;
+    if (flow == s_flow) keep();
+    if (!s_view[flow].set) return false;
+    *x = (i32)(s_view[flow].x >> 16); *y = (i32)(s_view[flow].y >> 16); *zoom = s_view[flow].zoom;
+    return true;
 }
+void canvas_view_set(u32 flow, i32 x, i32 y, u32 zoom) {
+    if (flow >= FLOW_MAX) return;
+    s_view[flow].set = true; s_view[flow].x = (i64)x << 16; s_view[flow].y = (i64)y << 16; s_view[flow].zoom = zoom;
+}
+void canvas_corner(u32 flow, i32 *x, i32 *y) {
+    *x = *y = 0;
+    if (!s_on) return;
+    i64 cx, cy; u32 zoom;
+    if (flow == s_flow) { camera_t t = target(); cx = t.x; cy = t.y; } else left_at(flow, &cx, &cy, &zoom);
+    *x = (i32)(cx >> 16) - (i32)SCREEN_W / 2; *y = (i32)(cy >> 16) - (i32)SCREEN_H / 2;
+}
+void canvas_origin(i32 *x, i32 *y) { canvas_corner(g_current_desktop, x, y); }
 
 void canvas_fit(void) {
     i32 x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool any = false;
@@ -249,7 +251,7 @@ void canvas_next(int dir) {
     i32 x = (i32)(t.x >> 16), y = (i32)(t.y >> 16);
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
-        if (!w->active || w->minimized || (w->pinned && w != f) ||      /* the other Flows' windows too */
+        if (!w->active || w->minimized || (w->pinned && w != f) || !wm_shown(w) ||
             w->anim_kind == WM_ANIM_CLOSE || w->anim_kind == WM_ANIM_MINIMIZE) continue;
         rect_t r = w->animating ? w->target_rect : w->rect;
         box[n] = (camera_box_t){ r.x, r.y, r.x + r.w, r.y + r.h };
@@ -326,31 +328,18 @@ rect_t canvas_unrect(rect_t r) {
     canvas_to_world(&x0, &y0); canvas_to_world(&x1, &y1);
     return rect_make(x0, y0, x1 - x0, y1 - y0);
 }
-void canvas_origin(i32 *x, i32 *y) {
-    camera_t t = s_on ? target() : *canvas_camera(), *c = &t;
-    i64 cx = c->x, cy = c->y;
-    if (s_on && flowmap_at((i32)(cx >> 16), (i32)(cy >> 16), wm_desktop_count(), c->sw, c->sh) != (int)g_current_desktop)
-        region_home(g_current_desktop, &cx, &cy);              /* it looks elsewhere, or at everything */
-    *x = (i32)(cx >> 16) - c->sw / 2; *y = (i32)(cy >> 16) - c->sh / 2;
-}
-
 void canvas_enable(bool on) {
     if (on == s_on) return;
     flight_stop(&s_fly);
-    /* On the canvas every Flow has its own place; off it they share the screen. */
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
-        if (!w->active) continue;
-        if (w->pinned) wm_pin(w, false);
-        i32 x, y; flowmap_origin(w->desktop < FLOW_MAX ? w->desktop : g_current_desktop, &x, &y);
-        wm_shift(w, on ? x : -x, on ? y : -y);
+        if (w->active && w->pinned) wm_pin(w, false);
     }
     s_on = on; s_pan = s_moving = false; s_changed = true;
     if (on) {
-        kmemset(s_view, 0, sizeof s_view);
-        i64 x, y; region_home(g_current_desktop, &x, &y);
-        s_cam.sw = (i32)SCREEN_W; s_cam.sh = (i32)SCREEN_H;
-        camera_set(&s_cam, x, y, CAMERA_ONE);
+        canvas_views_clear();
+        s_last.sw = 0;
+        canvas_flow_enter(g_current_desktop);
     } else wm_bring_home();
     gfx_desktop_cache_invalidate();
     theme_refresh();                                /* its colours may come from the wallpaper */

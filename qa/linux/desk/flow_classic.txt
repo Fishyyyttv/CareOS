@@ -1,0 +1,30 @@
+# nolinux
+# The same on the Classic desktop
+clean
+canvas 0
+flow 0
+launch 3
+wait 400
+flow 1
+wait 500
+wins 3 0 1
+launch 3
+wait 400
+inflow 1
+wins 3 1 2
+launch 9
+wait 400
+flow 0
+wait 500
+launch 9
+wait 600
+inflow 0
+wins 9 1 1
+seen 2
+shot flow_classic
+canvas 1
+wait 500
+seen 2
+flow 1
+wait 400
+seen 1

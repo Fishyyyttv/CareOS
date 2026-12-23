@@ -77,11 +77,9 @@ static void to_record(window_t *w, fsv_win_t *r) {
              : (w->animating && w->anim_kind == WM_ANIM_NONE ? w->target_rect : w->rect);
     if (w->anim_kind == WM_ANIM_MINIMIZE || w->anim_kind == WM_ANIM_RESTORE || w->anim_kind == WM_ANIM_OPEN)
         if (!w->maximized && !w->snap) g = w->target_rect;
-    /* Places are kept as seen from the Flow's corner, with or without the canvas. */
-    i32 ox, oy; u32 flow = w->pinned ? g_current_desktop : w->desktop;
-    canvas_region(flow, &ox, &oy);
+    u32 flow = w->pinned ? g_current_desktop : w->desktop;
     r->app = (u16)w->app; r->flow = (u8)flow;
-    r->x = g.x - ox; r->y = g.y - oy; r->w = g.w; r->h = g.h;
+    r->x = g.x; r->y = g.y; r->w = g.w; r->h = g.h;
     r->flags = (u8)((w->minimized || w->anim_kind == WM_ANIM_MINIMIZE ? FSV_MIN : 0) |
                     (max ? FSV_MAX : 0) | (w->focused ? FSV_FOCUS : 0));
     r->snap = max ? 0 : snap;
@@ -110,8 +108,6 @@ static rect_t fit_rect(app_id_t app, i32 x, i32 y, i32 w, i32 h) {
  * being rearranged); otherwise it is there at once (a window just reopened). */
 static void apply_record(window_t *w, const fsv_win_t *r, bool animate) {
     rect_t g = fit_rect(w->app, r->x, r->y, r->w, r->h);
-    i32 ox, oy; canvas_region(w->desktop, &ox, &oy);
-    g.x += ox; g.y += oy;
     if (w->fullscreen) wm_set_fullscreen(w, false);
     w->maximized = false;
     w->snap = 0;
@@ -134,6 +130,10 @@ u32 wm_session_signature(void) {
         for (u32 p = 0; p < 9; p++) k = (k ^ parts[p]) * 16777619u;
         for (const char *c = r.doc; *c; c++) k = (k ^ (u8)*c) * 16777619u;
     }
+    if (!canvas_moving()) for (u32 f = 0; f < wm_desktop_count(); f++) {
+        i32 x, y; u32 z;
+        if (canvas_view_get(f, &x, &y, &z)) { k = (k ^ (u32)x) * 16777619u; k = (k ^ (u32)y) * 16777619u; k = (k ^ z) * 16777619u; }
+    }
     return k;
 }
 
@@ -144,6 +144,7 @@ void wm_session_save(void) {
     static char buf[FSV_SESSION_CAP];
     kmemset(&s, 0, sizeof s);
     s.cur = g_current_desktop;
+    for (u32 f = 0; f < wm_desktop_count() && f < FSV_FLOWS; f++) s.view[f].set = canvas_view_get(f, &s.view[f].x, &s.view[f].y, &s.view[f].zoom);
     window_t *list[MAX_WINDOWS];
     u32 n = stack_order(list, -1);
     for (u32 i = 0; i < n && s.n < FSV_WIN_MAX; i++) to_record(list[i], &s.win[s.n++]);
@@ -151,14 +152,13 @@ void wm_session_save(void) {
     if (len) vfs_write(f, buf, len);
 }
 
-/* Reopens last time's windows. Returns how many came back. */
-u32 wm_session_restore(void) {
-    for (int i = 0; i < MAX_WINDOWS; i++) { window_t *w = wm_get_window(i); if (w && w->active) return 0; }   /* a lock, not a sign-in */
+static u32 reopen(void) {
     fs_node_t *f = carehub_home_file(".session", false);
     if (!f || !f->size || f->size >= FSV_SESSION_CAP) return 0;
     static fsv_session_t s;
     if (!fsv_session_parse(&s, vfs_file_str(f), f->size)) return 0;
     u32 count = wm_desktop_count(), opened = 0;
+    for (u32 f = 0; f < count && f < FSV_FLOWS; f++) if (s.view[f].set) canvas_view_set(f, s.view[f].x, s.view[f].y, s.view[f].zoom);
     window_t *focus_in[64] = { 0 };
     for (u32 i = 0; i < s.n && opened < MAX_WINDOWS; i++) {
         const fsv_win_t *r = &s.win[i];
@@ -181,6 +181,17 @@ u32 wm_session_restore(void) {
     window_t *fw = focus_in[g_current_desktop];
     if (fw && fw->active) wm_focus(fw);                  /* the one that had focus, even if not on top */
     return opened;
+}
+
+/* Reopens last time's windows, every Flow as it was left. Returns how many came back. */
+u32 wm_session_restore(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++) { window_t *w = wm_get_window(i); if (w && w->active) return 0; }   /* a lock, not a sign-in */
+    canvas_views_clear();
+    u32 n = reopen(); i32 x, y; u32 z;
+    bool left = canvas_view_get(g_current_desktop, &x, &y, &z);
+    canvas_flow_enter(g_current_desktop);
+    if (!left) canvas_reveal(wm_focused());              /* a session from before views were kept */
+    return n;
 }
 
 /* ---- Saved Flow layouts (~/.layouts) ------------------------------------------ */
@@ -267,7 +278,7 @@ u32 wm_flow_layout_restore(u32 d) {
             /* A second Files or Terminal when the layout has two; a single-window
              * app that is open in another Flow comes over here. */
             window_t *open = wm_find_app(app);
-            bool multi = wm_app_multi(app) && open;
+            bool multi = wm_app_multi(app);
             if (open && !multi) {                     /* one window only, and the layout already placed it */
                 bool dup = false;
                 for (u32 k = 0; k < i; k++) if (order[k] == open) dup = true;
@@ -286,6 +297,7 @@ u32 wm_flow_layout_restore(u32 d) {
     }
     /* Stack them as saved, bottom first: the last one shown ends up in front, focused. */
     for (u32 i = 0; i < l->n; i++) if (order[i] && !order[i]->minimized) wm_focus(order[i]);
+    if (placed) canvas_reveal(wm_focused());
     gui_damage_full();
     return placed;
 }

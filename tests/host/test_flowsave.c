@@ -30,12 +30,23 @@ int main(void) {
     assert(g.cur == 2 && g.n == 4);
     for (u32 i = 0; i < 4; i++) assert(win_eq(&s.win[i], &g.win[i]));
 
-    /* A full session (24 windows with long paths) fits the buffer. */
+    /* Where the camera was in each Flow; a Flow without a line starts at its middle. */
+    s.view[0] = (fsv_view_t){ true, -1200, 90000, 65536 };
+    s.view[5] = (fsv_view_t){ true, 960, 540, 20000 };
+    n = fsv_session_format(&s, big, sizeof big);
+    assert(fsv_session_parse(&g, big, n) && g.n == 4 && g.view[0].set && g.view[0].x == -1200 && g.view[0].y == 90000 && g.view[0].zoom == 65536);
+    assert(!g.view[1].set && g.view[5].set && g.view[5].zoom == 20000);
+    const char *odd = "careos-session 2 0\nview 0 1 2\nview 99 1 2 65536\nview 1 1 2 0\nview 2 9999999 2 65536\nview -1 1 2 65536\nview 3 5 6 70000\n2 0 90000 -90000 400 300 0 0\tFar\t\n";
+    assert(fsv_session_parse(&g, odd, (u32)strlen(odd)));
+    for (u32 i = 0; i < FSV_FLOWS; i++) assert(g.view[i].set == (i == 3));
+    assert(g.n == 1 && g.win[0].x == 90000 && g.win[0].y == -90000);          /* a Flow is as wide as one likes */
+
+    /* A full session (48 windows with long paths) fits the buffer. */
     fsv_session_t full; memset(&full, 0, sizeof full);
     char longdoc[FSV_DOC_MAX]; memset(longdoc, 'a', sizeof longdoc - 1); longdoc[0] = '/'; longdoc[sizeof longdoc - 1] = 0;
     for (u32 i = 0; i < FSV_WIN_MAX; i++) full.win[full.n++] = W(3, i % 6, -16384, 16384, 16384, 16384, 7, 9, "Thirty-one characters of title", longdoc);
     n = fsv_session_format(&full, big, sizeof big);
-    assert(fsv_session_parse(&g, big, n) && g.n == FSV_WIN_MAX && win_eq(&g.win[23], &full.win[23]));
+    assert(fsv_session_parse(&g, big, n) && g.n == FSV_WIN_MAX && FSV_WIN_MAX >= 48 && win_eq(&g.win[47], &full.win[47]));
 
     /* Version 1 files still load (title after a space, document after a tab). */
     const char *v1 = "careos-session 1 1\n3 0 10 20 640 480 0 Files\t/home/user\n1 1 5 5 700 400 2 Terminal\n";

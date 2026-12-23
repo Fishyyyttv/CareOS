@@ -12,6 +12,7 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t 
 typedef struct {
     char id[64], name[64], comment[96], icon[128], exec[256], wmclass[64];
     bool shown;                               /* belongs in Home */
+    bool multi;                               /* it can open a further window of itself */
 } dentry_t;
 bool dentry_parse(const char *id, const char *text, u32 len, dentry_t *out);   /* false: not a program */
 /* The command without its %f, %u and such; words may be in double quotes. */

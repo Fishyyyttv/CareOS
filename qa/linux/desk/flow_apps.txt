@@ -1,0 +1,50 @@
+# nolinux
+# An app opens in the Flow one is in; one that has a single window comes over with it
+clean
+canvas 1
+flow 0
+launch 3
+wait 300
+launch 12
+wait 300
+launch 2
+wait 300
+flow 1
+wait 500
+wins 12 0 1
+launch 3
+launch 2
+wait 400
+inflow 1
+wins 3 1 2
+wins 2 1 2
+launch 3
+wait 300
+wins 3 1 2
+settings 0
+wait 400
+wins 9 1 1
+flow 2
+wait 500
+launch 9
+wait 700
+inflow 2
+wins 9 1 1
+seen 1
+shot flow_moved
+flow 1
+wait 500
+wins 9 0 1
+slot 3
+wait 200
+down 1
+wait 80
+up 1
+wait 400
+menu 1
+shot flow_slotmenu
+key 150
+key 1c
+wait 600
+wins 3 2 3
+shot flow_two

@@ -1,0 +1,25 @@
+# nolinux
+# ext2
+# put old_flows /home/user/.flows
+# put old_session /home/user/.session
+# put old_layouts /home/user/.layouts
+# What the release before kept (Flows as places on one canvas) comes back in Flows of their own
+flows 4
+flowname 0 Development
+flowname 1 Study
+flowname 2 Personal
+flowname 3 Music
+inflow 1
+seen 1
+wins 2 1 1
+wins 3 0 1
+shot flow_old1
+flow 0
+wait 500
+seen 2
+wins 1 1 1
+shot flow_old0
+flow 3
+wait 500
+seen 1
+wins 5 1 1

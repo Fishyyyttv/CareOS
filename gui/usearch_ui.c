@@ -43,7 +43,7 @@ static void to_clipboard(const char *s) {
 }
 
 static window_t *open_or_focus(app_id_t app, const char *title) {
-    window_t *w = wm_find_app(app);
+    window_t *w = wm_app_here(app);
     if (w) { wm_focus(w); return w; }
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);

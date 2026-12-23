@@ -92,7 +92,7 @@ bool fsv_win_parse(fsv_win_t *w, const char *line, u32 len, bool v1) {
     }
     if (v[0] <= 0 || v[0] > 65535 || v[1] < 0 || v[1] > 63) return false;
     if (v[4] < 64 || v[5] < 48 || v[4] > 16384 || v[5] > 16384) return false;
-    if (v[2] < -16384 || v[2] > 16384 || v[3] < -16384 || v[3] > 16384) return false;
+    if (v[2] < -FSV_FAR || v[2] > FSV_FAR || v[3] < -FSV_FAR || v[3] > FSV_FAR) return false;
     w->app = (u16)v[0]; w->flow = (u8)v[1];
     w->x = v[2]; w->y = v[3]; w->w = v[4]; w->h = v[5];
     w->flags = (u8)(v[6] & 7);
@@ -109,6 +109,12 @@ u32 fsv_session_format(const fsv_session_t *s, char *out, u32 cap) {
     u32 n = 0;
     if (!put_s(out, cap, &n, SESSION_MAGIC) || !put_c(out, cap, &n, '2') || !put_c(out, cap, &n, ' ') ||
         !put_i(out, cap, &n, (i32)s->cur) || !put_c(out, cap, &n, '\n')) { if (cap) out[0] = 0; return 0; }
+    for (u32 i = 0; i < FSV_FLOWS; i++) {
+        const fsv_view_t *v = &s->view[i]; u32 mark = n;
+        if (!v->set) continue;
+        if (!put_s(out, cap, &n, "view ") || !put_i(out, cap, &n, (i32)i) || !put_c(out, cap, &n, ' ') || !put_i(out, cap, &n, v->x) || !put_c(out, cap, &n, ' ') ||
+            !put_i(out, cap, &n, v->y) || !put_c(out, cap, &n, ' ') || !put_i(out, cap, &n, (i32)v->zoom) || !put_c(out, cap, &n, '\n')) { n = mark; break; }
+    }
     for (u32 i = 0; i < s->n && i < FSV_WIN_MAX; i++) {
         char line[FSV_LINE_MAX];
         u32 l = fsv_win_format(&s->win[i], line, sizeof line);
@@ -135,6 +141,12 @@ static void each_line(const char *text, u32 len, line_fn fn, void *ctx) {
 }
 
 typedef struct { fsv_session_t *s; bool v1; bool head; bool ok; } sess_ctx_t;
+static void view_line(fsv_session_t *s, const char *p, const char *end) {
+    i32 v[4];
+    for (u32 i = 0; i < 4; i++) { while (p < end && *p == ' ') p++; if (!get_i(&p, end, &v[i])) return; }
+    if (v[0] < 0 || v[0] >= FSV_FLOWS || v[1] < -FSV_FAR || v[1] > FSV_FAR || v[2] < -FSV_FAR || v[2] > FSV_FAR || v[3] < 1024 || v[3] > 1 << 20) return;
+    s->view[v[0]] = (fsv_view_t){ true, v[1], v[2], (u32)v[3] };
+}
 static void sess_line(const char *line, u32 len, void *vc) {
     sess_ctx_t *c = vc;
     if (!c->head) {
@@ -151,6 +163,7 @@ static void sess_line(const char *line, u32 len, void *vc) {
         c->ok = true;
         return;
     }
+    if (c->ok && len > 5 && !kstrncmp(line, "view ", 5)) { view_line(c->s, line + 5, line + len); return; }
     if (!c->ok || !len || c->s->n >= FSV_WIN_MAX) return;
     if (fsv_win_parse(&c->s->win[c->s->n], line, len, c->v1)) c->s->n++;
 }

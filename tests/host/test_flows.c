@@ -6,9 +6,9 @@ int main(void) {
     flows_t f; flows_init(&f);
     /* Three ship by default, each with its own accent, and the accent follows the Flow. */
     assert(f.desks.count == 3 && f.follow);
-    assert(!strcmp(desks_name(&f.desks, 0), "Develop") && f.accent[0] == TK_AC_DEVELOP);
+    assert(!strcmp(desks_name(&f.desks, 0), "Development") && f.accent[0] == TK_AC_DEVELOP);
     assert(!strcmp(desks_name(&f.desks, 1), "Study")   && f.accent[1] == TK_AC_STUDY);
-    assert(!strcmp(desks_name(&f.desks, 2), "Create")  && f.accent[2] == TK_AC_CREATE);
+    assert(!strcmp(desks_name(&f.desks, 2), "Personal")  && f.accent[2] == TK_AC_CREATE);
 
     /* Up to six; a new Flow takes an accent nobody is using while one is free. */
     assert(flows_add(&f) == 3 && !strcmp(desks_name(&f.desks, 3), "Flow 4") && f.accent[3] == TK_AC_FRESH);
@@ -19,7 +19,7 @@ int main(void) {
     /* Removing shifts names, accents and Focus together. */
     f.focus[2] = 1;
     assert(flows_remove(&f, 1) && f.desks.count == 5);
-    assert(!strcmp(desks_name(&f.desks, 1), "Create") && f.accent[1] == TK_AC_CREATE && f.focus[1] == 1);
+    assert(!strcmp(desks_name(&f.desks, 1), "Personal") && f.accent[1] == TK_AC_CREATE && f.focus[1] == 1);
     assert(!flows_remove(&f, 9));
 
     /* Round trip. */
@@ -40,6 +40,23 @@ int main(void) {
     flows_parse(&g, "9 0 Odd\n", 8);        assert(g.desks.count == 1 && g.accent[0] < TK_AC_COUNT);
     const char *many = "1 0 a\n1 0 b\n1 0 c\n1 0 d\n1 0 e\n1 0 f\n1 0 g\n1 0 h\n";
     flows_parse(&g, many, (u32)strlen(many)); assert(g.desks.count == FLOW_MAX);
+
+    /* A new Flow never takes the name of one that is there: saved layouts go by name. */
+    flows_init(&f); flows_add(&f); flows_add(&f); flows_remove(&f, 0);
+    assert(flows_add(&f) == 4 && strcmp(desks_name(&f.desks, 4), desks_name(&f.desks, 3)));
+
+    /* A list from before the Flows were called Development, Study and Personal: names the user gave stay. */
+    const char *old = "follow=1\n1 0 Develop\n2 0 Study\n3 1 Create\n4 0 Music\n";
+    flows_parse(&g, old, (u32)strlen(old));
+    assert(flows_upgrade(&g) && g.desks.count == 4 && g.focus[2] == 1 && g.accent[2] == 3);
+    assert(!strcmp(desks_name(&g.desks, 0), "Development") && !strcmp(desks_name(&g.desks, 2), "Personal") && !strcmp(desks_name(&g.desks, 3), "Music"));
+    old = "1 0 Create\n2 0 Mine\n3 0 Develop\n";
+    flows_parse(&g, old, (u32)strlen(old)); flows_upgrade(&g);
+    assert(!strcmp(desks_name(&g.desks, 0), "Create") && !strcmp(desks_name(&g.desks, 1), "Mine") && !strcmp(desks_name(&g.desks, 2), "Develop"));
+    /* Once only: whoever calls one Create after that keeps it. */
+    desks_rename(&g.desks, 2, "Create");
+    n = flows_serialize(&g, buf, sizeof buf); flows_parse(&f, buf, n);
+    assert(!flows_upgrade(&f) && !strcmp(desks_name(&f.desks, 2), "Create"));
     puts("flows OK");
     return 0;
 }

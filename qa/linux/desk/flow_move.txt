@@ -1,0 +1,32 @@
+# nolinux
+# A window is moved to another Flow from its title bar
+clean
+canvas 1
+flow 0
+launch 3
+wait 600
+launch 1
+wait 600
+grab 20
+down 1
+wait 60
+up 1
+wait 400
+menu 1
+shot flow_move1
+key 150
+key 150
+key 14d
+wait 500
+shot flow_move2
+key 150
+key 1c
+wait 800
+inflow 0
+wins 1 0 1
+wins 3 1 1
+shot flow_move3
+flow 1
+wait 500
+wins 1 1 1
+seen 1

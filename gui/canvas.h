@@ -1,5 +1,8 @@
 /* gui/canvas.h -- the spatial canvas: where the desktop's camera looks.
  *
+ * Every Flow is a canvas of its own: its windows' positions count from its own
+ * middle, only they are shown, and it keeps the place and zoom it was left at.
+ *
  * Off (the default, the classic desktop) the camera stays home and screen and
  * world positions are the same. The Shelf, Home, toasts, the glance and the
  * wallpaper belong to the screen and never move with the camera. */
@@ -20,15 +23,17 @@ void canvas_unzoom(void);                     /* zoom 1 around the same point */
 void canvas_show(const window_t *w);          /* zoom 1, w in the middle */
 void canvas_screen_changed(void);             /* another resolution: the view keeps its corner */
 void canvas_fit(void);                        /* every window of this Flow in view */
-void canvas_see_all(void);                    /* the overview: this Flow, and from there all of them */
+void canvas_see_all(void);                    /* every window of this Flow; from there, back to where one was */
 void canvas_tidy(void);                       /* lays this Flow's windows out without overlaps and shows them */
 
-/* Each Flow is a region of the canvas (gui/flowmap.h). Where it starts; (0, 0) when the canvas is off. */
-void canvas_region(u32 flow, i32 *x, i32 *y);
-void canvas_flow_go(u32 from, u32 to);        /* the camera is at once where it last was in Flow to */
-void canvas_flow_swap(void);                  /* back to what it showed before that, and again */
+void canvas_flow_enter(u32 flow);             /* the camera is at once where it last was in that Flow */
 void canvas_flow_removed(u32 flow);
-void canvas_draw_regions(void);               /* their names and borders, from far enough away */
+/* World corner of the screen at zoom 1 as the Flow was left; (0, 0) when the canvas is off. */
+void canvas_corner(u32 flow, i32 *x, i32 *y);
+/* What the session keeps: the point in the middle and the zoom. */
+bool canvas_view_get(u32 flow, i32 *x, i32 *y, u32 *zoom);    /* false: never looked around there */
+void canvas_view_set(u32 flow, i32 x, i32 y, u32 zoom);
+void canvas_views_clear(void);                /* somebody signs in: canvas_flow_enter() comes next */
 void canvas_next(int dir);                    /* focus the nearest window to the left 0, right 1, up 2, down 3 */
 void canvas_reveal(const window_t *w);        /* canvas_show, unless it is already well in view */
 void canvas_zoom(i32 notches, i32 sx, i32 sy);/* > 0 closer; the point under (sx, sy) stays put */

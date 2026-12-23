@@ -39,7 +39,7 @@ static void copy_to_clipboard(const char *s) {
 }
 
 static window_t *bring_up(app_id_t app) {
-    shell_launch(app, shell_app_name(app));               /* opens, focuses, or switches Flow */
+    shell_launch(app, shell_app_name(app));               /* opens or focuses it in this Flow */
     return wm_find_app(app);
 }
 

@@ -1,0 +1,30 @@
+# nolinux
+# Flows are made, named and removed from the pill; a window moves to another from its title bar
+clean
+canvas 1
+flow 0
+at 126 34
+tap
+wait 500
+at 200 170
+wait 300
+shot flow_menu
+down 1
+wait 60
+up 1
+wait 400
+menu 1
+shot flow_menu2
+key 01
+wait 300
+key 01
+wait 300
+launch 3
+wait 600
+grab 40
+down 1
+wait 60
+up 1
+wait 400
+menu 1
+shot flow_winmenu

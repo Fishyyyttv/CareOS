@@ -1,7 +1,8 @@
-/* gui/flows.h -- Flows: virtual desktops with a name, a colour and a memory.
+/* gui/flows.h -- Flows: desktops of their own with a name, a colour and a memory.
  *
- * A Flow is a desktop (gui/desktops.h) plus an accent and a Focus switch. Three
- * ship by default (Develop, Study, Create); the user can make up to six. Pure,
+ * A Flow is a desktop (gui/desktops.h) plus an accent and a Focus switch: its own
+ * canvas with its own windows, which stays as it was left. Three ship by default
+ * (Development, Study, Personal); the user can make up to six. Pure,
  * host-tested. Windows live in wm.c (window_t.desktop indexes this list). */
 #ifndef CAREOS_FLOWS_H
 #define CAREOS_FLOWS_H
@@ -20,14 +21,16 @@ typedef struct {
     bool    reduce_motion;         /* Accessibility: transitions land at once  */
     bool    ui_sounds;             /* interface sounds (default on)            */
     u8      care_key;              /* 0 Super, 1 Ctrl Space: which one hints show */
+    u8      ver;                   /* 1: a list from when they were called Develop, Study, Create */
 } flows_t;
 
-void flows_init(flows_t *f);                    /* Develop, Study, Create */
+void flows_init(flows_t *f);                    /* Development, Study, Personal */
+bool flows_upgrade(flows_t *f);                 /* an older list gets the names of today, where the user kept the old ones; true: save it */
 int  flows_add(flows_t *f);                     /* index of the new Flow ("Flow N"), -1 at FLOW_MAX */
 bool flows_remove(flows_t *f, u32 i);           /* later Flows shift down; never the last one */
 u32  flows_default_accent(u32 i);               /* accent a new Flow at index i starts with */
 
-/* ~/.flows: "follow=", "motion=", "sounds=" and "carekey=" lines (0|1), then
+/* ~/.flows: "ver=2", "follow=", "motion=", "sounds=" and "carekey=" lines (0|1), then
  * one "accent focus name" line per Flow. */
 u32  flows_serialize(const flows_t *f, char *out, u32 cap);
 void flows_parse(flows_t *f, const char *text, u32 len);   /* bad or empty input leaves the defaults */

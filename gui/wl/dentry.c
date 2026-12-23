@@ -9,10 +9,30 @@ static bool copy(char *to, u32 cap, const char *s, u32 n) {
     to[n] = 0;
     return all;
 }
+/* Among the actions, "new-window" (or "new-empty-window", "NewWindow"): it opens another window when it is asked to. */
+static bool opens_more(const char *s, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+        u32 a = i, nw = 0; static const char W[] = "window";
+        while (i < n && s[i] != ';') i++;
+        if (i - a < 9 || (s[a] | 32) != 'n' || (s[a + 1] | 32) != 'e' || (s[a + 2] | 32) != 'w') continue;
+        for (u32 k = i - 6; k < i; k++) nw += (s[k] | 32) == W[k - (i - 6)];
+        if (nw == 6) return true;
+    }
+    return false;
+}
+/* Browsers, editors, file managers and terminals open one each time they are started. */
+static bool kind_of_many(const char *s, u32 n) {
+    static const char *const K[] = { "WebBrowser", "TextEditor", "FileManager", "TerminalEmulator" };
+    for (u32 i = 0, a; i < n; i++) {
+        a = i; while (i < n && s[i] != ';') i++;
+        for (u32 k = 0; k < 4; k++) if (same(s + a, i - a, K[k])) return true;
+    }
+    return false;
+}
 bool dentry_parse(const char *id, const char *t, u32 len, dentry_t *d) {
-    bool in = false, app = false, gone = false;
+    bool in = false, app = false, gone = false, one = false;
     u32 n = 0; while (id[n]) n++;
-    d->name[0] = d->comment[0] = d->icon[0] = d->exec[0] = d->wmclass[0] = 0; d->shown = true;
+    d->name[0] = d->comment[0] = d->icon[0] = d->exec[0] = d->wmclass[0] = 0; d->shown = true; d->multi = false;
     if (!copy(d->id, sizeof d->id, id, n)) return false;
     for (u32 i = 0; i < len; ) {
         u32 a = i; while (i < len && t[i] != '\n') i++;
@@ -33,9 +53,13 @@ bool dentry_parse(const char *id, const char *t, u32 len, dentry_t *d) {
         else if (same(key, kn, "StartupWMClass")) copy(d->wmclass, sizeof d->wmclass, val, vn);
         else if (same(key, kn, "Type")) app = same(val, vn, "Application");
         else if (same(key, kn, "Hidden")) gone = yes;
+        else if (same(key, kn, "Actions")) { if (opens_more(val, vn)) d->multi = true; }
+        else if (same(key, kn, "Categories")) { if (kind_of_many(val, vn)) d->multi = true; }
+        else if ((same(key, kn, "SingleMainWindow") || same(key, kn, "X-GNOME-SingleWindow")) && yes) one = true;
         else if ((same(key, kn, "NoDisplay") || same(key, kn, "Terminal")) && yes) d->shown = false;
         else if (same(key, kn, "OnlyShowIn")) d->shown = false;                /* made for one other desktop */
     }
+    if (one) d->multi = false;
     return app && !gone && d->name[0] && d->exec[0];
 }
 bool dentry_exec(const char *s, const char *name, char *out, u32 cap) {

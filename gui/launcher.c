@@ -264,7 +264,7 @@ static bool home_actions_activate(const us_result_t *r, u32 act, void *ctx) {
     (void)act; (void)ctx;
     if (r->id == HA_TILE) wm_tile_all();
     else if (r->id == HA_FOCUS) wm_flow_set_focus(g_current_desktop, !wm_flow_focus(g_current_desktop));
-    else if (r->id == HA_NEW_FLOW) wm_desktop_new();
+    else if (r->id == HA_NEW_FLOW) shell_flow_new(true);
     else if (r->id == HA_NEW_FILES) shell_launch_new(APP_FILES);
     else if (r->id == HA_NEW_NOTES) shell_launch_new(APP_NOTES);
     else if (r->id == HA_LAYOUT_SAVE) wm_flow_layout_cmd(g_current_desktop, true);
@@ -625,7 +625,7 @@ static void draw_flow_card(rect_t r, u32 flow, const mouse_t *m) {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = wm_get_window(i);
         if (!w || !w->active || w->minimized || w->desktop != flow) continue;
-        i32 ox, oy; canvas_region(flow, &ox, &oy);
+        i32 ox, oy; canvas_corner(flow, &ox, &oy);
         i32 x = mini.x + (w->rect.x - ox) * mini.w / sw, y = mini.y + (w->rect.y - oy) * (mini.h - 7) / uh;
         i32 ww = w->rect.w * mini.w / sw, wh = w->rect.h * (mini.h - 7) / uh;
         if (ww < 6) ww = 6;
@@ -680,7 +680,7 @@ static void draw_browse(i32 x, i32 y, i32 w, const mouse_t *m) {
         ksprintf(hello, "Good %s, %s", part, (name && name[0]) ? name : "friend");
         if (t.hour < 5) part = NULL;                     /* "Still up" */
         const char *flow = wm_desktop_name(g_current_desktop);
-        /* "Develop is how you left it: Editor and Terminal." -- the apps open in
+        /* "Development is how you left it: Editor and Terminal." -- the apps open in
          * this Flow, oldest first, joined as the canvas's listOf() does. */
         {
             window_t *ws[MAX_WINDOWS]; u32 n = 0;
@@ -928,11 +928,11 @@ static void home_act(u32 kind, u32 arg) {
     case H_RESULT: activate_result(arg); return;
     case H_RESUME: home_close(); return;
     case H_FLOW:   home_close(); wm_switch_desktop(arg); return;
-    case H_ADD_FLOW: wm_desktop_new(); return;
+    case H_ADD_FLOW: home_close(); shell_flow_new(true); return;
     case H_WINDOW: {
         window_t *w = wm_find_instance(arg);
         home_close();
-        if (w) shell_show(w, w->title);
+        if (w) shell_show(w);
         return;
     }
     case H_APP:    home_open_app(arg); return;

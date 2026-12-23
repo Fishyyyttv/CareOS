@@ -310,7 +310,7 @@ void gfx_draw_icon(app_id_t app, i32 x, i32 y, i32 size, u32 color);
 #include "textbuf.h"
 
 /* -- Window --------------------------------------------------------------- */
-#define MAX_WINDOWS  24
+#define MAX_WINDOWS  48
 
 
 typedef struct window {
@@ -756,7 +756,10 @@ void      wm_draw_snap_layouts(window_t *w);
 void      wm_handle_mouse(mouse_t *m);
 void      wm_handle_key(char c, window_t *w);
 window_t *wm_focused(void);
-window_t *wm_find_app(app_id_t app);
+window_t *wm_find_app(app_id_t app);           /* its last used window in this Flow, else in any */
+window_t *wm_find_prog(app_id_t app, u32 prog);
+window_t *wm_app_here(app_id_t app);           /* the one to go to, brought here if the app has just one; NULL: open one */
+void      wm_bring_here(window_t *w);          /* from another Flow into this one, in view */
 void      wm_cycle_focus(int dir);
 void      wm_snap_focused(int mode);
 /* Snapping and Flow layouts (daily/flows; gui/snapmath.h, gui/wm_session.c). */
@@ -1146,15 +1149,18 @@ void app_terminal_close(window_t *w);
 void app_terminal_set_cwd(window_t *w, const char *path);   /* start a session in a folder */
 void app_min_size(app_id_t app, i32 *w, i32 *h);   /* smallest usable window */
 bool wm_on_current_desktop(const window_t *w);
-bool wm_shown(const window_t *w);             /* to be seen: on the canvas, the other Flows' windows too */
+bool wm_shown(const window_t *w);             /* to be seen: in the Flow in front */
 void wm_set_flow(window_t *w, u32 d);         /* at the same place within the other Flow */
 void wm_shift(window_t *w, i32 dx, i32 dy);
-void wm_arrive_flow(u32 d);                   /* the camera came to rest there */
 void wm_pin(window_t *w, bool on);            /* it stays in view, in every Flow */
 void wm_switch_desktop(u32 d);          /* 0..wm_desktop_count()-1 */
 u32  wm_desktop_count(void);
 const char *wm_desktop_name(u32 d);
 int  wm_desktop_new(void);               /* add a desktop and switch to it; -1 when full */
+/* gui/taskbar.c: the same with its questions asked */
+bool shell_flow_new(bool go);                 /* asks for a name; go: and be there */
+void shell_flow_rename(u32 d);
+void shell_flow_remove(u32 d);                /* its windows move next door */
 bool wm_desktop_delete(u32 d);           /* its windows move to the neighbour */
 void wm_desktop_rename(u32 d, const char *name);
 void wm_desktop_move_window(window_t *w, u32 d);

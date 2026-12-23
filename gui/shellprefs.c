@@ -39,7 +39,7 @@ static char     s_look[24];                    /* the Look last chosen; "" none,
 
 static void pin_defaults(u32 flow) {
     static const app_id_t DEF[4][4] = {
-        { APP_TERMINAL, APP_EDITOR, APP_FILES, APP_BROWSER },      /* Develop */
+        { APP_TERMINAL, APP_EDITOR, APP_FILES, APP_BROWSER },      /* Development */
         { APP_NOTES, APP_BROWSER, APP_FILES, APP_CALC },           /* Study   */
         { APP_PAINT, APP_PHOTOS, APP_NOTES, APP_FILES },           /* Create  */
         { APP_FILES, APP_BROWSER, APP_NOTES, APP_SETTINGS },       /* any Flow the user adds */

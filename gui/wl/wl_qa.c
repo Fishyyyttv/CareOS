@@ -144,6 +144,35 @@ static bool step(u32 now) {                                 /* true: on to the n
     }
     if (word(&p, "out")) { say("", 0); return true; }        /* the runner does it: out click | out type T | out keys HEX.. | out wheel N | out roll N MS */
     if (word(&p, "isfox")) { ksprintf(got, "%d", webopen_is_firefox()); return settled(webopen_is_firefox() == (num(&p) != 0), now, 3000, got); }
+    if (word(&p, "wins")) {                                  /* wins APP HERE ALL [MS]: its windows in this Flow and in all */
+        app_id_t a = (app_id_t)num(&p); i32 here = num(&p), all = num(&p); u32 ms = (u32)num(&p); i32 h = 0, n = 0;
+        for (int i = 0; i < MAX_WINDOWS; i++) { window_t *o = wm_get_window(i); if (o->active && o->app == a && o->anim_kind != WM_ANIM_CLOSE) { n++; h += wm_on_current_desktop(o); } }
+        ksprintf(got, "%d here, %d in all", h, n); return settled(h == here && n == all, now, ms ? ms : 3000, got);
+    }
+    if (word(&p, "inflow")) { ksprintf(got, "%u", g_current_desktop); return settled((u32)num(&p) == g_current_desktop, now, 3000, got); }
+    if (word(&p, "flows")) { ksprintf(got, "%u", wm_desktop_count()); return settled((u32)num(&p) == wm_desktop_count(), now, 3000, got); }
+    if (word(&p, "flowname")) { u32 d = (u32)num(&p); while (*p == 32) p++; ksprintf(got, "%s", wm_desktop_name(d)); return settled(!kstrcmp(wm_desktop_name(d), p), now, 3000, got); }
+    if (word(&p, "seen")) {                                  /* so many windows show on the screen */
+        i32 n = 0; for (int i = 0; i < MAX_WINDOWS; i++) { window_t *o = wm_get_window(i); rect_t r = canvas_rect(o->rect); n += o->active && !o->minimized && o->anim_kind != WM_ANIM_CLOSE && wm_shown(o) && r.x < (i32)SCREEN_W && r.y < (i32)SCREEN_H && r.x + r.w > 0 && r.y + r.h > 0; }
+        ksprintf(got, "%d", n); return settled(n == num(&p), now, 3000, got);
+    }
+    if (word(&p, "view")) {                                  /* view keep N | view same N | view other N: the camera now against the one kept */
+        static struct { i64 x, y; u32 z; } s_v[8]; const camera_t *c = canvas_camera();
+        if (canvas_moving()) return false;
+        bool keep = word(&p, "keep"), same = !keep && word(&p, "same"); if (!keep && !same) word(&p, "other");
+        u32 k = (u32)num(&p) & 7;
+        if (keep) { s_v[k].x = c->x >> 16; s_v[k].y = c->y >> 16; s_v[k].z = c->zoom; say("", 0); return true; }
+        bool is = kabs((i32)(s_v[k].x - (c->x >> 16))) <= 2 && kabs((i32)(s_v[k].y - (c->y >> 16))) <= 2 && kabs((i32)(s_v[k].z - c->zoom)) <= 700;
+        ksprintf(got, "%d %d %u%%, not %d %d %u%%", (i32)(c->x >> 16), (i32)(c->y >> 16), c->zoom * 100u / 65536u, (i32)s_v[k].x, (i32)s_v[k].y, s_v[k].z * 100u / 65536u);
+        return settled(is == same, now, 3000, got);
+    }
+    if (word(&p, "look")) { i32 x = num(&p), y = num(&p), z = num(&p); canvas_look((i64)x << 16, (i64)y << 16, (u32)z * 65536u / 100u); return true; }       /* the camera's middle there, zoom in % */
+    if (word(&p, "seeall")) { canvas_see_all(); return true; }
+    if (word(&p, "slot")) {                                  /* the pointer on an app's place on the Shelf */
+        bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out); rect_t r;
+        if (!taskbar_slot_rect((app_id_t)num(&p), 0, &r)) { s_failed++; say("FAIL: ", "no place"); return true; }
+        mouse_to(r.x + r.w / 2, r.y + r.h / 2, 0); return true;
+    }
     if (word(&p, "starting")) { ksprintf(got, "%d", webopen_starting()); return settled(webopen_starting() == (num(&p) != 0), now, 3000, got); }
     if (word(&p, "own")) {                                   /* own open | own front | own shelf: CareOS's browser, whatever the default */
         window_t *o = wm_find_app(APP_BROWSER); rect_t r; bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out);

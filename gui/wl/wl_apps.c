@@ -20,7 +20,7 @@ static void *zalloc(size_t n) { void *p = kmalloc(n); if (p) kmemset(p, 0, n); r
  * ones only seen as a window. A number stays the same program until restart. */
 #define PROGS 128
 #define NAMED 96                               /* .desktop files take no more than this */
-typedef struct { dentry_t d; bool file, no_icon; } prog_t;
+typedef struct { dentry_t d; bool file, no_icon; u32 run_ms, run_flow; } prog_t;
 static prog_t *s_prog[PROGS];                  /* [0] stays NULL */
 #define ICONS 48
 static struct { u16 prog; u8 size; u32 *px; } s_icon[ICONS];
@@ -86,15 +86,23 @@ u32 wl_prog_installed(const char *id) {
     for (u32 i = 1; i < s_n; i++) if (s_prog[i]->file && dentry_is(&s_prog[i]->d, id)) return i;
     return 0;
 }
-int wl_prog_run(u32 i, const char *arg, u32 *session) {
+bool wl_prog_multi(u32 i) { return i < PROGS && s_prog[i] && s_prog[i]->file && s_prog[i]->d.multi; }
+#define ARRIVES_MS 60000u                      /* a slow program's first window may take this long */
+u32 wl_prog_flow(u32 i) {
+    const prog_t *p = i < PROGS ? s_prog[i] : 0;
+    return p && p->run_ms && timer_ms() - p->run_ms < ARRIVES_MS && p->run_flow < wm_desktop_count() ? p->run_flow : g_current_desktop;
+}
+int wl_prog_run(u32 i, const char *opt, const char *arg, u32 *session) {
     if (i >= PROGS || !s_prog[i] || !s_prog[i]->file) return -LX_ENOENT;
     const dentry_t *d = &s_prog[i]->d;
-    char line[320], *av[18];
+    char line[320], *av[19];
     int n = dentry_exec(d->exec, d->name, line, sizeof line) ? linux_split_args(line, av, 16) : 0;
 #ifdef CAREOS_QA_WL
     extern char webopen_qa_prog[64];
     if (webopen_qa_prog[0] && i == webopen_firefox()) { kstrcpy(line, webopen_qa_prog); n = linux_split_args(line, av, 16); }
 #endif
+    s_prog[i]->run_ms = timer_ms() | 1; s_prog[i]->run_flow = g_current_desktop;
+    if (n && opt) av[n++] = (char *)(uintptr_t)opt;
     if (n && arg) av[n++] = (char *)(uintptr_t)arg;
     av[n] = 0;
     return n ? linux_start(av[0], n, av, wl_win_env(), session) : -LX_EINVAL;
@@ -103,7 +111,9 @@ static void start_now(u32 i, u32 unused) {
     (void)unused;
     if (i >= PROGS || !s_prog[i] || !s_prog[i]->file) return;
     if (i == webopen_firefox()) { webopen_new_window(); return; }
-    char why[96]; int e = wl_prog_run(i, 0, 0);
+    window_t *w = s_prog[i]->d.multi ? 0 : wm_find_prog(APP_LINUX, i);
+    if (w && !(w->wl_close && timer_ms() - w->wl_close_at < 5000)) { shell_come(w); return; }      /* it has one window: that one, here */
+    char why[96]; int e = wl_prog_run(i, 0, 0, 0);
     if (!e) return;
     ksprintf(why, "It could not be started (%d).", e);
     notify_push(s_prog[i]->d.name, why, COL_RED);

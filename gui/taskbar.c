@@ -18,6 +18,7 @@
 #include "kernel.h"
 #include "gui.h"
 #include "wl/wl_apps.h"
+#include "ctxmenu.h"
 #include "webopen.h"
 #include "theme.h"
 #include "canvas.h"
@@ -111,26 +112,20 @@ const char *shell_app_name(app_id_t app) {
  * of those is meant for these, so they stay silent. */
 void shell_sound(int which) { (void)which; }
 
-/* Open, focus or bring back an app. CareOS has one window per app today, so an
- * app that is already open in another Flow is not opened twice: the shell goes
- * to its Flow and says so, rather than failing silently. */
+/* Open, focus or bring back an app, always in the Flow in front. An app that can
+ * have several windows opens one here if it has none here; one that has a single
+ * window (Settings, Doom, Spotify) comes over with it. */
 void shell_launch(app_id_t app, const char *name) {
     if (app == APP_BROWSER && webopen_is_firefox()) webopen(""); else shell_launch_own(app, name);
 }
-void shell_show(window_t *w, const char *name) {
-        app_id_t app = w->app;
-        if (w->desktop != 0xFF && w->desktop != g_current_desktop) {
-            char msg[96];
-            ksprintf(msg, "It is open in %s, so you are there now.", wm_desktop_name(w->desktop));
-            wm_switch_desktop(w->desktop);
-            notify_push_ex(app, name ? name : shell_app_name(app), msg, NULL, NULL, NULL);
-        }
-        if (w->minimized) wm_minimize(w);      /* toggles: plays the restore */
-        else { wm_focus(w); canvas_reveal(w); }
+void shell_show(window_t *w) {
+    if (w->minimized) { wm_switch_desktop(w->desktop == 0xFF ? g_current_desktop : w->desktop); wm_minimize(w); }      /* toggles: plays the restore */
+    else { wm_focus(w); canvas_reveal(w); }
 }
+void shell_come(window_t *w) { wm_bring_here(w); shell_show(w); }
 void shell_launch_own(app_id_t app, const char *name) {
-    window_t *w = wm_find_app(app);
-    if (w) { shell_show(w, name); return; }
+    window_t *w = wm_app_here(app);
+    if (w) { shell_show(w); return; }
     i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
     app_default_size(app, sw, sh, &ww, &wh);
     rect_t f = shell_free();
@@ -158,11 +153,38 @@ void shell_launch_new(app_id_t app) {
     wm_open_new(app, shell_app_name(app), f.x + (f.w - ww) / 2 + step, f.y + (f.h - wh) / 2 + step, ww, wh);
 }
 
+/* ---- Flows: a new one, another name, one less ---- */
+bool shell_flow_new(bool go) {
+    if (!wm_flow_can_add()) { notify_push("Flows", "Six Flows is the most there can be.", g_theme->ac); return false; }
+    char name[DESK_NAME_MAX]; u32 back = g_current_desktop;
+    if (!dialog_prompt("New Flow", "A desktop of its own, with its own windows. What is it for?", "", name, sizeof name)) return false;
+    int i = wm_desktop_new();
+    if (i < 0) return false;
+    if (name[0]) wm_desktop_rename((u32)i, name);
+    if (!go) wm_switch_desktop(back);
+    return true;
+}
+void shell_flow_rename(u32 d) {
+    char name[DESK_NAME_MAX];
+    if (d < wm_desktop_count() && dialog_prompt("Rename Flow", "A short name for this Flow.", wm_desktop_name(d), name, sizeof name)) wm_desktop_rename(d, name);
+}
+void shell_flow_remove(u32 d) {
+    u32 n = wm_flow_window_count(d); char head[DESK_NAME_MAX + 16], msg[128];
+    if (d >= wm_desktop_count() || wm_desktop_count() < 2) return;
+    ksprintf(head, "Remove %s?", wm_desktop_name(d));
+    if (n) ksprintf(msg, "Its %u window%s to %s and stay%s open.", n, n == 1 ? " moves" : "s move", wm_desktop_name(d ? d - 1 : 1), n == 1 ? "s" : "");
+    else kstrcpy(msg, "Nothing is open in it.");
+    if (dialog_confirm(head, msg, "Remove", "Cancel") == DLG_YES) wm_desktop_delete(d);
+}
+
 /* What a click in the shell asks the desktop to do (careshell_post). */
 static void do_launch(u32 app, u32 b)     { (void)b; shell_launch((app_id_t)app, shell_app_name((app_id_t)app)); }
-static void do_launch_new(u32 app, u32 prog) { if (app == APP_LINUX) wl_prog_start(prog); else shell_launch_new((app_id_t)app); }
+static void do_launch_new(u32 app, u32 prog) {
+    if (app == APP_BROWSER && webopen_is_firefox()) webopen_new_window();
+    else if (app == APP_LINUX) wl_prog_start(prog); else shell_launch_new((app_id_t)app);
+}
 static void do_flow(u32 d, u32 b)         { (void)b; wm_switch_desktop(d); }
-static void do_flow_new(u32 a, u32 b)     { (void)a; (void)b; wm_desktop_new(); }
+static void do_flow_new(u32 a, u32 b)     { (void)a; (void)b; shell_flow_new(true); }
 static void do_flow_layout(u32 d, u32 save) { wm_flow_layout_cmd(d, save != 0); }
 static void do_focus_mode(u32 d, u32 on)  { wm_flow_set_focus(d, on != 0); }
 static void do_theme(u32 mode, u32 b)     { (void)b; app_settings_apply_theme(mode); }
@@ -359,7 +381,9 @@ static void shelf_layout(shelf_t *L) {
     } else {
         L->overview = rect_make(x, cy - SH_HOME / 2, SH_HOME, SH_HOME);   x += SH_HOME + SH_GAP;
     }
-    L->pill = rect_make(x, cy - SH_PILL_H / 2, SH_PILL_W, SH_PILL_H); x += SH_PILL_W + SH_GAP;
+    i32 pw = gfx_str_role_width(wm_desktop_name(g_current_desktop), FONT_ROLE_UI, 1, FONT_W_BOLD) + 30 + 10 + 14 + 9 + 2;      /* as wide as the Flow's name */
+    pw = pw < SH_PILL_W ? SH_PILL_W : pw > SH_PILL_W + 100 ? SH_PILL_W + 100 : pw;
+    L->pill = rect_make(x, cy - SH_PILL_H / 2, pw, SH_PILL_H);         x += pw + SH_GAP;
     L->vr_x = x;                                                       x += 1 + SH_GAP;
 
     /* This Flow's pins, then anything else running here. */
@@ -935,6 +959,16 @@ static void pippop_click(void) {
 }
 
 /* ---- Flow menu ---------------------------------------------------------------------------- */
+enum { FI_RENAME = 1, FI_REMOVE };
+static void flowitem_pick(void *ctx, u16 id) {
+    s_pop = POP_NONE;
+    if (id == FI_RENAME) shell_flow_rename((u32)(uintptr_t)ctx); else shell_flow_remove((u32)(uintptr_t)ctx);
+}
+static void do_flow_menu(u32 d, u32 at) {
+    cm_item_t it[2] = { { "Rename", NULL, UI_GLYPH_EDIT, FI_RENAME, 0, 0, 0 },
+                        { "Remove", NULL, UI_GLYPH_TRASH, FI_REMOVE, (u8)(CM_SEP | (wm_desktop_count() < 2 ? CM_DISABLED : 0)), 0, 0 } };
+    ctxmenu_open((i32)(at >> 16), (i32)(at & 0xFFFF), it, 2, flowitem_pick, (void *)(uintptr_t)d);
+}
 #define FM_W      264
 #define FM_PAD    6
 #define FM_ROW    42
@@ -962,6 +996,7 @@ static void flowmenu_layout(flowmenu_t *F) {
     if (F->can_add) F->add = rect_make(x + FM_PAD, ry, FM_W - 2 * FM_PAD, TK_ROW_H);
 }
 
+static rect_t flow_dots(rect_t row) { return rect_make(row.x + row.w - 38, row.y + (row.h - 30) / 2, 32, 30); }
 static void flowmenu_draw(void) {
     flowmenu_t F;
     flowmenu_layout(&F);
@@ -997,9 +1032,14 @@ static void flowmenu_draw(void) {
         char key[12];
         ksprintf(key, "Ctrl %u", i + 1);
         i32 kw = text_w(key, 0, FONT_W_REGULAR) + 12 + 6;
+        rect_t dots = flow_dots(r);
         gfx_str_role_fit(tx, ty, r.w - (tx - r.x) - kw - 16, wm_desktop_name(i), g_theme->ink, FONT_ROLE_UI, 1, FONT_W_BOLD);
         gfx_str_role_fit(tx, ty + h1 - 2, r.w - (tx - r.x) - kw - 16, meta, g_theme->tx3, FONT_ROLE_UI, 0, FONT_W_REGULAR);
-        ui_kbd(r.x + r.w - 10 - (kw - 6), r.y + (r.h - 20) / 2, key);
+        if (!over(r)) ui_kbd(r.x + r.w - 10 - (kw - 6), r.y + (r.h - 20) / 2, key);
+        else {                                            /* the hand is there: what else one can do with it */
+            if (over(dots)) gfx_rect_rounded(dots.x, dots.y, dots.w, dots.h, TK_R_CONTROL, tk_soft(pop));
+            ui_glyph(UI_GLYPH_DOTS, dots.x + (dots.w - 16) / 2, dots.y + (dots.h - 16) / 2, 16, over(dots) ? g_theme->ink : g_theme->dim);
+        }
     }
     gfx_hline(F.panel.x + 12, F.focus.y - 6, F.panel.w - 24, tk_hair(pop));
     {
@@ -1017,9 +1057,12 @@ static void flowmenu_draw(void) {
     if (F.can_add) ui_row(F.add, UI_GLYPH_PLUS, "New Flow", over(F.add), false, pop);
 }
 
-static void flowmenu_click(void) {
+static void flowmenu_click(bool right) {
     flowmenu_t F;
     flowmenu_layout(&F);
+    for (u32 i = 0; i < F.n; i++)
+        if (over(F.flows[i]) && (right || over(flow_dots(F.flows[i])))) { careshell_post(do_flow_menu, i, (u32)s_mx << 16 | (u32)(s_my & 0xFFFF)); return; }
+    if (right) return;
     for (u32 i = 0; i < F.n; i++)
         if (over(F.flows[i])) { careshell_post(do_flow, i, 0); s_pop = POP_NONE; return; }
     if (over(F.focus)) { careshell_post(do_focus_mode, g_current_desktop, !wm_flow_focus(g_current_desktop)); return; }
@@ -1492,6 +1535,37 @@ static void do_pin_app(u32 d, u32 a) {
     notify_push("Shelf", msg, g_theme->ac);
 }
 
+static bool slot_multi(app_id_t app, u32 prog) { return is_browser(app, prog) ? webopen_is_firefox() : app == APP_LINUX ? wl_prog_multi(prog) : wm_app_multi(app); }
+/* The menu of an app on the Shelf. */
+enum { SI_NEW = 1, SI_PIN, SI_CLOSE };
+static struct { app_id_t app, pin; u32 prog, flow; } s_slot;
+static void slot_pick(void *ctx, u16 id) {
+    (void)ctx;
+    if (id == SI_NEW) do_launch_new(is_browser(s_slot.app, s_slot.prog) ? APP_BROWSER : s_slot.app, s_slot.prog);
+    else if (id == SI_PIN) do_pin_app(s_slot.flow, s_slot.pin);
+    else for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = wm_get_window(i);
+        if (w && w->active && w->app == s_slot.app && w->prog == s_slot.prog && wm_on_current_desktop(w)) wm_close(w);
+    }
+}
+static void do_slot_menu(u32 slot, u32 at) {
+    static char pin[DESK_NAME_MAX + 20], shut[24];
+    shelf_t L; shelf_layout(&L);
+    if (slot >= (u32)L.n) return;
+    app_id_t app = L.slots[slot].app; u32 prog = L.slots[slot].prog, n = 0, open = 0;
+    s_slot.app = app; s_slot.prog = prog; s_slot.flow = g_current_desktop;
+    if (webopen_is_firefox()) app = is_browser(app, prog) ? APP_BROWSER : app == APP_BROWSER ? APP_NONE : app;       /* the pin is Firefox's */
+    s_slot.pin = app;
+    for (int i = 0; i < MAX_WINDOWS; i++) { window_t *w = wm_get_window(i); open += w && w->active && w->app == s_slot.app && w->prog == prog && wm_on_current_desktop(w); }
+    ksprintf(pin, pins_has(g_current_desktop, app) ? "Unpin from %s" : "Pin to %s", wm_desktop_name(g_current_desktop));
+    if (open > 1) ksprintf(shut, "Close all %u", open); else kstrcpy(shut, "Close");
+    cm_item_t it[3];
+    if (slot_multi(s_slot.app, prog)) it[n++] = (cm_item_t){ "New window", open ? "Shift+click" : NULL, UI_GLYPH_PLUS, SI_NEW, 0, 0, 0 };
+    if (app != APP_LINUX && app != APP_SCRIPT && app != APP_NONE) it[n++] = (cm_item_t){ pin, NULL, UI_GLYPH_PIN, SI_PIN, 0, 0, 0 };
+    if (open) it[n++] = (cm_item_t){ shut, NULL, UI_GLYPH_CLOSE, SI_CLOSE, CM_SEP, 0, 0 };
+    ctxmenu_open((i32)(at >> 16), (i32)(at & 0xFFFF), it, n, slot_pick, NULL);
+}
+
 /* Tracks the pointer and handles the Shelf and its popovers. Returns true when
  * the event belongs to the shell (the pointer is on the Shelf or a popover is
  * open), so nothing underneath should see it. */
@@ -1513,7 +1587,7 @@ bool shelf_handle_mouse(mouse_t *m) {
         else if (s_pop == POP_CMD) pr = cmdpop_rect(&L);
         else                       { panel_t P; panel_layout(&P); pr = P.panel; }
         if (s_drag || rect_contains(pr, m->x, m->y)) {
-            if (s_pop == POP_FLOW) { if (m->left_clicked) flowmenu_click(); }
+            if (s_pop == POP_FLOW) { if (m->left_clicked || m->right_clicked) flowmenu_click(!m->left_clicked); }
             else if (s_pop == POP_PIP) { if (m->left_clicked) pippop_click(); }
             else if (s_pop == POP_CLOCK) { if (m->left_clicked) clockpop_click(); }
             else if (s_pop == POP_CMD) { if (m->left_clicked) cmdpop_click(&L); }
@@ -1527,14 +1601,8 @@ bool shelf_handle_mouse(mouse_t *m) {
         } else return true;
     }
     if (!on_bar) return false;
-    if (m->right_clicked) {                           /* an app: pin it to this Flow, or unpin it */
-        for (int i = 0; i < L.n; i++) {
-            if (!over(L.slots[i].rect)) continue;
-            app_id_t app = L.slots[i].app;
-            if (webopen_is_firefox()) app = is_browser(app, L.slots[i].prog) ? APP_BROWSER : app == APP_BROWSER ? APP_NONE : app;   /* the pin is Firefox's */
-            careshell_post(do_pin_app, g_current_desktop, app);
-            return true;
-        }
+    if (m->right_clicked) {
+        for (int i = 0; i < L.n; i++) if (over(L.slots[i].rect)) { s_pop = POP_NONE; careshell_post(do_slot_menu, (u32)i, (u32)m->x << 16 | (u32)(m->y & 0xFFFF)); return true; }
         return true;
     }
     if (!m->left_clicked) return true;
@@ -1567,7 +1635,7 @@ bool shelf_handle_mouse(mouse_t *m) {
          * of an app that can have several; with several open, a click on the
          * one in front moves to the next. */
         app_id_t app = L.slots[i].app; u32 prog = L.slots[i].prog;
-        if (keyboard_shift_held() && wm_app_multi(app)) { careshell_post(do_launch_new, app, prog); return true; }
+        if (keyboard_shift_held() && slot_multi(app, prog)) { careshell_post(do_launch_new, is_browser(app, prog) ? APP_BROWSER : app, prog); return true; }
         window_t *front = NULL, *next = NULL; u32 count = 0;
         for (int k = 0; k < MAX_WINDOWS; k++) {
             window_t *o = wm_get_window(k);

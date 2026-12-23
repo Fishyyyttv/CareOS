@@ -158,11 +158,21 @@ static void o_top_new(wl_top_t *t) {
     if (ww > room.w) ww = room.w;
     if (hh > room.h) hh = room.h;
     t->win = 0;
+    /* A dialog belongs to its window. Else: where the program is in front, where it was
+     * just started from, or where its other windows are. Nobody is taken there for it. */
+    window_t *p = win_of(t->parent), *f = wm_focused(); u32 prog = wl_prog_of(t->app_id), to = wl_prog_flow(prog);
+    if (p) to = p->desktop;
+    else if (f && f->app == APP_LINUX && f->prog == prog) to = g_current_desktop;
+    else if (to == g_current_desktop && !wl_prog_multi(prog)) { window_t *o = wm_find_prog(APP_LINUX, prog); if (o) to = o->desktop; }
     window_t *w = wm_open_new(APP_LINUX, "Linux", room.x + (room.w - ww) / 2, room.y + (room.h - hh) / 2, ww, hh);
     if (!w) { wl_top_close(t); return; }                    /* no room for one more: CareOS has said so */
     w->wl = t; t->win = w;
     title_of(w);
-    const window_t *p = win_of(t->parent);                  /* a dialog: over its window */
+    if (to < wm_desktop_count() && to != g_current_desktop) {
+        char msg[96]; ksprintf(msg, "It opened a window in %s.", wm_desktop_name(to));
+        wm_desktop_move_window(w, to);
+        notify_push(shell_win_name(w), msg, g_theme->ac);
+    }
     if (p) wm_shift(w, p->rect.x + (p->rect.w - w->rect.w) / 2 - w->rect.x, p->rect.y + (p->rect.h - w->rect.h) / 2 - w->rect.y);
     content(w, &w->wl_w, &w->wl_h);
     w->wl_ms = timer_ms();

@@ -4,11 +4,13 @@
  * stack first, so reopening in file order rebuilds the stacking.
  *
  *     careos-session 2 <current flow>
+ *     view <flow> <x> <y> <zoom>
  *     <app> <flow> <x> <y> <w> <h> <flags> <snap>[ <more ints>]\t<title>\t<doc>
  *
  * x/y/w/h is the window's floating rectangle (what it returns to from a fill or
  * a snap). flags: 1 minimized, 2 maximized, 4 focused. snap: SNAPM_* zone, 0
- * floating. Integers after snap are ignored (room for later versions), and so
+ * floating. A view is where the Flow's camera was: the point in the middle of the
+ * screen and the zoom (65536: one to one). Integers after snap are ignored (room for later versions), and so
  * are lines that do not parse. Version 1 files ("careos-session 1", title after
  * a space, no snap) still load.
  *
@@ -25,12 +27,14 @@
 #define CAREOS_FLOWSAVE_H
 #include "pure.h"
 
-#define FSV_WIN_MAX     24              /* MAX_WINDOWS */
+#define FSV_WIN_MAX     48              /* MAX_WINDOWS */
 #define FSV_TITLE_MAX   32
 #define FSV_DOC_MAX     256             /* FS_PATH_MAX */
 #define FSV_NAME_MAX    24              /* DESK_NAME_MAX */
 #define FSV_LAYOUT_WIN  12
 #define FSV_LAYOUT_MAX  8
+#define FSV_FLOWS       8               /* DESK_MAX */
+#define FSV_FAR         1000000         /* nothing on a canvas is further away (CAMERA_LIMIT) */
 
 #define FSV_MIN   1u
 #define FSV_MAX   2u
@@ -46,7 +50,10 @@ typedef struct {
     char doc[FSV_DOC_MAX];
 } fsv_win_t;
 
+typedef struct { bool set; i32 x, y; u32 zoom; } fsv_view_t;
+
 typedef struct {
+    fsv_view_t view[FSV_FLOWS];
     u32       cur;                      /* Flow in front */
     u32       n;
     fsv_win_t win[FSV_WIN_MAX];
@@ -86,7 +93,7 @@ bool fsv_layout_rename(fsv_layouts_t *L, const char *from, const char *to);
 void fsv_match(const fsv_layout_t *l, const u16 *have, const char *const *have_doc, u32 nhave, int *assign);
 
 #define FSV_LINE_MAX    (FSV_TITLE_MAX + FSV_DOC_MAX + 96)
-#define FSV_SESSION_CAP (FSV_WIN_MAX * FSV_LINE_MAX + 64)
+#define FSV_SESSION_CAP (FSV_WIN_MAX * FSV_LINE_MAX + FSV_FLOWS * 48 + 64)
 #define FSV_LAYOUTS_CAP (FSV_LAYOUT_MAX * (FSV_LAYOUT_WIN * FSV_LINE_MAX + FSV_NAME_MAX + 8) + 32)
 
 #endif

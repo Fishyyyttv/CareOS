@@ -143,7 +143,7 @@ static i32 app_by_name(const char *name) {
 }
 bool cf_open_app_named(const char *name) {
     if (cf_ieq(name, "CareFlow")) {
-        window_t *w = wm_find_app(APP_CAREFLOW);
+        window_t *w = wm_app_here(APP_CAREFLOW);
         if (w) { if (w->minimized) wm_minimize(w); wm_focus(w); return true; }
         i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H, ww, wh;
         app_default_size(APP_CAREFLOW, sw, sh, &ww, &wh);

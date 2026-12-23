@@ -92,14 +92,15 @@ void webopen_tick(void) {
     if (!next()) return;
 
     if (s_now.kind != W_WINDOW && !webopen_is_firefox()) { own(&s_now); return; }
-    if (s_now.kind == W_OPEN && !s_now.s[0] && w) { shell_show(w, "Firefox"); return; }
+    bool here = w && wm_on_current_desktop(w);            /* one it has in another Flow stays there: this Flow gets its own */
+    if (s_now.kind != W_WINDOW && here) { shell_show(w); if (!s_now.s[0]) return; }      /* in front first: that is where Firefox puts the page */
     static char url[TEXT * 3 + 32]; bool ok = true; u32 ses = 0;
     url[0] = 0;
     if (s_now.s[0]) ok = s_now.kind == W_FILE ? weburl_from_path(s_now.s, url, sizeof url) : weburl_from_text(s_now.s, url, sizeof url);
     if (!ok) return;                                      /* blanks only */
-    int e = wl_prog_run(webopen_firefox(), url[0] ? url : 0, &ses);
+    int e = wl_prog_run(webopen_firefox(), w && !here && url[0] ? "--new-window" : 0, url[0] ? url : 0, &ses);
     if (e) { ksprintf(why, "error %d", e); fell(&s_now, why); return; }
-    if (w) { if (s_now.kind != W_WINDOW) shell_show(w, "Firefox"); return; }        /* the running one takes it over */
+    if (w) return;                                        /* the running one takes it over */
     s_starting = true; s_ses = ses; s_t0 = now;
     serial_write("[browser] Firefox starts\n");
 }

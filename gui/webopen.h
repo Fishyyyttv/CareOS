@@ -20,5 +20,6 @@ void webopen_register(void);                  /* Universal Search: CareOS's own,
 /* gui/taskbar.c */
 void shell_launch(app_id_t app, const char *name);
 void shell_launch_own(app_id_t app, const char *name);     /* APP_BROWSER is CareOS's own, whatever the default is */
-void shell_show(window_t *w, const char *name);            /* in front, wherever it is */
+void shell_show(window_t *w);                              /* in front, and to its Flow if that is another */
+void shell_come(window_t *w);                              /* in front, in this Flow */
 #endif

@@ -1,0 +1,66 @@
+# nolinux
+# Every Flow is a desktop of its own: other windows, and it stays as one left it
+clean
+canvas 1
+flow 0
+flows 3
+flowname 0 Development
+flowname 2 Personal
+launch 3
+wait 500
+launch 1
+wait 600
+look 1300 900 80
+wait 500
+view keep 0
+seen 2
+flow 1
+inflow 1
+wait 600
+seen 0
+wins 3 0 1
+view other 0
+shot flow_empty
+launch 3
+wait 600
+inflow 1
+wins 3 1 2
+seen 1
+shot flow_study
+look 1100 700 55
+wait 400
+view keep 1
+shot flow_far
+flow 0
+wait 600
+view same 0
+seen 2
+wins 1 1 1
+shot flow_dev
+flow 1
+wait 600
+view same 1
+seeall
+wait 900
+shot flow_all
+view other 1
+seeall
+wait 900
+view same 1
+flow 2
+wait 500
+seen 0
+seeall
+wait 600
+seen 0
+flow 1
+wait 300
+do logout
+wait 4500
+inflow 1
+wins 3 1 2
+view same 1
+flow 0
+wait 600
+view same 0
+seen 2
