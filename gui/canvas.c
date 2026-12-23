@@ -102,10 +102,16 @@ void canvas_unzoom(void) {
     camera_t t = target();
     if (s_on && s_flow == g_current_desktop && t.zoom != CAMERA_ONE) fly(t.x, t.y, CAMERA_ONE, wm_focused());
 }
-/* The screen has another size: the corner of the view stays where it is. */
+/* The screen has another size: the corner of the view stays where it is, in every Flow. */
 void canvas_screen_changed(void) {
     if (!s_on || !s_cam.sw) return;
     flight_stop(&s_fly);
+    for (u32 i = 0; i < FLOW_MAX; i++) {
+        if (!s_view[i].set) continue;
+        s_view[i].x += ((i64)SCREEN_W - s_cam.sw) * 2147483648ll / s_view[i].zoom;
+        s_view[i].y += ((i64)SCREEN_H - s_cam.sh) * 2147483648ll / s_view[i].zoom;
+    }
+    s_back.flow = NO_FLOW;
     i64 x = s_cam.x - (i64)s_cam.sw * 2147483648ll / s_cam.zoom, y = s_cam.y - (i64)s_cam.sh * 2147483648ll / s_cam.zoom;
     s_cam.sw = (i32)SCREEN_W; s_cam.sh = (i32)SCREEN_H;
     camera_set(&s_cam, x + (i64)s_cam.sw * 2147483648ll / s_cam.zoom, y + (i64)s_cam.sh * 2147483648ll / s_cam.zoom, s_cam.zoom);

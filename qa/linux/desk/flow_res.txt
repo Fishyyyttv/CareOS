@@ -1,0 +1,57 @@
+# nolinux
+# Another screen size reaches every Flow; a window that changes Flow in full screen comes back to a place in sight
+clean
+canvas 1
+flow 0
+launch 3
+wait 500
+look 2400 1500 100
+wait 300
+win center
+wait 600
+seen 1
+flow 1
+wait 400
+launch 1
+wait 500
+win max
+wait 600
+flow 2
+wait 400
+res 1280 800
+wait 1200
+flow 1
+wait 600
+is max
+fit
+seen 1
+shot flow_res1
+flow 0
+wait 600
+seen 1
+fit
+shot flow_res0
+res 1920 1080
+wait 1200
+seen 1
+flow 1
+wait 500
+is max
+fit
+flow 0
+wait 400
+launch 9
+wait 500
+win full
+wait 600
+is full
+flow 2
+wait 500
+launch 9
+wait 700
+is full
+win full
+wait 800
+is floating
+fit
+seen 1

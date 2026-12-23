@@ -100,6 +100,7 @@ void wm_set_flow(window_t *w, u32 d) {
         i32 ax, ay, bx, by;                             /* it sits on the screen there as it did here */
         canvas_corner(w->desktop, &ax, &ay); canvas_corner(d, &bx, &by);
         wm_shift(w, bx - ax, by - ay);
+        w->fs_rect.x += bx - ax; w->fs_rect.y += by - ay;       /* what full screen leads back to */
     }
     w->desktop = d;
 }
@@ -1074,17 +1075,17 @@ bool wm_screen_changed(void) {
     s_w = SCREEN_W; s_h = SCREEN_H; s_room = shell_free();
     if (first || s_canvas != canvas_on()) return false;
     canvas_screen_changed();
-    was = wm_in_view(was);                                  /* the view's corner stays where it is in the world */
-    rect_t now = wm_in_view(s_room), view = wm_in_view(rect_make(0, 0, ow, oh));
     for (int i = 0; i < MAX_WINDOWS; i++) {
         window_t *w = &windows[i];
         if (!w->active) continue;
         if (!w->animating) w->target_rect = w->rect;
+        i32 ox, oy; canvas_corner(w->pinned ? g_current_desktop : w->desktop, &ox, &oy);     /* the corner of its Flow's view stays where it is in the world */
+        rect_t view = rect_make(ox, oy, ow, oh), old = rect_make(was.x + ox, was.y + oy, was.w, was.h), now = rect_make(s_room.x + ox, s_room.y + oy, s_room.w, s_room.h);
         rect_t *all[4] = { &w->rect, &w->target_rect, &w->restore_rect, &w->fs_rect };
         for (int k = 0; k < 4; k++) {
             rect_t *r = all[k];
             if (canvas_on() && (r->x >= view.x + view.w || r->x + r->w <= view.x || r->y >= view.y + view.h || r->y + r->h <= view.y)) continue;   /* somewhere else on the canvas */
-            *r = rect_of(fit_moved(fit_of(*r), fit_of(was), fit_of(now)));
+            *r = rect_of(fit_moved(fit_of(*r), fit_of(old), fit_of(now)));
         }
         if (w->anim_kind == WM_ANIM_NONE) { w->animating = w->glide.on = w->glide_hand = false; w->rect = w->target_rect; }
         wm_refit(w);
