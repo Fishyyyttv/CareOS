@@ -1331,16 +1331,20 @@ static void video_draw(window_t *w, rect_t cr, i32 cont_y, i32 cont_h) {
     s_vid.vr = vr;
     if (!playing && !s_vid.full && s_vid.ended) return;               /* the page's poster and play button again */
     gfx_set_clip(content.x, content.y, content.w, content.h);
-    media_video_target(vr.w, vr.h);
+    rect_t rv = vr, rc = content;                                     /* in real pixels: the picture is made for those */
+    gfx_zoom_box(&rv.x, &rv.y, &rv.w, &rv.h); gfx_zoom_box(&rc.x, &rc.y, &rc.w, &rc.h);
+    media_video_target(rv.w, rv.h);
     gfx_rect(vr.x, vr.y, vr.w, vr.h, 0xFF000000u);
     u32 fw = 0, fh = 0;
     const u32 *px = ms.video ? media_video_frame(&fw, &fh) : NULL;
     if (px && fw && fh) {
-        i32 dx = vr.x + (vr.w - (i32)fw) / 2, dy = vr.y + (vr.h - (i32)fh) / 2;
-        i32 x0 = vr.x > content.x ? vr.x : content.x, y0 = vr.y > content.y ? vr.y : content.y;
-        i32 x1 = vr.x + vr.w < content.x + content.w ? vr.x + vr.w : content.x + content.w;
-        i32 y1 = vr.y + vr.h < content.y + content.h ? vr.y + vr.h : content.y + content.h;
+        i32 dx = rv.x + (rv.w - (i32)fw) / 2, dy = rv.y + (rv.h - (i32)fh) / 2;
+        i32 x0 = rv.x > rc.x ? rv.x : rc.x, y0 = rv.y > rc.y ? rv.y : rc.y;
+        i32 x1 = rv.x + rv.w < rc.x + rc.w ? rv.x + rv.w : rc.x + rc.w;
+        i32 y1 = rv.y + rv.h < rc.y + rc.h ? rv.y + rv.h : rc.y + rc.h;
+        u32 z = gfx_zoom_pause();
         if (x1 > x0 && y1 > y0) gfx_blit_argb(dx, dy, px, (i32)fw, (i32)fh, x0, y0, x1 - x0, y1 - y0);
+        gfx_zoom_resume(z);
     } else {
         const char *msg = ms.loading ? "Loading video..." : ms.error[0] && !playing ? ms.error : ms.active && !ms.video ? ms.title : playing ? "Starting..." : "";
         if (msg[0]) {
@@ -1473,8 +1477,46 @@ static void video_region_repaint(window_t *w, web_page_t *pg, rect_t cr, i32 con
     if (x1 > cr.w) x1 = cr.w;
     if (y1 > cont_h) y1 = cont_h;
     if (x1 <= x0 || y1 <= y0) { u32 fw, fh; media_video_frame(&fw, &fh); return; }   /* off screen: take the picture anyway */
-    region_req_t rq = { pg, w->bview_px + (size_t)y0 * (size_t)cr.w + (size_t)x0, x1 - x0, y1 - y0, (int)cr.w, x0, y0, (int)w->browser_scroll };
+    i32 rw = w->bview_rw, rh = w->bview_rh;
+    x0 = (i32)((i64)x0 * rw / cr.w); y0 = (i32)((i64)y0 * rh / cont_h);         /* in the picture's own pixels */
+    x1 = (i32)(((i64)x1 * rw + cr.w - 1) / cr.w); y1 = (i32)(((i64)y1 * rh + cont_h - 1) / cont_h);
+    region_req_t rq = { pg, w->bview_px + (size_t)y0 * (size_t)rw + (size_t)x0, x1 - x0, y1 - y0, (int)rw, x0, y0, (int)w->browser_scroll };
     browser_js_call(region_cb, &rq);
+}
+
+/* The page's picture, as much of it as (cr.x, y, cr.w, h) shows. */
+static void page_blit(window_t *w, rect_t cr, i32 y, i32 h) {
+    i32 x = cr.x, py = y, rw = w->bview_w, rh = w->bview_h, cx = cr.x, cy = y, cw = cr.w;
+    gfx_zoom_box(&x, &py, &rw, &rh); gfx_zoom_box(&cx, &cy, &cw, &h);
+    u32 z = gfx_zoom_pause();
+    if (kabs(rw - w->bview_rw) <= 1 && kabs(rh - w->bview_rh) <= 1) gfx_blit_argb(x, py, w->bview_px, w->bview_rw, w->bview_rh, cx, cy, cw, h);
+    else {                                                   /* it is being made larger: painted anew once it is let go */
+        u32 du = (u32)(((u64)(u32)w->bview_rw << 16) / (u32)(rw > 0 ? rw : 1));
+        gfx_blit_surface_scaled(x, py, rw, rh, w->bview_px, w->bview_rw, w->bview_rh, (u32)w->bview_rw, ((i64)du - 65536) / 2, ((i64)du - 65536) / 2, du, 0, du > 65536u);
+    }
+    gfx_zoom_resume(z);
+}
+/* The page in (cr.x, y, cr.w, h): painted only when it, its scroll position or its size changed. */
+static void page_show(window_t *w, web_page_t *pg, rect_t cr, i32 y, i32 h) {
+    i32 x = cr.x, ry = y, rw = cr.w, rh = h;
+    gfx_zoom_box(&x, &ry, &rw, &rh);
+    bool same = w->bview_px && w->bview_w == cr.w && w->bview_h == h;
+    if (!same || ((w->bview_rw != rw || w->bview_rh != rh) && !w->resizing)) {
+        if (w->bview_px && (w->bview_rw != rw || w->bview_rh != rh)) { kfree(w->bview_px); w->bview_px = NULL; }
+        if (!w->bview_px) w->bview_px = (u32 *)kmalloc((size_t)rw * (size_t)rh * 4u);
+        w->bview_valid = false;
+        if (!w->bview_px) return;
+        w->bview_w = cr.w; w->bview_h = h; w->bview_rw = rw; w->bview_rh = rh;
+    }
+    u32 gen = web_page_generation(pg) ^ (u32)(uintptr_t)pg;
+    web_page_zoom(pg, w->bview_rw == w->bview_w ? 1.0f : (float)w->bview_rw / (float)w->bview_w);
+    video_region_repaint(w, pg, cr, h, gen);
+    if (!w->bview_valid || w->bview_scroll != w->browser_scroll || w->bview_ver != gen) {
+        paint_req_t pr = { pg, w->bview_px, (int)w->bview_rw, (int)w->bview_rh, (int)w->browser_scroll };
+        browser_js_call(paint_cb, &pr);
+        w->bview_scroll = w->browser_scroll; w->bview_ver = gen; w->bview_valid = true;
+    }
+    page_blit(w, cr, y, h);
 }
 
 /* Full screen: a page that asked for it (requestFullscreen), or CareOS's own
@@ -1502,18 +1544,7 @@ static void browser_draw_fullscreen(window_t *w, rect_t cr) {
     if (pg && web_page_fullscreen(pg)) {
         js_input_t lay = { pg, (int)cr.w, (int)cr.h, 0, NULL, 0, 0 };
         browser_js_call(relayout_cb, &lay);
-        if (w->bview_px && (w->bview_w != cr.w || w->bview_h != cr.h)) { kfree(w->bview_px); w->bview_px = NULL; w->bview_valid = false; }
-        if (!w->bview_px) { w->bview_px = (u32 *)kmalloc((size_t)cr.w * (size_t)cr.h * 4u); w->bview_valid = false; }
-        if (w->bview_px) {
-            u32 gen = web_page_generation(pg) ^ (u32)(uintptr_t)pg;
-            video_region_repaint(w, pg, cr, cr.h, gen);
-            if (!w->bview_valid || w->bview_scroll != w->browser_scroll || w->bview_ver != gen) {
-                paint_req_t pr = { pg, w->bview_px, (int)cr.w, (int)cr.h, (int)w->browser_scroll };
-                browser_js_call(paint_cb, &pr);
-                w->bview_w = cr.w; w->bview_h = cr.h; w->bview_scroll = w->browser_scroll; w->bview_ver = gen; w->bview_valid = true;
-            }
-            gfx_blit_argb(cr.x, cr.y, w->bview_px, cr.w, cr.h, cr.x, cr.y, cr.w, cr.h);
-        }
+        if (cr.w > 0 && cr.h > 0) page_show(w, pg, cr, cr.y, cr.h);
     }
     video_draw(w, cr, cr.y, cr.h);
     gfx_clear_clip();
@@ -1695,7 +1726,7 @@ static void browser_draw_impl(window_t *w) {
         w->bview_px && w->bview_w == cr.w && w->bview_h >= cont_h) {       /* the status line takes a few rows while loading */
         /* Like any browser: the page you are leaving stays put, and a bar
          * under the toolbar shows the next one is on its way. */
-        gfx_blit_argb(cr.x, cont_y, w->bview_px, cr.w, w->bview_h, cr.x, cont_y, cr.w, cont_h);
+        page_blit(w, cr, cont_y, cont_h);
         i32 seg = cr.w / 5, span = cr.w + seg;
         i32 px = (i32)((browser_fetch_elapsed_ms() * (u32)span / 1400u) % (u32)span) - seg;
         gfx_rect(cr.x, cont_y, cr.w, 3, tk_soft(p.strip));
@@ -1747,27 +1778,7 @@ static void browser_draw_impl(window_t *w) {
         i32 max_sc = total_h > cont_h ? total_h - cont_h : 0;
         if (w->browser_scroll > max_sc) w->browser_scroll = max_sc;
         if (w->browser_scroll < 0) w->browser_scroll = 0;
-        if (cr.w > 0 && cont_h > 0) {
-            if (w->bview_px && (w->bview_w != cr.w || w->bview_h != cont_h)) {
-                kfree(w->bview_px); w->bview_px = NULL; w->bview_valid = false;
-            }
-            if (!w->bview_px) {
-                w->bview_px = (u32 *)kmalloc((size_t)cr.w * (size_t)cont_h * 4u);
-                w->bview_valid = false;
-            }
-            if (w->bview_px) {
-                u32 gen = web_page_generation(pg) ^ (u32)(uintptr_t)pg;
-                video_region_repaint(w, pg, cr, cont_h, gen);
-                if (!w->bview_valid || w->bview_scroll != w->browser_scroll || w->bview_ver != gen) {
-                    paint_req_t pr = { pg, w->bview_px, (int)cr.w, (int)cont_h, (int)w->browser_scroll };
-                    browser_js_call(paint_cb, &pr);
-                    w->bview_w = cr.w; w->bview_h = cont_h;
-                    w->bview_scroll = w->browser_scroll; w->bview_ver = gen;
-                    w->bview_valid = true;
-                }
-                gfx_blit_argb(cr.x, cont_y, w->bview_px, cr.w, cont_h, cr.x, cont_y, cr.w, cont_h);
-            }
-        }
+        if (cr.w > 0 && cont_h > 0) page_show(w, pg, cr, cont_y, cont_h);
         video_draw(w, cr, cont_y, cont_h);
         if (max_sc > 0 && !(s_vid.on && s_vid.full && s_vid.inst == w->instance_id)) {
             i32 sb_x = cr.x + cr.w - 7;
@@ -1786,7 +1797,7 @@ static void browser_draw_impl(window_t *w) {
      * browser's main cost. Reuse the last render while nothing changed. */
     u32 theme_id = (u32)(uintptr_t)g_theme ^ g_theme->text ^ (g_theme->primary << 1);
     u32 font_id  = font_active_index() ^ (GFX_FONT_SCALE << 8);
-    bool cacheable = !w->browser_find_active;
+    bool cacheable = !w->browser_find_active && gfx_zoom() == 65536u;   /* a copy of it is only as sharp as it is laid out */
     if (cacheable && w->bview_valid && w->bview_px && w->bview_w == cr.w &&
         w->bview_h == cont_h && w->bview_scroll == w->browser_scroll &&
         w->bview_ver == w->browser_content_ver && w->bview_theme == theme_id &&
@@ -1829,13 +1840,13 @@ static void browser_draw_impl(window_t *w) {
     w->bview_valid = false;
     if (cacheable && cr.x >= gfx_tx0() && cont_y >= gfx_ty0() && cr.w > 0 && cont_h > 0 &&
         cr.x + cr.w <= gfx_tx1() && cont_y + cont_h <= gfx_ty1()) {
-        if (w->bview_px && (w->bview_w != cr.w || w->bview_h != cont_h)) {
+        if (w->bview_px && (w->bview_rw != cr.w || w->bview_rh != cont_h)) {
             kfree(w->bview_px); w->bview_px = NULL;
         }
         if (!w->bview_px) w->bview_px = (u32 *)kmalloc((size_t)cr.w * (size_t)cont_h * 4u);
         if (w->bview_px) {
             gfx_snapshot_rect(cr.x, cont_y, cr.w, cont_h, w->bview_px);
-            w->bview_w = cr.w; w->bview_h = cont_h; w->bview_scroll = w->browser_scroll;
+            w->bview_w = w->bview_rw = cr.w; w->bview_h = w->bview_rh = cont_h; w->bview_scroll = w->browser_scroll;
             w->bview_ver = w->browser_content_ver; w->bview_theme = theme_id; w->bview_font = font_id;
             w->bview_valid = true;
         }

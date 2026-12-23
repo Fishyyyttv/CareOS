@@ -173,11 +173,19 @@ bool icon_exists(const char *icon) {
 
 /* -- Drawing --------------------------------------------------------------- */
 
+/* The picture for size: of the size it will really have when content is enlarged. */
+static image_t *icon_picture(const char *icon, i32 x, i32 y, i32 size) {
+    i32 w = size, h = size;
+    gfx_zoom_box(&x, &y, &w, &h);
+    image_t *img = w > 0 ? icon_lookup(icon, (u32)w) : NULL;
+    return img ? img : icon_lookup(icon, (u32)size);
+}
 void icon_draw(const char *icon, i32 x, i32 y, i32 size,
                app_id_t fallback, u32 fallback_color) {
     if (size <= 0) return;
 
-    image_t *img = icon_lookup(icon, (u32)size);
+    image_t *img = icon_picture(icon, x, y, size);
+    if (img && gfx_zoom() != 65536u) { gfx_draw_image_scaled(img, x, y, size, size); return; }
     if (img) { gfx_draw_image(img, x, y); return; }
 
     gfx_draw_icon(fallback, x, y, size, fallback_color);
@@ -239,7 +247,8 @@ void icon_draw_app(app_id_t app, i32 x, i32 y, i32 size, u32 fallback_color) {
 
     const char *name = icon_name_for_app(app);
     if (name) {
-        image_t *img = icon_lookup(name, (u32)size);
+        image_t *img = icon_picture(name, x, y, size);
+        if (img && gfx_zoom() != 65536u) { gfx_draw_image_scaled(img, x, y, size, size); return; }
         if (img) { gfx_draw_image(img, x, y); return; }
     }
     gfx_draw_icon(app, x, y, size, fallback_color);

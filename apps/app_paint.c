@@ -460,7 +460,7 @@ void app_paint_draw(window_t *w) {
         gfx_set_clip(r.x, r.y, r.w, r.h);
         gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(9), g_theme->border);
         for (i32 px = 2; px < r.w - 2; px++)
-            gfx_rect(r.x + px, r.y + 3, 1, r.h - 6, hue_rgb((u32)(px - 2) * 359 / (u32)(r.w - 5)) & 0xFFFFFF);
+            gfx_rect(r.x + px, r.y + 3, 2, r.h - 6, hue_rgb((u32)(px - 2) * 359 / (u32)(r.w - 5)) & 0xFFFFFF);
         i32 mx = r.x + 2 + (i32)(s->hue * (u32)(r.w - 5) / 359);
         gfx_rect(mx - 1, r.y, 3, r.h, g_theme->ink);
         gfx_clear_clip();
@@ -468,7 +468,7 @@ void app_paint_draw(window_t *w) {
         gfx_set_clip(r.x, r.y, r.w, r.h);
         gfx_rect_rounded(r.x, r.y, r.w, r.h, TK_R(9), g_theme->border);
         for (i32 px = 2; px < r.w - 2; px++)
-            gfx_rect(r.x + px, r.y + 3, 1, r.h - 6, shade_rgb(s->hue, (u32)(px - 2) * 255 / (u32)(r.w - 5)) & 0xFFFFFF);
+            gfx_rect(r.x + px, r.y + 3, 2, r.h - 6, shade_rgb(s->hue, (u32)(px - 2) * 255 / (u32)(r.w - 5)) & 0xFFFFFF);
         gfx_clear_clip();
     }
 
@@ -480,7 +480,7 @@ void app_paint_draw(window_t *w) {
     gfx_set_clip(a.x, a.y, a.w, a.h);
     gfx_rect_alpha(ox - 2, oy - 2, dw + 4, dh + 6, CD_BLACK, 60);              /* soft drop shadow */
     gfx_rect(ox - 1, oy - 1, dw + 2, dh + 2, g_theme->border);
-    gfx_draw_image_scaled(s->img, ox, oy, dw, dh);
+    if (dw >= (i32)s->img->width * 2) gfx_draw_image_pixels(s->img, ox, oy, dw, dh); else gfx_draw_image_scaled(s->img, ox, oy, dw, dh);
     gfx_clear_clip();
 
     /* Status bar */

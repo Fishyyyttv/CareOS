@@ -38,7 +38,17 @@ i32 vtext_cap_h(vstyle_t t)  { return of(t).cap; }
 i32 vtext_width(vstyle_t t, const char *s) { return vtext_ready(t.face) ? vfont_width(t.face, t.px, t.track, s, 0xFFFFFFFFu) : 0; }
 
 static void put(void *u, i32 x, i32 y, const u8 *cov, i32 w, i32 h) { gfx_blend_mask(x, y, cov, w, h, *(const u32 *)u); }
+static void put_real(void *u, i32 x, i32 y, const u8 *cov, i32 w, i32 h) { u32 z = gfx_zoom_pause(); gfx_blend_mask(x, y, cov, w, h, *(const u32 *)u); gfx_zoom_resume(z); }
+/* Enlarged (gfx_zoom_begin): as wide as it was measured, times that, and drawn at its real size. */
+static bool draw_zoomed(vstyle_t t, i32 x, i32 base, const char *s, u32 n, u32 color) {
+    i32 px = (i32)(((u64)(u32)t.px * gfx_zoom() + 32768) >> 16), w = 0, h = 0, ox = x, oy = base;
+    if (px < VF_MIN || px > VF_MAX) return false;
+    gfx_zoom_box(&ox, &oy, &w, &h);
+    vfont_draw_wide(t.face, px, t.track, gfx_zoom_x64(x), oy, s, n, gfx_zoom_x64(x + vfont_width(t.face, t.px, t.track, s, n)) - gfx_zoom_x64(x), put_real, &color);
+    return true;
+}
 static void draw(vstyle_t t, i32 x, i32 base, const char *s, u32 n, u32 color) {
+    if (gfx_zoom() != 65536u && vtext_ready(t.face) && draw_zoomed(t, x, base, s, n, color)) return;
     if (vtext_ready(t.face)) vfont_draw(t.face, t.px, t.track, x, base, s, n, put, &color);
 }
 void vtext_base(vstyle_t t, i32 x, i32 base, const char *s, u32 color) { draw(t, x, base, s, 0xFFFFFFFFu, color); }

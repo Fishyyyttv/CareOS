@@ -1,0 +1,58 @@
+# nolinux
+# frames a second of each movement
+launch 3
+wait 1000
+launch 2
+wait 1500
+meter
+win close
+wait 350
+rate close 40
+wait 500
+meter
+launch 2
+wait 350
+rate open 40
+wait 1000
+meter
+win min
+wait 350
+rate min 40
+wait 300
+meter
+win back
+wait 400
+rate restore 40
+wait 300
+meter
+win max
+wait 400
+rate max 40
+wait 300
+meter
+win max
+wait 400
+rate unmax 40
+wait 300
+meter
+win left
+wait 400
+rate snap 40
+win float
+wait 500
+grab 40
+down
+meter
+glide 1300 700 500
+glide 500 300 500
+glide 1000 330 500
+rate move 45
+up
+wait 300
+corner
+down
+meter
+glide 1650 900 500
+glide 1350 700 500
+rate resize 40
+up

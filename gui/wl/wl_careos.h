@@ -36,6 +36,7 @@ void app_linux_close(window_t *w);            /* the window goes now */
 bool wl_win_mouse(window_t *w, mouse_t *m);   /* m in the world, over w; false: not over its content */
 void wl_win_key(window_t *w);                 /* the character read last is for w's program */
 void wl_win_limits(const window_t *w, i32 *minw, i32 *minh, i32 *maxw, i32 *maxh);   /* of the window; max 0 = none */
+bool wl_win_direct(const window_t *w);                       /* its picture has a pixel for every pixel it is shown on */
 u32  wm_content_scale(const window_t *w);     /* wm.c */
 
 /* the pointer's picture (gui/mouse.c, gui/latecursor.c) */

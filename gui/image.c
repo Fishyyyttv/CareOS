@@ -349,8 +349,23 @@ image_t *image_scaled(const image_t *src, u32 w, u32 h) {
 
 /* -- Draw ------------------------------------------------------------------ */
 
+/* The whole picture over the box, smoothly. */
+static void draw_smooth(image_t *img, i32 x, i32 y, i32 w, i32 h) {
+    if (img->flags & IMG_HAS_ALPHA) { gfx_blend_argb_box(x, y, w, h, img->pixels, (i32)img->width, (i32)img->height); return; }
+    gfx_zoom_box(&x, &y, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    u32 z = gfx_zoom_pause(), sw = img->width, sh = img->height;
+    u32 du = (u32)(((u64)sw << 16) / (u32)w), dv = (u32)(((u64)sh << 16) / (u32)h), d = du < dv ? du : dv, e = du < dv ? dv : du;
+    if (e - d > d / 32) gfx_blend_premul(x, y, w, h, img->pixels, (i32)sw, (i32)sh, sw, true);      /* another shape than it has */
+    else
+    gfx_blit_surface_scaled(x, y, w, h, img->pixels, (i32)sw, (i32)sh, sw, ((i64)d - 65536) / 2, ((i64)d - 65536) / 2, d, 0, d > 65536u);
+    gfx_zoom_resume(z);
+}
+static bool enlarged(void) { return gfx_zoom() != 65536u; }
+
 void gfx_draw_image(image_t *img, i32 x, i32 y) {
     if (!img || !img->pixels) return;
+    if (enlarged()) { draw_smooth(img, x, y, (i32)img->width, (i32)img->height); return; }
 
     blit_dst_t d;
     if (!blit_begin(&d)) return;
@@ -415,6 +430,14 @@ void gfx_draw_image_alpha(image_t *img, i32 x, i32 y, u8 opacity) {
 
 void gfx_draw_image_tinted(image_t *img, i32 x, i32 y, u32 tint) {
     if (!img || !img->pixels) return;
+    if (enlarged()) {
+        image_t *one = image_create(img->width, img->height);
+        if (!one) return;
+        for (u32 i = 0; i < img->width * img->height; i++) one->pixels[i] = (img->pixels[i] & 0xFF000000u) | (tint & 0xFFFFFFu);
+        gfx_blend_argb_box(x, y, (i32)img->width, (i32)img->height, one->pixels, (i32)img->width, (i32)img->height);
+        image_free(one);
+        return;
+    }
 
     blit_dst_t d;
     if (!blit_begin(&d)) return;
@@ -441,7 +464,11 @@ void gfx_draw_image_tinted(image_t *img, i32 x, i32 y, u32 tint) {
 }
 
 void gfx_draw_image_scaled(image_t *img, i32 x, i32 y, i32 w, i32 h) {
+    if (img && img->pixels && w > 0 && h > 0) draw_smooth(img, x, y, w, h);
+}
+void gfx_draw_image_pixels(image_t *img, i32 x, i32 y, i32 w, i32 h) {
     if (!img || !img->pixels || w <= 0 || h <= 0) return;
+    gfx_zoom_box(&x, &y, &w, &h);
 
     blit_dst_t d;
     if (!blit_begin(&d)) return;
@@ -479,6 +506,13 @@ void gfx_draw_image_region(image_t *img, i32 sx, i32 sy, i32 sw, i32 sh,
      * every sampled row and column exists. */
     if (sx < 0) { sw += sx; dx -= sx; sx = 0; }
     if (sy < 0) { sh += sy; dy -= sy; sy = 0; }
+    if (enlarged()) {                                     /* the whole of it, seen through the part's box */
+        rect_t was; bool had = gfx_get_clip(&was);
+        gfx_set_clip(dx, dy, sw, sh);
+        draw_smooth(img, dx - sx, dy - sy, (i32)img->width, (i32)img->height);
+        if (had) gfx_set_clip(was.x, was.y, was.w, was.h); else gfx_clear_clip();
+        return;
+    }
     if (sx + sw > (i32)img->width)  sw = (i32)img->width  - sx;
     if (sy + sh > (i32)img->height) sh = (i32)img->height - sy;
     if (sw <= 0 || sh <= 0) return;

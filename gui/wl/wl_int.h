@@ -59,8 +59,10 @@ typedef struct wl_surf {
     wl_cb_t *cbs; wl_rgnd_t *input;
     struct wl_surf *parent; struct wl_subs *sub;      /* as a subsurface */
     struct wl_surf **kids, **pkids; u32 nk, npk, ck, cpk;   /* bottom first, itself (NULL) among them; pkids: pending */
-    struct wl_xs *xs; struct wl_vp *vp;
+    struct wl_xs *xs; struct wl_vp *vp; struct wl_frac *frac;
+    u32 told;                          /* the scale it was last asked to draw at, 120ths; 0: never */
 } wl_surf_t;
+typedef struct wl_frac { wl_obj_t h; wl_surf_t *s; } wl_frac_t;
 typedef struct wl_subs { wl_obj_t h; wl_surf_t *s; i32 x, y, px, py; bool sync; } wl_subs_t;
 typedef struct wl_vp { wl_obj_t h; wl_surf_t *s; } wl_vp_t;
 
@@ -70,12 +72,13 @@ typedef struct wl_xs {
     wl_obj_t h; wl_surf_t *s; struct wl_tl *tl; struct wl_pop *pop;
     bool configured, acked, geo_set, pgeo_set; u32 last, ack;
     wl_rect_t geo, pgeo;
-    u32 *comp; i32 cw, ch; bool dirty, comp_opaque;
+    u32 *comp; i32 cw, ch; u32 cz; bool dirty, comp_opaque;      /* cz: comp's pixels, 120ths of a logical one */
     u64 laid;                          /* wl_surf_laid when comp was drawn */
 } wl_xs_t;
 typedef struct wl_tl {
     wl_obj_t h; wl_top_t t; wl_xs_t *xs; struct wl_tl *next;
     bool mapped; u32 want; i32 vw, vh; i32 lim[4]; bool lim_set;
+    u32 scale;                         /* 120ths, see wl_top_scale; 0: 1 */
     i32 cw, ch; u32 cst; bool settled, asked;      /* the last configure; the program drew after it; asked for one */
 } wl_tl_t;
 typedef struct wl_pop { wl_obj_t h; wl_xs_t *xs, *parent; wl_pos_t pos; wl_rect_t r; bool grab, over, shown; } wl_pop_t;
@@ -109,7 +112,14 @@ void  wl_buf_unref(wl_bufd_t *d);
 void  wl_pool_unref(wl_poold_t *d);
 wl_surf_t *wl_surf_root(wl_surf_t *s, i32 *ox, i32 *oy);   /* offset of s in it */
 wl_surf_t *wl_surf_hit(wl_surf_t *s, i32 x, i32 y, i32 *lx, i32 *ly);
-void  wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in);   /* only what lies in *in */
+#define WL_ONE 120u                                        /* scales are 120ths */
+i32   wl_at(i32 v, u32 z);                                 /* the pixel a logical position is at */
+/* z pixels / 120 for a logical one: w, h and *in are pixels, x, y logical. */
+void  wl_surf_draw(wl_surf_t *s, u32 *to, i32 w, i32 h, i32 x, i32 y, const wl_rect_t *in, u32 z);   /* only what lies in *in */
+bool  wl_surf_dense(const wl_surf_t *s);                   /* a picture in it has more pixels than its size asks for */
+void  wl_surf_scale(wl_surf_t *s, u32 z);                  /* ask it, and what is in it, to draw at that scale */
+void  wl_frac_new(wl_obj_t *mgr, wl_arg_t *a);
+void  wl_frac_end(wl_frac_t *f);
 u64   wl_surf_laid(const wl_surf_t *s, i32 x, i32 y, u64 h);   /* a number for which surfaces it shows, where and how */
 void  wl_surf_fresh(wl_surf_t *s, i32 x, i32 y, wl_rect_t *u); /* *u grows by what changed, which is forgotten */
 void  wl_surf_frame(wl_surf_t *s, u32 ms);

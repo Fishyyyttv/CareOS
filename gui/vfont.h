@@ -31,6 +31,10 @@ u32  vfont_break(u32 face, i32 px, i32 track, const char *s, i32 w, u32 *skip);
 typedef void (*vfont_put_t)(void *u, i32 x, i32 y, const u8 *cov, i32 w, i32 h);
 void vfont_draw(u32 face, i32 px, i32 track, i32 x, i32 base, const char *s, u32 n, vfont_put_t put, void *u);
 
+/* The line made exactly `width` wide (1/64 px, 0: as wide as it is), what that takes shared evenly between the
+ * letters, each where it belongs to a quarter of a pixel; x too in 1/64 px. For text enlarged with its window. */
+void vfont_draw_wide(u32 face, i32 px, i32 track, i32 x, i32 base, const char *s, u32 n, i32 width, vfont_put_t put, void *u);
+
 void vfont_stats(u32 *bytes, u32 *glyphs, u32 *made);      /* kept now; drawn since the start */
 void vfont_forget(void);
 #endif

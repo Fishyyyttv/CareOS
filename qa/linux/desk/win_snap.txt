@@ -1,0 +1,88 @@
+# nolinux
+# snapping with the mouse and the keys, on the desktop as it comes; the old size comes back
+launch 3
+wait 700
+fit
+mark
+# drag by the title bar to the left edge
+grab 40
+down
+glide 400 500 250
+glide 1 540 300
+wait 250
+shot snap_ghost_left
+up
+wait 100
+is left
+fit
+key 1
+wait 400
+is left
+shot snap_left
+# and away again: the floating size is back, under the pointer
+grab 40
+down
+glide 900 400 400
+up
+is floating
+wait 300
+say
+# a corner takes a quarter
+grab 40
+down
+glide 1000 300 200
+glide 1918 2 300
+wait 250
+shot snap_ghost_corner
+up
+is tr
+key 1
+wait 300
+fit
+# the top edge fills
+grab 40
+down
+glide 900 300 200
+glide 900 1 300
+wait 250
+up
+is max
+fit
+# Care+Shift+arrows: halves, quarters, and back
+win float
+wait 400
+is floating
+mark
+key 15B 2A 14B
+is left
+key 1
+wait 300
+key 15B 2A 148
+is tl
+key 1
+wait 300
+key 15B 2A 14D
+is tr
+key 1
+wait 300
+key 15B 2A 150
+is right
+key 1
+wait 300
+key 15B 2A 14B
+is floating
+same 1
+# maximise with the double click, twice
+grab 40
+click2
+is max
+fit
+grab 40
+click2
+is floating
+same 1
+# the middle button of the capsule opens the arrange menu
+btn max
+tap
+wait 300
+shot snap_menu

@@ -1,0 +1,50 @@
+# nolinux
+# every app with its content at 150 %: sharp and in place
+launch 7
+wait 900
+enlarge 150
+wait 500
+direct
+shot zoom_7
+win close
+wait 400
+launch 6
+wait 900
+enlarge 150
+wait 500
+direct
+shot zoom_6
+win close
+wait 400
+launch 16
+wait 900
+enlarge 150
+wait 500
+direct
+shot zoom_16
+win close
+wait 400
+launch 9
+wait 900
+enlarge 150
+wait 500
+direct
+shot zoom_9
+win close
+wait 400
+launch 20
+wait 900
+enlarge 150
+wait 500
+direct
+shot zoom_20
+win close
+wait 400
+launch 17
+wait 900
+enlarge 150
+wait 500
+direct
+shot zoom_17
+win close
+wait 400

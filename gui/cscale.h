@@ -16,6 +16,7 @@
 u32 cscale_get(u32 s);
 i32 cscale_logical(i32 len, u32 s);                 /* a length on screen, laid out */
 i32 cscale_to_content(i32 origin, i32 p, u32 s);    /* a point, measured from origin */
+u32 cscale_step(u32 s);   /* the nearest size Linux programs can be told: 120ths (gui/wl) */
 /* The scale after a resize from width w0 to w1 that started at s0. */
 u32 cscale_after_resize(u32 s0, i32 w0, i32 w1, bool stretch);
 

@@ -90,7 +90,7 @@ u32 wl_cursor(wl_view_t *v, i32 *hx, i32 *hy, u32 *shape) {
     if (s_cur.kind != 2) return s_cur.kind;
     wl_surf_t *s = s_cur.s;
     if (!s || !s->px) return 1;
-    *v = (wl_view_t){ s->px, (u32)s->pw, s->pw, s->ph, false };
+    *v = (wl_view_t){ s->px, (u32)s->pw, s->pw, s->ph, false, s->pw, s->ph };
     return 2;
 }
 void wl_cursor_frame(wl_client_t *c, u32 ms) { if (s_cur.kind == 2 && s_cur.s && s_cur.s->h.c == c) wl_surf_frame(s_cur.s, ms); }

@@ -1,0 +1,42 @@
+# nolinux
+# how it moves: frames of each movement, and how many a second
+launch 3
+wait 1000
+launch 2
+wait 1000
+film 12 16
+win close
+wait 500
+sheet anim_close
+film 12 16
+launch 2
+wait 600
+sheet anim_open
+film 12 25
+win min
+wait 600
+sheet anim_min
+film 12 25
+win back
+wait 700
+sheet anim_restore
+film 12 25
+win max
+wait 700
+sheet anim_max
+film 12 25
+win max
+wait 700
+sheet anim_unmax
+film 12 25
+win left
+wait 700
+sheet anim_snap
+win float
+wait 700
+film 12 25
+win full
+wait 700
+sheet anim_full
+win full
+wait 700

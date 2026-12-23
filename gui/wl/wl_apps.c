@@ -172,8 +172,11 @@ void wl_prog_icon(u32 prog, i32 x, i32 y, i32 size) {
     if (prog >= PROGS) prog = 0;
     if (size < 12) return;
     if (size > 128) size = 128;
-    const u32 *px = icon(prog, size);
-    if (px) { gfx_blend_argb(x, y, px, size, size); return; }
+    i32 real = size, h = size, rx = x, ry = y;
+    gfx_zoom_box(&rx, &ry, &real, &h);
+    real = real < 12 ? 12 : real > 128 ? 128 : real;
+    const u32 *px = icon(prog, real);
+    if (px) { gfx_blend_argb_box(x, y, size, size, px, real, real); return; }
     /* none of its own: a tile with its first letter */
     char c[2] = { wl_prog_name(prog)[0], 0 };
     if (c[0] >= 'a' && c[0] <= 'z') c[0] = (char)(c[0] - 32);

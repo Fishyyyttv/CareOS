@@ -1,0 +1,12 @@
+# mem 4096
+# linux apps-linux.img
+# Discord, larger: it draws for that size
+start /usr/local/bin/discord
+windows 1 60000
+wait 22000
+direct
+shot disc_100
+enlarge 130
+wait 3000
+direct
+shot disc_130

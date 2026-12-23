@@ -90,7 +90,9 @@ u32      image_pixel(const image_t *img, u32 x, u32 y);
 /* Src-over blend at 1:1. Fully-transparent pixels cost one compare. */
 void gfx_draw_image(image_t *img, i32 x, i32 y);
 
-/* Nearest-neighbour scale straight to the target -- no intermediate image.
+/* The same with hard pixels, for looking at them closely (Paint). */
+void gfx_draw_image_pixels(image_t *img, i32 x, i32 y, i32 w, i32 h);
+/* Smooth scale straight to the target -- no intermediate image.
  * Use this for one-off sizes; for an icon redrawn every frame, prefer
  * res_icon(), which caches the resampled copy. */
 void gfx_draw_image_scaled(image_t *img, i32 x, i32 y, i32 w, i32 h);

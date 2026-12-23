@@ -1,0 +1,39 @@
+# mem 4096
+# Firefox goes full screen by itself (F11, as a video does): the bar comes when the pointer rests below, and the old size comes back
+start /usr/lib/firefox-esr/firefox-esr about:support
+windows 1 30000
+wait 5000
+mark
+key 57
+wait 1200
+is full
+isrect 0 0 1920 1080
+bar 0 2500
+direct
+shot lin_full
+glide 900 1079 200
+bar 1 3000
+shot lin_full_bar
+glide 900 400 200
+bar 0 2500
+key 57
+wait 1200
+is floating
+same
+bar 1
+win max
+wait 700
+mark
+key 57
+wait 1200
+is full
+key 57
+wait 1200
+is max
+same
+direct
+win left
+wait 1200
+is left
+direct
+shot lin_left

@@ -15,6 +15,8 @@ i32 cscale_to_content(i32 origin, i32 p, u32 s) {
     return origin + (i32)q;
 }
 
+u32 cscale_step(u32 s) { return (u32)(((((u64)cscale_get(s) * 120 + 32768) >> 16) * 65536 + 60) / 120); }
+
 u32 cscale_after_resize(u32 s0, i32 w0, i32 w1, bool stretch) {
     u32 s = cscale_get(s0);
     if (!stretch || w0 <= 0 || w1 <= 0) return s;

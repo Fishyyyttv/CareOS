@@ -125,6 +125,7 @@ static void settle(window_t *w, u32 now) {
     wl_top_t *t = w->wl; wl_view_t v; i32 cw, ch;
     if (w->anim_kind == WM_ANIM_CLOSE) return;
     content(w, &cw, &ch);
+    if (!w->resizing) wl_top_scale(t, (wm_content_scale(w) * 120 + 32768) >> 16);      /* once the size is let go of */
     bool answered = wl_top_settled(t), sized = cw != w->wl_w || ch != w->wl_h;
     if (sized && (answered || now - w->wl_ms > 250)) { w->wl_w = cw; w->wl_h = ch; w->wl_ms = now; w->wl_vw = w->wl_vh = 0; }
     wl_top_configure(t, w->wl_w, w->wl_h, states_of(w));
@@ -139,8 +140,12 @@ static void title_of(window_t *w) {
     w->prog = (u16)wl_prog_of(w->wl->app_id);
     const char *s = w->wl->title[0] ? w->wl->title : wl_prog_name(w->prog);
     u32 n = 0; while (s[n] && n < sizeof w->title - 1) n++;
-    if (s[n]) while (n && ((u8)s[n] & 0xC0) == 0x80) n--;
-    kmemcpy(w->title, s, n); w->title[n] = 0;
+    if (s[n]) {                                             /* too long: not cut within a word */
+        n -= 3;
+        while (n && ((u8)s[n] & 0xC0) == 0x80) n--;
+        while (n && (s[n - 1] == ' ' || s[n - 1] == '-')) n--;
+        kmemcpy(w->title, s, n); kmemcpy(w->title + n, "...", 4);
+    } else { kmemcpy(w->title, s, n); w->title[n] = 0; }
     char *o = w->title;                                 /* long dashes: the title font has none */
     for (const char *c = w->title; *c; ) { if ((u8)c[0] == 0xE2 && (u8)c[1] == 0x80 && ((u8)c[2] == 0x93 || (u8)c[2] == 0x94)) { *o++ = '-'; c += 3; } else *o++ = *c++; }
     *o = 0;
@@ -208,19 +213,27 @@ void wl_win_limits(const window_t *w, i32 *minw, i32 *minh, i32 *maxw, i32 *maxh
         if (t->max_w > 0 && t->max_w < 16384) { *maxw = grown(t->max_w + 2, s); if (*maxw < a) *maxw = a; }
         if (t->max_h > 0 && t->max_h < 16384) { *maxh = TITLEBAR_H + grown(t->max_h + 1, s); if (*maxh < b) *maxh = b; }
     }
-    if (a > (i32)SCREEN_W) a = (i32)SCREEN_W;
-    if (b > (i32)SCREEN_H - TOPBAR_H) b = (i32)SCREEN_H - TOPBAR_H;
+    rect_t room = shell_free();
+    if (a > room.w) a = room.w;
+    if (b > room.h) b = room.h;
     *minw = a; *minh = b;
 }
 void app_linux_draw(window_t *w) {
     wl_view_t v;
     if (!w->wl || !wl_top_view(w->wl, &v)) return;
     i32 x = w->rect.x + !w->fullscreen, y = w->rect.y + (w->fullscreen ? 0 : TITLEBAR_H);
-    if (w->fullscreen) {                                    /* a picture smaller than the screen sits in the middle */
-        if (v.w < w->rect.w) x += (w->rect.w - v.w) / 2;
-        if (v.h < w->rect.h) y += (w->rect.h - v.h) / 2;
+    if (!w->fullscreen) { gfx_blend_premul(x, y, v.w, v.h, v.px, v.pw, v.ph, v.stride, v.opaque); return; }
+    {                                                       /* a picture smaller than the screen sits in the middle */
+        x += (w->rect.w - v.w) / 2;                         /* ... and so does one that is larger, while the window grows */
+        y += (w->rect.h - v.h) / 2;
     }
-    gfx_blend_premul(x, y, v.w, v.h, v.px, v.w, v.h, v.stride, v.opaque);
+    gfx_blend_premul(x, y, v.pw, v.ph, v.px, v.pw, v.ph, v.stride, v.opaque);
+}
+bool wl_win_direct(const window_t *w) {
+    wl_view_t v; i32 want;
+    if (!w->wl || !wl_top_view(w->wl, &v)) return true;
+    want = (i32)(((i64)v.w * wm_content_scale(w) + 32768) >> 16);
+    return kabs(want - v.pw) <= 1;
 }
 
 /* A close button asks the program, which may have something to say first. One
@@ -528,7 +541,8 @@ void wl_win_popups_draw(void) {
         wl_rect_t r; wl_view_t v; window_t *w = win_of(wl_popup_get(i, &r, &v));
         if (!menu_seen(w)) continue;
         rect_t s = on_screen(w, r);
-        gfx_blend_premul(s.x, s.y, s.w, s.h, v.px, v.w, v.h, v.stride, v.opaque);
+        if (kabs(s.w - v.pw) <= 1 && kabs(s.h - v.ph) <= 1) { s.w = v.pw; s.h = v.ph; }      /* drawn for this place */
+        gfx_blend_premul(s.x, s.y, s.w, s.h, v.px, v.pw, v.ph, v.stride, v.opaque);
     }
 }
 void wl_win_pause(void) { s_cur.kind = 0; if (s_up) { wl_kbd_focus(0); wl_popup_dismiss(); wl_win_flush(); } }

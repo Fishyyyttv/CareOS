@@ -76,7 +76,7 @@ static u32 global(cl_t *k, const char *name, u32 *ver) {
     return 0;
 }
 /* Names of globals are their place in the list, so they can be known after clear(). */
-static u32 gname(const char *n) { static const char *const o[] = { "wl_compositor", "wl_subcompositor", "wl_shm", "wl_output", "wl_seat", "wl_data_device_manager", "xdg_wm_base", "wp_viewporter", "wp_cursor_shape_manager_v1", "zxdg_decoration_manager_v1", "org_kde_kwin_server_decoration_manager" }; for (u32 i = 0; i < 11; i++) if (!strcmp(o[i], n)) return i + 1; return 0; }
+static u32 gname(const char *n) { static const char *const o[] = { "wl_compositor", "wl_subcompositor", "wl_shm", "wl_output", "wl_seat", "wl_data_device_manager", "xdg_wm_base", "wp_viewporter", "wp_cursor_shape_manager_v1", "zxdg_decoration_manager_v1", "org_kde_kwin_server_decoration_manager", "wp_fractional_scale_manager_v1" }; for (u32 i = 0; i < 12; i++) if (!strcmp(o[i], n)) return i + 1; return 0; }
 static u32 bind(cl_t *k, const char *name, u32 ver) { u32 g = gname(name), id = k->next++; msg(k, k->reg, 0, "usuu", g, name, ver, id); return id; }
 static void start(cl_t *k, con_t *io) {
     memset(k, 0, sizeof *k); memset(io, 0, sizeof *io);
@@ -104,7 +104,7 @@ static void reset(void) { s_new = s_gone = s_give = s_take = s_pops = 0; s_ch = 
 
 static void t_registry(void) {
     reset(); start(&K, &s_con); u32 v;
-    static const struct { const char *n; u32 v; } g[] = { {"wl_compositor",6},{"wl_subcompositor",1},{"wl_shm",1},{"wl_output",4},{"xdg_wm_base",6},{"wl_seat",8},{"wl_data_device_manager",3},{"wp_viewporter",1},{"wp_cursor_shape_manager_v1",1},{"zxdg_decoration_manager_v1",1},{"org_kde_kwin_server_decoration_manager",1} };
+    static const struct { const char *n; u32 v; } g[] = { {"wl_compositor",6},{"wl_subcompositor",1},{"wl_shm",1},{"wl_output",4},{"xdg_wm_base",6},{"wl_seat",8},{"wl_data_device_manager",3},{"wp_viewporter",1},{"wp_cursor_shape_manager_v1",1},{"zxdg_decoration_manager_v1",1},{"org_kde_kwin_server_decoration_manager",1},{"wp_fractional_scale_manager_v1",1} };
     for (u32 i = 0; i < sizeof g / sizeof *g; i++) { CHECK(global(&K, g[i].n, &v) == gname(g[i].n)); if (v != g[i].v) { fails++; printf("FAIL version of %s: %u\n", g[i].n, v); } }
     ev_t *f = ev(&K, K.shm, 0); CHECK(f && f->w[0] == 0); f = ev(&K, K.shm, 0); CHECK(f && f->w[0] == 1);
     CHECK(find(&K, K.seat, EV_wl_seat_capabilities)->w[0] == 3);
@@ -426,8 +426,37 @@ static void t_damage(void) {
     CHECK(!bad); if (bad == 2) { ev_t *e = find(&K, 1, 0); printf("died: %s\n", e ? (char *)&e->w[3] : "?"); }
     stop(&K);
 }
+/* A window shown at 1.5: the program is told, and once it draws 1.5 times the pixels they are shown one to one. */
+static void t_scale(void) {
+    reset(); start(&K, &s_con); u32 fm = bind(&K, "wp_fractional_scale_manager_v1", 1); wl_view_t v; wl_rect_t r;
+    u32 p = pool(&K, 200000), one = buffer(&K, p, 0, 40, 20, 1), big = buffer(&K, p, 4000, 60, 30, 1), sub1 = buffer(&K, p, 12000, 10, 10, 1), sub15 = buffer(&K, p, 13000, 15, 15, 1), s1, u1;
+    win_t w = window(&K, one); u32 f = K.next++; msg(&K, fm, 1, "uu", f, w.s); CHECK(find(&K, f, 0) && find(&K, f, 0)->w[0] == 120);
+    s1 = surface(&K); u1 = K.next++; msg(&K, K.sub, 1, "uuu", u1, s1, w.s); u32 f1 = K.next++; msg(&K, fm, 1, "uu", f1, s1); clear(&K);
+    CHECK(wl_top_view(s_top, &v) && v.w == 40 && v.pw == 40);
+    wl_top_scale(s_top, 120); wl_client_flush(K.c); CHECK(!find(&K, f, 0));                                                   /* nothing new */
+    wl_top_scale(s_top, 180); wl_client_flush(K.c); CHECK(find(&K, f, 0) && find(&K, f, 0)->w[0] == 180 && find(&K, f1, 0) && find(&K, f1, 0)->w[0] == 180);
+    clear(&K); wl_top_scale(s_top, 180); wl_client_flush(K.c); CHECK(!find(&K, f, 0));                                        /* told once */
+    CHECK(wl_top_view(s_top, &v) && v.w == 40 && v.h == 20 && v.pw == 40 && v.ph == 20);                                      /* it has not drawn for it yet */
+    for (u32 i = 0; i < 60 * 30; i++) { u32 c = 0xff000000 | i; memcpy(s_pool->b + 4000 + i * 4, &c, 4); }
+    u32 vp = K.next++; msg(&K, K.vp, 1, "uu", vp, w.s); msg(&K, vp, 2, "uu", 40, 20); show(&K, w.s, big);
+    CHECK(wl_top_view(s_top, &v) && v.w == 40 && v.h == 20 && v.pw == 60 && v.ph == 30 && v.px[29 * v.stride + 59] == (0xff000000 | 1799) && v.px[7 * v.stride + 31] == (0xff000000 | 451));
+    /* with something in it: at its place in real pixels, sharp when drawn for it, smooth when not */
+    for (u32 i = 0; i < 225; i++) { u32 c = 0xff800000 | i; memcpy(s_pool->b + 13000 + i * 4, &c, 4); }
+    u32 v1 = K.next++; msg(&K, K.vp, 1, "uu", v1, s1); msg(&K, v1, 2, "uu", 10, 10); msg(&K, u1, 1, "uu", 4, 6); msg(&K, u1, 5, ""); show(&K, s1, sub15); msg(&K, w.s, 6, "");
+    CHECK(wl_top_view(s_top, &v) && v.pw == 60 && v.ph == 30 && v.px[9 * v.stride + 6] == 0xff800000 && v.px[23 * v.stride + 20] == (0xff800000 | 224) && v.px[9 * v.stride + 5] == (0xff000000 | 545) && v.px[24 * v.stride + 20] == (0xff000000 | 1460));
+    fill(12000, 50, 0xff000000); fill(12200, 50, 0xff0000ff); show(&K, s1, sub1); wl_top_view(s_top, &v);
+    u32 a = v.px[9 * v.stride + 6] & 255, m = v.px[16 * v.stride + 10] & 255, z = v.px[23 * v.stride + 20] & 255; CHECK(a == 0 && z == 255 && m > 20 && m < 235);
+    /* pictures that change a little are drawn a little */
+    u32 dot = 0xff00ff00; memcpy(s_pool->b + 4000 + (3 * 60 + 40) * 4, &dot, 4); msg(&K, w.s, 1, "uuu", big, 0, 0); msg(&K, w.s, 9, "uuuu", 40, 3, 1, 1); msg(&K, w.s, 6, "");
+    u64 was = wl_drawn; wl_top_view(s_top, &v); CHECK(v.px[3 * v.stride + 40] == dot && wl_drawn - was < 200);
+    CHECK(wl_popup_get(0, &r, &v) == 0);
+    msg(&K, f, 0, ""); msg(&K, w.s, 0, ""); msg(&K, f1, 0, ""); CHECK(!wl_client_dead(K.c)); stop(&K);
+    start(&K, &s_con); fm = bind(&K, "wp_fractional_scale_manager_v1", 1); s1 = surface(&K); msg(&K, fm, 1, "uu", K.next++, s1); msg(&K, fm, 1, "uu", K.next++, s1); CHECK(died(&K, fm, 0)); stop(&K);
+}
+
 int main(void) {
     wl_init(&OPS, 1280, 720);
+    t_scale();
     t_registry(); t_wire(); t_shm(); t_picture(); t_dot(); t_settled(); t_configure(); t_sub(); t_damage(); t_popup(); t_pointer(); t_keys(); t_clip(); t_drag(); t_late(); t_limits(); t_fuzz();
     printf(fails ? "test_wl_core: %d failed\n" : "test_wl_core: ok\n", fails);
     return fails != 0;

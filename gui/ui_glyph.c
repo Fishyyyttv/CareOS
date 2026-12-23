@@ -38,6 +38,16 @@ static const u8 *glyph_mask(u32 g, u32 size) {
 
 void ui_glyph(ui_glyph_t g, i32 x, i32 y, i32 size, u32 color) {
     if ((u32)g >= UI_GLYPH_COUNT || size < 4 || size > UI_GLYPH_MAX_SIZE) return;
+    if (gfx_zoom() != 65536u) {                  /* enlarged: a mask of the size it will have */
+        i32 w = size, h = size;
+        gfx_zoom_box(&x, &y, &w, &h);
+        w = w < 4 ? 4 : w > UI_GLYPH_MAX_SIZE ? UI_GLYPH_MAX_SIZE : w;
+        const u8 *big = glyph_mask((u32)g, (u32)w);
+        u32 z = gfx_zoom_pause();
+        if (big) gfx_blend_mask(x, y, big, w, w, color);
+        gfx_zoom_resume(z);
+        return;
+    }
     const u8 *m = glyph_mask((u32)g, (u32)size);
     if (m) gfx_blend_mask(x, y, m, size, size, color);
 }

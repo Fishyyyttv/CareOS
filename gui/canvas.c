@@ -27,7 +27,7 @@ bool canvas_moving(void) { return s_moving; }
 
 const camera_t *canvas_camera(void) {
     static camera_t home;
-    if (s_on && !wm_direct_active()) return &s_cam;
+    if (s_on) return &s_cam;
     camera_home(&home, (i32)SCREEN_W, (i32)SCREEN_H);
     return &home;
 }
@@ -98,10 +98,20 @@ void canvas_unzoom(void) {
     camera_t t = target();
     if (s_on && t.zoom != CAMERA_ONE) fly(t.x, t.y, CAMERA_ONE, wm_focused());
 }
+/* The screen has another size: the corner of the view stays where it is. */
+void canvas_screen_changed(void) {
+    if (!s_on || !s_cam.sw) return;
+    flight_stop(&s_fly);
+    i64 x = s_cam.x - (i64)s_cam.sw * 2147483648ll / s_cam.zoom, y = s_cam.y - (i64)s_cam.sh * 2147483648ll / s_cam.zoom;
+    s_cam.sw = (i32)SCREEN_W; s_cam.sh = (i32)SCREEN_H;
+    camera_set(&s_cam, x + (i64)s_cam.sw * 2147483648ll / s_cam.zoom, y + (i64)s_cam.sh * 2147483648ll / s_cam.zoom, s_cam.zoom);
+    camera_snap(&s_cam, 0, 0);
+    s_changed = true;
+}
 void canvas_show(const window_t *w) {
     if (!s_on || !w) return;
     rect_t r = w->animating ? w->target_rect : w->rect;
-    rect_t f = shell_free();                    /* the middle of what the bars leave free */
+    rect_t f = w->fullscreen ? rect_make(0, 0, (i32)SCREEN_W, (i32)SCREEN_H) : shell_free();     /* the middle of what the bars leave free */
     fly((i64)(2 * r.x + r.w + (i32)SCREEN_W - 2 * f.x - f.w) * 32768,
         (i64)(2 * r.y + r.h + (i32)SCREEN_H - 2 * f.y - f.h) * 32768, CAMERA_ONE, w);
 }
@@ -252,7 +262,8 @@ void canvas_next(int dir) {
     canvas_show(list[k]);
 }
 void canvas_reveal(const window_t *w) {
-    if (!s_on || !w || w->fullscreen) return;
+    if (!s_on || !w) return;
+    if (w->fullscreen) { canvas_show(w); return; }
     camera_t t = target();
     rect_t r = w->animating ? w->target_rect : w->rect;
     camera_box_t b = camera_box(&t, r.x, r.y, r.w, r.h);
@@ -316,7 +327,7 @@ rect_t canvas_unrect(rect_t r) {
     return rect_make(x0, y0, x1 - x0, y1 - y0);
 }
 void canvas_origin(i32 *x, i32 *y) {
-    camera_t t = s_on && !wm_direct_active() ? target() : *canvas_camera(), *c = &t;
+    camera_t t = s_on ? target() : *canvas_camera(), *c = &t;
     i64 cx = c->x, cy = c->y;
     if (s_on && flowmap_at((i32)(cx >> 16), (i32)(cy >> 16), wm_desktop_count(), c->sw, c->sh) != (int)g_current_desktop)
         region_home(g_current_desktop, &cx, &cy);              /* it looks elsewhere, or at everything */

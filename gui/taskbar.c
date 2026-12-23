@@ -36,6 +36,8 @@
 #include "../apps/usearch.h"
 #include "../apps/search_core.h"
 #include "careshell.h"
+#include "barpeek.h"
+#include "motion.h"
 #include "surface.h"
 #include "inspect.h"
 #include "appdb.h"
@@ -240,7 +242,67 @@ rect_t shell_free(void) {
     return rect_make(r.x, r.y, r.w, r.h);
 }
 
-static bool shelf_hidden(void) { return wm_chrome_hidden() && !launcher_open; }
+/* ---- Full screen: the bars slide out of the picture ----------------------------------------
+ * The one at the bottom (the Shelf, or the spatial desktop's command bar) comes back
+ * while the pointer rests down there, and as long as one of its menus is open. The
+ * layout stays the one at rest; only the pictures and the pointer are shifted. */
+static bool peeking(void) { return wm_chrome_hidden() && !launcher_open; }
+static struct { spring_t low, rest; bool ready; u32 ms; barpeek_t peek; } s_slide;
+static i32 low_bar(void) { return canvas_on() ? SHELL_CMD : SHELL_BAR; }
+static i32 low_h(void)   { return canvas_on() ? CMD_H + TOP_M : SH_H; }
+/* How far bar i is from its place. */
+static void bar_shift(int i, i32 *dx, i32 *dy) {
+    *dx = *dy = 0;
+    if (!s_slide.ready) return;
+    const spring_t *s = i == low_bar() ? &s_slide.low : &s_slide.rest;
+    i32 gone = SPRING_ONE - (s->pos < 0 ? 0 : s->pos > SPRING_ONE ? SPRING_ONE : s->pos);
+    if (!gone) return;
+    i32 far = (i32)(((i64)((i == low_bar() ? low_h() : i == SHELL_RAIL ? RAIL_W + TOP_M : TOP_H + TOP_M) + 24) * gone + 32768) >> 16);      /* and its shadow */
+    if (i == low_bar()) *dy = far; else if (i == SHELL_RAIL) *dx = -far; else *dy = -far;
+}
+/* Nothing of the bars is in sight, nor about to be. */
+static bool shelf_hidden(void) { return peeking() && s_pop == POP_NONE && s_slide.ready && !s_slide.low.pos && !s_slide.low.target && !s_slide.rest.pos; }
+i32 shell_bar_shown(void) { return s_slide.ready ? s_slide.low.pos >> 8 : 256; }
+
+static void slide_damage(void) {
+    i32 sw = (i32)SCREEN_W, sh = (i32)SCREEN_H;
+    if (!spring_settled(&s_slide.low)) {
+        i32 w = canvas_on() ? s_cmd_w + 80 : sw;
+        gui_damage((sw - w) / 2, sh - low_h() - 40, w, low_h() + 40);
+    }
+    if (canvas_on() && !spring_settled(&s_slide.rest)) {
+        gui_damage(0, 0, sw, TOP_M + TOP_H + 32);
+        gui_damage(0, 0, TOP_M + RAIL_W + 32, sh);
+    }
+}
+bool shell_bars_slide(const mouse_t *m) {
+    u32 now = timer_ms();
+    if (!s_slide.ready) {
+        motion_init(&s_slide.low, SPRING_ONE, MOTION_WINDOW); motion_init(&s_slide.rest, SPRING_ONE, MOTION_WINDOW);
+        s_slide.ready = true; s_slide.ms = now;
+    }
+    bool full = peeking(), free = !m->left && !m->right && !mouse_is_relative();
+    bool edge = free && m->y >= (i32)SCREEN_H - PEEK_EDGE, over_it = !mouse_is_relative() && m->y >= (i32)SCREEN_H - low_h() - 12;
+    i32 low = barpeek_step(&s_slide.peek, full, edge, over_it, s_pop != POP_NONE, now) ? SPRING_ONE : 0, rest = full ? 0 : SPRING_ONE;
+    if (s_slide.low.target != low)   motion_go(&s_slide.low, low, MOTION_WINDOW);
+    if (s_slide.rest.target != rest) motion_go(&s_slide.rest, rest, MOTION_WINDOW);
+    u32 dt = now - s_slide.ms;
+    if (spring_settled(&s_slide.low) && spring_settled(&s_slide.rest)) { s_slide.ms = now; return false; }
+    if (dt < 4) return false;
+    s_slide.ms = now;
+    slide_damage();
+    spring_step(&s_slide.low, motion_scale(dt)); spring_step(&s_slide.rest, motion_scale(dt));
+    if (motion_reduced()) { s_slide.low.pos = low; s_slide.rest.pos = rest; }
+    if (spring_settled(&s_slide.low)) s_slide.low.pos = low;
+    if (spring_settled(&s_slide.rest)) s_slide.rest.pos = rest;
+    return true;
+}
+/* The pointer as the bars see it, at rest; far away from one that is out of the picture. */
+static void bars_pointer(i32 *x, i32 *y) {
+    i32 dx, dy; bar_shift(low_bar(), &dx, &dy);
+    if (*y >= (i32)SCREEN_H - low_h() - 40) *y -= dy;
+    else if (canvas_on() && s_slide.ready && s_slide.rest.target == 0 && s_pop == POP_NONE) *x = *y = -10000;
+}
 
 /* The app's window in this Flow, if it has one. */
 static window_t *window_here(app_id_t app, u32 prog) {
@@ -664,11 +726,14 @@ static void bars_refresh(const shelf_t *L) {
 /* Puts the pictures up; also what the compositor does by itself while the shell is down. */
 void shell_bars_show(void) {
     for (int i = 0; i < SHELL_BARS; i++) {
-        if (!s_bar[i].on || (wm_chrome_hidden() && !launcher_open)) continue;
-        i32 w, h; u32 stride;
+        if (!s_bar[i].on) continue;
+        i32 w, h, dx, dy; u32 stride;
+        bar_shift(i, &dx, &dy);
+        if (i == low_bar() ? s_slide.ready && !s_slide.low.pos : s_slide.ready && !s_slide.rest.pos) continue;      /* out of the picture */
         const u32 *px = surface_front(s_bar[i].surf, &w, &h, &stride);
         if (!px) continue;
         rect_t a = s_bar[i].at;
+        a.x += dx; a.y += dy;
         if (!canvas_on()) { gfx_blit_surface(a.x, a.y, px, w, h, stride, 0); continue; }
         ui_shadow(a, TK_R_POP, false);
         gfx_blit_window(a.x, a.y, w, h, px, w, h, stride, 0, 0, 65536u, TK_R_POP, false, NULL, 255);
@@ -703,12 +768,15 @@ void taskbar_draw(void) {
     shelf_layout(&L);
     bars_refresh(&L);
     shell_bars_show();
-    if (L.has_pip) pip_draw(L.pip.x + 4, L.pip.y + 4, 36, (u32)pip_mood(), !pip_brain()->anim);
+    if (L.has_pip && (!canvas_on() || s_slide.rest.pos)) {
+        i32 dx, dy; bar_shift(SHELL_BAR, &dx, &dy);
+        pip_draw(L.pip.x + 4 + dx, L.pip.y + 4 + dy, 36, (u32)pip_mood(), !pip_brain()->anim);
+    }
 
     /* Tooltip: the app's name, 8 px above its target. */
     /* [data-tip]: 8 px above the target, padding 5 / 9, 7 radius, --pop on --line2,
      * --sh2, 12 px semibold. */
-    if (s_pop == POP_NONE && !launcher_open) {
+    if (s_pop == POP_NONE && !launcher_open && spring_settled(&s_slide.low)) {
         const char *tip = NULL; rect_t at = L.overview;
         if (over(L.overview)) tip = "Overview";
         if (over(L.bell)) { tip = notify_dnd() ? "Notifications (Do Not Disturb)" : "Notifications"; at = L.bell; }
@@ -1430,10 +1498,11 @@ static void do_pin_app(u32 d, u32 a) {
 bool shelf_handle_mouse(mouse_t *m) {
     s_mx = m->x; s_my = m->y;
     s_pressed = m->left;
-    if (shelf_hidden()) { s_pop = POP_NONE; return false; }
+    if (shelf_hidden()) return false;
+    if (s_pop == POP_NONE) bars_pointer(&s_mx, &s_my);
     shelf_t L;
     shelf_layout(&L);
-    bool on_bar = over(L.bar) || over(L.rail) || over(L.cmd);
+    bool on_bar = over(L.cmd) || (!(canvas_on() && peeking()) && (over(L.bar) || over(L.rail)));
 
     if (s_pop != POP_NONE) {
         rect_t pr;
@@ -1548,14 +1617,14 @@ bool shelf_pip_rect(rect_t *out) {
 
 bool taskbar_contains(i32 x, i32 y) {
     if (shelf_hidden()) return false;
+    bars_pointer(&x, &y);
     if (!canvas_on()) return y >= (i32)SCREEN_H - SH_H && x >= 0 && x < (i32)SCREEN_W;
     layer_t l[SHELL_BARS];
     u32 n = bar_layers(l);
     return layer_at(l, n, (i32)SCREEN_W, (i32)SCREEN_H, x, y) >= 0;
 }
 
-/* Steps the popover's arrival; true while it is still moving. The Shelf itself
- * never hides (only a true-fullscreen game takes the whole screen). */
+/* Steps the popover's arrival; true while it is still moving. */
 bool taskbar_animate(const mouse_t *m) {
     (void)m;
     if (!s_pop_ready || s_pop == POP_NONE) return false;
@@ -1569,7 +1638,6 @@ bool taskbar_animate(const mouse_t *m) {
  * it is minimized and comes back from. */
 u32 taskbar_slots(void) { shelf_t L; shelf_layout(&L); u32 n = 0; for (int i = 0; i < L.n; i++) n += L.slots[i].app == APP_LINUX && L.slots[i].win; return n; }   /* QA */
 bool taskbar_slot_rect(app_id_t app, u32 prog, rect_t *out) {
-    if (shelf_hidden()) return false;
     shelf_t L;
     shelf_layout(&L);
     for (int i = 0; i < L.n; i++)

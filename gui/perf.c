@@ -92,6 +92,9 @@ void perf_frame_end(void) {
     perf_ring_push(&s_damage, screen ? (u32)((u64)gfx_last_present_px * 1000u / screen) : 0);
     if (s_bench && !s_bench_pan) s_bench_present_us += pres;
     s_frames_this_sec++;
+#ifdef CAREOS_QA_WL
+    { extern void winqa_frame(u32 us); winqa_frame(us); }
+#endif
     bench_record(us);
 }
 void perf_note_input(u64 tsc) {
@@ -105,7 +108,10 @@ void perf_note_input(u64 tsc) {
  * 15 Clock, 16 keys, 17 mouse/handler-only, 18 Pip, 19 drag motion,
  * 20 Shelf hover; b0 counts partial frames. */
 static u32 s_why_n[24], s_why_last[24];
+static u32 s_why_now;
+u32 perf_last_why(void) { return s_why_now; }
 void perf_note_redraw_why(u32 mask) {
+    s_why_now = mask;
     for (u32 b = 0; b < 24; b++) if (mask & (1u << b)) s_why_n[b]++;
 }
 static void why_roll(void) {

@@ -109,7 +109,27 @@ bool img_load(page_t *pg, web_img_t *im) {
     return true;
 }
 
-/* Area-averaging (down) / bilinear-ish nearest (up) scale, cached. */
+/* One pixel between four, u and v in pixels; colours count as much as they cover. */
+static u32 img_between(const web_img_t *im, float u, float v) {
+    if (u < 0) u = 0;
+    if (v < 0) v = 0;
+    int x0 = (int)u, y0 = (int)v, fx = (int)((u - x0) * 256), fy = (int)((v - y0) * 256);
+    if (x0 >= im->w - 1) { x0 = im->w - 1; fx = 0; }
+    if (y0 >= im->h - 1) { y0 = im->h - 1; fy = 0; }
+    const u32 *p = im->px + (size_t)y0 * im->w + x0; size_t dx = fx ? 1 : 0, dy = fy ? (size_t)im->w : 0;
+    const u32 q[4] = { p[0], p[dx], p[dy], p[dy + dx] };
+    const u32 k[4] = { (u32)((256 - fx) * (256 - fy)), (u32)(fx * (256 - fy)), (u32)((256 - fx) * fy), (u32)(fx * fy) };
+    u32 a = 0, r = 0, g = 0, b = 0, n = 0;
+    for (int i = 0; i < 4; i++) {
+        u32 pa = q[i] >> 24, m = pa * (k[i] >> 8);
+        a += pa * k[i] >> 8; n += m; r += ((q[i] >> 16) & 255) * m; g += ((q[i] >> 8) & 255) * m; b += (q[i] & 255) * m;
+    }
+    if (!n) return 0;
+    a = (a + 128) >> 8; if (a > 255) a = 255;
+    return a << 24 | (r / n) << 16 | (g / n) << 8 | b / n;
+}
+
+/* Area-averaging (down) / bilinear (up) scale, cached. */
 const u32 *img_scaled(web_img_t *im, int w, int h) {
     if (im->state != 1 || w <= 0 || h <= 0) return NULL;
     if (w == im->w && h == im->h) return im->px;
@@ -129,7 +149,7 @@ const u32 *img_scaled(web_img_t *im, int w, int h) {
             if (x1 > im->w) x1 = im->w;
             if (x1 <= x0) x1 = x0 + 1;
             if (x0 >= im->w) x0 = im->w - 1;
-            if (sx <= 1 && sy <= 1) { out[(size_t)y * w + x] = im->px[(size_t)y0 * im->w + x0]; continue; }
+            if (sx <= 1 && sy <= 1) { out[(size_t)y * w + x] = img_between(im, (x + 0.5f) * sx - 0.5f, (y + 0.5f) * sy - 0.5f); continue; }
             /* average (premultiplied) over the source rect, sampling at most 4x4 */
             int stepx = (x1 - x0 + 3) / 4, stepy = (y1 - y0 + 3) / 4;
             if (stepx < 1) stepx = 1;

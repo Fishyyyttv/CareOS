@@ -14,7 +14,7 @@
 typedef struct wl_client wl_client_t;
 typedef struct { i32 x, y, w, h; } wl_rect_t;
 /* Premultiplied ARGB pixels, valid until the core is called again. */
-typedef struct { const u32 *px; u32 stride; i32 w, h; bool opaque; } wl_view_t;   /* stride in pixels */
+typedef struct { const u32 *px; u32 stride; i32 w, h; bool opaque; i32 pw, ph; } wl_view_t;   /* stride in pixels; w, h logical, pw, ph pixels */
 
 /* What wl_ops_t.top_changed reports. */
 #define WL_CH_PICTURE 1u
@@ -82,6 +82,9 @@ bool wl_client_waiting(const wl_client_t *c);  /* events that did not fit yet */
 bool wl_top_view(wl_top_t *t, wl_view_t *v);
 void wl_top_configure(wl_top_t *t, i32 w, i32 h, u32 states);   /* only sent when it changes something */
 bool wl_top_settled(wl_top_t *t);              /* its picture was drawn knowing the last configure */
+/* Its window shows it scale / 120 times as large: the program is asked to draw that
+ * many pixels, and views come with them once it does. Menus too. */
+void wl_top_scale(wl_top_t *t, u32 scale);
 void wl_top_adopt(wl_top_t *t);                /* the size it has now is the one it was told */
 void wl_top_close(wl_top_t *t);
 void wl_top_frame(wl_top_t *t, u32 ms);        /* it was shown: let it draw the next picture */

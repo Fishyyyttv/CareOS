@@ -181,6 +181,9 @@ const char *web_page_title(web_page_t *pg);
 int         web_page_blocked(web_page_t *pg);      /* trackers/ads refused on this page */
 const char *web_page_url(web_page_t *pg);
 
+/* From now on paint z times as large: canvases and rx, ry below are in those pixels,
+ * scroll positions and everything else stay the document's. */
+void web_page_zoom(web_page_t *pg, float z);
 /* Paint the document region starting at (scroll_x, scroll_y) into canvas
  * (cw x ch pixels, `stride` pixels per row). */
 void web_page_paint(web_page_t *pg, uint32_t *canvas, int cw, int ch, int stride,

@@ -191,6 +191,7 @@ struct web_page {
     style_t *root_style;
     int   vw, vh;                /* viewport the layout was made for */
     float doc_h, doc_w;
+    float zoom;                  /* pixels painted per document pixel (web_page_zoom); 0: 1 */
     volatile int need_layout;
     volatile u32 generation;      /* bumps when pixels may have changed */
     size_t img_bytes;             /* decoded image memory (budgeted) */
@@ -284,7 +285,7 @@ float   font_ascent(font_t *f);
 float   font_descent(font_t *f);         /* positive */
 float   font_normal_lh(font_t *f);
 float   font_size(font_t *f);
-void    font_draw(font_t *f, u32 *canvas, int cw, int ch, int stride,
+void    font_draw(font_t *f, float zoom, u32 *canvas, int cw, int ch, int stride,
                   const int clip[4], float x, float baseline_y,
                   const char *s, u32 n, u32 color, float letter_sp, u8 italic,
                   float alpha);
@@ -294,9 +295,10 @@ void    font_preload(void);
 /* paint.c */
 typedef struct {
     u32 *px; int w, h, stride;
-    int  ox, oy;                 /* document coord of canvas (0,0) */
+    int  ox, oy;                 /* document coord of canvas (0,0), in canvas pixels */
     int  clip[4];                /* x0 y0 x1 y1 in canvas coords */
     float alpha;
+    float s;                     /* canvas pixels per document pixel */
 } canvas_t;
 void paint_page(page_t *pg, canvas_t *c);
 void cv_fill(canvas_t *c, float x, float y, float w, float h, u32 color);

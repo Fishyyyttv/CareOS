@@ -40,6 +40,9 @@ enum { SHELL_BAR, SHELL_RAIL, SHELL_CMD, SHELL_BARS };     /* Classic has only t
 rect_t shell_free(void);
 /* The bars' last pictures (taskbar_draw makes new ones when what they show has changed). */
 void shell_bars_show(void);
+/* The bars slide away for a window in full screen, and back (gui/barpeek.h). True
+ * while they move; what they cross is damaged. */
+bool shell_bars_slide(const mouse_t *m);
 /* Damage the bars whose picture is out of date; false when none is. */
 bool shell_bars_stale(void);
 /* Where a popover of height h goes, rise pixels from its place, and the room there is for one. */

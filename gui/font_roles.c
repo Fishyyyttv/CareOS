@@ -117,6 +117,21 @@ static const font_face_t *font_role_face(font_role_t role, u32 slot, font_weight
     }
 }
 
+bool font_outline(const font_face_t *f, u32 *vf) {
+    bool plex = theme_num(LK_FONT_MONO) == 1;                 /* what VF_MONO is then: gui/vtext.c */
+    const struct { const font_family_t *f; u32 vf; bool ok; } OF[] = {
+        { &font_onest, VF_UI, true }, { &font_onest_s115, VF_UI, true }, { &font_onest_s130, VF_UI, true },
+        { &font_onest_semibold, VF_UI_BOLD, true }, { &font_onest_semibold_s115, VF_UI_BOLD, true }, { &font_onest_semibold_s130, VF_UI_BOLD, true },
+        { &font_onest_bold, VF_UI_BOLD, true }, { &font_onest_bold_s115, VF_UI_BOLD, true }, { &font_onest_bold_s130, VF_UI_BOLD, true },
+        { &font_bricolage_bold, VF_DISPLAY, true }, { &font_bricolage_xbold, VF_DISPLAY, true }, { &font_bricolage_clock, VF_DISPLAY_BIG, true },
+        { &font_jetbrains_mono, VF_MONO, !plex }, { &font_jetbrains_mono_bold, VF_MONO_BOLD, !plex },
+        { &font_ibm_plex_mono, VF_MONO, plex }, { &font_ibm_plex_mono_bold, VF_MONO_BOLD, plex },
+    };
+    for (u32 i = 0; i < sizeof OF / sizeof *OF; i++)
+        if (OF[i].ok && f >= OF[i].f->faces && f < OF[i].f->faces + FONT_FACES) { *vf = OF[i].vf; return true; }
+    return false;
+}
+
 void gfx_str_role(i32 x, i32 y, const char *s, u32 fg, font_role_t role, u32 slot, font_weight_t w) {
     gfx_str_face(x, y, s, fg, font_role_face(role, slot, w));
 }
