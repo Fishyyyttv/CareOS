@@ -1,5 +1,6 @@
 # mem 4096
 # Firefox's menus: a right click, a list in the page, its own; then it closes
+clean
 start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/use
 windows 1 30000
 wait 10000

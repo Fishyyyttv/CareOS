@@ -23,7 +23,7 @@ is floating
 same
 bar 1
 win max
-wait 700
+wait 1500
 mark
 key 57
 wait 1200
