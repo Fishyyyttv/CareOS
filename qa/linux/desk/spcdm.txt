@@ -1,0 +1,8 @@
+# mem 6144
+# linux apps2-linux.img
+# Spotify started again once it has fetched its module for protected music (qa/linux/spcdm.py)
+# want DT .* all shown
+# want widevine.alpha True
+start /usr/bin/python3 -c "exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/spcdm').read())"
+over 160000
+shot spcdm

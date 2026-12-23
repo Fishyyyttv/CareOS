@@ -202,7 +202,7 @@ static u32 run_of(hnode_t *h, u64 i, u64 b) {
 /* s_run holds n pages from i on; the first is the caller's business. */
 static void keep_run(hnode_t *h, u64 i, u32 n) {
     for (u32 k = 1; k < n; k++) {
-        u32 fr = pmm_alloc_frame();
+        u32 fr = pmm_alloc_frame_high();
         if (fr == ~0u) return;
         page_ref_get(fr);
         kmemcpy(mem(fr), s_run + k * PAGE_SIZE, PAGE_SIZE);
@@ -221,7 +221,7 @@ static u32 page_in(hnode_t *h, u64 i, bool mark) {
     if (!fr) {
         irq_restore(f);
         if (!lx_can_commit(2 * PAGE_SIZE)) return ~0u;
-        if ((fr = pmm_alloc_frame()) == ~0u) return ~0u;
+        if ((fr = pmm_alloc_frame_high()) == ~0u) return ~0u;
         page_ref_get(fr);
         u64 b = 0;
         int rc = i * PAGE_SIZE < h->in.size || h->in.blocks512 ? ext2v_bmap(ext2w_volume(s_w), &h->in, i, &b) : 0;

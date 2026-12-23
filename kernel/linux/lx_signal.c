@@ -440,9 +440,10 @@ i64 lx_sys_kill(u64 pid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     lx_irq_restore(fl);
     return rc;
 }
-static i64 to_thread(u32 tgid, u32 tid, int sig) {
+static i64 to_thread(u32 tgid, u32 tid, int sig, const lx_kinfo_t *with) {
     if (sig && !valid_sig((u64)sig)) return -LX_EINVAL;
     lx_kinfo_t k = { SI_TKILL, cur_pid(), (u32)lx_sys_getuid(0, 0, 0, 0, 0, 0), 0 };
+    if (with) k = *with;
     u64 fl = lx_irq_save();                        /* find and send as one step: no reap in between */
     lx_thread_t *t = (lx_thread_t *)task_slot_lx((int)tid - 1);
     i64 rc = 0;
@@ -454,10 +455,33 @@ static i64 to_thread(u32 tgid, u32 tid, int sig) {
 i64 lx_sys_tkill(u64 tid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     (void)c; (void)d; (void)e; (void)f;
     if ((i32)tid <= 0) return -LX_EINVAL;
-    return to_thread(0, (u32)tid, (int)sig);
+    return to_thread(0, (u32)tid, (int)sig, 0);
 }
 i64 lx_sys_tgkill(u64 tgid, u64 tid, u64 sig, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     if ((i32)tgid <= 0 || (i32)tid <= 0) return -LX_EINVAL;
-    return to_thread((u32)tgid, (u32)tid, (int)sig);
+    return to_thread((u32)tgid, (u32)tid, (int)sig, 0);
+}
+/* The same with what is to come along: a crash handler sends itself the signal again this way, to die of it. */
+static i64 brought(u64 pid, u64 info, lx_kinfo_t *k) {
+    u8 b[32];
+    if (copy_from_user(b, (const void *)(uintptr_t)info, sizeof b)) return -LX_EFAULT;
+    k->code = *(i32 *)(b + 8); k->pid = *(u32 *)(b + 16); k->uid = *(u32 *)(b + 20); k->addr = *(u64 *)(b + 16);
+    return (k->code >= 0 || k->code == SI_TKILL) && (u32)pid != cur_pid() ? -LX_EPERM : 0;       /* nobody poses as the kernel towards another */
+}
+i64 lx_sys_rt_tgsigqueueinfo(u64 tgid, u64 tid, u64 sig, u64 info, u64 e, u64 f) {
+    (void)e; (void)f;
+    lx_kinfo_t k; i64 rc = brought(tgid, info, &k); if (rc) return rc;
+    if ((i32)tgid <= 0 || (i32)tid <= 0) return -LX_EINVAL;
+    return to_thread((u32)tgid, (u32)tid, (int)sig, &k);
+}
+i64 lx_sys_rt_sigqueueinfo(u64 pid, u64 sig, u64 info, u64 d, u64 e, u64 f) {
+    (void)d; (void)e; (void)f;
+    lx_kinfo_t k; i64 rc = brought(pid, info, &k); if (rc) return rc;
+    if (sig && !valid_sig(sig)) return -LX_EINVAL;
+    u64 fl = lx_irq_save();
+    lx_proc_t *q = lx_proc_find((u32)pid);
+    rc = !q || q->state != LX_PS_ALIVE ? -LX_ESRCH : !sig ? 0 : lx_signal_send_proc(q, (int)sig, &k);
+    lx_irq_restore(fl);
+    return rc;
 }

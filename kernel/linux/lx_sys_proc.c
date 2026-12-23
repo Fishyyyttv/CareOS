@@ -10,6 +10,7 @@ i64 lx_sys_exit(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
 }
 i64 lx_sys_exit_group(u64 code, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
+    lx_crash_left(lx_proc_current()->pid, (u32)(code & 0xFF));
     lx_group_exit((u32)(code & 0xFF) << 8);
     lx_thread_exit((u32)code);
 }

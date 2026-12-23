@@ -10,6 +10,7 @@
  *   snap (a screenshot into Pictures) | files DIR (Files at a folder of the person's) | filesat N (the pointer on its nth file)
  *   carry X Y (what the pointer is on is dragged to there) | there PATH [MIN] (a file of the person's, at least so large)
  *   fps MIN | scrollfps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
+#include "audio_mixer.h"
 #include "wl_careos.h"
 #include "wl_apps.h"
 #ifndef CAREOS_QA_WL
@@ -280,6 +281,16 @@ static bool step(u32 now) {                                 /* true: on to the n
         u32 n = (wl_win_qa_pictures() + 1 - s_pics) * 1000 / (now - s_since); s_pics = 0;
         ksprintf(got, "%u pictures a second", n); bool ok = n >= (u32)num(&p); if (!ok) s_failed++;
         say(ok ? "ok: " : "FAIL: ", got); return true;
+    }
+    if (word(&p, "chirp")) {                                 /* SECONDS: a 17 kHz beep each second, and when it is due by what programs are told (qa/linux/chirp.ps1) */
+        static int v; static u32 n; static bool told; static i16 pcm[4800]; u32 all = (u32)num(&p);
+        if (s_since == now) {
+            for (u32 i = 0; i < 4800; i++) pcm[i] = (i16)(i % 48 == 0 ? 0 : i % 48 == 1 ? 2380 : (-19948 * pcm[i - 1] >> 14) - pcm[i - 2]);
+            v = audio_stream_open("Chirp", 48000, 1, 16, AUDIO_KIND_APP, 0); n = 0; told = true; if (v < 0) { s_failed++; say("FAIL: ", "no sound"); return true; }
+        }
+        if (told && now - s_since >= n * 1000) { if (n == all) { audio_stream_close((u32)v, true); return true; } audio_stream_write((u32)v, pcm, sizeof pcm); told = false; n++; return false; }
+        if (!told && now - s_since >= n * 1000 - 960) { told = true; ksprintf(got, "[chirp] %u due in %d ms, says %s\n", n, (i32)(audio_stream_queued_ms((u32)v) + audio_lead_ms()) - 100, audio_slip_says()); serial_write(got); }
+        return false;
     }
     if (word(&p, "clipis")) { u32 n = 0; const char *t = clip_kind() == CLIP_TEXT ? clip_text(&n) : 0; return settled(t && n == kstrlen(p) && !kstrncmp(t, p, n), now, 3000, t ? t : "nothing"); }
     if (word(&p, "tty")) { shell_launch_own(APP_TERMINAL, "Terminal"); return true; }

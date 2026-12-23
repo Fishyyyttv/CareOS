@@ -189,7 +189,7 @@ lx_proc_t *lx_proc_find(u32 pid) {
  * is killed, but a program's first process only when its helpers are small (of
  * Firefox a tab goes, not the browser). True: something is ending, the caller
  * waited a little and may try again. False: the caller is the one to go. */
-static u32 s_ooms;
+static u32 s_ooms; static volatile u32 s_giving;           /* address spaces being given back at this moment (lx_reap_dead) */
 u32 lx_oom_count(void);                                   /* lx_dl.h: the desktop tells */
 u32 lx_oom_count(void) { return s_ooms; }
 static bool ending(lx_proc_t *p) { return p->group_set || (p->pending & (1ULL << (LX_SIGKILL - 1))); }
@@ -198,6 +198,7 @@ bool lx_oom(void) {
     lx_thread_t *t = lx_thread_current();
     if (!t || t->doomed || ending(t->proc)) return false;
     u64 f; IRQ_OFF(f);
+    if (s_giving) { IRQ_ON(f); task_block_timed(timer_ms() + 5); task_yield(); return true; }     /* it has ended, its memory is on its way */
     lx_proc_t *v = s_victim ? find_pid(s_victim) : 0;
     if (!v || v->state != LX_PS_ALIVE || !ending(v) || timer_ms() - s_since > 3000) {   /* else the last one is still going */
         lx_proc_t *root = 0; u32 most = 0, rmost = 0; v = 0;
@@ -213,6 +214,7 @@ bool lx_oom(void) {
             lx_kinfo_t k = { 0x80, 0, 0, 0 };            /* SI_KERNEL */
             lx_signal_send_proc(v, LX_SIGKILL, &k);
             s_victim = v->pid; s_since = timer_ms(); s_ooms++;
+            lx_crash_oom(v, (v == root ? rmost : most) / 256);
             char l[120]; ksprintf(l, "[linux] out of memory: %u (%u MB, %s) ended\n", v->pid, (v == root ? rmost : most) / 256, v->root ? "a program" : "a helper"); serial_write(l);
         }
     }
@@ -318,14 +320,14 @@ void lx_reap_dead(void) {
         lx_proc_t *p = t->proc;
         if (p->nthreads && --p->nthreads == 0 && p->state == LX_PS_ALIVE) {
             proc_exit(p, word_of(t), drop, &ndrop);
-            if (nroom < 32 && p->vm) { room[nroom++] = p->vm; p->vm = 0; }
+            if (nroom < 32 && p->vm) { room[nroom++] = p->vm; p->vm = 0; s_giving++; }
         }
         syscall_ui_cleanup(i);
         lx_futex_forget(i);
         task_reap(i);                                   /* frees the thread, puts the process */
     }
     IRQ_ON(f);
-    for (u32 i = 0; i < nroom; i++) lx_vm_put(room[i]);
+    for (u32 i = 0; i < nroom; i++) { lx_vm_put(room[i]); __asm__ volatile ("lock decl %0" : "+m"(s_giving)); }
     for (u32 i = 0; i < ndrop; i++) lx_proc_put(drop[i]);
 }
 

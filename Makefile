@@ -930,7 +930,7 @@ HOST_TESTS    += window_chrome care_wallpaper font_roles ui_icons ui_glyph glass
 HOST_TESTS    += damage aa nightlight cal_model
 HOST_TESTS    += scale fb_wc surface inputq gfx_target camera flight region mip palette look theme_build
 $(HOST_TEST_DIR)/test_audio_mix: kernel/audio.c
-HOST_TESTS    += audio_mix sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp vfont livewall image_photo looks pip_look rest_path
+HOST_TESTS    += audio_mix audio_slip sched_pick layers flowmap shellguard curtain bootline cwidget spectrum widgets_shipped dhcp vfont livewall image_photo looks pip_look rest_path
 HOST_TESTS    += term_cmds settings_index care_syntax notes_md store_model kfmt
 HT_SRC_kfmt := kernel/kfmt.c
 $(HOST_TEST_DIR)/test_kfmt: kernel/kfmt.h

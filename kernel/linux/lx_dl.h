@@ -22,6 +22,8 @@ const lx_dl_t *lx_dl_waiting(void);                       /* NULL: nothing now *
  * lasts: it is on CareOS's disk, so the Linux one may go. */
 void lx_dl_done(const char *as, bool lasts);
 void lx_dl_start(void);
+bool lx_crash_news(const char **who, const char **text, u32 *n);   /* a program crashed (lx_crash.c): for the desktop to keep and tell, then: */
+void lx_crash_told(void);
 u32  lx_oom_count(void);                                  /* how often a program was ended because memory ran out (lx_proc.c) */
 bool lx_home_broken(void);                                /* the disk failed: home folders can only be read now */
 #endif

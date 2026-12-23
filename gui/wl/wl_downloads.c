@@ -16,12 +16,12 @@ static void name_as(char out[FS_NAME_MAX], const char *name, u32 n) {
     kmemcpy(out, name, stem); out[stem] = 0;
     kstrcat(out, tail); kstrcat(out, name + dot);
 }
-static fs_node_t *folder(void) {
+static fs_node_t *folder(const char *name) {
     char p[96]; const char *u = user_current_name();
     if (!u || !u[0] || kstrlen(u) >= 40) return 0;
     ksprintf(p, "/home/%s", u);
-    fs_node_t *h = vfs_resolve_path(p), *d = h ? vfs_find(h, "Downloads") : 0;
-    if (h && !d) d = vfs_mkdir(h, "Downloads");
+    fs_node_t *h = vfs_resolve_path(p), *d = h ? vfs_find(h, name) : 0;
+    if (h && !d) d = vfs_mkdir(h, name);
     if (d) vfs_find(d, "");                                /* read in what it holds */
     return d;
 }
@@ -30,7 +30,34 @@ static bool same(fs_node_t *f, const lx_dl_t *d) {
     if (!f || f->type != FS_FILE || f->inode_num) return false;
     return !f->size || (f->size == d->size && f->data && !kmemcmp(f->data, d->data, d->size));
 }
+/* What a program that crashed left goes to the end of a file in Documents; the oldest part goes when it is long. */
+#define CRASHES "App-crashes.txt"
+static bool crash_kept(const char *t, u32 n) {
+    fs_node_t *d = folder("Documents"), *f = d ? vfs_find(d, CRASHES) : 0;
+    if (d && !f && d->child_count < FOLDER_MAX) f = vfs_mkfile(d, CRASHES);
+    if (!f || f->type != FS_FILE) return false;
+    const u32 most = 60000; char *b = (char *)kmalloc(most + n); if (!b) return false;
+    u32 had = 0, size = (u32)f->size;
+    if (size) { char *old = (char *)kmalloc(size + 1); int k = old ? vfs_read(f, old, size) : 0; if (k > 0) { had = (u32)k > most ? most : (u32)k; kmemcpy(b, old + (u32)k - had, had); } if (old) kfree(old); }
+    kmemcpy(b + had, t, n);
+    bool ok = vfs_write(f, b, had + n) == (int)(had + n);
+    kfree(b); return ok;
+}
+static void crashes(void) {
+    const char *who, *t; u32 n; static char s_last[32]; static u32 s_at;
+    if (!lx_crash_news(&who, &t, &n)) return;
+    bool kept = user_session_active() && crash_kept(t, n);
+    if (user_session_active() && (kstrcmp(s_last, who) || timer_ms() - s_at > 60000)) {      /* helpers may go one after the other: told once */
+        char title[64], msg[160]; ksprintf(title, "%s had a problem", who); if (title[0] >= 'a' && title[0] <= 'z') title[0] -= 32;
+        ksprintf(msg, kept ? "It, or a part of it, stopped. What happened is in Documents, in \"%s\"." : "It, or a part of it, stopped.", CRASHES);
+        notify_push_ex(APP_NONE, title, msg, 0, 0, 0);
+        kstrcpy(s_last, who); s_at = timer_ms();
+        serial_write("[linux] crash: "); serial_write(title); serial_write(kept ? ", kept\n" : ", not kept\n");
+    }
+    lx_crash_told();
+}
 void wl_downloads_tick(void) {
+    crashes();
     static bool s_told;
     if (!s_told && lx_home_broken()) {
         s_told = true;
@@ -68,7 +95,7 @@ void wl_downloads_tick(void) {
         return;
     }
     if (d->kind == LX_DL_BIG) why = "is larger than 16 MB";
-    else if (!(dir = folder()) || dir->child_count >= FOLDER_MAX) why = "does not fit in Downloads, which is full";
+    else if (!(dir = folder("Downloads")) || dir->child_count >= FOLDER_MAX) why = "does not fit in Downloads, which is full";
     else {
         f = vfs_find(dir, as);
         if (same(f, d)) { bool had = f->size != 0; if (had || vfs_write(f, (const char *)d->data, d->size) == (int)d->size) { lx_dl_done(as, false); return; } }

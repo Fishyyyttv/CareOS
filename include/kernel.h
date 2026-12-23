@@ -443,7 +443,9 @@ void kernel_main(u64 magic, u64 mbi_addr);
 /* -- Paging / Virtual Memory ---------------------------------------------- */
 /* Page-directory / page-table flag bits */
 void  paging_init(void);
-u32   pmm_alloc_frame(void);
+u32   pmm_alloc_frame(void);          /* below 4 GiB: for devices, and whoever keeps addresses in 32 bits */
+u32   pmm_alloc_frame_high(void);     /* above it while there are any */
+u32   pmm_frame_limit(void);          /* no frame number is as high as this */
 void  pmm_free_frame(u32 frame);
 u32   pmm_free_count(void);
 u32   pmm_ram_mib(void);              /* usable RAM from the memory map */

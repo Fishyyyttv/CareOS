@@ -57,7 +57,7 @@ static u32 page_of(tnode_t *t, u64 i, bool make) {
     u32 *s = lx_pg_slot(&t->pg, i, make);
     if (!s) return 0;
     if (!*s && make) {
-        u32 fr = pmm_alloc_frame();
+        u32 fr = pmm_alloc_frame_high();
         if (fr == ~0u) return 0;
         kmemset((void *)(uintptr_t)((u64)fr * PAGE_SIZE), 0, PAGE_SIZE);
         page_ref_get(fr);

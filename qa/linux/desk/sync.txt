@@ -1,0 +1,11 @@
+# mem 4096
+# bench
+# record
+# a video with a beep each second: is the sound with the picture? (sync.py)
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.2:18090/sync
+windows 1 30000
+wait 9000
+click 300 300
+wait 22000
+shot sync
+wait 300

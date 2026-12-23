@@ -6,6 +6,21 @@
 
 #define PG 0x1000ULL
 
+void *kmalloc(size_t n); void kfree(void *p);
+
+/* Room for need regions. */
+static bool room(lx_mm_t *mm, u32 need) {
+    if (need <= mm->cap) return true;
+    if (need > LX_MM_MAX) return false;
+    u32 cap = mm->cap ? mm->cap * 2 : 128; if (cap < need) cap = need; if (cap > LX_MM_MAX) cap = LX_MM_MAX;
+    lx_region_t *r = (lx_region_t *)kmalloc(sizeof *r * cap), *was = mm->r;
+    if (!r) return false;
+    if (mm->n) lx_memcpy(r, was, sizeof *r * mm->n);
+    mm->r = r; mm->cap = cap;
+    if (was) kfree(was);
+    return true;
+}
+
 void lx_mm_reset(lx_mm_t *mm) {
     mm->n = 0;
     mm->mmap_top = LX_STACK_TOP - LX_STACK_SIZE - 0x10000000ULL;
@@ -14,7 +29,8 @@ void lx_mm_reset(lx_mm_t *mm) {
 
 /* The first region that ends behind va (n: none). They are in order and apart;
  * a browser has thousands, and every page fault asks. */
-static u32 first(const lx_mm_t *mm, u64 va) {
+#define first lx_mm_first
+u32 lx_mm_first(const lx_mm_t *mm, u64 va) {
     u32 lo = 0, hi = mm->n;
     while (lo < hi) { u32 m = (lo + hi) / 2; if (mm->r[m].end > va) hi = m; else lo = m + 1; }
     return lo;
@@ -56,6 +72,7 @@ u64 lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed) {
 static void ref(const lx_mm_t *mm, void *file, int delta) { if (file && mm->file_ref) mm->file_ref(file, delta); }
 
 int lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src) {
+    if (!room(dst, src->n)) return -LX_ENOMEM;
     lx_memcpy(dst->r, src->r, sizeof(lx_region_t) * src->n);
     dst->n = src->n; dst->mmap_top = src->mmap_top; dst->brk_start = src->brk_start; dst->brk_cur = src->brk_cur;
     dst->file_ref = src->file_ref;
@@ -63,9 +80,10 @@ int lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src) {
     return 0;
 }
 void lx_mm_release(lx_mm_t *mm) {
-    u32 n = mm->n;
-    mm->n = 0;
-    for (u32 i = 0; i < n; i++) ref(mm, mm->r[i].file, -1);
+    u32 n = mm->n; lx_region_t *r = mm->r;
+    mm->n = mm->cap = 0; mm->r = 0;
+    for (u32 i = 0; i < n; i++) ref(mm, r[i].file, -1);
+    if (r) kfree(r);
 }
 
 static void unmap_range(u64 s, u64 e, void (*unmap)(void *, u64, u64), void *ctx) {
@@ -122,7 +140,7 @@ int lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void
     u32 removed = 0;
     for (u32 i = first(mm, start); i < mm->n && mm->r[i].end <= end; i++) if (mm->r[i].start >= start) removed++;
     u32 need = mm->n - removed + (cut_splits(mm, start, end) ? 1 : 0) + 1;
-    if (need > LX_MM_MAX) return -LX_ENOMEM;
+    if (!room(mm, need)) return -LX_ENOMEM;
     cut(mm, start, end, 0, 0);
     u32 i = first(mm, start);
     lx_region_t nr = {start, end, prot, flags, file, file ? foff : 0};
@@ -139,7 +157,7 @@ int lx_mm_insert_file(lx_mm_t *mm, u64 start, u64 end, u32 prot, u32 flags, void
 
 int lx_mm_remove(lx_mm_t *mm, u64 start, u64 end, void (*unmap)(void *ctx, u64 start, u64 end), void *ctx) {
     if (start >= end) return -LX_EINVAL;
-    if (mm->n == LX_MM_MAX && cut_splits(mm, start, end)) return -LX_ENOMEM;
+    if (cut_splits(mm, start, end) && !room(mm, mm->n + 1)) return -LX_ENOMEM;
     cut(mm, start, end, unmap, ctx);
     return 0;
 }
@@ -157,7 +175,7 @@ int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
         at = mm->r[i].end;
     }
     if (at < end) return -LX_ENOMEM;
-    if (mm->n + splits > LX_MM_MAX) return -LX_ENOMEM;
+    if (!room(mm, mm->n + splits)) return -LX_ENOMEM;
     for (u32 i = first(mm, start); i < mm->n; i++) {
         lx_region_t *r = &mm->r[i];
         if (r->start >= end) break;
@@ -174,6 +192,11 @@ int lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot) {
             ins_at(mm, i + 1, tail);
         }
         r->prot = prot;
+    }
+    /* What is alike again is one region again: a browser opens and closes single pages for writing all day. */
+    u32 i = first(mm, start); if (i) i--;
+    while (i + 1 < mm->n && mm->r[i + 1].start <= end) {
+        if (joins(&mm->r[i], &mm->r[i + 1])) { mm->r[i].end = mm->r[i + 1].end; del_at(mm, i + 1); } else i++;
     }
     return 0;
 }

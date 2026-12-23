@@ -1,0 +1,12 @@
+# mem 6144
+# linux apps2-linux.img
+# Spotify's window under the same load as Discord's (qa/linux/spdt.py)
+# want DT .* all shown
+start /usr/local/bin/spotify --remote-debugging-port=9222 --remote-allow-origins=*
+windows 1 60000
+wait 8000
+start /usr/bin/python3 -c "exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/spdt').read())"
+over 110000
+threads
+windows 1
+shot spdt

@@ -21,24 +21,33 @@ void serial_write(const char *s);
 #endif
 
 static uint16_t *s_ref;
+#ifdef HOST_TEST
+#define FRAMES PAGEREF_FRAMES
+#else
+#define FRAMES s_frames
+static uint32_t s_frames;
+#endif
 
 bool page_ref_init(void) {
     if (s_ref) return true;
-    s_ref = (uint16_t *)kmalloc(PAGEREF_FRAMES * sizeof(uint16_t));
+#ifndef HOST_TEST
+    s_frames = pmm_frame_limit();
+#endif
+    s_ref = (uint16_t *)kmalloc((uint64_t)FRAMES * sizeof(uint16_t));
     if (!s_ref) return false;
-    pr_memset(s_ref, 0, PAGEREF_FRAMES * sizeof(uint16_t));
+    pr_memset(s_ref, 0, (uint64_t)FRAMES * sizeof(uint16_t));
     return true;
 }
 
 void page_ref_get(uint32_t frame) {
-    if (!s_ref || frame >= PAGEREF_FRAMES) return;
+    if (!s_ref || frame >= FRAMES) return;
     uint64_t f; IRQ_SAVE(f);
     if (s_ref[frame] < 0xFFFF) s_ref[frame]++;
     IRQ_RESTORE(f);
 }
 
 uint32_t page_ref_put(uint32_t frame) {
-    if (!s_ref || frame >= PAGEREF_FRAMES) { pmm_free_frame(frame); return 0; }
+    if (!s_ref || frame >= FRAMES) { pmm_free_frame(frame); return 0; }
     uint64_t f; IRQ_SAVE(f);
     uint32_t left;
     if (s_ref[frame] == 0) {                 /* already gone: a bug somewhere, never double-free */
@@ -53,5 +62,5 @@ uint32_t page_ref_put(uint32_t frame) {
 }
 
 uint32_t page_ref_count(uint32_t frame) {
-    return (s_ref && frame < PAGEREF_FRAMES) ? s_ref[frame] : 0;
+    return (s_ref && frame < FRAMES) ? s_ref[frame] : 0;
 }

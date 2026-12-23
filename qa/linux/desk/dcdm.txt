@@ -1,0 +1,8 @@
+# mem 6144
+# linux apps-linux.img
+# what a conversation shows, piece by piece (qa/linux/dcdm.py)
+# want DT .* all shown
+start /usr/local/bin/discord --remote-debugging-port=9222 --remote-allow-origins=*
+wait 8000
+start /usr/bin/python3 -c "exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/dcdm').read())"
+over 100000

@@ -8,12 +8,17 @@
 #include "mb2mmap.h"
 
 /* ── Physical frame allocator ──────────────────────────────────────────────── */
-#define PHYS_MEM_BYTES  (4096UL * 1024 * 1024)
-#define FRAME_COUNT     (PHYS_MEM_BYTES / PAGE_SIZE)
+/* Two pools. Below 4 GiB: for whoever hands a frame to a device or keeps its
+ * address in 32 bits (pmm_alloc_frame). Above it: what Linux programs fill,
+ * the page cache and page tables (pmm_alloc_frame_high), which take the low
+ * ones only when these are gone. Up to 64 GiB of RAM is used. */
+#define FRAME_COUNT     (1u << 24)
+#define FRAME_LOW       (1u << 20)
 #define BITMAP_WORDS    (FRAME_COUNT / 32)
 
 static u32 phys_bitmap[BITMAP_WORDS];
 static u32 phys_free_frames = 0;
+static u32 s_low_at, s_high_at = FRAME_LOW / 32, s_high_end = FRAME_LOW;     /* no free frame in the words before; the end of RAM */
 
 static void frame_set(u32 frame) {
     phys_bitmap[frame / 32] |= (1u << (frame % 32));
@@ -32,6 +37,8 @@ static u32 s_usable_mib;
 /* Usable RAM reported by the firmware memory map (MiB). */
 u32 pmm_ram_mib(void) { return s_usable_mib; }
 
+static void high_add(u64 base, u64 end);
+u32 pmm_frame_limit(void) { return s_high_end; }
 void pmm_apply_map(u64 mbi_addr) {
     static mb2_range_t usable[32];
     mb2_range_t resv[1];
@@ -54,11 +61,12 @@ void pmm_apply_map(u64 mbi_addr) {
     u32 withdrawn = 0, usable_mib = 0;
     for (u32 i = 0; i < nu; i++) usable_mib += (u32)((usable[i].end - usable[i].base) >> 20);
     s_usable_mib = usable_mib;
-    for (u32 f = 0; f < FRAME_COUNT; f++) {
+    for (u32 f = 0; f < FRAME_LOW; f++) {
         if (phys_bitmap[f / 32] & (1u << (f % 32))) continue;          /* already used */
         if (pmm_frame_ok(usable, nu, resv, nr, (u64)f * PAGE_SIZE, PAGE_SIZE)) continue;
         frame_set(f); phys_free_frames--; withdrawn++;
     }
+    for (u32 i = 0; i < nu; i++) high_add(usable[i].base, usable[i].end);
     char b[16];
     serial_write("[pmm] memory map: ");
     kutoa(usable_mib, b, 10); serial_write(b);
@@ -78,26 +86,24 @@ void pmm_apply_map(u64 mbi_addr) {
  * critical section (save/restore, not unconditional sti, so this nests
  * safely if ever called from an already-cli'd context) rather than trying
  * to protect every caller individually. */
-u32 pmm_alloc_frame(void) {
+static u32 take_frame(u32 *at, u32 words) {             /* the lowest free one of a pool */
     u64 flags;
     __asm__ volatile ("pushfq; cli; pop %0" : "=r"(flags) :: "memory");
-
-    u32 result = (u32)~0u;
-    for (u32 i = 0; i < BITMAP_WORDS; i++) {
-        if (phys_bitmap[i] == 0xFFFFFFFF) continue;
-        for (u32 b = 0; b < 32; b++) {
-            if (!(phys_bitmap[i] & (1u << b))) {
-                u32 frame = i * 32 + b;
-                frame_set(frame);
-                if (phys_free_frames) phys_free_frames--;
-                result = frame;
-                goto done;
-            }
-        }
+    u32 result = (u32)~0u, i = *at;
+    while (i < words && phys_bitmap[i] == 0xFFFFFFFF) i++;
+    *at = i;
+    if (i < words) {
+        result = i * 32 + (u32)__builtin_ctz(~phys_bitmap[i]);
+        frame_set(result);
+        if (phys_free_frames) phys_free_frames--;
     }
-done:
     __asm__ volatile ("push %0; popfq" : : "r"(flags) : "memory", "cc");
     return result;
+}
+u32 pmm_alloc_frame(void) { return take_frame(&s_low_at, FRAME_LOW / 32); }
+u32 pmm_alloc_frame_high(void) {
+    u32 f = take_frame(&s_high_at, (s_high_end + 31) / 32);
+    return f != (u32)~0u ? f : pmm_alloc_frame();
 }
 
 /* Declared in kernel.h but never defined until now; nothing referenced it, so
@@ -114,6 +120,8 @@ void pmm_free_frame(u32 frame) {
 
     frame_clear(frame);
     phys_free_frames++;
+    u32 *at = frame < FRAME_LOW ? &s_low_at : &s_high_at;
+    if (frame / 32 < *at) *at = frame / 32;
 
     __asm__ volatile ("push %0; popfq" : : "r"(flags) : "memory", "cc");
 }
@@ -153,6 +161,28 @@ static void page_fault_handler(registers_t *r) {
     crash_panic(0x0E, "Unhandled kernel page fault", r, r->rip);
 }
 
+/* RAM above 4 GiB: seen by the kernel at its own address like the rest, and
+ * free from now on. Every address space shares kernel_pdpt, so once is enough;
+ * whole 2 MiB pages only. */
+static void high_add(u64 base, u64 end) {
+    const u64 big = 0x200000ULL;
+    if (base < (u64)FRAME_LOW * PAGE_SIZE) base = (u64)FRAME_LOW * PAGE_SIZE;
+    if (end > (u64)FRAME_COUNT * PAGE_SIZE) end = (u64)FRAME_COUNT * PAGE_SIZE;
+    base = (base + big - 1) & ~(big - 1); end &= ~(big - 1);
+    for (u64 p = base; p < end; p += big) {
+        u32 gb = (u32)(p >> 30);
+        if (!(kernel_pdpt[gb] & PDE_PRESENT)) {
+            u32 f = pmm_alloc_frame();
+            if (f == (u32)~0u) return;
+            kmemset((void *)((u64)f * PAGE_SIZE), 0, PAGE_SIZE);
+            kernel_pdpt[gb] = ((u64)f * PAGE_SIZE) | PDE_PRESENT | PDE_RW;
+        }
+        ((pde_t *)(kernel_pdpt[gb] & ~0xFFFULL))[PD_INDEX(p)] = p | PDE_PRESENT | PDE_RW | PDE_4MB;
+        for (u32 f = (u32)(p / PAGE_SIZE); f < (u32)((p + big) / PAGE_SIZE); f++) { frame_clear(f); phys_free_frames++; }
+        if ((u32)((p + big) / PAGE_SIZE) > s_high_end) s_high_end = (u32)((p + big) / PAGE_SIZE);
+    }
+}
+
 /* Internal map helper for 4K pages */
 static int paging_map_internal(pml4e_t *pml4, u64 virt, u64 phys, u32 flags) {
     u32 pml4_i = PML4_INDEX(virt);
@@ -161,7 +191,7 @@ static int paging_map_internal(pml4e_t *pml4, u64 virt, u64 phys, u32 flags) {
     u32 pt_i   = PT_INDEX(virt);
 
     if (!(pml4[pml4_i] & PDE_PRESENT)) {
-        u32 f = pmm_alloc_frame();
+        u32 f = pmm_alloc_frame_high();
         if (f == (u32)~0u) return -1;
         pml4[pml4_i] = ((u64)f * PAGE_SIZE) | PDE_PRESENT | PDE_RW | PDE_USER;
         kmemset((void*)((u64)f * PAGE_SIZE), 0, PAGE_SIZE);
@@ -169,7 +199,7 @@ static int paging_map_internal(pml4e_t *pml4, u64 virt, u64 phys, u32 flags) {
     pdpte_t *pdpt = (pdpte_t*)(pml4[pml4_i] & ~0xFFFULL);
 
     if (!(pdpt[pdpt_i] & PDE_PRESENT)) {
-        u32 f = pmm_alloc_frame();
+        u32 f = pmm_alloc_frame_high();
         if (f == (u32)~0u) return -1;
         pdpt[pdpt_i] = ((u64)f * PAGE_SIZE) | PDE_PRESENT | PDE_RW | PDE_USER;
         kmemset((void*)((u64)f * PAGE_SIZE), 0, PAGE_SIZE);
@@ -177,7 +207,7 @@ static int paging_map_internal(pml4e_t *pml4, u64 virt, u64 phys, u32 flags) {
     pde_t *pd = (pde_t*)(pdpt[pdpt_i] & ~0xFFFULL);
 
     if (!(pd[pd_i] & PDE_PRESENT)) {
-        u32 f = pmm_alloc_frame();
+        u32 f = pmm_alloc_frame_high();
         if (f == (u32)~0u) return -1;
         pd[pd_i] = ((u64)f * PAGE_SIZE) | PDE_PRESENT | PDE_RW | PDE_USER;
         kmemset((void*)((u64)f * PAGE_SIZE), 0, PAGE_SIZE);
@@ -212,9 +242,9 @@ void paging_init(void) {
     if (reserved < KERNEL_RESERVED_BYTES) reserved = KERNEL_RESERVED_BYTES;
 
     u32 reserved_frames = (u32)(reserved / PAGE_SIZE);
-    if (reserved_frames > FRAME_COUNT) reserved_frames = FRAME_COUNT;
+    if (reserved_frames > FRAME_LOW) reserved_frames = FRAME_LOW;
 
-    for (u32 f = reserved_frames; f < FRAME_COUNT; f++) {
+    for (u32 f = reserved_frames; f < FRAME_LOW; f++) {
         frame_clear(f);
         phys_free_frames++;
     }

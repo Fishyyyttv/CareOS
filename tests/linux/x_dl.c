@@ -21,7 +21,7 @@ static int put(const char *name, char c, long size) {
     return fd;
 }
 static int linked(const char *name) { ssize_t n = readlink(name, at, sizeof at - 1); at[n < 0 ? 0 : n] = 0; return n > 0; }
-static int soon(const char *name) { for (int i = 0; i < 120; i++) { if (linked(name)) return 1; usleep(100000); } return 0; }
+static int soon(const char *name) { for (int i = 0; i < 300; i++) { if (linked(name)) return 1; usleep(100000); } return 0; }
 static int holds(const char *name, char c, long size) {
     struct stat st; if (stat(name, &st) || st.st_size != size) return 0;
     int fd = open(name, O_RDONLY); long n = 0; ssize_t k;

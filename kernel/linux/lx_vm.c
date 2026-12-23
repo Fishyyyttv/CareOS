@@ -71,7 +71,7 @@ bool lx_reclaim(u64 frames) {
 
 static u32 new_frame(void) {
     if (!lx_can_commit(PAGE_SIZE)) return (u32)~0u;
-    u32 fr = pmm_alloc_frame();
+    u32 fr = pmm_alloc_frame_high();
     if (fr == (u32)~0u) return fr;
     kmemset((void *)((u64)fr * PAGE_SIZE), 0, PAGE_SIZE);
     page_ref_get(fr);
@@ -281,7 +281,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
     if (!c) return 0;
     u64 irq = lx_irq_save();
     u32 who = smp_vm_stop((u64)pv->dir);
-    lx_mm_copy(&c->mm, &pv->mm);
+    if (lx_mm_copy(&c->mm, &pv->mm)) { smp_vm_go(who); lx_irq_restore(irq); lx_vm_put(c); return 0; }
     u64 *pml4 = (u64 *)pv->dir;
     for (u64 li = 1; li < 256; li++) {
         if (!(pml4[li] & PTE_PRESENT)) continue;

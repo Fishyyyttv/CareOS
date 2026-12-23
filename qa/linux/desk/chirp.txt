@@ -1,0 +1,4 @@
+# record
+# a beep each second from the mixer itself (chirp.ps1 times it on the PC)
+chirp 14
+wait 500

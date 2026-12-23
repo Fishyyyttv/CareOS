@@ -157,9 +157,8 @@ i64 lx_sys_msync(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {
     if (end < addr) return -LX_ENOMEM;
     lx_node_t *n = 0;
     u64 irq = lx_irq_save();
-    for (u32 i = 0; i < vm->mm.n && at < end; i++) {
+    for (u32 i = lx_mm_first(&vm->mm, at); i < vm->mm.n && at < end; i++) {
         const lx_region_t *r = &vm->mm.r[i];
-        if (r->end <= at) continue;
         if (r->start > at) break;
         at = r->end;
         lx_node_t *file = (lx_node_t *)r->file;
@@ -199,9 +198,8 @@ i64 lx_sys_madvise(u64 addr, u64 len, u64 how, u64 d, u64 e, u64 f) {
     if (hint) return 0;
     u64 irq = lx_irq_save();
     i64 rc = 0; u64 at = addr;
-    for (u32 i = 0; i < vm->mm.n && at < end; i++) {
+    for (u32 i = lx_mm_first(&vm->mm, at); i < vm->mm.n && at < end; i++) {
         const lx_region_t *r = &vm->mm.r[i];
-        if (r->end <= at) continue;
         if (r->start > at) { rc = -LX_ENOMEM; if (r->start >= end) { at = end; break; } at = r->start; }
         u64 to = r->end < end ? r->end : end;
         if (how == 8 && (r->file || (r->flags & 1u))) { rc = -LX_EINVAL; break; }
@@ -248,8 +246,7 @@ i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
     if (olen == 0 || addr + olen < addr || addr + nlen < addr || addr + nlen > LX_USER_MAX) return -LX_EINVAL;
     u64 irq = lx_irq_save();
     i64 rc = -LX_EFAULT;
-    u32 i = 0;
-    while (i < vm->mm.n && vm->mm.r[i].end <= addr) i++;
+    u32 i = lx_mm_first(&vm->mm, addr);
     lx_region_t *r = i < vm->mm.n ? &vm->mm.r[i] : 0;
     if (r && r->start <= addr && addr + olen <= r->end) {
         if (nlen <= olen) {

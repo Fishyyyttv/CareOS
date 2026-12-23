@@ -67,7 +67,7 @@ u32 pc_get(u64 key, u64 index, pc_fill_fn fill, void *obj) {
     if (freef <= PC_FLOOR_FRAMES) return PC_FAIL;
     bool cache = freef > PC_RESERVE_FRAMES;
     pc_ent_t *e = cache ? (pc_ent_t *)kmalloc(sizeof *e) : 0;
-    u32 mine = pmm_alloc_frame();
+    u32 mine = pmm_alloc_frame_high();
     if ((cache && !e) || mine == PC_FAIL) { if (e) kfree(e); if (mine != PC_FAIL) pmm_free_frame(mine); return PC_FAIL; }
     page_ref_get(mine);                                    /* the cache's reference (or the caller's, uncached) */
     u8 *page = (u8 *)(uintptr_t)((u64)mine * PAGE_SIZE);

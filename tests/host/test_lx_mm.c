@@ -2,6 +2,10 @@
 #include <stdio.h>
 #include "linux/lx.h"
 
+#include <stdlib.h>
+void *kmalloc(size_t n) { return malloc(n); }
+void kfree(void *p) { free(p); }
+const char *__asan_default_options(void) { return "detect_leaks=0"; }       /* the tables of the tests themselves; release is looked at below */
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
@@ -53,6 +57,25 @@ static void protect_ranges(void) {
     CHECK(lx_mm_protect(&m, A + 0x2000, A + 0x5000, LX_PROT_R) == -LX_ENOMEM);   /* partly unmapped */
 }
 
+/* A program that opens and closes a page of its memory for writing, over and over, has no more regions for it. */
+static void protect_and_back(void) {
+    lx_mm_t m; fresh(&m);
+    u64 A = 0x600000000000ULL;
+    lx_mm_insert(&m, A, A + 0x4000000, LX_PROT_R, 0);
+    for (u64 k = 1; k < 0x3000; k++) {
+        CHECK(lx_mm_protect(&m, A + k * 0x1000, A + (k + 1) * 0x1000, LX_PROT_R | LX_PROT_W) == 0 && m.n == 3);
+        CHECK(lx_mm_protect(&m, A + k * 0x1000, A + (k + 1) * 0x1000, LX_PROT_R) == 0 && m.n == 1);
+    }
+    CHECK(m.r[0].start == A && m.r[0].end == A + 0x4000000);
+    CHECK(lx_mm_protect(&m, A + 0x1000, A + 0x2000, LX_PROT_W) == 0 && lx_mm_protect(&m, A + 0x2000, A + 0x3000, LX_PROT_W) == 0 && m.n == 3);     /* with the one before it */
+    CHECK(lx_mm_protect(&m, A, A + 0x4000000, LX_PROT_W) == 0 && m.n == 1);                                                                    /* over all of them */
+    static int F;
+    fresh(&m);
+    lx_mm_insert_file(&m, A, A + 0x3000, LX_PROT_R, 0, &F, 0x5000);
+    CHECK(lx_mm_protect(&m, A + 0x1000, A + 0x2000, LX_PROT_W) == 0 && lx_mm_protect(&m, A + 0x1000, A + 0x2000, LX_PROT_R) == 0);
+    CHECK(m.n == 1 && m.r[0].foff == 0x5000 && m.r[0].end == A + 0x3000);
+}
+
 static void len_zero_and_huge(void) {
     lx_mm_t m; fresh(&m);
     CHECK(lx_mm_pick(&m, 0, 0, false) == LX_MAP_FAIL);
@@ -64,6 +87,7 @@ static void len_zero_and_huge(void) {
 }
 
 static void table_full(void) {
+    CHECK(LX_MM_MAX >= 65530);                                              /* Linux allows as many */
     lx_mm_t m; fresh(&m);
     u64 A = 0x600000000000ULL;
     for (u32 i = 0; i < LX_MM_MAX; i++) CHECK(lx_mm_insert(&m, A + i * 0x2000ULL, A + i * 0x2000ULL + 0x1000, LX_PROT_R, 0) == 0);
@@ -117,7 +141,7 @@ static void file_refs(void) {
     fresh(&c);
     CHECK(lx_mm_copy(&c, &m) == 0 && c.file_ref == count_ref && refs_F == 2 * total_refs(&m, &F2));  /* fork */
     lx_mm_release(&c);
-    CHECK(c.n == 0 && refs_F == total_refs(&m, &F2));
+    CHECK(c.n == 0 && !c.r && !c.cap && refs_F == total_refs(&m, &F2));
     CHECK(lx_mm_remove(&m, A, A + 0x10000, 0, 0) == 0);
     CHECK(refs_F == 0 && refs_G == 0);
     CHECK(lx_mm_insert_file(&m, A, A + 0x1000, LX_PROT_R, 0, &F2, 0) == 0);
@@ -162,7 +186,7 @@ static void against_model(void) {
 int main(void) {
     against_model();
     shared_write_needs_maywrite();
-    pick_topdown(); fixed_replaces(); remove_splits(); protect_ranges(); len_zero_and_huge(); table_full();
+    pick_topdown(); fixed_replaces(); remove_splits(); protect_ranges(); protect_and_back(); len_zero_and_huge(); table_full();
     file_offsets(); file_refs();
     if (fails) { printf("test_lx_mm: %d failures\n", fails); return 1; }
     printf("test_lx_mm: ok\n");

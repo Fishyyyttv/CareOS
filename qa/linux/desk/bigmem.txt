@@ -1,0 +1,8 @@
+# mem 8192
+# a program that needs more memory than there is below 4 GiB, writes all of it and finds it again
+# want ^\[linux-out\] big good
+# never out of memory
+start /usr/bin/python3 -c "import mmap,struct;n=5<<30;m=mmap.mmap(-1,n);r=range(0,n,4096);[struct.pack_into('Q',m,i,i^0x5A5A) for i in r];b=sum(struct.unpack_from('Q',m,i)[0]!=i^0x5A5A for i in r);print('big',b and 'BAD' or 'good',b,flush=True)"
+over 60000
+wait 500
+heap

@@ -4,6 +4,8 @@ read -r _ path _; while read -r l && [ "$l" != $'\r' ] && [ -n "$l" ]; do :; don
 case $path in
   /file.bin) printf 'HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="file.bin"\r\nContent-Length: 320000\r\nConnection: close\r\n\r\n'
              s='careos! '; for i in 1 2 3; do s="$s$s$s$s$s$s$s$s$s$s"; done; for i in $(seq 40); do printf %s "$s"; done ;;
+  /py/dtf|/py/dcdm|/py/spdt|/py/spcdm|/py/watch) f=qa/linux/${path#/py/}.py                       # a script for the machine's own Python
+     printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' $(stat -c %s $f); cat $f ;;
   /use) b='<!doctype html><title>Use</title><style>body{margin:0;font:20px sans-serif}a,input,select,div{display:block;box-sizing:border-box;width:100%;height:100px;margin:0}div{background:linear-gradient(#246,#fc8);height:5000px}</style><a href=/two>A link to page two</a><input id=q placeholder="type here" oninput="document.title=&quot;typed &quot;+value"><select><option>one<option>two<option>three</select><div></div><script>onscroll=()=>{document.title=scrollY>300?"down":"up"}</script>'
      printf 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' ${#b} "$b" ;;
   /tone) b='<!doctype html><title>Tone</title><style>body{height:2000px}</style><h1>click</h1><script>onclick=()=>{let a=new AudioContext(),o=a.createOscillator();o.frequency.value=440;o.connect(a.destination);o.start();o.stop(a.currentTime+4);let t,c,k;setTimeout(()=>{t=performance.now();c=a.currentTime},1000);setTimeout(()=>{k=((a.currentTime-c)/(performance.now()-t)*1000).toFixed(1)},3000);o.onended=()=>{document.title="over "+k}}</script>'

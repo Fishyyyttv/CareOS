@@ -10,6 +10,7 @@ shot deb1
 type CareOS123
 key 1C
 saw 90 dfsg2-8 is installed
+wait 2500
 type cowsay moo
 key 1C
 saw 8 moo >

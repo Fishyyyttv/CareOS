@@ -1,0 +1,16 @@
+# mem 6144
+# linux apps2-linux.img
+# Log in, in Spotify: the page opens in Firefox and Spotify stays
+# never out of memory
+start /usr/local/bin/spotify
+start /usr/bin/python3 -c "exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/watch').read())"
+windows 1 60000
+wait 14000
+click 199 327
+windows 2 40000
+wait 25000
+shot splogin
+windows 2
+wait 1000
+threads
+wait 1000

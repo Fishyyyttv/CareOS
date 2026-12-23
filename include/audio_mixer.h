@@ -66,6 +66,7 @@ int   audio_stream_write_all(u32 id, const void *pcm, u32 len, u32 timeout_ms);
 u32   audio_stream_free_bytes(u32 id);  /* room in source-format bytes (approx) */
 bool  audio_stream_drained(u32 id);
 u32   audio_stream_queued_ms(u32 id);   /* waiting in the stream */
+const char *audio_slip_says(void);      /* QA: what audio_slip.h has worked out */
 u32   audio_lead_ms(void);              /* mixed already, not heard yet */
 int   audio_stream_close(u32 id, bool drain);   /* drain=true: free when finished playing */
 void  audio_stream_stop(u32 id);        /* drop queued audio */
@@ -113,6 +114,7 @@ void  audio_notify_beep(void);          /* = audio_sound(SND_NOTIFY)  */
 bool  audio_hw_init(i16 *ring /* AUDIO_RING_FRAMES*2 samples */);
 u32   audio_hw_position(void);          /* play cursor in frames within ring */
 audio_backend_t audio_hw_kind(void);
+void  audio_hw_hold(bool on);           /* AC97: the card stops after the piece it is at, and goes on where it was */
 void  audio_hw_quiesce(void);           /* stop DMA before power-off / reboot */
 
 #endif

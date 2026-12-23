@@ -3,7 +3,7 @@ sees this PC's loopback as 10.0.2.2.  /v?h=720|1080 plays a video and reports ev
 Firefox itself says: pictures shown, dropped, the longest gap; /work keeps one thread 40 % busy.
 The videos: benchNNN.webm in the folder given, 10 s at 60 pictures a second.
 Usage: benchserver.py FOLDER    (prints "[bench] ..." lines)"""
-import http.server, os, re, sys, threading, urllib.parse
+import http.server, os, re, sys, threading, time, urllib.parse
 PORT = 18090
 VIDEO = """<!doctype html><title>Video</title><style>body{margin:0;background:#222}video{width:880px;height:495px}</style><video muted autoplay loop src=/bench%s.webm></video><script>
 let v=document.querySelector("video"),n=0,last=0,gap=0,raf=0,d0=0,a0=0,p0=0,c0=0,t0=0;
@@ -12,14 +12,22 @@ function fr(){raf++;requestAnimationFrame(fr)}fr();
 setInterval(()=>{let t=performance.now(),q=v.getVideoPlaybackQuality(),s=(t-t0)/1000,p=v.mozPresentedFrames||0,c=v.currentTime,k=c-c0;if(k<0)k+=v.duration;if(t0)fetch(`/r?video ${(n/s).toFixed(1)} a second, longest gap ${gap.toFixed(0)} ms, dropped ${q.droppedVideoFrames-d0}, decoded ${q.totalVideoFrames-a0}, presented ${p-p0}, played ${k.toFixed(2)} of ${s.toFixed(2)} s, animation ${(raf/s).toFixed(1)}`);t0=t;d0=q.droppedVideoFrames;a0=q.totalVideoFrames;p0=p;c0=c;n=gap=raf=0},3000)</script>"""
 WORK = """<!doctype html><title>Work</title><h1>works</h1><script>new Worker(URL.createObjectURL(new Blob([`let n=0,t0=Date.now();
 setInterval(()=>{let t=performance.now(),x=0;while(performance.now()-t<8)for(let i=0;i<2000;i++)x+=Math.sqrt(i+x),n++;let s=Date.now()-t0;if(s>6000){fetch("http://10.0.2.2:18090/r?work "+(n/s/1000).toFixed(1)+" million a second");n=0;t0=Date.now()}},20)`])))</script>"""
+# A beep each second (17 kHz: hardly heard): the page says when the picture that goes with it is shown, and
+# the wall clock and the size of the recording then (WAV=FILE) are printed; sync.py puts them together.
+SYNC = """<!doctype html><title>Sync</title><style>body{margin:0;background:#222}</style><video loop src=/sync.webm></video><script>
+let v=document.querySelector("video"),was=-1;v.volume=+(location.search.slice(1)||1);function pic(t,m){let s=Math.floor(m.mediaTime-FLASH);if(s!=was&&s>=0){was=s;fetch("/s?"+s+" "+(m.mediaTime-FLASH-s).toFixed(3))}v.requestVideoFrameCallback(pic)}
+v.requestVideoFrameCallback(pic);v.play().catch(e=>{fetch("/r?play "+e);onclick=()=>v.play()})</script>"""
 def serve(folder, say=lambda l: print(l, flush=True)):
     class Web(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         def log_message(self, *_): pass
         def do_GET(self):
             path, _, q = self.path.partition("?"); kind = "text/html"; code = 200; lo = 0; extra = []
-            m = re.fullmatch(r"/bench(720|1080)\.webm", path)
+            m = re.fullmatch(r"/(?:bench(?:720|1080)|sync)\.webm", path)
             if path == "/r": say("[bench] " + urllib.parse.unquote(q)[:200]); body = b"ok"
+            elif path == "/s":
+                w = os.environ.get("WAV"); say(f"[bench] sync {time.time():.3f} {os.path.getsize(w) if w and os.path.exists(w) else 0} " + urllib.parse.unquote(q)[:40]); body = b"ok"
+            elif path == "/sync": body = SYNC.replace("FLASH", open(os.path.join(folder, "sync.txt")).read().split()[0]).encode()
             elif path == "/v": body = (VIDEO % ("1080" if "1080" in q else "720")).encode()
             elif path == "/work": body = WORK.encode()
             elif m:

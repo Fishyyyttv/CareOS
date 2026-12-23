@@ -1,5 +1,8 @@
-# a program that crashes leaves a record (tests/linux/x_crash.c)
+# a program that crashes leaves a record (tests/linux/x_crash.c), also in CareOS's Documents, and it is said
 # want ^\[linux-out\] \[crash-test\] good
+# want \[linux\] crash: X_crash had a problem, kept
 # never linux-out. FAIL
 start x_crash
 over 20000
+there Documents/App-crashes.txt 1200
+shot crash

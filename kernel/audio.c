@@ -17,6 +17,7 @@
  * ============================================================================= */
 #include "kernel.h"
 #include "audio_mixer.h"
+#include "audio_slip.h"
 
 #define STREAM_FRAMES   8192u           /* per-stream ring, 48k stereo frames */
 #define STREAM_MASK     (STREAM_FRAMES - 1)
@@ -200,7 +201,8 @@ bool audio_stream_drained(u32 id) {
 }
 
 u32 audio_stream_queued_ms(u32 id) { stream_t *s = get(id); return s ? (s->wr - s->rd) / (AUDIO_RATE / 1000) : 0; }
-u32 audio_lead_ms(void) { i32 q = (i32)(g_wr_abs - g_play_abs); return g_ok && q > 0 ? (u32)q / (AUDIO_RATE / 1000) : 0; }
+static slip_t g_slip; static bool g_slips;          /* in VirtualBox: what waits behind the card */
+u32 audio_lead_ms(void) { i32 q = (i32)(g_wr_abs - g_play_abs); return (g_ok && q > 0 ? (u32)q / (AUDIO_RATE / 1000) : 0) + (g_slips ? slip_behind(&g_slip) : 0); }
 
 static void stream_free(stream_t *s) {
     void *own = s->feed_owned;
@@ -308,6 +310,10 @@ void audio_pump(void) {
     }
     g_play_abs += played;
     g_last_pos = pos;
+    if (g_slips) {
+        u32 lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+        audio_hw_hold(slip_step(&g_slip, (u64)hi << 32 | lo, played, (i32)(g_play_abs - g_loud_until) > (i32)AUDIO_RATE));
+    }
     if (!g_primed) { g_wr_abs = g_play_abs + 256; g_primed = true; }
     i32 queued = (i32)(g_wr_abs - g_play_abs);
     if (queued < 0) { g_wr_abs = g_play_abs + 256; queued = 256; }   /* underrun: resync */
@@ -405,10 +411,18 @@ bool audio_tap(i16 *mono, u32 n) {
     return true;
 }
 
+#ifndef AUDIO_HOST_TEST
+const char *audio_slip_says(void) {
+    static char t[96]; ksprintf(t, "behind %u, lag %d, most %d, held %d", g_slips ? slip_behind(&g_slip) : 0, g_slip.lag, g_slip.most, (i32)g_slip.holding); return t;
+}
+#endif
 void audio_init(void) {
     kmemset(g_hw_ring, 0, sizeof g_hw_ring);
     if (audio_hw_init(g_hw_ring)) {
         g_ok = true;
+#ifndef AUDIO_HOST_TEST
+        g_slips = audio_hw_kind() == AUDIO_BACKEND_AC97 && pci_find_device(0x80EE, 0xCAFE);
+#endif
         serial_write("[audio] ready: "); serial_write(audio_backend_name()); serial_write("\n");
 #ifdef AUDIO_SELFTEST
         { extern void audio_selftest(void); audio_selftest(); }

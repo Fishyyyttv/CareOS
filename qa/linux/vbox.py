@@ -75,7 +75,7 @@ ddb.uuid.parentmodification = "00000000-0000-0000-0000-000000000000"
 vb("storageattach", VM, "--storagectl", "SATA", "--port", "1", "--device", "0", "--type", "hdd", "--medium", "none", ok=False)
 vb("storageattach", VM, "--storagectl", "SATA", "--port", "1", "--device", "0", "--type", "hdd", "--medium", D + r"\linux.vmdk", "--mtype", "immutable")      # what the machine writes is forgotten at its next start
 vb("storageattach", VM, "--storagectl", "IDE", "--port", "1", "--device", "0", "--type", "dvddrive", "--medium", D + r"\careos.iso")
-vb("modifyvm", VM, "--memory", mb, "--cpus", cpus, "--audio-enabled", "on" if os.environ.get("VBAUDIO") else "off", "--audio-driver", "null", "--audio-controller", "ac97", "--audio-out", "on")
+vb("modifyvm", VM, "--memory", mb, "--cpus", cpus, "--audio-enabled", "on" if os.environ.get("VBAUDIO") else "off", "--audio-driver", "was" if os.environ.get("VBAUDIO") == "was" else "null", "--audio-controller", "ac97", "--audio-out", "on")
 if re.search(r"^# bench", open(HERE + rf"\qa\linux\desk\{name}.txt").read(), re.M):
     import benchserver; benchserver.serve(D + r"\www", lambda l: (print(f"{time.time() - t0:7.2f} {l}", flush=True), out.write(l + "\n")))
     vb("modifyvm", VM, "--nat-localhostreachable1", "on", ok=False)
@@ -85,11 +85,12 @@ t0 = time.time(); vb("startvm", VM, "--type", os.environ.get("VBTYPE", "headless
 out = open(D + rf"\{name}.log", "w", encoding="utf-8")
 try:
     while time.time() - t0 < float(secs) and not done:
-        time.sleep(0.05); new = open(log, "rb").read()[len(seen):] if os.path.exists(log) else b""
+        time.sleep(0.004 if b"chirp" in seen[-3000:] else 0.05); new = open(log, "rb").read()[len(seen):] if os.path.exists(log) else b""
         new = new[:new.rfind(b"\n") + 1]; seen += new
         for l in new.decode("utf-8", "replace").splitlines():
             t = time.time() - t0; out.write(f"{t:7.2f} {l}\n")
             if "aim: " not in l and re.search(r"\[wl-qa\]|PANIC|panic|fault at|out of mem|\[linux\] (mount|disk)", l): print(f"{t:7.2f} {l[:170]}", flush=True)
+            if l.startswith("[chirp]"): print(f"{time.time():.3f} {l}", flush=True)
             m = re.match(r"\[wl-qa\] aim: (-?\d+) (-?\d+)", l)
             if m: do("m " + " ".join(str(max(-100, min(100, round(int(d) * 0.4) or (int(d) > 0) - (int(d) < 0)))) for d in m.groups()) + " 0 0")
             m = re.match(r"\[wl-qa\] out (.*)", l)

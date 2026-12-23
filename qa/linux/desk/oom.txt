@@ -2,8 +2,10 @@
 # mem 1536
 # want ^\[linux-out\] \[oom\] good
 # want session [0-9]+ ended, status 0
+# want \[linux\] crash: X_oom had a problem, kept
 # never linux-out. FAIL
 start x_oom
 wait 14000
 lag 600
+there Documents/App-crashes.txt 100
 shot oom

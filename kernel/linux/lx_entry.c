@@ -140,7 +140,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [127] = lx_sys_rt_sigpending,
     [130] = lx_sys_rt_sigsuspend,
     [200] = lx_sys_tkill,
-    [234] = lx_sys_tgkill,
+    [234] = lx_sys_tgkill,       [297] = lx_sys_rt_tgsigqueueinfo, [129] = lx_sys_rt_sigqueueinfo,
     [56]  = lx_sys_clone,
     [22]  = lx_sys_pipe,
     [293] = lx_sys_pipe2,

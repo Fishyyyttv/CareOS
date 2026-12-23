@@ -261,6 +261,7 @@ static bool ac97_init(pci_device_t *d, i16 *ring) {
     outb(nabm + NABM_PO + 0x0B, 0x01);            /* run */
     return true;
 }
+static bool ac_held;
 static u32 ac97_pos(void) {
     u32 per_frames = AUDIO_RING_FRAMES / 32;
     u32 civ, picb;
@@ -274,7 +275,8 @@ static u32 ac97_pos(void) {
     /* keep LVI trailing the cursor; write it only when CIV moves (every
      * ~10.7 ms), since each port write is a costly VM exit under a hypervisor */
     static u32 last_civ = 0xFF;
-    if (civ != last_civ) { last_civ = civ; outb(nabm + NABM_PO + 0x05, (u8)((civ + 31) & 31)); }
+    if (ac_held) last_civ = 0xFF;                 /* audio_hw_hold has it */
+    else if (civ != last_civ) { last_civ = civ; outb(nabm + NABM_PO + 0x05, (u8)((civ + 31) & 31)); }
     return pos % AUDIO_RING_FRAMES;
 }
 
@@ -290,6 +292,14 @@ u32 audio_hw_position(void) {
     if (g_kind == AUDIO_BACKEND_HDA) return hda_pos() % AUDIO_RING_FRAMES;
     if (g_kind == AUDIO_BACKEND_AC97) return ac97_pos();
     return 0;
+}
+
+void audio_hw_hold(bool on) {
+    if (g_kind != AUDIO_BACKEND_AC97 || (!on && !ac_held)) return;
+    u32 civ = inb(nabm + NABM_PO + 0x04) & 31;
+    static u32 at; if (on && ac_held && at == civ) return;
+    ac_held = on; at = civ;
+    outb(nabm + NABM_PO + 0x05, (u8)(on ? civ : (civ + 31) & 31));     /* the last piece it may play */
 }
 
 /* Stop the output DMA engine so it no longer reads guest memory (power off /

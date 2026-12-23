@@ -109,17 +109,18 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
 
 
 /* Per-process memory regions (lx_mm.c, pure; host-tested). */
-#define LX_MM_MAX   8192          /* regions per address space (Linux allows 65530) */
+#define LX_MM_MAX   65530         /* regions per address space, as Linux allows */
 #define LX_MAP_FAIL (~0ULL)
 #define LX_REGION_MAYWRITE 0x40000000u  /* region flag: a MAP_SHARED file mapping whose fd was opened O_RDWR */
 /* file/foff: a file-backed mapping (an lx_node_t in the kernel) and the file
  * offset of `start`; NULL for anonymous memory. Each region pointing at a file
  * holds a reference to it through file_ref (+1 / -1; may be NULL). */
 typedef struct { u64 start, end; u32 prot, flags; void *file; u64 foff; } lx_region_t;
-typedef struct { lx_region_t r[LX_MM_MAX]; u32 n; u64 mmap_top, brk_start, brk_cur;
+typedef struct { lx_region_t *r; u32 n, cap; u64 mmap_top, brk_start, brk_cur;       /* r moves when it grows: no pointer into it is kept over a change */
                  void (*file_ref)(void *file, int delta); } lx_mm_t;
 void lx_mm_reset(lx_mm_t *mm);   /* empty table, mmap_top below the stack (keeps file_ref) */
-int  lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src);   /* fork: dst becomes src, file references taken */
+int  lx_mm_copy(lx_mm_t *dst, const lx_mm_t *src);   /* fork: dst becomes src, file references taken; 0 or -ENOMEM */
+u32  lx_mm_first(const lx_mm_t *mm, u64 va);         /* the first region that ends behind va, n if none */
 void lx_mm_release(lx_mm_t *mm);                     /* every region goes (no pages are touched) */
 u64  lx_mm_pick(lx_mm_t *mm, u64 hint, u64 len, bool fixed);
 const lx_region_t *lx_mm_at(const lx_mm_t *mm, u64 va);              /* the region va lies in, or NULL */
@@ -364,6 +365,8 @@ void lx_thread_kill(int slot);        /* end a Linux thread: now in user mode, a
 __attribute__((noreturn)) void lx_doomed_exit(void);
 void lx_crash_note(registers_t *r, int sig, u64 addr);     /* lx_crash.c: interrupts off */
 void lx_crash_died(u32 pid, int sig);
+void lx_crash_oom(const lx_proc_t *v, u32 mb);             /* likewise */
+void lx_crash_left(u32 pid, u32 code);                     /* it ends by itself */
 void lx_crash_output(const char *t, u32 n);
 void lx_crash_write(const char *home, u32 uid, u32 gid);
 void lx_group_exit(u32 word);         /* end every other thread of this process; the caller exits next */
@@ -460,7 +463,7 @@ i64  lx_file_write(u64 fd, u64 buf, u64 n);   /* write(2) to a regular file */ L
 LX_SYS(lx_sys_chdir); LX_SYS(lx_sys_faccessat); LX_SYS(lx_sys_access); LX_SYS(lx_sys_readlinkat); LX_SYS(lx_sys_readlink);
 LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);
-LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill);
+LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill); LX_SYS(lx_sys_rt_tgsigqueueinfo); LX_SYS(lx_sys_rt_sigqueueinfo);
 LX_SYS(lx_sys_clone); LX_SYS(lx_sys_fork); LX_SYS(lx_sys_vfork); LX_SYS(lx_sys_execve); LX_SYS(lx_sys_wait4);
 LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_creat); LX_SYS(lx_sys_capget); LX_SYS(lx_sys_capset);
 LX_SYS(lx_sys_futex); LX_SYS(lx_sys_exit_group); LX_SYS(lx_sys_set_robust_list); LX_SYS(lx_sys_sched_getaffinity);
