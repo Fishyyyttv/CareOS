@@ -1,5 +1,6 @@
 # mem 4096
 # Firefox in a window made larger draws for that size, and goes back
+clean
 start /usr/lib/firefox-esr/firefox-esr https://en.wikipedia.org/wiki/Typography
 windows 1 30000
 wait 9000

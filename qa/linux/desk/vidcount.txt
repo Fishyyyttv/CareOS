@@ -3,7 +3,7 @@
 # 720p60 beside the count CareOS makes itself of the pictures that arrive
 start /usr/lib/firefox-esr/firefox-esr http://10.0.2.2:18090/v?h=720
 windows 1 30000
-wait 12000
+wait 26000
 fps 1
 fps 1
 fps 1

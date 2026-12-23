@@ -1,5 +1,6 @@
 # nolinux
 # every app with its content at 150 %: sharp and in place
+clean
 launch 7
 wait 900
 enlarge 150

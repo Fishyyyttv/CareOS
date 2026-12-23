@@ -1,5 +1,6 @@
 # nolinux
 # windows open inside the room, never under a bar; a new resolution keeps them there
+clean
 launch 3
 wait 600
 fit

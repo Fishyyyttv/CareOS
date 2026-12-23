@@ -1,5 +1,6 @@
 # nolinux
 # a window made larger draws its content for that size: nothing is stretched
+clean
 launch 9
 wait 800
 mark

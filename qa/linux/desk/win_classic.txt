@@ -1,5 +1,6 @@
 # nolinux
 # the same on the Classic desktop: snapping, full screen and the bar, sharpness
+clean
 canvas 0
 wait 500
 launch 3

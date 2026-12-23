@@ -1,5 +1,6 @@
 # nolinux
 # how it moves: frames of each movement, and how many a second
+clean
 launch 3
 wait 1000
 launch 2

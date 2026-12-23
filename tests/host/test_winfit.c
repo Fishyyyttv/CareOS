@@ -21,6 +21,12 @@ int main(void) {
         assert(in(fit_moved(a, big, small), small));
     }
     assert(same(fit_reachable(r, big, 40, 120), r));
+    /* A glide always arrives, however fast the frames come and from wherever. */
+    for (i32 share = 1; share <= 256; share += 5) for (i32 from = -40; from <= 1900; from += 7) {
+        i32 at = from, n = 0; while (at != 0 && n++ < 6000) at += fit_glide(-at, share);
+        assert(at == 0);
+    }
+    assert(fit_glide(6, 40) > 0 && fit_glide(-6, 40) < 0 && fit_glide(0, 40) == 0 && fit_glide(1000, 128) == 500);
     /* A smaller screen and back: where it was, if it fitted. */
     fit_t s = { 100, 100, 700, 400 };
     assert(same(fit_moved(fit_moved(s, big, small), small, big), s));

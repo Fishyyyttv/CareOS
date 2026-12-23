@@ -1,5 +1,6 @@
 # nolinux
 # in full screen the taskbar stays while something it opened is open, and goes once that is closed
+clean
 launch 8
 wait 1200
 win full

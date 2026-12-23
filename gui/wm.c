@@ -1191,16 +1191,10 @@ bool wm_animate_all(void) {
         i32 dh = w->target_rect.h - w->rect.h;
 
         if (dx != 0 || dy != 0 || dw != 0 || dh != 0) {
-            w->rect.x += dx * (i32)gk / 256;
-            w->rect.y += dy * (i32)gk / 256;
-            w->rect.w += dw * (i32)gk / 256;
-            w->rect.h += dh * (i32)gk / 256;
-
-            /* Integer steps cannot advance a small remaining delta, so snap those. */
-            if (kabs(dx) < 6) w->rect.x = w->target_rect.x;
-            if (kabs(dy) < 6) w->rect.y = w->target_rect.y;
-            if (kabs(dw) < 6) w->rect.w = w->target_rect.w;
-            if (kabs(dh) < 6) w->rect.h = w->target_rect.h;
+            w->rect.x += fit_glide(dx, (i32)gk);
+            w->rect.y += fit_glide(dy, (i32)gk);
+            w->rect.w += fit_glide(dw, (i32)gk);
+            w->rect.h += fit_glide(dh, (i32)gk);
 
             any = true;
         } else {

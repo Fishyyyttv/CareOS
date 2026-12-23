@@ -1,5 +1,6 @@
 # nolinux
 # frames a second of each movement
+clean
 launch 3
 wait 1000
 launch 2

@@ -2,7 +2,8 @@
 # Firefox's menus: a right click, a list in the page, its own; then it closes
 start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/use
 windows 1 30000
-wait 5000
+wait 10000
+title Use
 click 300 180 1
 popups 1
 key 1

@@ -1,5 +1,6 @@
 # nolinux
 # with less motion asked for, windows are where they belong at once
+clean
 reduce 1
 launch 3
 wait 500

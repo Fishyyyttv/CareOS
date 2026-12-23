@@ -1,5 +1,6 @@
 # nolinux
 # snapping with the mouse and the keys, on the desktop as it comes; the old size comes back
+clean
 launch 3
 wait 700
 fit

@@ -1,6 +1,7 @@
 # mem 4096
 # linux apps2-linux.img
 # Spotify's log-in page, larger: it draws for that size
+clean
 start /usr/local/bin/spotify
 windows 1 60000
 wait 20000

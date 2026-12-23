@@ -2,6 +2,9 @@
 # One HTTP request on stdin, the answer on stdout: the web server of the QA machines (QEMU's guestfwd).
 read -r _ path _; while read -r l && [ "$l" != $'\r' ] && [ -n "$l" ]; do :; done
 case $path in
+  /ready) b='<!doctype html><title>Ready</title><h1>here</h1><script>onload=()=>requestAnimationFrame(()=>requestAnimationFrame(()=>fetch("/drawn")))</script>'      # says when it is drawn: qa/linux/ffready.sh
+     printf 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' ${#b} "$b" ;;
+  /drawn) date +%s%3N >> /tmp/wlq/drawn; printf 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' ;;
   /file.bin) printf 'HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="file.bin"\r\nContent-Length: 320000\r\nConnection: close\r\n\r\n'
              s='careos! '; for i in 1 2 3; do s="$s$s$s$s$s$s$s$s$s$s"; done; for i in $(seq 40); do printf %s "$s"; done ;;
   /py/dtf|/py/dcdm|/py/spdt|/py/spcdm|/py/watch|/py/spclient|/py/sprtt|/py/spwait) f=qa/linux/${path#/py/}.py                       # a script for the machine's own Python

@@ -1,5 +1,6 @@
 # nolinux
 # full screen: the taskbar goes, comes back for a pointer that rests at the bottom, and goes again
+clean
 launch 8
 wait 1200
 mark

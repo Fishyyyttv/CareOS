@@ -1,0 +1,6 @@
+# mem 4096
+# Firefox from its start to a page that is drawn; the page itself says when: qa/linux/ffready.sh
+clean
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/ready
+windows 1 30000
+wait 14000
