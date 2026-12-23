@@ -44,6 +44,7 @@ if f'"{VM}"' not in vb("list", "vms"):
     vb("createmedium", "disk", "--filename", D + r"\careos.vdi", "--size", "256")
     vb("storageattach", VM, "--storagectl", "SATA", "--port", "0", "--device", "0", "--type", "hdd", "--medium", D + r"\careos.vdi")
 if not off(): sys.exit(f"{VM} is running")
+if not os.path.exists(D + r"\linux.img"): open(D + r"\linux.img", "w").close(); subprocess.run(["fsutil", "sparse", "setflag", D + r"\linux.img"], check=True)      # only what is in it takes room
 subprocess.run(["wsl", "-d", "Ubuntu", "-u", "root", "--", "bash", "/mnt/d/careos_work/linux/qa/linux/vbox.sh", name, *filter(None, [os.environ.get("CAREOS_ISO")])], check=True)
 n = os.path.getsize(D + r"\linux.img") // 512; V = D + r"\linux.vmdk"
 if os.path.exists(V) and f"RW {n} FLAT" not in open(V).read():          # it describes an image of another size: the machine would see only a part

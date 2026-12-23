@@ -1,0 +1,12 @@
+# record
+# mem 6144
+# linux apps2-linux.img
+# Spotify's way with sound (qa/linux/spclient.py) beside Spotify's own window, which keeps the machine busy
+# want block 92 ms, .*paused 0 times
+# want block 371 ms, .*paused 0 times
+start /usr/local/bin/spotify
+windows 1 60000
+wait 3000
+start /usr/bin/python3 -c "import sys;sys.argv=['x','10','4096'];exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/spclient').read())"
+start /usr/bin/python3 -c "import sys;sys.argv=['x','10','16384'];exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/spclient').read())"
+wait 34000

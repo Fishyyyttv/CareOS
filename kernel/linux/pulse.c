@@ -26,8 +26,10 @@ typedef struct {
     bool used, corked, playing, trig, early, muted; char name[64];
     u32 fmt, ch, rate, fs; u8 map[CHANS]; u32 vol[CHANS];
     u8 *buf; u32 cap, rd, n;                                /* a ring of whole frames */
-    u32 tlength, prebuf, minreq, asked;                     /* asked: requested and not here yet */
-    u64 wrote, played; u8 part[32]; u32 npart;              /* part: a frame cut in two by a packet's end */
+    u32 tlength, prebuf, minreq;
+    i64 asked;                                              /* requested and not here yet; below 0: more came than was asked for */
+    u64 wrote, played, last;                                /* last: when it wrote, us */
+    u8 part[32]; u32 npart;                                 /* part: a frame cut in two by a packet's end */
     int voice; bool draining; u32 drain_tag;
 } stream_t;
 struct pl_client {
@@ -189,7 +191,8 @@ static void s_end(stream_t *s) {
 /* The lengths a program may ask for; -1 is "you choose". */
 static void lengths(stream_t *s, u32 maxl, u32 tl, u32 pre, u32 mr) {
     if (maxl > s->cap || !maxl) maxl = s->cap;
-    if (tl == NONE) tl = bytes(s, 500);
+    /* Two seconds, as PulseAudio: Spotify counts on it. But a short sound is heard, too: it starts after half of one. */
+    if (tl == NONE) { tl = bytes(s, 2000); if (pre == NONE) pre = bytes(s, 480); }
     if (tl > maxl) tl = maxl;
     tl -= tl % s->fs; if (tl < bytes(s, 10)) tl = bytes(s, 10) + s->fs;
     if (mr == NONE) mr = bytes(s, 20);
@@ -199,7 +202,7 @@ static void lengths(stream_t *s, u32 maxl, u32 tl, u32 pre, u32 mr) {
     pre -= pre % s->fs;
     s->tlength = tl; s->prebuf = pre; s->minreq = mr;
 }
-static u32 missing(const stream_t *s) { u32 h = s->n + s->asked; return h < s->tlength ? s->tlength - h : 0; }
+static u32 missing(const stream_t *s) { i64 h = (i64)s->n + s->asked; return h < (i64)s->tlength ? (u32)((i64)s->tlength - h) : 0; }
 static void w_lengths(pl_client_t *c, const stream_t *s) { w_u32(c, s->cap); w_u32(c, s->tlength); w_u32(c, s->prebuf); w_u32(c, s->minreq); }
 
 static void play_new(pl_client_t *c, u32 tg, rd_t *r) {
@@ -232,7 +235,7 @@ static void play_new(pl_client_t *c, u32 tg, rd_t *r) {
     close_pkt(c, at);
 }
 static void take(pl_client_t *c, stream_t *s, const u8 *b, u32 n) {
-    s->asked = s->asked > n ? s->asked - n : 0;
+    s->last = ops->now(); s->asked -= n;                                          /* the program counts what it sent too much, so this does */
     while (n) {
         u32 k;
         if (s->npart || n < s->fs) {                        /* only whole frames go into the ring */
@@ -268,7 +271,7 @@ static void run(pl_client_t *c, stream_t *s) {
         }
         if (!s->n && (s->voice < 0 || !ops->queued(s->voice))) {
             s->playing = false;
-            if (!s->draining) { event(c, C_UNDERFLOW, ch); serial_write("[linux] sound: a program was late\n"); }
+            if (!s->draining) { event(c, C_UNDERFLOW, ch); char m[224]; ksprintf(m, "[linux] sound: a program was late: %s, buffer %u ms, wrote last %u ms ago, %u bytes still asked for\n", c->name[0] ? c->name : "?", (u32)(us(s, s->tlength) / 1000), (u32)((ops->now() - s->last) / 1000), s->asked > 0 ? (u32)s->asked : 0); serial_write(m); }
         }
     }
     if (s->draining && !s->n && !s->playing && !s->corked) { s->draining = false; ok(c, s->drain_tag); }

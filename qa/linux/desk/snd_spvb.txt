@@ -1,0 +1,13 @@
+# file spclient.py
+# linux apps2-linux.img
+# Spotify's way with sound (spclient.py) beside Spotify's own window, in VirtualBox
+# want block 92 ms, .*paused 0 times
+# want block 371 ms, .*paused 0 times
+start /usr/local/bin/spotify
+windows 1 60000
+wait 1000
+start /usr/bin/python3 /spclient.py 25 4096
+start /usr/bin/python3 /spclient.py 25 16384
+wait 45000
+shot spvb
+wait 500

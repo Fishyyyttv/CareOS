@@ -76,6 +76,18 @@ int main(void) {
     full = true; for (int i = 0; i < 40000 && !pl_client_dead(c); i++) { begin(22, 1); send_on(c, ~0u); pl_client_run(c); } CHECK(pl_client_dead(c)); full = false;      /* never reads */
     pl_client_free(c);
 
+    /* Spotify: "you choose" is two seconds, as PulseAudio has it; and it writes whole blocks, more than was asked for. */
+    ngot = 0; wait_ms = 0; c = hello();
+    play(c, 8000, 3, 1, ~0u, 0); pl_client_run(c); CHECK(find(2) && arg(4) == 32000 && arg(7) == 0);
+    begin(4, 8); L(0); send_on(c, ~0u); pl_client_run(c); CHECK(find(2));
+    play(c, 8000, 3, 1, ~0u, ~0u); pl_client_run(c); CHECK(find(2) && arg(4) == 32000 && arg(7) == 7680);     /* but it starts after half a second's worth */
+    begin(4, 8); L(0); send_on(c, ~0u); pl_client_run(c); CHECK(find(2));
+    play(c, 8000, 3, 1, 1600, 0); pl_client_run(c); CHECK(find(2) && arg(4) == 1600);
+    u32 asks = 0;
+    for (int i = 0; i < 3; i++) { data(c, 2600); for (int k = 0; k < 40; k++) { wait_ms = 0; pl_client_run(c); while (find(61)) asks += arg(3); } }
+    CHECK(asks == 3 * 2600);                                       /* all of it played: there is room for the full length again */
+    pl_client_free(c);
+
     ngot = 0; srand(1);                                            /* nonsense */
     for (int k = 0; k < 4000; k++) {
         c = hello(); play(c, 8000, (u32)rand() % 14, 1 + (u32)rand() % 9, (u32)rand() % 3 ? (u32)rand() : ~0u, (u32)rand() % 2 ? (u32)rand() : 0);
