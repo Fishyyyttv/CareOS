@@ -41,7 +41,9 @@ struct lx_sock *lxk_accept(struct lx_sock *s, u32 *session) {
     if (!rc) { n->users++; n->kernel = true; }             /* the reference it came with, and a "descriptor" */
     lx_irq_restore(f);
     if (rc) return 0;
-    *session = linux_session_of(n->peercred.pid);
+    lx_proc_t *p = lx_proc_get(n->peercred.pid);
+    *session = p ? p->session : 0;
+    if (p) { p->shows = true; lx_proc_put(p); }
     return n;
 }
 void lxk_close(struct lx_sock *s) { lx_sock_release(s); }

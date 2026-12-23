@@ -308,6 +308,8 @@ typedef struct lx_proc {
     u8  state;                        /* LX_PS_* */
     bool root;                        /* started by linux_run: it collects the status */
     u32 session;                      /* the run it belongs to (lx_run.c), as its parent's */
+    bool apart;                       /* it, or whoever it comes from, went its own way (setsid): may outlive the program that began the run */
+    bool shows;                       /* it came to the desktop's display */
     bool alarm_on; u32 alarm_due, alarm_every;   /* alarm, setitimer */
     bool vfork_done;                  /* exec or exit happened (vfork parent waits) */
     u32 nthreads;
@@ -349,6 +351,8 @@ int  lx_clone(registers_t *r, u64 flags, u64 newsp, u64 ptid, u64 ctid, u64 tls)
 void lx_reap_dead(void);              /* collect dead Linux tasks; turn processes into zombies */
 void lx_proc_register(lx_proc_t *p);  /* into the process table */
 void lx_run_end(u32 session);         /* kill and reap every process of a run */
+void lx_run_shed(u32 session);        /* the same, but for those that went their own way */
+bool lx_run_left(u32 session, lx_proc_t **shows);     /* is one of those alive? *shows: held, one that is on the display, or 0 */
 bool lx_procs_left(void);             /* any Linux process or thread at all */
 u32  lx_alarms_tick(u32 until);       /* linuxd: send what is due; the next expiry or `until` */
 u32  lx_alarm_tick(lx_proc_t *p, u32 until);
@@ -465,7 +469,7 @@ LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);
 LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill); LX_SYS(lx_sys_rt_tgsigqueueinfo); LX_SYS(lx_sys_rt_sigqueueinfo);
 LX_SYS(lx_sys_clone); LX_SYS(lx_sys_fork); LX_SYS(lx_sys_vfork); LX_SYS(lx_sys_execve); LX_SYS(lx_sys_wait4);
-LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_creat); LX_SYS(lx_sys_capget); LX_SYS(lx_sys_capset);
+LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_setsid); LX_SYS(lx_sys_creat); LX_SYS(lx_sys_capget); LX_SYS(lx_sys_capset);
 LX_SYS(lx_sys_futex); LX_SYS(lx_sys_exit_group); LX_SYS(lx_sys_set_robust_list); LX_SYS(lx_sys_sched_getaffinity);
 LX_SYS(lx_sys_sched_yield);
 lx_fd_t *lx_fd_get(u64 fd);

@@ -1,0 +1,14 @@
+# an app that updates itself starts its new self and ends (Discord): the new one stays; what never shows a window does not
+start /usr/bin/python3 -c "import os,time; os.fork() or (os.setsid(), time.sleep(2), os.execv('/opt/careos-test/weston-simple-shm', ['w'])); os.fork() or time.sleep(200); time.sleep(0.3); os._exit(0)"
+wait 1500
+windows 1
+wait 3000
+fps 25
+do close
+windows 0
+over 3000
+start /usr/bin/python3 -c "import os,time; os.fork() or (os.setsid(), time.sleep(200)); time.sleep(0.3); os._exit(0)"
+wait 2000
+over 34000
+start /usr/bin/python3 -c "import os,time; os.fork() or time.sleep(200); time.sleep(0.3); os._exit(0)"
+over 3000

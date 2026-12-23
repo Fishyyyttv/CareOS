@@ -1,6 +1,11 @@
 # mem 4096
 # linux apps-linux.img
 snap
+# (it updates itself first; then all of it ends)
+start /usr/local/bin/discord
+wait 45000
+start /usr/bin/python3 -c "import os; [os.kill(int(p),9) for p in os.listdir('/proc') if p.isdigit() and int(p)!=os.getpid() and b'iscord' in open('/proc/'+p+'/cmdline','rb').read()+open('/proc/'+p+'/comm','rb').read()]"
+wait 4000
 start /usr/local/bin/discord --remote-debugging-port=9222 --remote-allow-origins=*
 wait 15000
 start /usr/bin/python3 -c "exec(__import__('urllib.request').request.urlopen('http://10.0.2.100/py/dtf').read())" 60

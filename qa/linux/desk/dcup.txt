@@ -1,0 +1,8 @@
+# mem 4096
+# linux apps-linux.img
+# Discord updates itself, ends and comes back by itself
+start /usr/local/bin/discord
+wait 60000
+# itself and its page to sign in
+windows 2
+shot dcup

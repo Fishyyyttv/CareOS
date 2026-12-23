@@ -100,6 +100,16 @@ static const char lx_args[LX_NSYS][7] = {
 };
 static u64 arg(u64 nr, u32 i, u64 v) { char c = lx_args[nr][i]; return c == 'i' ? (u64)(i64)(i32)v : c == 'u' ? (u32)v : v; }
 
+#ifdef CAREOS_QA_WL
+extern u64 sched_qa[12];
+static u32 s_calls[LX_NSYS];
+void lx_qa_calls(void) {                             /* the ten commonest since the last look */
+    char l[320]; l[0] = 0;
+    for (u32 k = 0; k < 10; k++) { u32 b = 0; for (u32 i = 0; i < LX_NSYS; i++) if (s_calls[i] > s_calls[b]) b = i; char o[48]; ksprintf(o, " %s %u", lx_sys_name(b), s_calls[b]); kstrcat(l, o); s_calls[b] = 0; }
+    kmemset(s_calls, 0, sizeof s_calls);
+    serial_write("[calls]"); serial_write(l); serial_write("\n");
+}
+#endif
 static void lx_syscall_handler(registers_t *r) {
     if (task_personality() != TASK_PERS_LINUX) {
         serial_write("[linux] wrong syscall entry from "); serial_write(task_current()->name);
@@ -110,6 +120,9 @@ static void lx_syscall_handler(registers_t *r) {
     u64 nr = r->rax;
     lx_thread_t *t = lx_thread_current();
     t->frame = r; t->sys_nr = nr;
+#ifdef CAREOS_QA_WL
+    sched_qa[4]++; if (nr < LX_NSYS) s_calls[nr]++;
+#endif
     lx_sys_fn fn = nr < LX_NSYS ? lx_table[nr] : 0;
     r->rax = fn ? (u64)fn(arg(nr, 0, r->rdi), arg(nr, 1, r->rsi), arg(nr, 2, r->rdx), arg(nr, 3, r->r10), arg(nr, 4, r->r8), arg(nr, 5, r->r9)) : (u64)lx_enosys(nr);
 #ifdef CAREOS_QA_WL
@@ -169,7 +182,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [247] = lx_sys_waitid,
     [109] = lx_sys_setpgid,
     [111] = lx_sys_own_pgid,
-    [112] = lx_sys_own_pgid,
+    [112] = lx_sys_setsid,
     [121] = lx_sys_pgid,
     [124] = lx_sys_pgid,
     [9]   = lx_sys_mmap,

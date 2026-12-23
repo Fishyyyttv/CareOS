@@ -48,7 +48,11 @@ static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **ou
 typedef struct { const char *input; bool admin; const char *cwd; u32 cap, uid, gid, session; int slot; lx_proc_t *root; lx_console_t *con; } run_ctx_t;
 
 #define LX_SESSIONS 32
-static struct { u32 id; lx_proc_t *root; bool kill; } s_ses[LX_SESSIONS];      /* linuxd's; no root yet: about to start */
+/* linuxd's; no root yet: about to start. A program that updates itself starts its new self,
+ * which goes its own way (setsid), and ends: what it left behind like that has some time to
+ * come to the display, and is then what the session stands for. until: ... till when; 0: no matter */
+#define LX_HEIR_MS 30000
+static struct { u32 id; lx_proc_t *root; bool kill; u32 until; } s_ses[LX_SESSIONS];
 
 /* Runs inside lx_exec_vfs with interrupts off, before the task can be scheduled. */
 static void run_ready(int tid, void *p) {
@@ -72,12 +76,29 @@ static void linuxd(void) {
         for (u32 i = 0; i < LX_SESSIONS; i++) {
             lx_proc_t *root = s_ses[i].root;
             if (!root || (root->state != LX_PS_ZOMBIE && !s_ses[i].kill)) continue;
+            if (!s_ses[i].kill) {
+                lx_proc_t *heir;
+                if (!s_ses[i].until && lx_run_left(s_ses[i].id, &heir)) {
+                    if (heir) lx_proc_put(heir);
+                    s_ses[i].until = (timer_ms() + LX_HEIR_MS) | 1u;
+                    lx_run_shed(s_ses[i].id);
+                }
+                if (s_ses[i].until && lx_run_left(s_ses[i].id, &heir)) {
+                    if (heir) {
+                        char t[80]; ksprintf(t, "[linux] session %u goes on with process %u\n", s_ses[i].id, heir->pid); serial_write(t);
+                        u64 f = lx_irq_save(); s_ses[i].root = heir; s_ses[i].until = 0; lx_irq_restore(f);
+                        lx_proc_put(root);
+                        continue;
+                    }
+                    if ((i32)(s_ses[i].until - timer_ms()) > 0) continue;
+                }
+            }
             u32 st = root->status;
             bool own = root->state == LX_PS_ZOMBIE;
             lx_run_end(s_ses[i].id);              /* its last helpers go with it */
             char t[80]; ksprintf(t, own ? "[linux] session %u ended, status %u\n" : "[linux] session %u was ended\n", s_ses[i].id, st); serial_write(t);
             u64 f = lx_irq_save();
-            s_ses[i].root = 0; s_ses[i].id = 0; s_ses[i].kill = false;
+            s_ses[i].root = 0; s_ses[i].id = 0; s_ses[i].kill = false; s_ses[i].until = 0;
             lx_irq_restore(f);
             lx_proc_put(root);
         }

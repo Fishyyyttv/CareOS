@@ -356,14 +356,27 @@ bool lx_node_shared_rw(lx_node_t *n) {
 }
 
 /* End of a run: nothing may outlive the caller's buffers. */
-void lx_run_end(u32 session) {
+bool lx_run_left(u32 session, lx_proc_t **shows) {
+    bool any = false;
+    *shows = 0;
+    u64 f; IRQ_OFF(f);
+    for (u32 i = 0; i < LX_PROC_MAX; i++) {
+        lx_proc_t *p = s_tab[i];
+        if (!p || p->session != session || !p->apart || p->state == LX_PS_ZOMBIE) continue;
+        any = true;
+        if (p->shows && !*shows) { p->refs++; *shows = p; }
+    }
+    IRQ_ON(f);
+    return any;
+}
+static void run_end(u32 session, bool all) {
     u32 start = timer_ms();
     for (;;) {
         bool alive = false, busy = false;                   /* busy: at the disk, however slow that is */
         for (int i = 1; i < task_slots(); i++) {
             u64 f; IRQ_OFF(f);                              /* another task may reap this one */
             lx_thread_t *t = (lx_thread_t *)task_slot_lx(i);
-            if (t && t->proc->session == session && i != task_current_idx() && !task_slot_dead(i)) {
+            if (t && t->proc->session == session && (all || !t->proc->apart) && i != task_current_idx() && !task_slot_dead(i)) {
                 if (timer_ms() - start > 1000) end_hard(i); else lx_thread_kill(i);   /* hard: last resort */
                 alive = true; busy |= task_held(task_get((u32)i + 1));
             }
@@ -377,11 +390,13 @@ void lx_run_end(u32 session) {
     u64 f; IRQ_OFF(f);
     lx_proc_t *drop[LX_PROC_MAX];                       /* on the stack: two runs may end at once */
     u32 n = 0;
-    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] && s_tab[i]->session == session) { drop[n++] = s_tab[i]; s_tab[i] = 0; }
+    for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] && s_tab[i]->session == session && (all || !s_tab[i]->apart)) { drop[n++] = s_tab[i]; s_tab[i] = 0; }
     IRQ_ON(f);
     for (u32 i = 0; i < n; i++) lx_proc_put(drop[i]);
     if (!lx_procs_left()) lx_sock_purge();
 }
+void lx_run_end(u32 session) { run_end(session, true); }
+void lx_run_shed(u32 session) { run_end(session, false); }
 
 /* ── fork / clone ─────────────────────────────────────────────────────────── */
 static lx_proc_t *proc_copy(lx_proc_t *p) {
@@ -395,7 +410,7 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
     if (lx_fd_copy(c, p)) { lx_proc_put(c); return 0; }
     kmemcpy(c->sighand->act, p->sighand->act, sizeof c->sighand->act);
     c->con = p->con; if (c->con) c->con->refs++;
-    c->ppid = p->pid; c->nthreads = 1; c->session = p->session;
+    c->ppid = p->pid; c->nthreads = 1; c->session = p->session; c->apart = p->apart;
     return c;
 }
 
@@ -625,6 +640,10 @@ i64 lx_sys_gettid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
 i64 lx_sys_own_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     return lx_proc_current()->pid;
+}
+i64 lx_sys_setsid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    lx_proc_current()->apart = true;
+    return lx_sys_own_pgid(a, b, c, d, e, f);
 }
 i64 lx_sys_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
