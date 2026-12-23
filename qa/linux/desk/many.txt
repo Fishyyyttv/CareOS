@@ -1,0 +1,32 @@
+# mem 4096
+# bench
+# several windows at once: a video, Monitor, Terminal, Files; then one is moved over them
+clean
+res 1920 1080
+launch 1
+wait 700
+launch 3
+wait 700
+start /usr/lib/firefox-esr/firefox-esr http://10.0.2.2:18090/v?h=720
+windows 1 30000
+wait 9000
+launch 4
+wait 2500
+work 4000 0
+busy 100
+shot many
+grab 40
+down
+glide 500 300 300
+meter
+glide 1300 600 1000
+glide 600 300 1000
+glide 1200 500 1000
+rate move 1
+up
+wait 500
+look 1100 600 80
+wait 1500
+work 4000 0
+busy 100
+shot many80

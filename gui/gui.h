@@ -488,6 +488,7 @@ typedef struct window {
     u32            touch;        /* counts what may have changed the content: wm_touch */
     wcache_state_t wcache;
     mip_chain_t    mips;       /* smaller copies of the surface, for the zoomed-out canvas */
+    struct { bool on; bool hung; u8 edge; u32 cscale; i32 vw, vh; } part;   /* a Linux window's picture as last drawn (window_part) */
     bool           glass;      /* the surface has see-through pixels (gui/frost.h) */
     u8             ring;       /* the focus ring as drawn now, 0..255: it fades in and out */
     u32            ring_ms;

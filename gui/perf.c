@@ -29,6 +29,7 @@ void perf_init(void) {
     perf_clock_start(&s_clock, c0, start, (u32)((perf_rdtsc() - c0) / (ran * 1000u)));
 }
 
+u32 perf_mhz(void) { return s_clock.mhz; }
 u64 perf_now_us(void) { return perf_clock_us(&s_clock, perf_rdtsc()); }
 
 /* Once a second for the first ten: a longer measurement is a truer one. */
@@ -60,6 +61,11 @@ static perf_ring_t s_compose, s_present, s_damage;   /* us, us, permille of scre
  * compose + present + wait, and what is left over is input and app ticks. */
 static perf_ring_t s_wait;
 static perf_ring_t s_render;        /* us the apps took to draw into their surfaces, part of the frame */
+static u32 s_why_now;
+#ifdef CAREOS_QA_WL
+u64 sched_qa_used(u32 i);
+static u64 s_qa_own; u64 winqa_own;                  /* cycles of the desktop's own in its frames */
+#endif
 static perf_ring_t s_input;         /* us from a mouse report to the frame that shows it */
 static u64 s_idle_total_us, s_idle_seen_us;
 static u64 s_compose_t0;
@@ -69,6 +75,9 @@ void perf_frame_begin(void) {
     perf_ring_push(&s_wait, (u32)(s_idle_total_us - s_idle_seen_us));
     s_idle_seen_us = s_idle_total_us;
     s_frame_t0 = s_compose_t0 = perf_now_us();
+#ifdef CAREOS_QA_WL
+    s_qa_own = sched_qa_used(0);
+#endif
 }
 void perf_render_end(void) {
     u64 now = perf_now_us();
@@ -93,6 +102,10 @@ void perf_frame_end(void) {
     if (s_bench && !s_bench_pan) s_bench_present_us += pres;
     s_frames_this_sec++;
 #ifdef CAREOS_QA_WL
+    winqa_own += sched_qa_used(0) - s_qa_own;
+    { u32 own = (u32)((sched_qa_used(0) - s_qa_own) / s_clock.mhz); if (us > 40000) { char b[128]; ksprintf(b, "[frame] %u us, %u of them its own; apps %u, screen %u, why %x\n", us, own, s_render.v[(s_render.head + PERF_WIN - 1) % PERF_WIN], pres, s_why_now); serial_write(b); } }
+    { extern u32 winqa_part[3]; u32 l = PERF_WIN - 1;
+      winqa_part[0] += s_render.v[(s_render.head + l) % PERF_WIN]; winqa_part[1] += s_compose.v[(s_compose.head + l) % PERF_WIN]; winqa_part[2] += pres; }
     { extern void winqa_frame(u32 us); winqa_frame(us); }
 #endif
     bench_record(us);
@@ -108,7 +121,7 @@ void perf_note_input(u64 tsc) {
  * 15 Clock, 16 keys, 17 mouse/handler-only, 18 Pip, 19 drag motion,
  * 20 Shelf hover; b0 counts partial frames. */
 static u32 s_why_n[24], s_why_last[24];
-static u32 s_why_now;
+
 u32 perf_last_why(void) { return s_why_now; }
 void perf_note_redraw_why(u32 mask) {
     s_why_now = mask;

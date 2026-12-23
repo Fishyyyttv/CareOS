@@ -1,6 +1,7 @@
 /* gui/hang.c -- the "Not responding" watchdog. See hang.h for what it can and
  * cannot do. */
 #include "hang.h"
+#include "par.h"
 #include "wl/wl_apps.h"
 #include "ui.h"
 #include "tokens.h"
@@ -86,6 +87,7 @@ void hang_irq(registers_t *r) {
     if (!G.armed || G.pause_depth || task_current() != G.task || (r->cs & 3) != 0) return;
     if (task_held(G.task) || timer_ms() - G.start - G.paused_ms - (task_held_ms(G.task) - G.held0) < HANG_MS) return;
     G.armed = false;
+    par_drop();
     /* Return from this interrupt into hang_escape, on a fresh 16-byte aligned
      * spot below the interrupted stack (as if called: rsp % 16 == 8). */
     r->rsp = ((r->rsp - 512) & ~(u64)15) - 8;

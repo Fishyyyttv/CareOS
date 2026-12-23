@@ -226,7 +226,8 @@ static u64 ap_gdt[SMP_MAX_CPUS][8] __attribute__((aligned(16)));
 static idt_entry_t ap_idt[256] __attribute__((aligned(16)));
 extern u64 gdt[8];
 static inline u64 tsc_now(void) { u32 l, h; __asm__ volatile("rdtsc" : "=a"(l), "=d"(h)); return ((u64)h << 32) | l; }
-static void icr_send(u32 apic_id, u32 low);
+static void icr_send(u32 from, u32 apic_id, u32 low);
+static void ap_kick(u32 c);
 void cpustat_ap_start(u32, u64); void cpustat_ap_busy(u32, u64);
 
 /* 256 entries of 16 bytes, and one system call entry per processor. */
@@ -251,6 +252,23 @@ __asm__(
     " jmp smp_ap_common\n .set c, c + 1\n.endr\n");
 _Static_assert(SMP_MAX_CPUS == 8 && AP_STACK_SZ == 16384, "the stubs above count on it");
 
+/* ---- rows of pixels for whoever is free (gui/par.h) ------------------------- */
+#define PAR_LEAST 60000                  /* pixels: less is done before anybody has noticed */
+#define PAR_BAND  20000
+#define PAR_WAKE  250000                 /* pixels worth the time it takes to wake the others */
+typedef void (*par_fn)(void *arg, i32 y0, i32 y1);
+static struct {
+    par_fn fn; void *arg; i32 end, grain;
+    volatile i32 next;
+    volatile u32 open;                   /* the number of the work that is under way; 0: none */
+    volatile u32 owner;                  /* whose, task + 1 */
+    volatile u32 bad;                    /* one of the others met a fault */
+} s_par __attribute__((aligned(64)));
+static struct { volatile u32 in; u32 seen, crew; } __attribute__((aligned(64))) s_hand[SMP_MAX_CPUS];
+static volatile u32 s_crew;              /* counts up at both ends: odd while there is a crew */
+static volatile u64 s_crew_at;           /* since when: nobody stays awake for a frame that never ends */
+#define CREW_MOST 100000000ull           /* cycles, some 25 ms */
+static inline bool crew_on(void) { return (s_crew & 1) && (i64)(tsc_now() - s_crew_at) < (i64)CREW_MOST; }
 static void __attribute__((noreturn)) ap_loop(u32 me);
 static void __attribute__((noreturn)) ap_again(u32 me) {
     __asm__ volatile("mov %0, %%rsp\n xor %%ebp, %%ebp\n call *%1\n" : : "r"(ap_stacks[me] + AP_STACK_SZ), "r"(ap_loop), "D"((u64)me));
@@ -263,7 +281,7 @@ static void ap_finish(ap_t *a, u32 me) {
     cpustat_ap_busy(me, tsc_now() - a->since);
     a->done = a->job;
     __sync_synchronize();
-    if (smp_bsp_mode == SMP_BSP_ASLEEP || smp_bsp_mode == SMP_BSP_BUSY) icr_send(bsp_lapic_id, 0x4000 | VEC_BSP);
+    if (smp_bsp_mode == SMP_BSP_ASLEEP || smp_bsp_mode == SMP_BSP_BUSY) icr_send(me, bsp_lapic_id, 0x4000 | VEC_BSP);
 }
 /* A program's thread stops here, for whatever reason (interrupts off, on this processor's stack). */
 void smp_ap_trap(registers_t *r) {
@@ -277,6 +295,7 @@ void smp_ap_trap(registers_t *r) {
         if (a->pull != a->job) return;
     } else if (!(r->cs & 3)) {
         if (r->int_no == 2) return;
+        if (s_hand[me].in) { s_par.bad = 1; s_par.next = s_par.end; __sync_synchronize(); s_hand[me].in = 0; ap_again(me); }
         smp_log("[smp] CPU %u: exception %u at %lx\n", me, (u32)r->int_no, r->rip);
         kernel_panic(0x5C1F, "a fault in the kernel on another processor");
     }
@@ -309,8 +328,100 @@ static void ap_enter(ap_t *a, u32 me) {
     __asm__ volatile("mov %0, %%rsp\n jmp smp_ap_return\n" : : "r"(a->frame));
     __builtin_unreachable();
 }
+/* Waking a processor is dear in a virtual machine (some 50 us of the one that does it).
+ * One that was woken soon after it fell asleep looks out for longer the next time, up to
+ * SPIN_MOST times as long; one that slept well goes to sleep earlier again. */
+#define SPIN_MOST 8u
+
+#ifdef CAREOS_QA_WL
+u32 par_qa_off; u32 par_qa[4];           /* works, bands in all, bands done by others, wakes */
+#endif
+u32 par_me(void) {
+    u64 sp; __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
+    u64 d = sp - (u64)(uintptr_t)ap_stacks;
+    return d < sizeof ap_stacks ? (u32)(d / AP_STACK_SZ) : 0;
+}
+static bool par_band(void) {
+    i32 y = __sync_fetch_and_add(&s_par.next, s_par.grain);
+    if (y >= s_par.end) return false;
+    s_par.fn(s_par.arg, y, s_par.end - y > s_par.grain ? y + s_par.grain : s_par.end);
+    return true;
+}
+/* An idle processor sees work: true if it did some. */
+static bool par_help(ap_t *a, u32 me) {
+    u32 n = s_par.open;
+    if (!n || n == s_hand[me].seen) return false;
+    s_hand[me].in = 1;
+    __sync_synchronize();
+    n = s_par.open;
+    if (n) {
+        u64 t = tsc_now(); u32 round = 0x1F80, bands = 0;
+        if (s_hand[me].crew != s_crew) { s_hand[me].crew = s_crew; __asm__ volatile("mov %0, %%cr3" : : "r"(s_cr3) : "memory"); }      /* nothing old in its translations */
+        __asm__ volatile("ldmxcsr %0" : : "m"(round));
+        s_hand[me].seen = n;
+        while (a->job == a->done && par_band()) bands++;             /* a program's thread comes first */
+        cpustat_ap_busy(me, tsc_now() - t);
+#ifdef CAREOS_QA_WL
+        __sync_fetch_and_add(&par_qa[2], bands);
+#endif
+        (void)bands;
+    }
+    __sync_synchronize();
+    s_hand[me].in = 0;
+    return n != 0;
+}
+static void par_close(void) {
+    s_par.open = 0;
+    __sync_synchronize();
+    for (u32 c = 1; c < n_madt_cpus; c++) while (s_hand[c].in) __asm__ volatile("pause");
+    __sync_synchronize();
+    s_par.owner = 0;
+}
+void par_rows(i32 y0, i32 y1, i32 w, par_fn fn, void *arg) {
+    static u32 count;
+    if (y0 >= y1) return;
+    if (w < 1) w = 1;
+    bool alone = n_online < 2 || (i64)(y1 - y0) * w < PAR_LEAST || par_me() != 0;
+#ifdef CAREOS_QA_WL
+    alone |= par_qa_off != 0;
+#endif
+    if (alone || !__sync_bool_compare_and_swap(&s_par.owner, 0, (u32)task_self_index() + 1)) { fn(arg, y0, y1); return; }
+    i32 grain = PAR_BAND / w;
+    s_par.fn = fn; s_par.arg = arg; s_par.end = y1; s_par.grain = grain < 4 ? 4 : grain; s_par.next = y0; s_par.bad = 0;
+    __sync_synchronize();
+    if (!++count) count = 1;
+    s_par.open = count;
+    u32 mine = 0;
+    while (par_band()) mine++;
+    par_close();
+    if (s_par.bad) fn(arg, y0, y1);      /* here a fault ends the app, not the machine */
+#ifdef CAREOS_QA_WL
+    par_qa[0]++; __sync_fetch_and_add(&par_qa[1], mine);
+#endif
+}
+void par_crew(u32 px) {
+    if (n_online < 2 || px < PAR_WAKE || crew_on()) return;
+    s_crew_at = tsc_now();
+    s_crew += s_crew & 1 ? 2 : 1;
+    __sync_synchronize();
+    u64 f; __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    for (u32 c = 1; c < n_online; c++) if (aps[c].asleep) {
+        ap_kick(c);
+#ifdef CAREOS_QA_WL
+        par_qa[3]++;
+#endif
+    }
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
+}
+void par_rest(void) { if (s_crew & 1) s_crew++; }
+void par_drop(void) {
+    if (s_par.owner != (u32)task_self_index() + 1) return;
+    s_par.next = s_par.end;
+    par_close();
+}
 static void __attribute__((noreturn)) ap_loop(u32 me) {
     ap_t *a = &aps[me]; job_t j;
+    static u32 wide[SMP_MAX_CPUS];           /* how many times smp_spin, + 1 */
     u64 t0 = tsc_now();
     for (;;) {
         if (a->job != a->done) { ap_enter(a, me); t0 = tsc_now(); }
@@ -321,12 +432,17 @@ static void __attribute__((noreturn)) ap_loop(u32 me) {
             __sync_fetch_and_add(&jobs_on[me], 1);
             __sync_fetch_and_sub(&jobs_pending, 1);
             t0 = tsc_now();
-        } else if (tsc_now() - t0 < smp_spin) __asm__ volatile("pause");
+        } else if (par_help(a, me)) t0 = tsc_now();
+        else if (crew_on()) { __asm__ volatile("pause"); t0 = tsc_now(); }
+        else if (tsc_now() - t0 < smp_spin * (wide[me] + 1)) __asm__ volatile("pause");
         else {
             a->asleep = 1;
             __sync_synchronize();
-            if (a->job == a->done && r_head == r_tail) __asm__ volatile("sti; hlt; cli" ::: "memory");
+            u64 s = tsc_now();
+            if (a->job == a->done && r_head == r_tail && !crew_on()) __asm__ volatile("sti; hlt; cli" ::: "memory");
             a->asleep = 0;
+            if (a->job != a->done && tsc_now() - s < smp_spin * SPIN_MOST) wide[me] = wide[me] * 2 + 1 < SPIN_MOST ? wide[me] * 2 + 1 : SPIN_MOST - 1;
+            else wide[me] /= 2;
         }
     }
 }
@@ -353,7 +469,7 @@ void smp_ap_main(void) {
 }
 
 /* ---- the BSP's side: called with interrupts off ---------------------------- */
-static void ap_kick(u32 c) { icr_send(cpu_lapic_id[c], 0x4000 | VEC_AP); }
+static void ap_kick(u32 c) { icr_send(0, cpu_lapic_id[c], 0x4000 | VEC_AP); }
 static void wake_all(void) { for (u32 c = 1; c < n_madt_cpus; c++) if (aps[c].asleep) ap_kick(c); }
 u32  smp_user_cpus(void) { return n_online - 1; }
 bool smp_user_back(u32 c) { return aps[c].job == aps[c].done; }
@@ -365,7 +481,11 @@ void smp_user_run(u32 c, registers_t *frame, void *sse, u64 cr3, u64 fs, u64 gs)
     __asm__ volatile("" ::: "memory");
     a->job++;
     __sync_synchronize();
+#ifdef CAREOS_QA_WL
+    { extern u64 sched_qa[12]; u64 t = tsc_now(); if (a->asleep) { ap_kick(c); sched_qa[5] += tsc_now() - t; sched_qa[6]++; } }
+#else
     if (a->asleep) ap_kick(c);
+#endif
 }
 void smp_user_pull(u32 c) {
     ap_t *a = &aps[c];
@@ -374,7 +494,7 @@ void smp_user_pull(u32 c) {
     __sync_synchronize();
     ap_kick(c);
 }
-void smp_self_kick(void) { icr_send(bsp_lapic_id, 0x4000 | VEC_BSP); }
+void smp_self_kick(void) { icr_send(0, bsp_lapic_id, 0x4000 | VEC_BSP); }
 void smp_bsp_eoi(void) { lwr(L_EOI, 0); }
 /* The local timer, for waits that end between two ticks. How fast it counts is
  * measured against the ticks once. */
@@ -466,10 +586,16 @@ static void parse_madt(const sdt_t *m) {
     }
 }
 
-static void icr_send(u32 apic_id, u32 low) {
-    lwr(L_ICRH, apic_id << 24);
+/* In a virtual machine every touch of these registers leaves it, some 15 us each. So
+ * whom it goes to is only written when it is somebody else, and whether the last
+ * message is out is only asked when that was a moment ago. from: this processor. */
+static void icr_send(u32 from, u32 apic_id, u32 low) {
+    static struct { u32 to; u64 at; } last[SMP_MAX_CPUS] __attribute__((aligned(64)));     /* to: + 1 */
+    if (last[from].at && tsc_now() - last[from].at < 40000)
+        for (u32 i = 0; i < 1000000 && (lrd(L_ICRL) & (1u << 12)); i++) __asm__ volatile("pause");
+    if (last[from].to != apic_id + 1) { lwr(L_ICRH, apic_id << 24); last[from].to = apic_id + 1; }
     lwr(L_ICRL, low);
-    for (u32 i = 0; i < 1000000 && (lrd(L_ICRL) & (1u << 12)); i++) __asm__ volatile("pause");
+    last[from].at = tsc_now();
 }
 
 static void delay_us(u32 us) {                 /* interrupt-independent delay: port 0x80 write ~1us */
@@ -531,11 +657,11 @@ void smp_init(void) {
         td[1] = (u32)(uintptr_t)(ap_stacks[c] + AP_STACK_SZ);
         ap_started_flag = 0;
         __sync_synchronize();
-        icr_send(id, 0x00004500);              /* INIT, level assert */
+        icr_send(0, id, 0x00004500);              /* INIT, level assert */
         delay_us(10000);
-        icr_send(id, 0x00000600 | (TRAMP_PHYS >> 12));   /* SIPI */
+        icr_send(0, id, 0x00000600 | (TRAMP_PHYS >> 12));   /* SIPI */
         delay_us(300);
-        icr_send(id, 0x00000600 | (TRAMP_PHYS >> 12));   /* SIPI (second) */
+        icr_send(0, id, 0x00000600 | (TRAMP_PHYS >> 12));   /* SIPI (second) */
         for (u32 t = 0; t < 200000 && !ap_started_flag; t++) delay_us(1);
         if (!ap_started_flag) { smp_log("[smp] CPU %u (apic %u) did not start\n", c, id); n_madt_cpus = c; break; }     /* those before it do */
         else smp_log("[smp] CPU %u (apic %u) online\n", c, id);

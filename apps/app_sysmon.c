@@ -48,7 +48,7 @@ void app_sysmon_tick(window_t *w){
     /* Every processor's busy share, averaged (one core: the timer CPU's
      * ticks that did not land in hlt). */
     w->sysmon_cpu_hist[pos] = cores_sample();
-    w->sysmon_mem_hist[pos] = (u32)((u64)kmem_used() * 100u / kheap_size());
+    w->sysmon_mem_hist[pos] = mem_used_pct();
     w->sysmon_hist_pos++;
 }
 
@@ -71,7 +71,7 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
     i32 core_h = nc > 1 ? (i32)nc * 18 : 40;
     i32 cw = (a.w - 12) / 2, ch = 14 + lh(0) + 8 + gfx_role_line_h(FONT_ROLE_DISPLAY, 2) + 8 + core_h + 14;
     u32 cpu = w->sysmon_cpu_hist[(w->sysmon_hist_pos + 63) % 64];
-    u32 mem = (u32)((u64)kmem_used() * 100u / kheap_size());
+    u32 mem = mem_used_pct();
 
     /* Processor: the last twelve samples as bars. */
     rect_t c1 = rect_make(a.x, a.y, cw, ch);
@@ -104,7 +104,7 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
             gfx_rect_rounded(c1.x + 14 + i * (bw + 3), by + 40 - h, bw, h, 2, ui_mix(body, g_theme->ac, 204));
         }
     }
-    /* Memory: the kernel heap. */
+    /* Memory: the machine's. */
     rect_t c2 = rect_make(a.x + cw + 12, a.y, a.w - cw - 12, ch);
     ui_group(c2, body);
     ui_label(c2.x + 14, c2.y + 14, "Memory");
@@ -113,7 +113,7 @@ static void overview(window_t *w, rect_t a, i32 mx, i32 my) {
         i32 my0 = c2.y + ch - 14 - lh(0) - 8 - TK_METER_H;
         ui_progress(rect_make(c2.x + 14, my0, c2.w - 28, TK_METER_H), mem, g_theme->ac);
         char line[64];
-        ksprintf(line, "%u MB of %u MB", (u32)(kmem_used() >> 20), (u32)(kheap_size() >> 20));
+        ksprintf(line, "%u MB of %u MB", mem_used_mib(), mem_total_mib());
         txt(c2.x + 14, my0 + TK_METER_H + 8, line, g_theme->tx3, 0, false);
     }
 

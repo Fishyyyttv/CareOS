@@ -11,10 +11,13 @@
 
 static inline bool sched_runs_first(u8 t) { return (t & (SCHED_RUNNABLE | SCHED_HIGH)) == (SCHED_RUNNABLE | SCHED_HIGH); }
 
+/* t[] has every task, but most of hundreds sleep: ids names the runnable ones, n of
+ * them, in rising order, and only those are looked at. */
+
 /* Must cur stop at once, whatever is left of its time slice? */
-static inline bool sched_preempts(const u8 *t, u32 n, u32 cur) {
+static inline bool sched_preempts(const u8 *t, const u16 *ids, u32 n, u32 cur) {
     if (t[cur] & SCHED_HIGH) return false;
-    for (u32 i = 0; i < n; i++) if (sched_runs_first(t[i])) return true;
+    for (u32 i = 0; i < n; i++) if (sched_runs_first(t[ids[i]])) return true;
     return false;
 }
 
@@ -32,25 +35,26 @@ static inline u64 sched_placed(u64 used, u64 low, u64 tick) {
     u64 from = low > SCHED_BONUS * tick ? low - SCHED_BONUS * tick : 0, to = low + SCHED_DEBT * tick;
     return used < from ? from : used > to ? to : used;
 }
-static inline u32 sched_pick(const u8 *t, const u64 *used, u64 *low, u32 n, u32 cur, u32 *resume, bool over) {
+static inline u32 sched_pick(const u8 *t, const u16 *ids, u32 n, const u64 *used, u64 *low, u32 all, u32 cur, u32 *resume, bool over) {
     if (sched_runs_first(t[cur])) return cur;
     for (u32 i = 0; i < n; i++)
-        if (sched_runs_first(t[i])) {
+        if (sched_runs_first(t[ids[i]])) {
             if (!(t[cur] & SCHED_HIGH)) *resume = (cur + 1) | (over || !(t[cur] & SCHED_RUNNABLE) ? SCHED_OVER : 0u);
-            return i;
+            return ids[i];
         }
     u32 back = *resume, from = cur;
     *resume = 0;
-    if (back && (back & ~SCHED_OVER) <= n) {                /* cur went first, and may no longer */
+    if (back && (back & ~SCHED_OVER) <= all) {                /* cur went first, and may no longer */
         from = (back & ~SCHED_OVER) - 1;
         if (!(back & SCHED_OVER) && (t[from] & SCHED_RUNNABLE)) return from;
     }
-    u32 best = n;
-    for (u32 i = 1; i <= n; i++) {
-        u32 k = (from + i) % n;
-        if ((t[k] & SCHED_RUNNABLE) && (best == n || used[k] < used[best])) best = k;
+    u32 best = all, first = 0;
+    while (first < n && ids[first] <= from) first++;        /* the circle goes on behind from */
+    for (u32 i = 0; i < n; i++) {
+        u32 k = ids[first + i < n ? first + i : first + i - n];
+        if ((t[k] & SCHED_RUNNABLE) && (best == all || used[k] < used[best])) best = k;
     }
-    if (best == n) return cur;
+    if (best == all) return cur;
     if (used[best] > *low) *low = used[best];
     return best;
 }
@@ -76,10 +80,10 @@ static inline u8 sched_beat_tick(u8 left) { return left ? (u8)(left - 1) : 0; }
  * several of them, one after the other): for so much of a tick altogether. */
 #define SCHED_BEATS 4u               /* with SCHED_HIGH: first only because of its beat */
 #define SCHED_LEND(tick) ((tick) * 3 / 4)
-static inline void sched_lend(u8 *t, u32 n) {
+static inline void sched_lend(u8 *t, const u16 *ids, u32 n) {
     bool other = false;
-    for (u32 i = 0; i < n; i++) other |= sched_runs_first(t[i]) && !(t[i] & SCHED_BEATS);
-    if (other) for (u32 i = 0; i < n; i++) if (t[i] & SCHED_BEATS) t[i] &= (u8)~SCHED_HIGH;
+    for (u32 i = 0; i < n; i++) other |= sched_runs_first(t[ids[i]]) && !(t[ids[i]] & SCHED_BEATS);
+    if (other) for (u32 i = 0; i < n; i++) if (t[ids[i]] & SCHED_BEATS) t[ids[i]] &= (u8)~SCHED_HIGH;
 }
 /* A Linux thread's turn: many of them take turns, so it is short (the desktop's
  * own tasks keep 50 ms). */

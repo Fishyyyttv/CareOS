@@ -109,6 +109,29 @@ int main(void) {
         assert(ch == (x1 >= 0));
         if (ch) assert(d.x == x0 && d.y == y0 && d.w == x1 - x0 + 1 && d.h == y1 - y0 + 1);
     }
+    /* Drawn only inside named boxes: what differs in there, and the next buffer catches up. */
+    b = surface_map(id, true, &st); fill(b, st, 67, 41, 1); surface_commit(id, NULL, 0, &d);
+    for (int it = 0; it < 500; it++) {
+        damage_rect_t in[2]; i32 x0 = 99, y0 = 99, x1 = -1, y1 = -1; static u32 want[41][67];
+        b = surface_map(id, true, &st);
+        for (i32 y = 0; it && y < 41; y++) for (i32 x = 0; x < 67; x++) assert(b[(u32)y * st + (u32)x] == want[y][x]);
+        for (int k = 0; k < 2; k++) {
+            in[k].x = (i32)((s = s * 1103515245u + 12345u) >> 16) % 70 - 4; in[k].y = (i32)((s = s * 1103515245u + 12345u) >> 16) % 44 - 3;
+            in[k].w = (i32)((s = s * 1103515245u + 12345u) >> 16) % 30; in[k].h = (i32)((s = s * 1103515245u + 12345u) >> 16) % 20;
+            i32 x = in[k].x + in[k].w / 2, y = in[k].y + in[k].h / 2;
+            if (in[k].w && in[k].h && x >= 0 && y >= 0 && x < 67 && y < 41) {
+                b[(u32)y * st + (u32)x] = (u32)it + 1000;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+        }
+        for (i32 y = 0; y < 41; y++) for (i32 x = 0; x < 67; x++) want[y][x] = b[(u32)y * st + (u32)x];
+        bool ch = surface_commit_in(id, in, 2, &d);
+        assert(ch == (x1 >= 0));
+        if (ch) assert(d.x == x0 && d.y == y0 && d.w == x1 - x0 + 1 && d.h == y1 - y0 + 1);
+    }
     surface_destroy(id);
     puts("surface: ok");
     return 0;

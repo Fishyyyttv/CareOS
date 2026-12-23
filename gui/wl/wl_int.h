@@ -74,6 +74,8 @@ typedef struct wl_xs {
     wl_rect_t geo, pgeo;
     u32 *comp; i32 cw, ch; u32 cz; bool dirty, comp_opaque;      /* cz: comp's pixels, 120ths of a logical one */
     u64 laid;                          /* wl_surf_laid when comp was drawn */
+    u64 dlaid;                         /* ... when the program's own picture was last shown as it is; 0: comp was */
+    wl_rect_t news; bool news_all;     /* wl_top_news */
 } wl_xs_t;
 typedef struct wl_tl {
     wl_obj_t h; wl_top_t t; wl_xs_t *xs; struct wl_tl *next;

@@ -4,6 +4,7 @@
  * ============================================================================= */
 #include "theme.h"
 #include "scale.h"
+#include "par.h"
 #include "kernel.h"
 #include "gui.h"
 #include "textglue.h"
@@ -214,10 +215,15 @@ void gfx_backend_pause(bool paused) {
 
 /* Present one rect: the backend takes it when bound, otherwise (or if it
  * refused the rect) the CPU copies it into the framebuffer. */
+typedef struct { u8 *fb; i32 x, w; } show_t;
+static void show_rows(void *p, i32 y0, i32 y1) {
+    const show_t *s = p;
+    blit_copy_rows(s->fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W, s->x, y0, s->w, y1 - y0, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
+}
 static void present_rect(u8 *fb, i32 x, i32 y, i32 w, i32 h, bool gpu, bool use_be) {
     if (use_be && be->present(x, y, w, h)) return;
-    blit_copy_rows(fb, SCREEN_PITCH, FB_BPP, BACKBUFFER, SCREEN_W,
-                   x, y, w, h, FB_R_SHIFT, FB_G_SHIFT, FB_B_SHIFT);
+    show_t s = { fb, x, w };
+    par_rows(y, y + h, w, show_rows, &s);
     if (gpu) gpu_update_rect(x, y, w, h);
 }
 
@@ -400,6 +406,9 @@ const u32 *gfx_frost(void) {
     return FROST;
 }
 
+#ifdef CAREOS_QA_WL
+u32 *gfx_qa_back(void) { return BACKBUFFER; }
+#endif
 void gfx_screen_copy(u32 *px) { kmemcpy(px, BACKBUFFER, (size_t)SCREEN_W * SCREEN_H * 4u); }
 void gfx_fade_from(const u32 *old, u8 done) { frost_mix(BACKBUFFER, old, SCREEN_W * SCREEN_H, done); }
 
@@ -422,10 +431,16 @@ bool gfx_frame_box(rect_t *out) {
     return true;
 }
 
+/* Screen-sized pictures, a box of one into the other. */
+typedef struct { u32 *dst; const u32 *src; i32 x, w; } copy_t;
+static void copy_rows(void *p, i32 y0, i32 y1) {
+    const copy_t *c = p;
+    for (i32 r = y0; r < y1; r++) kmemcpy(c->dst + (size_t)(u32)r * SCREEN_W + (u32)c->x, c->src + (size_t)(u32)r * SCREEN_W + (u32)c->x, (size_t)c->w * 4u);
+}
+static void copy_box(u32 *dst, const u32 *src, i32 x, i32 y, i32 w, i32 h) { copy_t c = { dst, src, x, w }; if (w > 0) par_rows(y, y + h, w / 4, copy_rows, &c); }
 static void fc_copy_in(u32 *dst, const u32 *src) {
-    if (!fc_on) { kmemcpy(dst, src, (size_t)SCREEN_W * SCREEN_H * 4); dirty_full = true; return; }
-    for (i32 r = fc_y; r < fc_y + fc_h; r++)
-        kmemcpy(dst + (u32)r * SCREEN_W + (u32)fc_x, src + (u32)r * SCREEN_W + (u32)fc_x, (size_t)fc_w * 4u);
+    if (!fc_on) { copy_box(dst, src, 0, 0, (i32)SCREEN_W, (i32)SCREEN_H); dirty_full = true; return; }
+    copy_box(dst, src, fc_x, fc_y, fc_w, fc_h);
 }
 
 bool gfx_wallpaper_cache_valid(void) { return wallpaper_cache_ok && WALLPAPER_CACHE; }
@@ -489,10 +504,7 @@ bool gfx_desktop_cache_blit_region(const blit_region_t *g) {
     if (!desktop_cache_ok || !DESKTOP_CACHE || !BACKBUFFER) return false;
     for (u32 i = 0; i < g->n; i++) {
         blit_box_t b = g->box[i];
-        for (i32 y = b.y0; y < b.y1; y++) {
-            size_t at = (size_t)(u32)y * SCREEN_W + (u32)b.x0;
-            kmemcpy(BACKBUFFER + at, DESKTOP_CACHE + at, (size_t)(b.x1 - b.x0) * 4u);
-        }
+        copy_box(BACKBUFFER, DESKTOP_CACHE, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
     }
     if (!fc_on) dirty_full = true;
     return true;
@@ -676,12 +688,35 @@ void gfx_vline(i32 x, i32 y, i32 len, u32 color) {
     gfx_dirty(x, y, 1, len);
 }
 
+typedef struct { i32 x, w; u32 color, a; } fill_t;
+static void fill_rows(void *p, i32 y0, i32 y1) { const fill_t *f = p; for (i32 y = y0; y < y1; y++) gfx_hline_raw(f->x, y, f->w, f->color); }
 void gfx_rect(i32 x, i32 y, i32 w, i32 h, u32 color) {
     if (s_zoom.s) { zbox(&x, &y, &w, &h); ZOOMED(gfx_rect(x, y, w, h, color)); return; }
-    for (i32 i = 0; i < h; i++) gfx_hline_raw(x, y+i, w, color);
+    i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (w <= 0 || h <= 0 || !g_target || !g_target->pixels) return;
+    fill_t f = { x, w, color, 0 };
+    if (target_cut(&x0, &y0, &x1, &y1)) par_rows(y0, y1, (x1 - x0) / 4, fill_rows, &f);
     gfx_dirty(x, y, w, h);
 }
 
+static void tint_rows(void *p, i32 y0, i32 y1) {
+    const fill_t *f = p;
+    u32 a = f->a;
+    u32 inv_a = 256 - a;
+    u32 r_fg = (f->color >> 16) & 0xFF;
+    u32 g_fg = (f->color >> 8) & 0xFF;
+    u32 b_fg = f->color & 0xFF;
+    for (i32 i = y0; i < y1; i++) {
+        u32 *row = gfx_tpx(f->x, i);
+        for (i32 j = 0; j < f->w; j++) {
+            u32 bg = row[j];
+            u32 r = (((bg >> 16) & 0xFF) * inv_a + r_fg * a) >> 8;
+            u32 g = (((bg >> 8) & 0xFF) * inv_a + g_fg * a) >> 8;
+            u32 b = ((bg & 0xFF) * inv_a + b_fg * a) >> 8;
+            row[j] = (r << 16) | (g << 8) | b;
+        }
+    }
+}
 void gfx_rect_blend(i32 x, i32 y, i32 w, i32 h, u32 color, u8 alpha) {
     if (alpha <= 2) return;
     if (alpha >= 253) { gfx_rect(x, y, w, h, color); return; }
@@ -691,21 +726,8 @@ void gfx_rect_blend(i32 x, i32 y, i32 w, i32 h, u32 color, u8 alpha) {
     if (!target_cut(&x, &y, &bx1, &by1)) return;
     w = bx1 - x; h = by1 - y;
 
-    u32 a = (u32)alpha;
-    u32 inv_a = 256 - a;
-    u32 r_fg = (color >> 16) & 0xFF;
-    u32 g_fg = (color >> 8) & 0xFF;
-    u32 b_fg = color & 0xFF;
-    for (i32 i = y; i < y + h; i++) {
-        u32 *row = gfx_tpx(x, i);
-        for (i32 j = 0; j < w; j++) {
-            u32 bg = row[j];
-            u32 r = (((bg >> 16) & 0xFF) * inv_a + r_fg * a) >> 8;
-            u32 g = (((bg >> 8) & 0xFF) * inv_a + g_fg * a) >> 8;
-            u32 b = ((bg & 0xFF) * inv_a + b_fg * a) >> 8;
-            row[j] = (r << 16) | (g << 8) | b;
-        }
-    }
+    fill_t f = { x, w, color, alpha };
+    par_rows(y, y + h, w, tint_rows, &f);
     gfx_dirty(x, y, w, h);
 }
 
@@ -1008,34 +1030,49 @@ bool gfx_glass_ground(i32 x, i32 y, i32 w, i32 h, u32 tint, u8 alpha) {
 }
 static bool on_screen_target(void) { return g_target == &g_screen_buf && g_target->pixels; }
 
+typedef struct { u32 *to; u32 st; const u32 *src; i32 sw, sh; u32 stride; i64 u0, v0; u32 du; i32 dx, dy, x0, x1; bool copy, smooth, fade; const u32 *under; u8 alpha; } win_t;
+static void window_rows(void *p, i32 y0, i32 y1) {
+    static u32 s_behind[16 * 2560];                          /* what a fading window is blended with: then nobody else is here */
+    const win_t *w = p; u32 *to = w->to; const u32 st = w->st; const i32 x0 = w->x0, x1 = w->x1; const size_t row = (size_t)(x1 - x0) * 4u;
+    for (i32 y = y0; y < y1; y += 16) {                      /* few rows at a time: they stay in the cache */
+        i32 e = y + 16 < y1 ? y + 16 : y1;
+        blit_box_t b = { x0, y, x1, e };
+        for (i32 yy = y; w->fade && yy < e; yy++) kmemcpy(s_behind + (yy - y) * 2560, to + (size_t)(u32)yy * st + x0, row);
+        if (!w->copy && (!w->smooth || !scale_smooth(to, st, b, w->src, w->sw, w->sh, w->stride, w->u0, w->v0, w->du, w->du)))
+            scale_bilinear(to, st, b, w->src, w->sw, w->sh, w->stride, w->u0, w->v0, w->du, w->du);
+        for (i32 yy = y; yy < e && (w->copy || w->under); yy++) {
+            u32 *d = to + (size_t)(u32)yy * st + x0;
+            if (w->copy) kmemcpy(d, w->src + (size_t)(u32)(yy - w->dy) * w->stride + (x0 - w->dx), row);
+            if (w->under) frost_under(d, w->under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0));
+        }
+        for (i32 yy = y; w->fade && yy < e; yy++) frost_mix(to + (size_t)(u32)yy * st + x0, s_behind + (yy - y) * 2560, (u32)(x1 - x0), w->alpha);
+    }
+}
 void gfx_blit_window(i32 dx, i32 dy, i32 w, i32 h, const u32 *src, i32 sw, i32 sh, u32 stride,
                      i64 u, i64 v, u32 du, i32 r, bool smooth, const u32 *under, u8 alpha) {
-    static u32 s_behind[16 * 2560];                          /* what a fading window is blended with */
     i32 x0 = dx, y0 = dy, x1 = dx + w, y1 = dy + h;
     if (!on_screen_target() || !src || w <= 0 || h <= 0 || !target_cut(&x0, &y0, &x1, &y1)) return;
     r = fit_radius(w, h, r);
     soft_corners(dx, dy, w, h, r, x0, y0, x1, y1, false);
     bool copy = du == 65536u && !((u | v) & 0xFFFF) && w == sw && h == sh;
-    u32 *to = g_target->pixels, st = g_target->pitch / 4u;
-    i64 u0 = u - (i64)dx * du, v0 = v - (i64)dy * du;
-    for (i32 y = y0; y < y1; y += 16) {                      /* few rows at a time: they stay in the cache */
-        i32 e = y + 16 < y1 ? y + 16 : y1;
-        blit_box_t b = { x0, y, x1, e };
-        bool fade = alpha < 255 && x1 - x0 <= 2560;
-        for (i32 yy = y; fade && yy < e; yy++) kmemcpy(s_behind + (yy - y) * 2560, to + (size_t)(u32)yy * st + x0, (size_t)(x1 - x0) * 4u);
-        if (!copy && (!smooth || !scale_smooth(to, st, b, src, sw, sh, stride, u0, v0, du, du)))
-            scale_bilinear(to, st, b, src, sw, sh, stride, u0, v0, du, du);
-        for (i32 yy = y; yy < e && (copy || under); yy++) {
-            u32 *p = to + (size_t)(u32)yy * st + x0;
-            if (copy) kmemcpy(p, src + (size_t)(u32)(yy - dy) * stride + (x0 - dx), (size_t)(x1 - x0) * 4u);
-            if (under) frost_under(p, under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0));
-        }
-        for (i32 yy = y; fade && yy < e; yy++) frost_mix(to + (size_t)(u32)yy * st + x0, s_behind + (yy - y) * 2560, (u32)(x1 - x0), alpha);
-    }
+    win_t c = { g_target->pixels, g_target->pitch / 4u, src, sw, sh, stride, u - (i64)dx * du, v - (i64)dy * du, du, dx, dy, x0, x1,
+                copy, smooth, alpha < 255 && x1 - x0 <= 2560, under, alpha };
+    if (c.fade) window_rows(&c, y0, y1);
+    else par_rows(y0, y1, copy && !under ? (x1 - x0) / 4 : x1 - x0, window_rows, &c);
     soft_corners(dx, dy, w, h, r, x0, y0, x1, y1, true);
     gfx_dirty(x0, y0, x1 - x0, y1 - y0);
 }
 
+typedef struct { const u32 *under, *key; i32 x0; u32 n, tint; u8 alpha; } glass_t;
+static void glass_rows(void *p, i32 y0, i32 y1) {
+    const glass_t *g = p;
+    for (i32 y = y0; y < y1; y++) {
+        const u32 *u = g->under + (size_t)(u32)y * SCREEN_W + g->x0;
+        if (!g->key) { frost_fill(gfx_tpx(g->x0, y), u, g->n, g->tint, g->alpha); continue; }
+        frost_key(gfx_tpx(g->x0, y), g->n, g->key, g->alpha);
+        frost_under(gfx_tpx(g->x0, y), u, g->n);
+    }
+}
 bool gfx_glass_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha) {
     const u32 *under = on_screen_target() && glass_on() ? gfx_frost() : NULL;
     if (!under) return false;
@@ -1043,8 +1080,8 @@ bool gfx_glass_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 tint, u8 alpha) {
     if (w <= 0 || h <= 0 || !target_cut(&x0, &y0, &x1, &y1)) return true;
     r = fit_radius(w, h, r);
     soft_corners(x, y, w, h, r, x0, y0, x1, y1, false);
-    for (i32 yy = y0; yy < y1; yy++)
-        frost_fill(gfx_tpx(x0, yy), under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0), tint, alpha);
+    glass_t g = { under, NULL, x0, (u32)(x1 - x0), tint, alpha };
+    par_rows(y0, y1, x1 - x0, glass_rows, &g);
     soft_corners(x, y, w, h, r, x0, y0, x1, y1, true);
     gfx_dirty(x0, y0, x1 - x0, y1 - y0);
     return true;
@@ -1054,10 +1091,8 @@ void gfx_glass_keyed(i32 x, i32 y, i32 w, i32 h, const u32 key[4], u8 alpha) {
     const u32 *under = on_screen_target() ? gfx_frost() : NULL;
     i32 x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     if (!under || !target_cut(&x0, &y0, &x1, &y1)) return;
-    for (i32 yy = y0; yy < y1; yy++) {
-        frost_key(gfx_tpx(x0, yy), (u32)(x1 - x0), key, alpha);
-        frost_under(gfx_tpx(x0, yy), under + (size_t)(u32)yy * SCREEN_W + x0, (u32)(x1 - x0));
-    }
+    glass_t g = { under, key, x0, (u32)(x1 - x0), 0, alpha };
+    par_rows(y0, y1, x1 - x0, glass_rows, &g);
 }
 
 void gfx_shadow9(i32 x, i32 y, i32 w, i32 h, i32 r, const shadow9_t *t, u32 zoom, u8 alpha, i32 dy, bool hollow) {
@@ -1819,6 +1854,28 @@ void gfx_blend_argb_box(i32 x, i32 y, i32 w, i32 h, const u32 *src, i32 sw, i32 
     }
     gfx_dirty(x0, y0, x1 - x0, y1 - y0);
 }
+typedef struct { i32 x, y, x0, x1; const u32 *src; i32 sw, sh; u32 stride, du, dv; bool plain, opaque; } premul_t;
+static void premul_rows(void *p, i32 y0, i32 y1) {
+    const premul_t *t = p; const u32 *src = t->src; const u32 stride = t->stride; const i32 n = t->x1 - t->x0;
+    for (i32 r = y0; r < y1; r++) {
+        u32 *d = gfx_tpx(t->x0, r);
+        if (t->plain) {
+            const u32 *s = src + (size_t)(u32)(r - t->y) * stride + (u32)(t->x0 - t->x);
+            if (t->opaque) { kmemcpy(d, s, (size_t)n * 4u); continue; }
+            for (i32 c = 0; c < n; c++) if (s[c]) d[c] = over_premul(d[c], s[c]);
+            continue;
+        }
+        i64 v = (i64)(r - t->y) * t->dv + t->dv / 2 - 32768; if (v < 0) v = 0;      /* pixel middles line up */
+        u32 v0 = (u32)(v >> 16), v1 = v0 + 1 < (u32)t->sh ? v0 + 1 : v0, fv = (u32)(v >> 8 & 255);
+        const u32 *a = src + (size_t)v0 * stride, *b = src + (size_t)v1 * stride;
+        for (i32 c = 0; c < n; c++) {
+            i64 u = (i64)(t->x0 - t->x + c) * t->du + t->du / 2 - 32768; if (u < 0) u = 0;
+            u32 u0 = (u32)(u >> 16), u1 = u0 + 1 < (u32)t->sw ? u0 + 1 : u0, fu = (u32)(u >> 8 & 255);
+            u32 q = mix_px(mix_px(a[u0], a[u1], fu), mix_px(b[u0], b[u1], fu), fv);
+            d[c] = t->opaque ? q & 0xFFFFFFu : over_premul(d[c], q);
+        }
+    }
+}
 void gfx_blend_premul(i32 x, i32 y, i32 dw, i32 dh, const u32 *src, i32 sw, i32 sh, u32 stride, bool opaque) {
     if (!src || !g_target || !g_target->pixels || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
     if (s_zoom.s) {
@@ -1830,25 +1887,8 @@ void gfx_blend_premul(i32 x, i32 y, i32 dw, i32 dh, const u32 *src, i32 sw, i32 
     i32 x0 = x, y0 = y, x1 = x + dw, y1 = y + dh;
     if (!target_cut(&x0, &y0, &x1, &y1)) return;
     bool plain = dw == sw && dh == sh;
-    u32 du = (u32)(((u64)(u32)sw << 16) / (u32)dw), dv = (u32)(((u64)(u32)sh << 16) / (u32)dh);
-    for (i32 r = y0; r < y1; r++) {
-        u32 *d = gfx_tpx(x0, r);
-        if (plain) {
-            const u32 *s = src + (size_t)(u32)(r - y) * stride + (u32)(x0 - x);
-            if (opaque) { kmemcpy(d, s, (size_t)(x1 - x0) * 4u); continue; }
-            for (i32 c = 0; c < x1 - x0; c++) if (s[c]) d[c] = over_premul(d[c], s[c]);
-            continue;
-        }
-        i64 v = (i64)(r - y) * dv + dv / 2 - 32768; if (v < 0) v = 0;      /* pixel middles line up */
-        u32 v0 = (u32)(v >> 16), v1 = v0 + 1 < (u32)sh ? v0 + 1 : v0, fv = (u32)(v >> 8 & 255);
-        const u32 *a = src + (size_t)v0 * stride, *b = src + (size_t)v1 * stride;
-        for (i32 c = 0; c < x1 - x0; c++) {
-            i64 u = (i64)(x0 - x + c) * du + du / 2 - 32768; if (u < 0) u = 0;
-            u32 u0 = (u32)(u >> 16), u1 = u0 + 1 < (u32)sw ? u0 + 1 : u0, fu = (u32)(u >> 8 & 255);
-            u32 p = mix_px(mix_px(a[u0], a[u1], fu), mix_px(b[u0], b[u1], fu), fv);
-            d[c] = opaque ? p & 0xFFFFFFu : over_premul(d[c], p);
-        }
-    }
+    premul_t t = { x, y, x0, x1, src, sw, sh, stride, (u32)(((u64)(u32)sw << 16) / (u32)dw), (u32)(((u64)(u32)sh << 16) / (u32)dh), plain, opaque };
+    par_rows(y0, y1, plain && opaque ? (x1 - x0) / 4 : plain ? x1 - x0 : 3 * (x1 - x0), premul_rows, &t);
     gfx_dirty(x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -1912,10 +1952,12 @@ void gfx_hue_rotate_screen(u32 degrees) {
 /* Night light: warm the finished frame, inside the frame's box on a partial
  * frame (the rest of the back buffer was warmed when it was drawn). */
 void gfx_nightlight_px(u32 *px, u32 n, u32 strength) { nl_tint(px, n, strength); }
+static void warm_rows(void *p, i32 y0, i32 y1) { const fill_t *f = p; for (i32 y = y0; y < y1; y++) nl_tint(BACKBUFFER + (u32)y * SCREEN_W + (u32)f->x, (u32)f->w, f->a); }
 void gfx_nightlight_pass(u32 strength) {
     if (!BACKBUFFER || gfx_direct_mode) return;
     i32 x0 = fc_on ? fc_x : 0, y0 = fc_on ? fc_y : 0;
     i32 w = fc_on ? fc_w : (i32)SCREEN_W, h = fc_on ? fc_h : (i32)SCREEN_H;
-    for (i32 y = y0; y < y0 + h; y++) nl_tint(BACKBUFFER + (u32)y * SCREEN_W + (u32)x0, (u32)w, strength);
+    fill_t f = { x0, w, 0, strength };
+    par_rows(y0, y0 + h, w, warm_rows, &f);
     if (!fc_on) dirty_full = true;
 }

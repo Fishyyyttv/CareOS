@@ -76,7 +76,7 @@ static void clock_text(cw_val *o, u32 s) {
 static void short_text(cw_val *o, const char *s) { char b[4] = { s[0], s[1], s[2], 0 }; cw_set_text(o, b); }
 static void color_val(cw_val *o, u32 c) { cw_set_num(o, (i32)(c & 0xFFFFFFu)); }
 static u32 flow_color(u32 d) { return theme_accent_color(wm_flow_accent(d), g_theme->is_dark); }
-static u32 ram_pct(void) { return (u32)((u64)kmem_used() * 100u / (u64)kheap_size()); }
+static u32 ram_pct(void) { return mem_used_pct(); }
 
 static bool theme_val(const char *name, cw_val *o) {
     theme_value_t v;
@@ -129,8 +129,8 @@ bool wsource_get(const char *name, i32 index, const char *field, cw_val *o) {
         break;
     case N_CPU:     cw_set_num(o, (i32)s_cpu); break;
     case N_RAM:     cw_set_num(o, (i32)ram_pct()); break;
-    case N_RAM_USED: cw_set_num(o, (i32)(kmem_used() >> 20)); break;
-    case N_RAM_ALL: cw_set_num(o, (i32)(kheap_size() >> 20)); break;
+    case N_RAM_USED: cw_set_num(o, (i32)mem_used_mib()); break;
+    case N_RAM_ALL: cw_set_num(o, (i32)mem_total_mib()); break;
     case N_TASKS:   cw_set_num(o, (i32)task_count_active()); break;
     case N_DISK:    cw_set_num(o, ext2_usage(&pct) ? (i32)pct : 0); break;
     case N_HAS_DISK: cw_set_num(o, ext2_usage(&pct)); break;
@@ -218,7 +218,7 @@ u32 wsource_poll(u32 used, u32 now) {
         case WS_VOLUME: h = mix(h, (u32)audio_master_get() | (u32)audio_master_muted() << 8); break;
         case WS_SPECTRUM: h = spectrum_look(now) ? s_src[i].sig + 1 : s_src[i].sig; break;
         case WS_CPU:    s_cpu = perf_cpu_busy_pct(); h = mix(mix(h, s_cpu), task_count_active()); break;
-        case WS_RAM:    h = mix(mix(h, ram_pct()), kmem_used() >> 20); break;
+        case WS_RAM:    h = mix(mix(h, ram_pct()), mem_used_mib()); break;
         case WS_DISK:   { u32 p = 0; h = mix(mix(h, ext2_usage(&p)), p); } break;
         case WS_NET:    h = mix(mix(h, net_is_up()), net_get_ip()); break;
         case WS_FLOW:

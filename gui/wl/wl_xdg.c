@@ -19,6 +19,23 @@ static wl_rect_t geometry(const wl_xs_t *x) {
     r.w = (i32)(x1 < s->w ? x1 : s->w) - r.x; r.h = (i32)(y1 < s->h_ ? y1 : s->h_) - r.y;
     return r.w > 0 && r.h > 0 ? r : g;
 }
+/* What changed in its surfaces since the last look, in the view's pixels. */
+static wl_rect_t fresh_in(wl_xs_t *x, wl_rect_t g, u32 z) {
+    wl_rect_t in = { 0, 0, 0, 0 };
+    wl_surf_fresh(x->s, -g.x, -g.y, &in);
+    if (in.w && z != WL_ONE) {                              /* in pixels, and rather more than less */
+        i32 a = wl_at(in.x, z) - 2, b = wl_at(in.y, z) - 2;
+        in = (wl_rect_t){ a, b, wl_at(in.x + in.w, z) + 2 - a, wl_at(in.y + in.h, z) + 2 - b };
+    }
+    return in;
+}
+static void news(wl_xs_t *x, wl_rect_t r) {
+    wl_rect_t *n = &x->news;
+    if (!r.w || !r.h) return;
+    if (!n->w) { *n = r; return; }
+    i32 x1 = maxi(n->x + n->w, r.x + r.w), y1 = maxi(n->y + n->h, r.y + r.h);
+    n->x = mini(n->x, r.x); n->y = mini(n->y, r.y); n->w = x1 - n->x; n->h = y1 - n->y;
+}
 bool wl_xs_view(wl_xs_t *x, wl_view_t *v) {
     kmemset(v, 0, sizeof *v);
     if (!x || !x->s || !x->s->px) return false;
@@ -32,8 +49,14 @@ bool wl_xs_view(wl_xs_t *x, wl_view_t *v) {
     if (s->nk <= 1 && (z == WL_ONE ? !s->scaled : !((s->sx | s->sy) & 255) && maxi(s->sw / 256 - wl_at(s->w, z), wl_at(s->w, z) - s->sw / 256) <= 1 && maxi(s->sh / 256 - wl_at(s->h_, z), wl_at(s->h_, z) - s->sh / 256) <= 1)) {
         i32 px = (s->sx >> 8) + gx, py = (s->sy >> 8) + gy;
         if (z != WL_ONE) { v->pw = mini(v->pw, s->pw - px); v->ph = mini(v->ph, s->ph - py); }      /* one less by rounding */
-        if (px + v->pw <= s->pw && py + v->ph <= s->ph) { v->px = s->px + (u64)(u32)py * (u32)s->pw + (u32)px; v->stride = (u32)s->pw; v->opaque = !s->alpha; return true; }
+        if (px + v->pw <= s->pw && py + v->ph <= s->ph) { v->px = s->px + (u64)(u32)py * (u32)s->pw + (u32)px; v->stride = (u32)s->pw; v->opaque = !s->alpha;
+            u64 laid = wl_surf_laid(s, -g.x, -g.y, z) | 1; wl_rect_t in = fresh_in(x, g, z);
+            if (laid != x->dlaid) { x->dlaid = laid; x->news_all = true; } else news(x, in);
+            x->laid = 0; x->dirty = true;                   /* comp has missed this */
+            return true;
+        }
     }
+    if (x->dlaid) { x->dlaid = 0; x->news_all = true; }
     bool fresh = x->cw != v->pw || x->ch != v->ph || x->cz != z || !x->comp;
     if (fresh) {
         wl_pixels_free(x->h.c, x->comp, x->cw, x->ch); x->cw = x->ch = 0;
@@ -41,14 +64,10 @@ bool wl_xs_view(wl_xs_t *x, wl_view_t *v) {
         x->cw = v->pw; x->ch = v->ph; x->cz = z; x->dirty = true;
     }
     if (x->dirty) {
-        wl_rect_t all = { 0, 0, v->pw, v->ph }, in = { 0, 0, 0, 0 };
+        wl_rect_t all = { 0, 0, v->pw, v->ph }, in = fresh_in(x, g, z);
         u64 laid = wl_surf_laid(s, -g.x, -g.y, 1);
-        wl_surf_fresh(s, -g.x, -g.y, &in);
-        if (in.w && z != WL_ONE) {                          /* in pixels, and rather more than less */
-            i32 a = wl_at(in.x, z) - 2, b = wl_at(in.y, z) - 2;
-            in = (wl_rect_t){ a, b, wl_at(in.x + in.w, z) + 2 - a, wl_at(in.y + in.h, z) + 2 - b };
-        }
-        if (fresh || laid != x->laid) in = all;             /* else only what changed */
+        if (fresh || laid != x->laid) { in = all; x->news_all = true; }             /* else only what changed */
+        else news(x, in);
         i32 x0 = maxi(in.x, 0), x1 = mini(in.x + in.w, v->pw), y1 = mini(in.y + in.h, v->ph);
         for (i32 y = maxi(in.y, 0); y < y1 && x0 < x1; y++) kmemset(x->comp + (u64)(u32)y * (u32)v->pw + (u32)x0, 0, (size_t)(x1 - x0) * 4);
         if (in.w) wl_surf_draw(s, x->comp, v->pw, v->ph, -g.x, -g.y, &in, z);
@@ -58,6 +77,13 @@ bool wl_xs_view(wl_xs_t *x, wl_view_t *v) {
     return true;
 }
 bool wl_top_view(wl_top_t *t, wl_view_t *v) { return wl_xs_view(TL_OF(t)->xs, v); }
+bool wl_top_news(wl_top_t *t, wl_view_t *v, wl_rect_t *r, bool *all) {
+    wl_xs_t *x = TL_OF(t)->xs;
+    if (!wl_xs_view(x, v)) { *all = true; if (x) x->news_all = true; return false; }
+    *all = x->news_all; *r = x->news;
+    x->news_all = false; x->news.w = 0;
+    return true;
+}
 void wl_top_scale(wl_top_t *tp, u32 z) {
     wl_tl_t *t = TL_OF(tp);
     if (z < WL_ONE) z = WL_ONE;                              /* smaller: from its picture at 1, that is as sharp */

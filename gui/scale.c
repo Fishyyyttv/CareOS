@@ -1,10 +1,11 @@
 /* gui/scale.c -- smooth scaled copy between 32-bit pixel buffers (pure, SSE2).
  * Built with FP_CFLAGS: the rest of gui/ has no SSE. */
 #include "scale.h"
+#include "par.h"
 #include <emmintrin.h>
 
 /* The two source rows mixed for one destination row, plus a repeat of the last pixel. */
-static u32 s_row[SCALE_MAX_W + 1] __attribute__((aligned(16)));
+static u32 s_rows[PAR_MAX][SCALE_MAX_W + 4] __attribute__((aligned(16)));
 /* s_weight[f]: 256-f for the left pixel's four channels, f for the right one's. */
 static __m128i s_weight[256];
 static bool s_weight_ready;
@@ -64,8 +65,10 @@ bool scale_bilinear(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 
             i16 l = (i16)(256 - f), r = (i16)f;
             s_weight[f] = _mm_set_epi16(r, r, r, r, l, l, l, l);
         }
+        __asm__ volatile ("" ::: "memory");
         s_weight_ready = true;
     }
+    u32 *s_row = s_rows[par_me()];
     /* The box splits into pixels left of the source, across it, and right of it. */
     i64 u = u0 + (i64)b.x0 * du, umax = (i64)(sw - 1) << 16, vmax = (i64)(sh - 1) << 16;
     i32 n = b.x1 - b.x0, left = 0, mid = 0;
@@ -106,7 +109,8 @@ bool scale_bilinear(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 
 
 bool scale_smooth(u32 *dst, u32 dst_stride, blit_box_t b, const u32 *src, i32 sw, i32 sh,
                   u32 src_stride, i64 u0, i64 v0, u32 du, u32 dv) {
-    static u32 s_twice[2][SCALE_MAX_W] __attribute__((aligned(16)));
+    static u32 s_twices[PAR_MAX][2][SCALE_MAX_W] __attribute__((aligned(16)));
+    u32 (*s_twice)[SCALE_MAX_W] = s_twices[par_me()];
     const __m128i zero = _mm_setzero_si128(), two = _mm_set1_epi16(2);
     i32 w = b.x1 - b.x0;
     if (w <= 0 || b.y1 <= b.y0 || w > SCALE_MAX_W / 2 || du < 2) return false;

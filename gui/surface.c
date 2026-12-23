@@ -1,5 +1,6 @@
 /* gui/surface.c -- window surfaces (see surface.h). */
 #include "surface.h"
+#include "par.h"
 
 typedef struct { u32 *px; i32 w, h; u32 stride; size_t cap; } sbuf_t;   /* cap in pixels */
 typedef struct {
@@ -55,11 +56,15 @@ bool surface_resize(u32 id, i32 w, i32 h) {
 
 static damage_rect_t whole(const surface_t *s) { return (damage_rect_t){ 0, 0, s->w, s->h }; }
 
+typedef struct { const sbuf_t *a; sbuf_t *b; i32 x, w; } catch_t;
+static void catch_rows(void *arg, i32 y0, i32 y1) {
+    const catch_t *c = arg;
+    for (i32 y = y0; y < y1; y++) kmemcpy(c->b->px + (size_t)y * c->b->stride + c->x, c->a->px + (size_t)y * c->a->stride + c->x, (size_t)c->w * 4u);
+}
 static void catch_up(surface_t *s) {
     const sbuf_t *f = &s->b[s->front]; sbuf_t *k = &s->b[s->front ^ 1];
-    for (i32 y = s->stale.y; s->stale.w && y < s->stale.y + s->stale.h; y++)
-        kmemcpy(k->px + (size_t)y * k->stride + s->stale.x, f->px + (size_t)y * f->stride + s->stale.x,
-                (size_t)s->stale.w * 4u);
+    catch_t c = { f, k, s->stale.x, s->stale.w };
+    if (c.w) par_rows(s->stale.y, s->stale.y + s->stale.h, c.w / 4, catch_rows, &c);
     s->stale.w = 0;
 }
 
@@ -87,11 +92,13 @@ u32 *surface_map(u32 id, bool keep, u32 *stride) {
     return k->px;
 }
 
-/* The exact box in which two pictures of the same size differ. */
-static bool compare(const sbuf_t *a, const sbuf_t *b, damage_rect_t *d) {
-    i32 w = a->w, y0 = -1, y1 = -1, x0 = w, x1 = -1;
-    for (i32 y = 0; y < a->h; y++) {
-        const u32 *p = a->px + (size_t)y * a->stride, *q = b->px + (size_t)y * b->stride;
+/* The exact box in which two pictures of the same size differ, as far as `in` reaches. */
+typedef struct { const sbuf_t *a, *b; i32 x, w; struct { i32 x0, y0, x1, y1; } __attribute__((aligned(64))) got[PAR_MAX]; } cmp_t;
+static void cmp_rows(void *arg, i32 top, i32 end) {
+    cmp_t *c = arg; const sbuf_t *a = c->a, *b = c->b;
+    const i32 w = c->w; i32 y0 = -1, y1 = -1, x0 = w, x1 = -1;
+    for (i32 y = top; y < end; y++) {
+        const u32 *p = a->px + (size_t)y * a->stride + c->x, *q = b->px + (size_t)y * b->stride + c->x;
         i32 l = 0, r = w;
         while (l + 2 <= w) {                            /* two pixels at a time */
             u64 u, v;
@@ -107,8 +114,28 @@ static bool compare(const sbuf_t *a, const sbuf_t *b, damage_rect_t *d) {
         if (l < x0) x0 = l;
         if (r - 1 > x1) x1 = r - 1;
     }
-    if (y0 < 0) return false;
-    *d = (damage_rect_t){ x0, y0, x1 - x0 + 1, y1 - y0 + 1 };
+    if (y0 < 0) return;
+    __typeof__(&c->got[0]) g = &c->got[par_me()];
+    if (g->x1 < 0) { g->x0 = x0; g->y0 = y0; g->x1 = x1; g->y1 = y1; return; }
+    if (x0 < g->x0) g->x0 = x0;
+    if (y0 < g->y0) g->y0 = y0;
+    if (x1 > g->x1) g->x1 = x1;
+    if (y1 > g->y1) g->y1 = y1;
+}
+static bool compare(const sbuf_t *a, const sbuf_t *b, damage_rect_t in, damage_rect_t *d) {
+    cmp_t c; c.a = a; c.b = b; c.x = in.x; c.w = in.w;
+    for (u32 i = 0; i < PAR_MAX; i++) c.got[i].x1 = -1;
+    par_rows(in.y, in.y + in.h, in.w / 2, cmp_rows, &c);
+    i32 x0 = in.w, y0 = in.y + in.h, x1 = -1, y1 = -1;
+    for (u32 i = 0; i < PAR_MAX; i++) {
+        if (c.got[i].x1 < 0) continue;
+        if (c.got[i].x0 < x0) x0 = c.got[i].x0;
+        if (c.got[i].y0 < y0) y0 = c.got[i].y0;
+        if (c.got[i].x1 > x1) x1 = c.got[i].x1;
+        if (c.got[i].y1 > y1) y1 = c.got[i].y1;
+    }
+    if (x1 < 0) return false;
+    *d = (damage_rect_t){ in.x + x0, y0, x1 - x0 + 1, y1 - y0 + 1 };
     return true;
 }
 
@@ -134,7 +161,7 @@ bool surface_commit(u32 id, const damage_rect_t *rects, u32 n, damage_rect_t *ou
     const sbuf_t *f = &s->b[s->front], *k = &s->b[s->front ^ 1];
     if (!k->px || k->w != s->w || k->h != s->h) return false;         /* never mapped at this size */
     damage_rect_t d = whole(s);
-    if (s->shown && f->w == s->w && f->h == s->h && !(n ? named(s, rects, n, &d) : compare(f, k, &d))) {
+    if (s->shown && f->w == s->w && f->h == s->h && !(n ? named(s, rects, n, &d) : compare(f, k, d, &d))) {
         s->stale.w = 0;                                 /* the two are equal */
         return false;
     }
@@ -143,6 +170,21 @@ bool surface_commit(u32 id, const damage_rect_t *rects, u32 n, damage_rect_t *ou
     s->stale = d;
     if (out) *out = d;
     return true;
+}
+
+bool surface_commit_in(u32 id, const damage_rect_t *boxes, u32 n, damage_rect_t *out) {
+    surface_t *s = find(id);
+    if (!s || !s->shown) return false;
+    const sbuf_t *f = &s->b[s->front], *k = &s->b[s->front ^ 1];
+    if (!k->px || k->w != s->w || k->h != s->h || f->w != s->w || f->h != s->h) return false;
+    damage_rect_t got[8]; u32 m = 0;
+    for (u32 i = 0; i < n && m < 8; i++) {
+        damage_rect_t b;
+        if (named(s, &boxes[i], 1, &b) && compare(f, k, b, &b)) got[m++] = b;
+    }
+    if (m) return surface_commit(id, got, m, out);
+    s->stale.w = 0;
+    return false;
 }
 
 const u32 *surface_front(u32 id, i32 *w, i32 *h, u32 *stride) {

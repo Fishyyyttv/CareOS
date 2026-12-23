@@ -28,6 +28,9 @@ u32 *surface_map(u32 id, bool keep, u32 *stride);
  * n == 0 the whole surface was redrawn and the two buffers are compared.
  * *out is the box that changed. False, and nothing happens, when none did. */
 bool surface_commit(u32 id, const damage_rect_t *rects, u32 n, damage_rect_t *out);
+/* The same for one that drew only inside the n boxes (map with keep): what came
+ * out different in there. */
+bool surface_commit_in(u32 id, const damage_rect_t *boxes, u32 n, damage_rect_t *out);
 /* The picture to show, or NULL before the first commit. */
 const u32 *surface_front(u32 id, i32 *w, i32 *h, u32 *stride);
 size_t surface_bytes(void);                                      /* memory held by all surfaces */

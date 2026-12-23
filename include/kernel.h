@@ -232,6 +232,11 @@ void  *kmalloc(size_t size);
 void   kfree(void *ptr);
 void   kheap_init(void *base, size_t size);   /* kernel/heap.c */
 size_t kheap_size(void);
+/* The machine's memory: what CareOS and every program hold. Files kept only to be
+ * quick (the page cache) count as free: they go when somebody needs the room. */
+u32    mem_total_mib(void);
+u32    mem_used_mib(void);
+u32    mem_used_pct(void);
 u32    kmem_peak(void);
 u32    kmem_largest_free(void);
 void *kmemset(void *dst, int c, size_t n);

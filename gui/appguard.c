@@ -32,6 +32,7 @@
 #include "keychord.h"
 #include "shellext.h"
 #include "appguard.h"
+#include "par.h"
 #include "fassoc.h"
 #include "../apps/drafts.h"
 #include "../kernel/trustlog.h"
@@ -111,6 +112,7 @@ bool appguard_fault(registers_t *r) {
      * point's frame (everything there belonged to the abandoned calls). */
     u64 sp = ((u64)g_ag_stack[i].jb[6] - 4096u) & ~0xFull;
     r->rsp = sp - 8;                                     /* as if called: rsp % 16 == 8 at entry */
+    par_drop();
     r->rip = (u64)(uintptr_t)appguard_bounce;
     r->rdi = (u64)i;
     return true;

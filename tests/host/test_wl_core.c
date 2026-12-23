@@ -399,7 +399,9 @@ static void t_damage(void) {
     msg(&K, w.s, 6, ""); CHECK(wl_top_view(s_top, &v));
     u32 dot = 0xffffffff; memcpy(s_pool->b + 200000 + (5 * SW + 7) * 4, &dot, 4);
     msg(&K, ss[0], 1, "uuu", sb[0], 0, 0); msg(&K, ss[0], 9, "uuuu", 7, 5, 1, 1); msg(&K, ss[0], 6, "");
-    u64 was = wl_drawn; wl_top_view(s_top, &v); CHECK(v.px[25 * v.stride + 17] == dot && wl_drawn > was && wl_drawn - was < 100);
+    wl_rect_t nw; bool all;
+    u64 was = wl_drawn; CHECK(wl_top_news(s_top, &v, &nw, &all)); CHECK(v.px[25 * v.stride + 17] == dot && wl_drawn > was && wl_drawn - was < 100);
+    CHECK(wl_top_news(s_top, &v, &nw, &all) && !all && !nw.w);                                   /* asked once, told once */
     was = wl_drawn; msg(&K, w.s, 6, ""); wl_top_view(s_top, &v); CHECK(wl_drawn == was);         /* nothing new at all */
     static u32 seen[W * H]; int bad = 0;
     for (u32 n = 0; n < 1500 && !bad; n++) {
@@ -448,7 +450,10 @@ static void t_scale(void) {
     u32 a = v.px[9 * v.stride + 6] & 255, m = v.px[16 * v.stride + 10] & 255, z = v.px[23 * v.stride + 20] & 255; CHECK(a == 0 && z == 255 && m > 20 && m < 235);
     /* pictures that change a little are drawn a little */
     u32 dot = 0xff00ff00; memcpy(s_pool->b + 4000 + (3 * 60 + 40) * 4, &dot, 4); msg(&K, w.s, 1, "uuu", big, 0, 0); msg(&K, w.s, 9, "uuuu", 40, 3, 1, 1); msg(&K, w.s, 6, "");
-    u64 was = wl_drawn; wl_top_view(s_top, &v); CHECK(v.px[3 * v.stride + 40] == dot && wl_drawn - was < 200);
+    wl_rect_t nw; bool all; wl_top_news(s_top, &v, &nw, &all);
+    dot = 0xff00ff01; memcpy(s_pool->b + 4000 + (3 * 60 + 40) * 4, &dot, 4); msg(&K, w.s, 1, "uuu", big, 0, 0); msg(&K, w.s, 9, "uuuu", 40, 3, 1, 1); msg(&K, w.s, 6, "");
+    u64 was = wl_drawn; CHECK(wl_top_news(s_top, &v, &nw, &all) && !all); CHECK(v.px[3 * v.stride + 40] == dot && wl_drawn - was < 200);
+    CHECK(nw.x <= 40 && nw.y <= 3 && nw.x + nw.w > 40 && nw.y + nw.h > 3 && nw.w < 14 && nw.h < 14);
     CHECK(wl_popup_get(0, &r, &v) == 0);
     msg(&K, f, 0, ""); msg(&K, w.s, 0, ""); msg(&K, f1, 0, ""); CHECK(!wl_client_dead(K.c)); stop(&K);
     start(&K, &s_con); fm = bind(&K, "wp_fractional_scale_manager_v1", 1); s1 = surface(&K); msg(&K, fm, 1, "uu", K.next++, s1); msg(&K, fm, 1, "uu", K.next++, s1); CHECK(died(&K, fm, 0)); stop(&K);

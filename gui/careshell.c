@@ -1,5 +1,6 @@
 /* gui/careshell.c -- the shell task and what happens when it dies (careshell.h). */
 #include "careshell.h"
+#include "par.h"
 #include "shellguard.h"
 #include "latecursor.h"
 #include "damage.h"
@@ -45,6 +46,7 @@ static __attribute__((noreturn, used)) void shell_die(void) {
 
 /* The interrupted task continues in shell_die, at the top of its own stack. */
 static void send_to_die(registers_t *r) {
+    par_drop();
     r->rsp = task_stack_top(s_idx) - 8;              /* as if called: rsp % 16 == 8 */
     r->rip = (u64)(uintptr_t)shell_die;
 }

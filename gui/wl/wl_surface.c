@@ -5,6 +5,7 @@
  * buffer back at once, so a program needs only one, and a file it shrinks
  * later cannot hurt. */
 #include "wl_int.h"
+#include "../par.h"
 
 #define BIG 0x7fffffff
 static i32 mini(i32 a, i32 b) { return a < b ? a : b; }
@@ -202,6 +203,30 @@ static void draw_soft(const wl_surf_t *s, u32 *to, i32 w, i32 x0, i32 y0, i32 x1
         }
     }
 }
+typedef struct { const wl_surf_t *s; u32 *to; i32 w, x, y, x0, x1, sw, sh; bool scaled; } lay_t;
+static void lay_rows(void *arg, i32 y0, i32 y1) {
+    const lay_t *l = arg; const wl_surf_t *s = l->s;
+    const i32 x = l->x, y = l->y, x0 = l->x0, x1 = l->x1, sw = l->sw, sh = l->sh; const bool scaled = l->scaled;
+    const i64 den = 2 * (i64)sw, first = ((i64)(x0 - x) * 2 + 1) * s->sw, dq = 2 * (i64)s->sw / den, dr = 2 * (i64)s->sw % den;
+    for (i32 r = y0; r < y1; r++) {
+        i64 v = !scaled ? (s->sy >> 8) + (r - y) : (s->sy + ((i64)(r - y) * 2 + 1) * s->sh / (2 * (i64)sh)) >> 8;
+        if (v < 0 || v >= s->ph) continue;
+        const u32 *src = s->px + v * s->pw; u32 *d = l->to + (i64)r * l->w;
+        if (!scaled) {
+            src += (s->sx >> 8) - x;
+            if (!s->alpha) kmemcpy(d + x0, src + x0, (size_t)(x1 - x0) * 4);
+            else for (i32 c = x0; c < x1; c++) put(&d[c], src[c]);
+            continue;
+        }
+        i64 q = first / den, m = first % den;               /* (2 (c - x) + 1) sw / 2 w, a step at a time */
+        for (i32 c = x0; c < x1; c++) {
+            i64 u = (s->sx + q) >> 8;
+            if (u >= 0 && u < s->pw) put(&d[c], src[u]);
+            q += dq; m += dr;
+            if (m >= den) { m -= den; q++; }
+        }
+    }
+}
 static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 lx, i32 ly, const wl_rect_t *in, u32 z) {
     const i32 x = wl_at(lx, z), y = wl_at(ly, z);
     i32 sw = wl_at(sat((i64)lx + s->w), z) - x, sh = wl_at(sat((i64)ly + s->h_), z) - y;     /* the pixels it covers */
@@ -221,28 +246,11 @@ static void draw_one(const wl_surf_t *s, u32 *to, i32 w, i32 h, i32 lx, i32 ly, 
         draw_soft(s, to, w, x0, y0, x1, y1, x, y, sw, sh);
         return;
     }
-    const i64 den = 2 * (i64)sw, first = ((i64)(x0 - x) * 2 + 1) * s->sw, dq = 2 * (i64)s->sw / den, dr = 2 * (i64)s->sw % den;
 #ifdef HOST_TEST
     if (x1 > x0 && y1 > y0) wl_drawn += (u64)(x1 - x0) * (u64)(y1 - y0);
 #endif
-    for (i32 r = y0; r < y1; r++) {
-        i64 v = !scaled ? (s->sy >> 8) + (r - y) : (s->sy + ((i64)(r - y) * 2 + 1) * s->sh / (2 * (i64)sh)) >> 8;
-        if (v < 0 || v >= s->ph) continue;
-        const u32 *src = s->px + v * s->pw; u32 *d = to + (i64)r * w;
-        if (!scaled) {
-            src += (s->sx >> 8) - x;
-            if (!s->alpha) kmemcpy(d + x0, src + x0, (size_t)(x1 - x0) * 4);
-            else for (i32 c = x0; c < x1; c++) put(&d[c], src[c]);
-            continue;
-        }
-        i64 q = first / den, m = first % den;               /* (2 (c - x) + 1) sw / 2 w, a step at a time */
-        for (i32 c = x0; c < x1; c++) {
-            i64 u = (s->sx + q) >> 8;
-            if (u >= 0 && u < s->pw) put(&d[c], src[u]);
-            q += dq; m += dr;
-            if (m >= den) { m -= den; q++; }
-        }
-    }
+    lay_t l = { s, to, w, x, y, x0, x1, sw, sh, scaled };
+    par_rows(y0, y1, scaled || s->alpha ? x1 - x0 : (x1 - x0) / 4, lay_rows, &l);
 }
 bool wl_surf_dense(const wl_surf_t *s) {
     if (!s->nk) return s->px && s->sw > s->w * 256 + 128;

@@ -80,6 +80,9 @@ bool wl_client_waiting(const wl_client_t *c);  /* events that did not fit yet */
 
 /* ── windows ─────────────────────────────────────────────────────────────── */
 bool wl_top_view(wl_top_t *t, wl_view_t *v);
+/* As wl_top_view, and where the picture changed since this was last asked (in its
+ * pixels; w 0: nowhere). *all: anything may have, it is another picture. */
+bool wl_top_news(wl_top_t *t, wl_view_t *v, wl_rect_t *r, bool *all);
 void wl_top_configure(wl_top_t *t, i32 w, i32 h, u32 states);   /* only sent when it changes something */
 bool wl_top_settled(wl_top_t *t);              /* its picture was drawn knowing the last configure */
 /* Its window shows it scale / 120 times as large: the program is asked to draw that

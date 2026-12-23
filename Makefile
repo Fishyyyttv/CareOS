@@ -906,7 +906,7 @@ HT_SRC_pip_look := gui/pip/pip_look.c gui/looks.c gui/look.c gui/theme_pkg.c
 $(HOST_TEST_DIR)/test_pip_look: gui/pip/pip_look.h
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
-$(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
+$(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -DPAR_SERIAL -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
 HT_SRC_inputq := gui/inputq.c
 HT_SRC_wcache := gui/wcache.c
 HT_SRC_damage := gui/damage.c

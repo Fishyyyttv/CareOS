@@ -34,7 +34,7 @@ void app_about_draw(window_t *w) {
     const char *name = user_current_name();
     ksprintf(user, "%s%s", (name && name[0]) ? name : "Guest", user_is_root() ? " (administrator)" : "");
     ksprintf(disp, "%u x %u, 32-bit colour", SCREEN_W, SCREEN_H);
-    ksprintf(mem, "%u MB in use of %u MB", (u32)(kmem_used() >> 20), (u32)(kheap_size() >> 20));
+    ksprintf(mem, "%u MB in use of %u MB", mem_used_mib(), mem_total_mib());
     if (net_is_up()) {
         u32 ip = net_get_ip();
         ksprintf(net, "Wired, %u.%u.%u.%u", (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);

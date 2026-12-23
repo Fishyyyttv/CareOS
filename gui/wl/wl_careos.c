@@ -239,6 +239,19 @@ void app_linux_draw(window_t *w) {
     }
     gfx_blend_premul(x, y, v.pw, v.ph, v.px, v.pw, v.ph, v.stride, v.opaque);
 }
+/* Where w's picture changed since this was last asked, in the window's own pixels
+ * (from its corner; w 0: nowhere), and the picture's size. False: all of it may have. */
+bool wl_win_news(const window_t *w, rect_t *r, i32 *vw, i32 *vh) {
+    wl_view_t v; wl_rect_t n; bool all;
+    *r = rect_make(0, 0, 0, 0);
+    if (!w->wl || w->fullscreen || !wl_top_news(w->wl, &v, &n, &all) || all || v.pw <= 0 || v.ph <= 0) return false;
+    *vw = v.w; *vh = v.h;
+    if (!n.w) return true;
+    const i64 s = wm_content_scale(w), dw = v.w * s >> 16, dh = v.h * s >> 16;
+    const i32 m = (i32)(s >> 16) + 3;                        /* enlarged, a pixel reaches into its neighbours */
+    *r = rect_make((i32)(s >> 16) + (i32)(n.x * dw / v.pw) - m, TITLEBAR_H + (i32)(n.y * dh / v.ph) - m, (i32)(n.w * dw / v.pw) + 2 * m + 2, (i32)(n.h * dh / v.ph) + 2 * m + 2);
+    return true;
+}
 bool wl_win_direct(const window_t *w) {
     wl_view_t v; i32 want;
     if (!w->wl || !wl_top_view(w->wl, &v)) return true;

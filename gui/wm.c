@@ -47,6 +47,7 @@
 #include "careshell.h"
 #include "perf.h"
 #include "frost.h"
+#include "par.h"
 #include "motion.h"
 #include "hang.h"
 _Static_assert(SNAP_LEFT == SNAPM_LEFT && SNAP_BR == SNAPM_BR && SNAP_FULL == SNAPM_FULL, "snap ids");
@@ -126,7 +127,7 @@ static u32 wm_theme_id(void) {
 /* Apps whose pixels change on their own every frame or two. */
 static bool wm_app_always_live(const window_t *w) {
     switch (w->app) {
-    case APP_CLOCK: case APP_SYSMON: case APP_NETMON:
+    case APP_CLOCK:                                    /* the monitors: touched when they have measured */
     case APP_DOOM: case APP_MAZE: case APP_3D: case APP_PIP:
         return true;
     case APP_BROWSER:
@@ -1427,33 +1428,64 @@ static void full_paint(window_t *w) {
 static void window_paint(window_t *w, bool transition);
 static int wm_stack(int order[MAX_WINDOWS]);
 
+/* A Linux program says where its picture changed: then only that is drawn again,
+ * and the bar (its buttons follow the pointer). How many boxes of the window; 0:
+ * all of it. */
+#define PART_MAX 2
+static u32 window_part(window_t *w, const wcache_query_t *q, damage_rect_t box[PART_MAX]) {
+    if (w->app != APP_LINUX) return 0;
+    rect_t r; i32 vw = 0, vh = 0, fw = 0, fh = 0;
+    bool known = wl_win_news(w, &r, &vw, &vh), hung = hang_is_hung(w), was = w->part.on;
+    const wcache_state_t *c = &w->wcache;
+    u32 cs = wm_content_scale(w);
+    bool same = was && known && c->valid && c->w == q->w && c->h == q->h && c->focused == q->focused && c->theme_id == q->theme_id && c->font_id == q->font_id &&
+                !hung && !w->part.hung && w->hover_edge == RESIZE_NONE && w->part.edge == RESIZE_NONE && w->part.cscale == cs && w->part.vw == vw && w->part.vh == vh &&
+                canvas_on() && !g_inspect_on && q->h > TITLEBAR_H && surface_front(w->surface, &fw, &fh, NULL) && fw == q->w && fh == q->h;
+    w->part.on = known; w->part.hung = hung; w->part.edge = w->hover_edge; w->part.cscale = cs; w->part.vw = vw; w->part.vh = vh;
+    if (!same) return 0;
+    box[0] = (damage_rect_t){ 0, 0, q->w, TITLEBAR_H };
+    i32 x0 = r.x < 1 ? 1 : r.x, y0 = r.y < TITLEBAR_H ? TITLEBAR_H : r.y, x1 = r.x + r.w > q->w - 1 ? q->w - 1 : r.x + r.w, y1 = r.y + r.h > q->h - 1 ? q->h - 1 : r.y + r.h;
+    if (!r.w || x0 >= x1 || y0 >= y1) return 1;
+    box[1] = (damage_rect_t){ x0, y0, x1 - x0, y1 - y0 };
+    return 2;
+}
+
 /* Bring w's surface up to date: draw the whole window into the back buffer and
  * commit. Only the pixels that came out different are damaged, so a window that
  * was asked to redraw for nothing costs no screen update. False when there is no
  * memory for a surface; the window is then drawn straight to the screen. */
+typedef struct { u32 *px; u32 st, n; const u32 *key; i32 solid; u8 ga; } glasskey_t;     /* from row solid on nothing shows through */
+static void key_rows(void *p, i32 y0, i32 y1) {
+    const glasskey_t *k = p;
+    for (i32 y = y0; y < y1; y++) frost_key(k->px + (size_t)(u32)y * k->st, k->n, k->key, y >= k->solid ? 255 : k->ga);
+}
 static bool window_render(window_t *w) {
     wcache_query_t q;
     wm_surface_query(w, &q);
     i32 x = w->rect.x, y = w->rect.y;
     u32 st = 0, *px = NULL;
     if (!w->surface) w->surface = surface_create(q.w, q.h, SURFACE_XRGB8888);
-    if (surface_resize(w->surface, q.w, q.h)) px = surface_map(w->surface, false, &st);
-    if (!px) { w->wcache.valid = false; return false; }
-    gfx_buffer_t t = { px, (u32)q.w, (u32)q.h, st * 4u, x, y };
-    gfx_ctx_t saved;
-    gfx_target_begin(&t, &saved);
-    window_paint(w, false);
-    gfx_target_end(&saved);
+    damage_rect_t box[PART_MAX], d;
+    u32 part = window_part(w, &q, box);
+    if (surface_resize(w->surface, q.w, q.h)) px = surface_map(w->surface, part != 0, &st);
+    if (!px) { w->wcache.valid = false; w->part.on = false; return false; }
     u8 ga = glass_alpha();
-    if (ga < 255) {
-        u32 key[FROST_KEYS]; glass_keys(key);
-        bool bar_only = shows_pictures(w);
-        for (i32 i = 0; i < q.h; i++)
-            frost_key(px + (u32)i * st, (u32)q.w, key, bar_only && i >= TITLEBAR_H ? 255 : ga);
+    u32 key[FROST_KEYS]; glass_keys(key);
+    bool bar_only = shows_pictures(w);
+    for (u32 b = 0; b < (part ? part : 1); b++) {
+        damage_rect_t in = part ? box[b] : (damage_rect_t){ 0, 0, q.w, q.h };
+        par_crew((u32)in.w * (u32)in.h);
+        u32 *to = px + (size_t)(u32)in.y * st + (u32)in.x;
+        gfx_buffer_t t = { to, (u32)in.w, (u32)in.h, st * 4u, x + in.x, y + in.y };     /* nothing reaches beyond it */
+        gfx_ctx_t saved;
+        gfx_target_begin(&t, &saved);
+        window_paint(w, false);
+        gfx_target_end(&saved);
+        glasskey_t k = { to, st, (u32)in.w, key, bar_only ? TITLEBAR_H - in.y : in.h, ga };
+        if (ga < 255) par_rows(0, in.h, in.w, key_rows, &k);
     }
     w->glass = ga < 255;
-    damage_rect_t d;
-    if (surface_commit(w->surface, NULL, 0, &d)) {
+    if (part ? surface_commit_in(w->surface, box, part, &d) : surface_commit(w->surface, NULL, 0, &d)) {
         mip_damage(&w->mips, d.x, d.y, d.w, d.h);
         rect_t on = canvas_rect(rect_make(x + d.x, y + d.y, d.w, d.h));
         i32 m = canvas_camera()->zoom == CAMERA_ONE ? 0 : 3;     /* filtering spreads a change a little */

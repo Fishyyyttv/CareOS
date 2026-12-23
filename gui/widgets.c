@@ -165,7 +165,7 @@ void widgets_draw(mouse_t *m) {
     y += dh + GL_GAP;
 
     u32 cpu = perf_cpu_busy_pct(), disk = 0;
-    u32 mem = (u32)((u64)kmem_used() * 100u / (u64)kheap_size());
+    u32 mem = mem_used_pct();
     meter_row(x, &y, w, "Processor", cpu);
     meter_row(x, &y, w, "Memory", mem);
     if (disk_pct(&disk)) meter_row(x, &y, w, "Storage", disk);
@@ -184,7 +184,7 @@ bool widgets_handle_mouse(mouse_t *m) {
 u32 widgets_layer_key(void) {
     rtc_time_t t;
     read_local_time(&t);
-    u32 cpu = perf_cpu_busy_pct() / 5u, mem = (u32)((u64)kmem_used() * 100u / (u64)kheap_size()), disk = 0;
+    u32 cpu = perf_cpu_busy_pct() / 5u, mem = mem_used_pct(), disk = 0;
     disk_pct(&disk);
     u32 k = 2166136261u;
     u32 parts[8] = { t.minute, t.hour, t.day, cpu, mem, disk, s_visible, s_hover };

@@ -2,6 +2,7 @@
  * CareOS gui/gui.c -- main GUI entry point with splash, login, and desktop
  * ============================================================================= */
 #include "theme.h"
+#include "par.h"
 #include "livewall.h"
 #include "rest_path.h"
 #include "scale.h"
@@ -1038,8 +1039,8 @@ void gui_run(void) {
             usearch_tick();                         /* background file index, a few nodes a frame */
             if (wallpics_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }       /* a thumbnail for Settings > Appearance */
             if (looks_hover_tick()) { wm_touch_app(APP_SETTINGS); activity = true; }   /* a Look tried on in Settings */
-            { extern bool app_terminal_tick(void); if (app_terminal_tick()) { wm_touch_app(APP_TERMINAL); wm_touch_app(APP_EDITOR); activity = true; g_redraw_why |= 1u << 12; } }   /* what a program there writes */
-            { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); activity = true; g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
+            { extern bool app_terminal_tick(void); if (app_terminal_tick()) { wm_touch_app(APP_TERMINAL); wm_touch_app(APP_EDITOR); g_redraw_why |= 1u << 12; } }   /* what a program there writes */
+            { extern bool app_files_tick(void); if (app_files_tick()) { wm_touch_app(APP_FILES); g_redraw_why |= 1u << 12; } }   /* copy jobs, search, F2/F5 */
             if (notify_toast_animating()) { activity = true; g_redraw_why |= 1u << 3; }
             if (scene_slide_active()) { activity = true; g_redraw_why |= 1u << 4; }
             if (s_fade.old) { activity = true; g_redraw_why |= 1u << 25; }              /* new colours fade in */
@@ -1070,7 +1071,7 @@ void gui_run(void) {
                 if (sm) app_sysmon_tick(sm);
                 if (nm) app_netmon_tick(nm);
                 last_sysmon = now;
-                if (sm || nm) { activity = true; g_redraw_why |= 1u << 12; }   /* live graphs, only while a monitor is open */
+                if (sm || nm) { wm_touch(sm); wm_touch(nm); g_redraw_why |= 1u << 12; }   /* live graphs: just those windows, not the screen */
             }
             /* The browser fetch worker owns the NIC while it runs (it polls it
              * itself); poll here only when the network is free. */
@@ -1080,7 +1081,7 @@ void gui_run(void) {
                 void app_settings_net_changed(void);
                 net_seen = net_changes();
                 app_settings_net_changed();
-                wm_touch_app(APP_SETTINGS); activity = true; g_redraw_why |= 1u << 12;
+                wm_touch_app(APP_SETTINGS); wm_touch_app(APP_NETMON); partial_req = true; g_redraw_why |= 1u << 12;
             }
             static u32 last_media;
             for (int bi = 0; bi < MAX_WINDOWS; bi++) {
@@ -1106,10 +1107,10 @@ void gui_run(void) {
                  * nothing above the Shelf that could change, only the bar is
                  * composed; a glance/meter change upgrades to a whole frame
                  * below (backdrop_rebuild_due). */
-                /* Every fourth beat (1 Hz) stays whole: apps whose content changes
-                 * without asking (Terminal output, downloads) still show it. */
+                /* Every sixteenth beat stays whole, should anything outside the windows
+                 * have changed without asking (they look again by themselves: wcache.h). */
                 static u32 s_beat;
-                if ((++s_beat & 3u) != 0 && !launcher_open && !shelf_popover_open() && !overview_visible()) {
+                if ((++s_beat & 15u) != 0 && !launcher_open && !shelf_popover_open() && !overview_visible()) {
                     if (shell_in(in_stale, NULL, 0, false)) partial_req = true;
                 } else activity = true;
             }
@@ -1123,7 +1124,7 @@ void gui_run(void) {
             {
                 static u32 last_clock = 0;
                 window_t *ck = wm_find_app(APP_CLOCK);
-                if (ck && !ck->minimized && clock_tools_live() && now - last_clock >= 40) { last_clock = now; activity = true; g_redraw_why |= 1u << 15; }
+                if (ck && !ck->minimized && clock_tools_live() && now - last_clock >= 40) { last_clock = now; wm_touch(ck); g_redraw_why |= 1u << 15; }
             }
 
             #ifdef CAREOS_QA_WEB
@@ -1357,6 +1358,11 @@ void gui_run(void) {
 #endif
                 }
                 bool live = s_live.due;
+                {   /* a lot to draw: the other processors help */
+                    u32 much = nbox ? 0 : SCREEN_W * SCREEN_H;
+                    for (u32 i = 0; i < nbox; i++) much += (u32)boxes[i].w * (u32)boxes[i].h;
+                    par_crew(much);
+                }
                 ui_frame_begin();
                 latecursor_frame_begin(mouse.x, mouse.y);
                 if (!nbox) {
@@ -1386,6 +1392,7 @@ void gui_run(void) {
                 partial_req = false;
             }
 
+            par_rest();
             if (on_beat) wl_win_frame();
             wl_win_flush();
             if (sched_other_ready()) {

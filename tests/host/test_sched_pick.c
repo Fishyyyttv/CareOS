@@ -5,10 +5,40 @@
 
 #define R SCHED_RUNNABLE
 #define H SCHED_HIGH
+static u16 IDS[64];
+static u32 few(const u8 *t, u32 n) { u32 m = 0; for (u32 i = 0; i < n; i++) if (t[i] & R) IDS[m++] = (u16)i; return m; }
+static u32 slow_pick(const u8 *t, const u64 *used, u64 *low, u32 n, u32 cur, u32 *resume, bool over) {
+    if (sched_runs_first(t[cur])) return cur;
+    for (u32 i = 0; i < n; i++) if (sched_runs_first(t[i])) { if (!(t[cur] & H)) *resume = (cur + 1) | (over || !(t[cur] & R) ? SCHED_OVER : 0u); return i; }
+    u32 back = *resume, from = cur; *resume = 0;
+    if (back && (back & ~SCHED_OVER) <= n) { from = (back & ~SCHED_OVER) - 1; if (!(back & SCHED_OVER) && (t[from] & R)) return from; }
+    u32 best = n;
+    for (u32 i = 1; i <= n; i++) { u32 k = (from + i) % n; if ((t[k] & R) && (best == n || used[k] < used[best])) best = k; }
+    if (best == n) return cur;
+    if (used[best] > *low) *low = used[best];
+    return best;
+}
+static u32 pick(const u8 *t, const u64 *used, u64 *low, u32 n, u32 cur, u32 *resume, bool over) {
+    u32 r2 = *resume; u64 l2 = *low; u32 want = slow_pick(t, used, &l2, n, cur, &r2, over);
+    u32 m = few(t, n), got = sched_pick(t, IDS, m, used, low, n, cur, resume, over);
+    assert(got == want && *resume == r2 && *low == l2);
+    return got;
+}
+#define sched_preempts(t, n, cur) sched_preempts(t, IDS, few(t, n), cur)
+#define sched_lend(t, n) sched_lend(t, IDS, few(t, n))
 static u64 V[16], M;                             /* nobody has used anything: a plain circle */
-#define sched_pick(t, n, cur, resume, over) sched_pick(t, V, &M, n, cur, resume, over)
+#define sched_pick(t, n, cur, resume, over) pick(t, V, &M, n, cur, resume, over)
 int main(void) {
     u32 resume = 0;
+    /* Any tasks at all: the same choice as when every one of them is looked at. */
+    { u32 s = 7; u64 low = 0, used[64];
+      for (int it = 0; it < 200000; it++) {
+          u8 a[64]; u32 n = 1 + (s = s * 1103515245u + 12345u, s >> 16) % 64;
+          for (u32 i = 0; i < n; i++) { s = s * 1103515245u + 12345u; a[i] = (s >> 16 & 7) < 2 ? R : 0; if ((s >> 20 & 31) == 0) a[i] |= H; used[i] = s >> 24 & 7; }
+          s = s * 1103515245u + 12345u; u32 re = (s >> 16 & 3) ? 0 : ((s >> 18) % (n + 2)) | (s >> 30 & 1 ? SCHED_OVER : 0);
+          pick(a, used, &low, n, (s >> 17) % n, &re, s >> 29 & 1);
+          if (it % 64 == 0) low = 0;
+      } }
     /* Round robin: the next runnable one after the current, wrapping, itself last. */
     { u8 t[] = { R, R, 0, R }; assert(sched_pick(t, 4, 1, &resume, false) == 3); assert(sched_pick(t, 4, 3, &resume, false) == 0); }
     { u8 t[] = { 0, R, 0 };    assert(sched_pick(t, 3, 1, &resume, false) == 1 && resume == 0); }
@@ -63,7 +93,7 @@ int main(void) {
           if (cur == 6) { t[6] = 0; sleep6 = 1; over = true; }
           else if (sleep6 && !--sleep6) { t[6] = R; v[6] = sched_placed(v[6], low, 1000); }
           if (cur != 5 && sleep5 && !--sleep5) { t[5] = R; v[5] = sched_placed(v[5], low, 1000); }
-          if (over) { cur = sched_pick(t, v, &low, 7, cur, &resume, true); left = 2; }
+          if (over) { cur = pick(t, v, &low, 7, cur, &resume, true); left = 2; }
       }
       assert(worst <= 3 && got[5] > 1100);                        /* a turn is two ticks */
       for (int i = 0; i < 5; i++) assert(got[i] > 1800 && got[i] < 2700);
@@ -71,12 +101,10 @@ int main(void) {
     /* One that slept for long brings no old rights along, one that ran alone for long no old debts. */
     assert(sched_placed(0, 1000000, 1000) == 1000000 - SCHED_BONUS * 1000 && sched_placed(9000000, 1000000, 1000) == 1000000 + SCHED_DEBT * 1000);
     assert(sched_placed(1000500, 1000000, 1000) == 1000500 && sched_placed(5, 100, 1000) == 5);
-#define sched_pick(t, n, cur, resume, over) sched_pick(t, V, &M, n, cur, resume, over)
+#define sched_pick(t, n, cur, resume, over) pick(t, V, &M, n, cur, resume, over)
     /* Nothing runnable: stay. */
     { u8 t[] = { 0, 0 }; assert(sched_pick(t, 2, 1, &resume, false) == 1); }
-    assert(sched_preempts((u8[]){ R, R | H }, 2, 0));
-    assert(!sched_preempts((u8[]){ R, H }, 2, 0));
-    assert(!sched_preempts((u8[]){ R, R | H }, 2, 1));
+    { u8 a[] = { R, R | H }, b[] = { R, H }; assert(sched_preempts(a, 2, 0)); assert(!sched_preempts(b, 2, 0)); assert(!sched_preempts(a, 2, 1)); }
     /* Light sleepers go first when woken; who keeps the machine busy does not, however often it is woken. */
     { sched_use_t u = { 0 }; u32 ms = 1000; sched_use_woke(&u, ms); assert(u.first == SCHED_FIRST);
       sched_use_tick(&u, ms); assert(u.first); sched_use_tick(&u, ms); assert(!u.first);

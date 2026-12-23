@@ -113,3 +113,15 @@ void pc_stats(u64 *pages, u64 *hits, u64 *misses) {
     if (hits) *hits = s_hits;
     if (misses) *misses = s_misses;
 }
+
+#ifndef HOST_TEST
+u32 mem_total_mib(void) { u32 t = pmm_ram_mib(); return t ? t : (u32)(kheap_size() >> 20); }
+u32 mem_used_mib(void) {
+    u32 t = pmm_ram_mib();
+    if (!t) return kmem_used() >> 20;
+    u64 cached = 0; pc_stats(&cached, 0, 0);
+    u64 spare = (pmm_free_count() + cached) >> 8; spare += (kheap_size() - kmem_used()) >> 20;
+    return spare < t ? t - (u32)spare : 0;
+}
+u32 mem_used_pct(void) { return (u32)((u64)mem_used_mib() * 100u / mem_total_mib()); }
+#endif

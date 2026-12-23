@@ -1,0 +1,9 @@
+# mem 2048
+# drawing by all processors gives the same picture as by one
+clean
+res 1920 1080
+launch 3
+wait 1200
+pixels 90
+wait 300
+shot pixels
