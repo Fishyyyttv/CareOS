@@ -16,6 +16,7 @@
  * Built only with `make SMP=1` (-DCAREOS_SMP).
  * ============================================================================= */
 #include "smp.h"
+#include "fpu.h"
 #include "kfmt.h"
 #include <stdarg.h>
 
@@ -277,7 +278,7 @@ void smp_ap_trap(registers_t *r) {
     }
     if (r->int_no == 14) { u64 v; __asm__ volatile("mov %%cr2, %0" : "=r"(v)); a->cr2 = v; }
     kmemcpy(a->frame, r, sizeof *r);
-    __asm__ volatile("fxsave (%0)" : : "r"(a->sse) : "memory");
+    fpu_save(a->sse);
     __asm__ volatile("mov %0, %%cr3" : : "r"(s_cr3) : "memory");       /* the program's pages may go now */
     ap_finish(a, me);
     ap_again(me);
@@ -300,7 +301,8 @@ static void ap_enter(ap_t *a, u32 me) {
     __asm__ volatile("mov %0, %%cr3" : : "r"(a->cr3) : "memory");
     if (a->fs != a->fs_now) { a->fs_now = a->fs; wrmsr64(0xC0000100, a->fs); }
     if (a->gs != a->gs_now) { a->gs_now = a->gs; wrmsr64(0xC0000101, a->gs); }
-    __asm__ volatile("fxrstor (%0)\n mov %1, %%rsp\n jmp smp_ap_return\n" : : "r"(a->sse), "r"(a->frame));
+    fpu_load(a->sse);
+    __asm__ volatile("mov %0, %%rsp\n jmp smp_ap_return\n" : : "r"(a->frame));
     __builtin_unreachable();
 }
 static void __attribute__((noreturn)) ap_loop(u32 me) {
@@ -325,6 +327,7 @@ static void __attribute__((noreturn)) ap_loop(u32 me) {
     }
 }
 void smp_ap_main(void) {
+    fpu_init_other();
     cpu_load_tables();
     wrmsr64(0x277, bsp_pat);
     lwr(L_SVR, lrd(L_SVR) | 0x1FF);                   /* enable local APIC, spurious vector 0xFF */

@@ -3,6 +3,7 @@
  * x86_64 Preemptive round-robin scheduler
  * ============================================================================= */
 #include "kernel.h"
+#include "fpu.h"
 #include "native.h"
 #include "crash.h"
 #include "cpustat.h"
@@ -112,7 +113,7 @@ typedef struct tcb {
     u8    away, last;                    /* the processor it runs on now (0: none), and the one before */
     u64   away_since, cr2;
 
-    u8   sse_state[512] __attribute__((aligned(16)));
+    u8   sse_state[FPU_AREA] __attribute__((aligned(64)));
 } tcb_t;
 
 /* task_get()/task_current() return (task_t *)&tasks[i], so the public task_t
@@ -133,7 +134,7 @@ SAME_OFFSET(cr3,             cr3);
 _Static_assert(sizeof(task_t) <= sizeof(tcb_t), "task_t overhangs tcb_t");
 #undef SAME_OFFSET
 
-static tcb_t  tasks[MAX_TASKS] __attribute__((aligned(16)));
+static tcb_t  tasks[MAX_TASKS] __attribute__((aligned(64)));
 static u32    task_count   = 0;
 static u32    current_task = 0;
 static bool   sched_ready  = false;
@@ -150,35 +151,68 @@ u64 task_current_cr3(void) {
     return tasks[current_task].cr3;
 }
 
+/* ── Vector registers (include/fpu.h) ─────────────────────────────────────── */
+u32 g_fpu_mask;
+static void xcr0_set(u32 v) { __asm__ volatile ("xsetbv" : : "c"(0), "a"(v), "d"(0)); }
+void fpu_init(void) {
+    u32 a = 1, b, c = 0, d;
+    __asm__ volatile ("fninit");
+    __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    if ((c & (1u << 26)) && (c & (1u << 28))) {             /* XSAVE and AVX */
+        u64 cr4; __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+        __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4 | (1u << 18)));       /* OSXSAVE */
+        xcr0_set(7);
+        a = 0xD; c = 0; __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));      /* b: how much it takes */
+        if (b <= FPU_AREA) g_fpu_mask = 7;
+        else { xcr0_set(3); __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4)); }
+    }
+    serial_write(g_fpu_mask ? "[fpu] AVX is on\n" : "[fpu] no AVX\n");
+}
+void fpu_init_other(void) { __asm__ volatile ("fninit"); if (g_fpu_mask) xcr0_set(g_fpu_mask); }
+void fpu_fresh(void *area) {                                    /* all zero, nothing masked wrongly; the header says "as at the start" */
+    kmemset(area, 0, FPU_AREA);
+    *(u16 *)area = 0x37F; *(u32 *)((u8 *)area + 24) = 0x1F80;
+}
+
 /* ── Context switch (x86_64) ──────────────────────────────────────────────── */
-static void __attribute__((noinline)) switch_context(
-        u64 *old_rsp, u64 new_rsp, u64 new_cr3, void *old_sse, void *new_sse) {
+/* All by hand: the stacks of new tasks are laid out for exactly these pushes, so
+ * the compiler may not add one of its own. rdi old_rsp, rsi new_rsp, rdx new_cr3,
+ * rcx old_sse, r8 new_sse. */
+static void __attribute__((naked, noinline)) switch_context(
+        u64 *old_rsp __attribute__((unused)), u64 new_rsp __attribute__((unused)), u64 new_cr3 __attribute__((unused)),
+        void *old_sse __attribute__((unused)), void *new_sse __attribute__((unused))) {
     __asm__ volatile (
         "pushfq\n"
-        "push %%rax; push %%rbx; push %%rcx; push %%rdx\n"
-        "push %%rsi; push %%rdi; push %%rbp; push %%r8\n"
-        "push %%r9;  push %%r10; push %%r11; push %%r12\n"
-        "push %%r13; push %%r14; push %%r15\n"
-        
-        "fxsave (%3)\n"
-        
-        "movq %%rsp, (%0)\n"
-        "movq %1, %%rsp\n"
-        "test %2, %2\n"
+        "push %rax; push %rbx; push %rcx; push %rdx\n"
+        "push %rsi; push %rdi; push %rbp; push %r8\n"
+        "push %r9;  push %r10; push %r11; push %r12\n"
+        "push %r13; push %r14; push %r15\n"
+
+        "mov %rdx, %r9\n"
+        "mov g_fpu_mask(%rip), %eax; xor %edx, %edx\n"
+        "test %eax, %eax; jz 2f\n"
+        "xsave64 (%rcx); jmp 3f\n"
+        "2: fxsave64 (%rcx)\n"
+        "3:\n"
+
+        "mov %rsp, (%rdi)\n"
+        "mov %rsi, %rsp\n"
+        "test %r9, %r9\n"
         "jz 1f\n"
-        "movq %2, %%cr3\n"
+        "mov %r9, %cr3\n"
         "1:\n"
-        
-        "fxrstor (%4)\n"
-        
-        "pop %%r15; pop %%r14; pop %%r13; pop %%r12\n"
-        "pop %%r11; pop %%r10; pop %%r9;  pop %%r8\n"
-        "pop %%rbp; pop %%rdi; pop %%rsi; pop %%rdx\n"
-        "pop %%rcx; pop %%rbx; pop %%rax\n"
+
+        "test %eax, %eax; jz 4f\n"
+        "xrstor64 (%r8); jmp 5f\n"
+        "4: fxrstor64 (%r8)\n"
+        "5:\n"
+
+        "pop %r15; pop %r14; pop %r13; pop %r12\n"
+        "pop %r11; pop %r10; pop %r9;  pop %r8\n"
+        "pop %rbp; pop %rdi; pop %rsi; pop %rdx\n"
+        "pop %rcx; pop %rbx; pop %rax\n"
         "popfq\n"
-        :
-        : "r"(old_rsp), "r"(new_rsp), "r"(new_cr3), "r"(old_sse), "r"(new_sse)
-        : "memory"
+        "ret\n"
     );
 }
 
@@ -407,7 +441,7 @@ static void scheduler_run(registers_t *r, int why) {
     if (!nxt->cr3) paging_switch_kernel();
     wrmsr_fs_base(nxt->fs_base);
     wrmsr_gs_base(nxt->gs_base);
-    static u64 no_rsp; static u8 no_sse[512] __attribute__((aligned(16)));      /* of a stack that is left for good */
+    static u64 no_rsp; static u8 no_sse[FPU_AREA] __attribute__((aligned(64)));      /* of a stack that is left for good */
     bool gone = why == RUN_LEAVE;
     switch_context(gone ? &no_rsp : &cur->rsp, nxt->rsp, nxt->cr3, gone ? no_sse : cur->sse_state, nxt->sse_state);
 }
@@ -425,7 +459,7 @@ void task_to_user(registers_t *r) {
     __asm__ volatile ("cli" ::: "memory");
     if (r != user_frame(t)) { registers_t c = *r; *user_frame(t) = c; }
     user_frame(t)->int_no = 0;
-    __asm__ volatile ("fxsave %0" : "=m"(t->sse_state));
+    fpu_save(t->sse_state);
     t->burst = false; t->at_user = true; t->state = TASK_READY; t->beat = 0;
     scheduler_run(r, RUN_LEAVE);
     kernel_panic(0x5C2F, "a thread that left goes on");
@@ -555,7 +589,7 @@ int task_create(const char *name, task_func_t fn) {
     *--sp = 0x202; /* RFLAGS */
     for (int i = 0; i < 15; i++) *--sp = 0; /* 15 registers */
     t->rsp = (u64)sp;
-    __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
+    fpu_fresh(t->sse_state);
 
     s_used[task_count] = s_low;
     task_count++;
@@ -606,7 +640,7 @@ int task_create_user(const char *name, u64 entry, pde_t *page_dir, int session) 
     *--sp = 0x202;
     for (int i = 0; i < 15; i++) *--sp = 0;
     t->rsp = (u64)sp;
-    __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
+    fpu_fresh(t->sse_state);
 
     s_used[slot] = s_low; s_far[slot] = s_far_low;
     if (slot == task_count) task_count++;
@@ -690,7 +724,7 @@ bool task_restart(int idx, task_func_t fn) {
     u64 f;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     fresh_stack(t);
-    __asm__ volatile ("fninit; fxsaveq %0" : "=m"(t->sse_state));
+    fpu_fresh(t->sse_state);
     t->entry = (u64)fn;
     t->pending_signals = t->wake_at = t->held = 0;
     t->task_killed = t->cleaned = false;
@@ -834,7 +868,7 @@ void scheduler_init(void) {
 
     task_create("idle", idle_task);
     tasks[0].state = TASK_RUNNING;
-    __asm__ volatile ("fninit; fxsave %0" : "=m"(tasks[0].sse_state));
+    fpu_fresh(tasks[0].sse_state);
 
     register_interrupt_handler(IRQ0, (isr_handler_t)scheduler_tick);
 
@@ -1055,7 +1089,7 @@ int task_create_frame(const char *name, pde_t *dir, int session, const registers
     *--sp = 0x202;
     for (int i = 0; i < 15; i++) *--sp = 0;
     t->rsp = (u64)sp;
-    __asm__ volatile ("fxsaveq %0" : "=m"(t->sse_state));       /* the child inherits the FPU state */
+    kmemset(t->sse_state, 0, FPU_AREA); fpu_save(t->sse_state);       /* the child inherits the FPU state */
     s_used[slot] = s_low; s_far[slot] = s_far_low;
     t->at_user = sched_apart();                                 /* its registers are where they have to be */
     t->state = TASK_READY;

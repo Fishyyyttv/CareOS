@@ -1,0 +1,8 @@
+# mem 4096
+# the wide registers under the desktop, three programs at once (tests/linux/avx_test.c)
+# want wide registers: good
+# never linux-out. FAIL
+start avx_test
+start avx_test
+start avx_test
+over 40000

@@ -7,12 +7,14 @@
  *   rsp ->  pretcode (sa_restorer)            8
  *           ucontext {flags, link, stack, sigcontext, sigmask}   304
  *           siginfo                         128
- *   ...     fxsave area (512, 64-aligned)   above the frame
+ *   ...     the vector registers (64-aligned)   above the frame: 512 bytes, or
+ *           with AVX 832 and a mark behind them, laid out as Linux does
  *
  * rt_sigreturn reads the ucontext back with everything a program may not
  * choose forced: ring 3 selectors, no IOPL, canonical user rip/rsp, a valid
  * MXCSR. A bad context ends in SIGSEGV for the program, never a kernel fault. */
 #include "lx.h"
+#include "fpu.h"
 #include "native.h"
 
 int copy_to_user(void *user_dst, const void *src, u32 len);
@@ -154,8 +156,9 @@ static bool user_ok(u64 v) { return v >= LX_USER_MIN && v < LX_USER_MAX; }
 static bool on_alt(lx_thread_t *t, u64 sp) { return t->alt_size && sp - t->alt_sp < t->alt_size; }
 
 static u32 s_mxcsr_mask;
-static void fx_save(u8 *buf512) { __asm__ volatile ("fxsave64 (%0)" :: "r"(buf512) : "memory"); }
-static void fx_restore(const u8 *buf512) { __asm__ volatile ("fxrstor64 (%0)" :: "r"(buf512) : "memory"); }
+#define FP_MAGIC1 0x46505853u              /* at 464 of the 512: there is more, how much, and what */
+#define FP_MAGIC2 0x46505845u              /* behind it all */
+#define FP_SW     464u
 
 static void fill_info(u8 *out, int sig, const lx_kinfo_t *k) {
     kmemset(out, 0, 128);
@@ -171,16 +174,26 @@ static bool setup_frame(registers_t *r, lx_thread_t *t, int sig, const lx_sigact
     u64 sp = r->rsp;
     bool alt = (a->flags & SA_ONSTACK) && t->alt_size && !(t->alt_flags & SS_DISABLE) && !on_alt(t, sp);
     if (alt) sp = t->alt_sp + t->alt_size; else sp -= 128;               /* skip the red zone */
-    u64 fp = (sp - 512) & ~63ULL;
+    u32 fpn = g_fpu_mask ? FPU_WIDE + 4 : 512;
+    u64 fp = (sp - fpn) & ~63ULL;
     u64 fr = ((fp - sizeof(lx_sigframe_t)) & ~15ULL) - 8;                 /* (rsp + 8) % 16 == 0 */
     if (!user_ok(fr)) return false;
 
-    u8 fx[512] __attribute__((aligned(64)));           /* per task: another task may deliver meanwhile */
-    fx_save(fx);
+    u8 fx[FPU_AREA] __attribute__((aligned(64)));      /* per task: another task may deliver meanwhile */
+    kmemset(fx, 0, sizeof fx);
+    fpu_save(fx);
     if (!s_mxcsr_mask) { u32 m = *(u32 *)(fx + 28); s_mxcsr_mask = m ? m : 0xFFBF; }
+
+    if (g_fpu_mask) {
+        u32 *sw = (u32 *)(fx + FP_SW);
+        kmemset(sw, 0, 48);
+        sw[0] = FP_MAGIC1; sw[1] = fpn; sw[2] = g_fpu_mask; sw[4] = FPU_WIDE;
+        *(u32 *)(fx + FPU_WIDE) = FP_MAGIC2;
+    }
 
     lx_sigframe_t f;
     kmemset(&f, 0, sizeof f);
+    f.uc.flags = g_fpu_mask ? 1 : 0;                                       /* UC_FP_XSTATE */
     f.pretcode = a->restorer;
     f.uc.ss_sp = t->alt_sp; f.uc.ss_size = t->alt_size;
     f.uc.ss_flags = t->alt_size ? (on_alt(t, r->rsp) ? SS_ONSTACK : 0) : SS_DISABLE;
@@ -193,7 +206,7 @@ static bool setup_frame(registers_t *r, lx_thread_t *t, int sig, const lx_sigact
     m->oldmask = old_mask; m->cr2 = k->addr; m->fpstate = fp;
     f.uc.sigmask = old_mask;
     fill_info(f.info, sig, k);
-    if (copy_to_user((void *)(uintptr_t)fp, fx, 512) || copy_to_user((void *)(uintptr_t)fr, &f, sizeof f)) return false;
+    if (copy_to_user((void *)(uintptr_t)fp, fx, fpn) || copy_to_user((void *)(uintptr_t)fr, &f, sizeof f)) return false;
 
     r->rsp = fr; r->rip = a->handler;
     r->rdi = (u64)sig; r->rsi = fr + 8 + sizeof(lx_ucontext_t); r->rdx = fr + 8; r->rax = 0;
@@ -398,11 +411,18 @@ i64 lx_sys_rt_sigreturn(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
     r->cs = 0x1B; r->ss = 0x23;
     t->sigmask = f.uc.sigmask & ~UNBLOCKABLE;
     if (m->fpstate) {
-        u8 fx[512] __attribute__((aligned(64)));
+        u8 fx[FPU_AREA] __attribute__((aligned(64)));
+        kmemset(fx, 0, sizeof fx);
         if (copy_from_user(fx, (const void *)(uintptr_t)m->fpstate, 512) == 0) {
             if (!s_mxcsr_mask) s_mxcsr_mask = 0xFFBF;
             *(u32 *)(fx + 24) &= s_mxcsr_mask;              /* reserved MXCSR bits would #GP */
-            fx_restore(fx);
+            u64 *head = (u64 *)(fx + 512); u32 *sw = (u32 *)(fx + FP_SW), end = 0;
+            bool wide = g_fpu_mask && sw[0] == FP_MAGIC1 && sw[4] == FPU_WIDE &&
+                        !copy_from_user(&end, (const void *)(uintptr_t)(m->fpstate + FPU_WIDE), 4) && end == FP_MAGIC2 &&
+                        !copy_from_user(fx + 512, (const void *)(uintptr_t)(m->fpstate + 512), FPU_WIDE - 512);
+            head[0] = wide ? head[0] & g_fpu_mask : 3;      /* anything else in the header would #GP */
+            for (u32 i = 1; i < 8; i++) head[i] = 0;
+            fpu_load(fx);
         }
     }
     bool bad = false;

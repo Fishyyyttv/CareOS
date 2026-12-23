@@ -50,7 +50,7 @@ if [ -f "$LXIMG" ] && [ -z "$NO_LXDISK" ]; then
   fi
 fi
 rm -f serial.log /tmp/lxqa-times
-qemu-system-x86_64 -m 4096M -smp ${CPUS:-6} -accel kvm -cpu host -cdrom careos.iso -no-reboot \
+qemu-system-x86_64 -m 4096M -smp ${CPUS:-6} -accel kvm -cpu ${QCPU:-host} -cdrom careos.iso -no-reboot \
   -serial file:serial.log -vga std -display none -machine pc,usb=off \
   "${MAINDRV[@]}" "${LXDRV[@]}" \
   -netdev user,id=net0 -device e1000,netdev=net0 \

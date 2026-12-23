@@ -13,6 +13,7 @@
 #define LOG_MAX (1u << 16)
 #endif
 #include "pure.h"
+#include "fpu.h"
 #include "lx.h"
 #include "lx_sock.h"
 #include "cred.h"
@@ -592,6 +593,7 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     if (rc) { kfree(abs); return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc; }
 
     kill_siblings(true);                          /* the point of no return */
+    { u8 clean[FPU_AREA] __attribute__((aligned(64))); fpu_fresh(clean); fpu_load(clean); }
     lx_vm_t *old = p->vm;
     p->vm = vm;
     task_set_cr3((u64)vm->dir);

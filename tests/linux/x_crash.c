@@ -28,11 +28,13 @@ static int run(int how) {
 }
 int main(void) {
     char p[300]; static char b[70000]; snprintf(p, sizeof p, "%s/.careos-crashes.txt", getenv("HOME")); unlink(p);
+    fflush(stdout); pid_t o = fork(); if (!o) { execl("/usr/bin/echo", "echo", "a private word", (char *)0); _exit(1); }
+    waitpid(o, 0, 0);
     int a = run(0), c = run(1), t = run(2), q3 = run(3), q4 = run(4);
     sleep(4);
     FILE *f = fopen(p, "r"); size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0; b[n] = 0;
     int recs = 0; for (char *q = b; (q = strstr(q, "== CareOS")); q++) recs++;
-    int ok = a == SIGABRT && c == SIGSEGV && t == SIGTERM && q3 == SIGABRT && q4 == -191 && recs == 4 && strstr(b, "signal 5 at x_crash+") && strstr(b, "signal 6 at") && strstr(b, "signal 11 at x_crash+") && strstr(b, "address 10,") && strstr(b, "reason 42");
+    int ok = a == SIGABRT && c == SIGSEGV && t == SIGTERM && q3 == SIGABRT && q4 == -191 && recs == 4 && strstr(b, "signal 5 at x_crash+") && strstr(b, "signal 6 at") && strstr(b, "signal 11 at x_crash+") && strstr(b, "address 10,") && strstr(b, "reason 42") && !strstr(b, "a private word");
     if (!ok) printf("FAIL %d %d %d %d %d, %d records:\n%.1500s\n", a, c, t, q3, q4, recs, b);
     printf(ok ? "[crash-test] good\n" : "[crash-test] bad\n"); return !ok;
 }

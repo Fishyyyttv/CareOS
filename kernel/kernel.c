@@ -3,6 +3,7 @@
  * Licensed under the GNU General Public License v3 (GPLv3).
  * Copyright (C) 2026 [Your Name]
  * ============================================================================= */
+#include "fpu.h"
 #include "kernel.h"
 #include "version.h"
 #include "ext2.h"
@@ -92,6 +93,7 @@ static void enable_sse(void) {
     cr4 |= (1u << 9);  /* set OSFXSR */
     cr4 |= (1u << 10); /* set OSXMMEXCPT */
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4));
+    fpu_init();
 }
 
 static void slog_hex64(const char *label, u64 v) {

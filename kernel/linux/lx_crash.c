@@ -17,10 +17,25 @@
 #define FILE_MAX_BYTES (128u * 1024u)
 #define NAME ".careos-crashes.txt"
 static struct { volatile u8 state; u32 pid, at, n; u64 ms; char who[32]; char t[NOTE]; } s_note[NOTES];      /* 0 free, 1 noted, 2 it died: to be written */
-static char s_tail[TAIL]; static u32 s_tailn;                                          /* what programs printed last, all of them */
+#define TAILS 6
+static struct { char who[32], t[TAIL]; u32 n, at; } s_tail[TAILS];       /* what programs printed last, each its own: one's messages are not another's business */
 static u32 s_serial;
 
-void lx_crash_output(const char *t, u32 n) { for (u32 i = 0; i < n; i++) s_tail[s_tailn++ % TAIL] = t[i]; }
+static void base_of(char *to, const char *exe) {
+    const char *b = exe; for (const char *c = exe; *c; c++) if (*c == '/' && c[1]) b = c + 1;
+    kstrncpy(to, b, 31); to[31] = 0;
+}
+/* By the program that runs now. */
+void lx_crash_output(const char *t, u32 n) {
+    static u32 at;
+    lx_thread_t *me = lx_thread_current(); if (!me) return;
+    char who[32]; base_of(who, me->proc->exe);
+    u32 k = TAILS, old = 0;
+    for (u32 i = 0; i < TAILS; i++) { if (!kstrcmp(s_tail[i].who, who)) k = i; if (s_tail[i].at < s_tail[old].at) old = i; }
+    if (k == TAILS) { k = old; s_tail[k].n = 0; kstrcpy(s_tail[k].who, who); }
+    s_tail[k].at = ++at;
+    for (u32 i = 0; i < n; i++) s_tail[k].t[s_tail[k].n++ % TAIL] = t[i];
+}
 
 static void where(char *l, u32 cap, u64 va) {
     const lx_region_t *g = lx_vm_region(lx_vm_current(), va);
@@ -32,8 +47,7 @@ static void where(char *l, u32 cap, u64 va) {
     ksprintf(l, "%s+%lx", f, n ? g->foff + (va - g->start) : va);
 }
 static void named(u32 i, const char *exe) {
-    const char *b = exe; for (const char *c = exe; *c; c++) if (*c == '/' && c[1]) b = c + 1;
-    kstrncpy(s_note[i].who, b, sizeof s_note[i].who - 1); s_note[i].who[sizeof s_note[i].who - 1] = 0;
+    base_of(s_note[i].who, exe);
 }
 /* Ended because memory ran out: no fault of its own, but gone all the same. Interrupts off. */
 void lx_crash_oom(const lx_proc_t *v, u32 mb) {
@@ -118,8 +132,11 @@ void lx_crash_write(const char *home, u32 uid, u32 gid) {
         p += ksprintf(p, "== CareOS " __DATE__ ", time %lu\n", lx_realtime_ms() / 1000);
         kmemcpy(p, s_note[i].t, s_note[i].n); p += s_note[i].n;
         p += ksprintf(p, "last printed:\n");
-        u32 have = s_tailn < TAIL ? s_tailn : TAIL;
-        for (u32 k = 0; k < have; k++) *p++ = s_tail[(s_tailn - have + k) % TAIL];
+        for (u32 q = 0; q < TAILS; q++) {
+            if (!s_tail[q].n || kstrcmp(s_tail[q].who, s_note[i].who)) continue;
+            u32 n = s_tail[q].n, have = n < TAIL ? n : TAIL;
+            for (u32 k = 0; k < have; k++) *p++ = s_tail[q].t[(n - have + k) % TAIL];
+        }
         *p++ = '\n';
         for (u32 w = 0; s_new && w < 25; w++) task_sleep_until(timer_ms() + 20);
         if (!s_new) {
