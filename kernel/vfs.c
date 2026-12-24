@@ -229,7 +229,7 @@ static fs_node_t *vfs_ext2_cache_child(fs_node_t *parent, u32 inode_num,
         child->type = FS_FILE;
         child->permissions = 0644;
         child->uid = ino.i_uid; child->gid = ino.i_gid;
-        if (ino.i_mode & 0777) child->permissions = ino.i_mode & 0777;
+        if (ino.i_mode & 0777) child->permissions = ino.i_mode & 01777;     /* 01000: a link (lx_fs_careos.c) */
         if (child->size > FS_FILE_MAX_BYTES) child->size = FS_FILE_MAX_BYTES;
     }
 

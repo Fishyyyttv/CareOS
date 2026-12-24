@@ -447,16 +447,16 @@ static int send_self(int sig, i32 code, bool thread) {
     return 0;
 }
 
-/* Phase 2, Task 2: one process per run is all there is to signal; Task 3 adds the process table. */
-/* kill(0) and kill(-1) mean this process here: there are no process groups yet. */
+/* kill(-1), everybody, means this process here. */
 i64 lx_sys_kill(u64 pid, u64 sig, u64 c, u64 d, u64 e, u64 f) {
     (void)c; (void)d; (void)e; (void)f;
     i64 p = (i64)(i32)pid;
-    if (p == 0 || p == -1 || p == (i64)cur_pid() || p == -(i64)cur_pid()) return send_self((int)sig, SI_USER, false);
+    if (p == -1 || p == (i64)cur_pid()) return send_self((int)sig, SI_USER, false);
     if (!valid_sig(sig) && sig) return -LX_EINVAL;
+    if (p <= 0) return lx_signal_group(p ? (u32)-p : lx_proc_current()->pgid, (int)sig) ? 0 : -LX_ESRCH;
     lx_kinfo_t k = { SI_USER, cur_pid(), (u32)lx_sys_getuid(0, 0, 0, 0, 0, 0), 0 };
     u64 fl = lx_irq_save();                        /* find and send as one step: no reap in between */
-    lx_proc_t *q = lx_proc_find((u32)(p < 0 ? -p : p));
+    lx_proc_t *q = lx_proc_find((u32)p);
     i64 rc = !q || q->state != LX_PS_ALIVE ? -LX_ESRCH : !sig ? 0 : lx_signal_send_proc(q, (int)sig, &k);
     lx_irq_restore(fl);
     return rc;

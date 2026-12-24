@@ -103,11 +103,33 @@ typedef struct lx_file {
     u32 refs;
     lx_node_t *node;
     u64 off;                           /* file position, or the readdir cookie */
+    bool wr;                           /* opened for writing */
     char path[LX_PATH_MAX];            /* canonical path it was opened by */
 } lx_file_t;
 lx_file_t *lx_file_new(lx_node_t *node, const char *canon);   /* takes the node reference */
 void lx_file_hold(lx_file_t *f);
 void lx_file_put(lx_file_t *f);
+
+/* Programs are told what changed (lx_notify.c). */
+#define LX_IN_MODIFY        0x002u
+#define LX_IN_ATTRIB        0x004u
+#define LX_IN_CLOSE_WRITE   0x008u
+#define LX_IN_CLOSE_NOWRITE 0x010u
+#define LX_IN_OPEN          0x020u
+#define LX_IN_MOVED_FROM    0x040u
+#define LX_IN_MOVED_TO      0x080u
+#define LX_IN_CREATE        0x100u
+#define LX_IN_DELETE        0x200u
+#define LX_IN_DELETE_SELF   0x400u
+#define LX_IN_MOVE_SELF     0x800u
+#define LX_IN_Q_OVERFLOW    0x4000u
+#define LX_IN_IGNORED       0x8000u
+#define LX_IN_ISDIR         0x40000000u
+void lx_notify(const char *path, u32 mask);
+void lx_notify_in(const char *dir, const char *name, u32 mask);
+void lx_notify_gone(const char *dir, const char *name);
+void lx_notify_moved(const char *od, const char *on, const char *nd, const char *nn, bool folder, bool over);
+int  lx_path_node(u64 upath, u32 wflags, lx_node_t **out, char canon[LX_PATH_MAX]);   /* what a program's path names, held (lx_sys_file.c) */
 
 /* File locks (lx_lock.c). */
 i64  lx_lock_fcntl(lx_file_t *fl, u32 oflags, u64 cmd, u64 up);
@@ -117,6 +139,9 @@ void lx_lock_drop(const void *owner, const lx_node_t *n);   /* a process or open
 /* Filesystems. */
 lx_node_t *lx_fs_disk_root(void);          /* NULL without the CareOS-Linux disk */
 #define LX_DEV_HOME 0x0811u
+#define LX_DEV_DEV  0x0005u
+#define LX_INO_PTMX 111u
+#define LX_INO_PTS  1000u
 lx_node_t *lx_fs_home_root(const char *name);   /* a writable folder of the disk; NULL when it takes no writes */
 int  lx_home_swap(lx_node_t *dir, const char *on, const char *nn, const lx_node_t *was, i64 mtime);   /* on takes the name nn, if that still is `was`, unchanged and open nowhere */
 int  lx_home_sync(void);                   /* all of it to the disk now */

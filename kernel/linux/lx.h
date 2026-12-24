@@ -159,6 +159,8 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #define LX_FD_EVENT  6
 #define LX_FD_EPOLL  7
 #define LX_FD_SOCK   8
+#define LX_FD_PTM    9               /* a pseudo-terminal: the end that shows it */
+#define LX_FD_PTS    10              /* and the programs' end */
 /* obj: the pipe / eventfd / epoll set (lx_pipe.c, lx_poll.c); each fd entry holds a reference. */
 /* obj for LX_FD_FILE / LX_FD_DIR: an lx_file_t (lx_vfs.h), shared by dup and fork. */
 typedef struct { u8 kind, std; u32 flags; void *obj; } lx_fd_t;
@@ -187,9 +189,25 @@ i64  lx_fd_install(u8 kind, void *obj, u32 flags);      /* new fd holding obj, o
 
 /* Pipes and eventfds (lx_pipe.c); epoll sets (lx_poll.c). */
 typedef struct lx_pipe lx_pipe_t;
+typedef struct lx_pty lx_pty_t;         /* lx_pty.c */
+void lx_pty_hold(lx_pty_t *p, bool master);
+void lx_pty_release(lx_pty_t *p, bool master);
+void lx_pty_pin(lx_pty_t *p, bool on);  /* a call is under way */
+i64  lx_pty_read(lx_pty_t *p, bool master, u32 flags, u64 ubuf, u64 n);
+i64  lx_pty_write(lx_pty_t *p, bool master, u32 flags, u64 ubuf, u64 n);
+u32  lx_pty_poll(lx_pty_t *p, bool master, bool sub);
+lx_waitq_t *lx_pty_waitq(lx_pty_t *p, bool master);
+i64  lx_pty_ioctl(lx_pty_t *p, bool master, u32 req, u64 arg);
+i64  lx_pty_open(u32 rdev, u32 flags);  /* 1: no such device of ours */
+bool lx_pty_there(u32 n, u32 *uid);
+u32  lx_pty_number(const lx_pty_t *p);
+void lx_pty_session_over(u32 sid);
 /* An eventfd, or a timerfd (timer): then `count` is expiries nobody read yet. */
 typedef struct lx_event { u32 refs; bool semaphore; u64 count; lx_waitq_t wq;
-                          bool timer, wall, armed; u32 due, every; struct lx_event *tnext; } lx_event_t;
+                          bool timer, wall, armed; u32 due, every; struct lx_event *tnext; struct lx_inotify *inotify; } lx_event_t;
+i64  lx_inotify_take(struct lx_inotify *in, u64 ubuf, u64 n);      /* lx_notify.c: `count` is events nobody read yet */
+u32  lx_inotify_unread(struct lx_inotify *in);
+void lx_inotify_free(struct lx_inotify *in);
 void lx_timer_tick(lx_event_t *e);      /* lx_timer.c; interrupts off for these four */
 void lx_timer_forget(lx_event_t *e);
 void lx_timer_arm(lx_event_t *e, u32 due);
@@ -314,6 +332,7 @@ i64  lx_console_kread(lx_console_t *c, void *kbuf, u64 n);
 typedef struct lx_proc {
     u32 refs;                         /* threads, the process table, waiters */
     u32 pid, ppid;                    /* pid = task id of its first thread */
+    u32 pgid, sid;                    /* its process group and its session */
     u8  state;                        /* LX_PS_* */
     bool root;                        /* started by linux_run: it collects the status */
     u32 session;                      /* the run it belongs to (lx_run.c), as its parent's */
@@ -385,6 +404,8 @@ void lx_crash_write(const char *home, u32 uid, u32 gid);
 void lx_group_exit(u32 word);         /* end every other thread of this process; the caller exits next */
 __attribute__((noreturn)) void lx_thread_exit(u32 code);
 lx_proc_t *lx_proc_find(u32 pid);
+u32  lx_signal_group(u32 pgid, int sig);            /* from the kernel, to every process of the group: how many (sig 0: only count) */
+bool lx_group_there(u32 pgid);
 lx_proc_t *lx_proc_get(u32 pid);                   /* held (lx_proc_put), or NULL */
 u32  lx_proc_pids(u32 *out, u32 max);              /* live processes, ascending */
 void lx_proc_set_cmdline(lx_proc_t *p, const char *const *argv);
@@ -454,7 +475,7 @@ i64 lx_sys_madvise(u64, u64, u64, u64, u64, u64);
 LX_SYS(lx_sys_mlock); LX_SYS(lx_sys_mlockall); LX_SYS(lx_sys_munlockall);
 LX_SYS(lx_sys_getpid); LX_SYS(lx_sys_getppid); LX_SYS(lx_sys_getuid); LX_SYS(lx_sys_getgid);
 LX_SYS(lx_sys_zero); LX_SYS(lx_sys_nosys_quiet); LX_SYS(lx_sys_arch_prctl); LX_SYS(lx_sys_set_tid_address);
-LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX_SYS(lx_sys_uname);
+LX_SYS(lx_sys_prlimit64); LX_SYS(lx_sys_getrlimit); LX_SYS(lx_sys_getrandom); LX_SYS(lx_sys_inotify_init); LX_SYS(lx_sys_inotify_init1); LX_SYS(lx_sys_inotify_add_watch); LX_SYS(lx_sys_inotify_rm_watch); LX_SYS(lx_sys_sendfile); LX_SYS(lx_sys_copy_file_range); LX_SYS(lx_sys_uname);
 LX_SYS(lx_sys_getresuid); LX_SYS(lx_sys_getresgid); LX_SYS(lx_sys_clock_getres); LX_SYS(lx_sys_getrusage);
 LX_SYS(lx_sys_sched_getparam); LX_SYS(lx_sys_sched_prio_max); LX_SYS(lx_sys_sched_prio_min);
 void lx_vdso_init(void); u64 lx_vdso_map(lx_vm_t *vm); const char *lx_vdso_name(lx_vm_t *vm, u64 va);
@@ -478,7 +499,7 @@ LX_SYS(lx_sys_setuid); LX_SYS(lx_sys_setgid); LX_SYS(lx_sys_sysinfo);
 LX_SYS(lx_sys_rt_sigreturn); LX_SYS(lx_sys_rt_sigpending); LX_SYS(lx_sys_rt_sigsuspend); LX_SYS(lx_sys_kill);
 LX_SYS(lx_sys_tkill); LX_SYS(lx_sys_tgkill); LX_SYS(lx_sys_rt_tgsigqueueinfo); LX_SYS(lx_sys_rt_sigqueueinfo);
 LX_SYS(lx_sys_clone); LX_SYS(lx_sys_fork); LX_SYS(lx_sys_vfork); LX_SYS(lx_sys_execve); LX_SYS(lx_sys_wait4);
-LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_setsid); LX_SYS(lx_sys_creat); LX_SYS(lx_sys_capget); LX_SYS(lx_sys_capset);
+LX_SYS(lx_sys_waitid); LX_SYS(lx_sys_gettid); LX_SYS(lx_sys_pgid); LX_SYS(lx_sys_setpgid); LX_SYS(lx_sys_own_pgid); LX_SYS(lx_sys_getsid); LX_SYS(lx_sys_setsid); LX_SYS(lx_sys_creat); LX_SYS(lx_sys_capget); LX_SYS(lx_sys_capset);
 LX_SYS(lx_sys_futex); LX_SYS(lx_sys_exit_group); LX_SYS(lx_sys_set_robust_list); LX_SYS(lx_sys_sched_getaffinity);
 LX_SYS(lx_sys_sched_yield);
 lx_fd_t *lx_fd_get(u64 fd);

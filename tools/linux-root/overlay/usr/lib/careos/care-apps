@@ -7,22 +7,29 @@ unpacked into /apps, which CareOS shows over the Linux disk (the disk's own file
 stay as they are); what belongs to which package is written down in STATE.
 A package's own scripts are not run: what they usually do is done here (settle()).
 """
-import difflib, fcntl, hashlib, http.client, io, json, lzma, marshal, os, re, shutil, ssl, struct, subprocess, sys, tarfile, threading, time, urllib.parse, zlib
+import contextlib, difflib, fcntl, hashlib, http.client, io, json, lzma, marshal, os, re, shutil, ssl, struct, subprocess, sys, tarfile, threading, time, urllib.parse, zlib
 
 APPS = "/apps"
 STATE = APPS + "/var/lib/careos"
 CACHE = APPS + "/var/cache/careos"
 BASE = "/usr/share/careos/base"
 DEBIAN = [("https://deb.debian.org/debian", "trixie", "main"), ("https://security.debian.org/debian-security", "trixie-security", "main")]
-MAKERS = {  # name: (what it is, "deb" address | "repo" address suite part package)
+MAKERS = {  # name: (what it is, "deb" address | "repo" address suite part package | "node" address)
     "discord": ("Chat, voice and video with friends", "deb", "https://discord.com/api/download?platform=linux&format=deb"),
     "spotify": ("Music", "repo", "https://repository.spotify.com", "stable", "non-free", "spotify-client"),
     "claude": ("Claude, by Anthropic", "repo", "https://downloads.claude.ai/claude-desktop/apt/stable", "stable", "main", "claude-desktop"),
+    "node": ("Node.js with npm: JavaScript, Next.js and the like", "node", "https://nodejs.org/dist"),
     "vscode": ("Visual Studio Code", "deb", "https://update.code.visualstudio.com/latest/linux-deb-x64/stable"),
     "chrome": ("Google Chrome", "deb", "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"),
     "signal": ("Private messages", "repo", "https://updates.signal.org/desktop/apt", "xenial", "main", "signal-desktop"),
 }
-ALSO = {"spotify-client": "spotify", "claude-desktop": "claude", "code": "vscode", "google-chrome": "chrome", "google-chrome-stable": "chrome", "signal-desktop": "signal"}
+ALSO = {"spotify-client": "spotify", "claude-desktop": "claude", "code": "vscode", "google-chrome": "chrome", "google-chrome-stable": "chrome", "signal-desktop": "signal",
+        **dict.fromkeys(("nodejs", "npm", "npx", "nextjs", "next.js", "javascript"), "node"), **dict.fromkeys(("pip3", "python-pip"), "pip"), **dict.fromkeys(("g++", "c", "c++", "cc", "make", "build-essential"), "gcc"),
+        "golang": "go", "rustc": "rust", "cargo": "rust", "javac": "java", "jdk": "java"}
+SETS = {  # what people call it: Debian's packages for it, the one that has its name first
+    "pip": ["python3-pip", "python3-venv"], "gcc": ["gcc", "g++", "make", "libc6-dev"], "go": ["golang-go"], "rust": ["cargo", "rustc", "gcc", "libc6-dev"],
+    "java": ["default-jdk-headless"], "php": ["php-cli"], "lua": ["lua5.4"], "haskell": ["ghc"],
+}
 WEB = {"figma": "https://www.figma.com", "chatgpt": "https://chatgpt.com", "netflix": "https://www.netflix.com", "youtube": "https://www.youtube.com", "whatsapp": "https://web.whatsapp.com", "notion": "https://www.notion.so"}
 # CareOS does these itself, or no program on CareOS needs them.
 OURS = set("""adduser alsa-topology-conf alsa-ucm-conf apparmor apt at-spi2-core base-passwd dbus dbus-user-session dbus-x11 dconf-gsettings-backend dconf-service
@@ -273,6 +280,8 @@ class System:
         name, op, want = d
         if name in OURS or name in self.have and fits(self.have[name], op, want):
             return True
+        if op == "=" and name in ("libc6", "libc-bin") and name in self.base and self.have[name].rpartition("-")[0] == want.rpartition("-")[0]:
+            return True                                        # headers of the same C library, repaired more lately than the disk's
         return any(not op or v and fits(v, op, want) for v in self.gives.get(name, []))
 
 
@@ -335,6 +344,30 @@ class Deb:
         return tarfile.open(fileobj=f, mode={"tar": "r|", "xz": "r|xz", "gz": "r|gz", "bz2": "r|bz2"}.get(kind, "r|"))
 
 
+class Node:
+    """Node.js as its makers pack it: a folder with bin, lib and include, which go into /usr."""
+    scripts = {}
+
+    def __init__(self, path):
+        self.path = path
+
+    @contextlib.contextmanager
+    def tar(self, part):
+        with tarfile.open(self.path, "r|xz") as t:
+            yield self.Members(t)
+
+    class Members:
+        def __init__(self, t):
+            self.t, self.extractfile = t, t.extractfile
+
+        def __iter__(self):
+            for m in self.t:
+                m.name = m.name.partition("/")[2]
+                if m.name.split("/")[0] in ("bin", "lib", "include") and not m.islnk():
+                    m.name = "usr/" + m.name
+                    yield m
+
+
 def place(name, seen):
     """Where a package's file goes: links among the folders are followed as programs would, then /apps in front."""
     name = os.path.normpath("/" + name).lstrip("/")
@@ -390,8 +423,6 @@ def unpack(deb, was, log):
                 if head[:4] == b"\x7fELF" and m.mode & 0o111 and len(head) == 20:
                     if head[4] == 1:
                         odd.add(("32", at))
-                    elif struct.unpack("<H", head[16:18])[0] == 2:
-                        odd.add(("fixed", at))
             os.replace(new, to)
             files.append(at)
             if not m.isfile():
@@ -483,10 +514,33 @@ def opens():
     write(APPS + "/usr/local/share/applications/mimeinfo.cache", "[MIME Cache]\n" + "".join(f"{k}={';'.join(v)};\n" for k, v in sorted(kinds.items())))
 
 
+def extras(name):
+    """Small things a package lacks here."""
+    if name != "node":
+        return []
+    at = "/usr/lib/node_modules/npm/npmrc"                     # npm install -g: into the person's own folder, no password
+    write(APPS + at, "prefix=${HOME}/.local\nfund=false\nupdate-notifier=false\n")
+    return [at]
+
+
+def tend():
+    """What every disk is to have, also one made before it was thought of."""
+    for at, text, mode in (("/etc/pip.conf", "[global]\nbreak-system-packages = true\ndisable-pip-version-check = true\n", 0o644),        # pip install: into the person's own folder
+                           ("/usr/lib/command-not-found", '#!/bin/sh\nexec /careos/System/linux/command-not-found "$@"\n', 0o755)):
+        try:
+            with open(at) as f:
+                if f.read() == text:
+                    continue
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(APPS + at), exist_ok=True)
+        write(APPS + at, text); os.chmod(APPS + at, mode)
+
+
 def settle(files):
     """Lists and caches that depend on what is there."""
     print("Finishing...", end="", flush=True)
-    opens()
+    opens(); tend()
     os.makedirs(APPS + "/etc", exist_ok=True)
     run("ldconfig", "-X", "-C", APPS + "/etc/ld.so.cache")
     if any(f.startswith("/usr/share/glib-2.0/schemas/") for f in files):
@@ -583,7 +637,7 @@ class Plan:
                 self.s.add(n, e[0], e[5])
                 todo.append((n, e[4]))
 
-    def named(self, word, renew=False):
+    def named(self, word, renew=False, inner=()):
         """What the person typed."""
         if word.endswith((".rpm", ".pkg.tar.zst", ".tar.gz", ".tar.xz", ".AppImage", ".flatpak", ".snap", ".exe", ".msi", ".dmg", ".pkg")):
             raise Stop(f"{word.rpartition('/')[2]} is not for CareOS. Where a site offers several, take the .deb.")
@@ -592,11 +646,18 @@ class Plan:
         if word.endswith(".deb") or "/" in word or word.startswith("~"):
             return self.from_file(here(word), "file")
         w = word.lower()
-        w = ALSO.get(w, w)
+        w = w if w in inner else ALSO.get(w, w)
         if w in WEB and w not in self.debian:
             raise Stop(f"{word} has no program for Linux, but it works in Firefox: {WEB[w]}")
+        if w in SETS and w not in inner:
+            for n in SETS[w]:
+                if n not in self.new:
+                    self.named(n, renew, SETS[w])
+            return
         if w in MAKERS:
             how = MAKERS[w]
+            if how[1] == "node":
+                return self.from_node(how[2])
             if how[1] == "deb":
                 return self.from_web(how[2], "maker:" + w, word)
             self.repos[w] = index([how[2:5]], "maker-" + w, 0 if renew else 3600)
@@ -611,6 +672,24 @@ class Plan:
         if w in self.s.base and vercmp(e[0], self.s.have[w]) <= 0:
             return say(f"{word} is part of CareOS already.")
         self.take(w, e, None, False, "")
+
+    def from_node(self, base):
+        """The newest version that is looked after for years (LTS)."""
+        r, _ = ask(base + "/index.json")
+        v = next((x["version"] for x in json.loads(r.read()) if x.get("lts") and "linux-x64" in x.get("files", ())), "")
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", v):
+            raise Stop("Node.js is not where its makers used to keep it.")
+        old = self.s.pkgs.get("node")
+        d, url, name = None, f"{base}/{v}/node-{v}-linux-x64.tar.xz", f"node-{v}-linux-x64.tar.xz"
+        if not old or old.get("partial") or old["version"] != v[1:]:
+            r, _ = ask(f"{base}/{v}/SHASUMS256.txt")
+            sums = dict(reversed(l.split()) for l in r.read().decode().splitlines() if len(l.split()) == 2)
+            if name not in sums:
+                raise Stop("Node.js came without a checksum, so it was not used.")
+            to = f"{CACHE}/node.tar.xz"
+            fetch(url, to, "Node.js " + v[1:], sums[name])
+            d = Node(to)
+        self.take("node", (v[1:], "", url, 0, "", f"nodejs (= {v[1:]}), npm (= {v[1:]})", MAKERS["node"][0]), d, False, "maker:node")
 
     def from_web(self, url, src, what):
         to = f"{CACHE}/download-{zlib.crc32(url.encode()):08x}.deb"
@@ -665,7 +744,7 @@ class Plan:
             with open(f"{STATE}/pkgs/{n}.files", "w") as l:
                 files, o = unpack(deb, now["files"], lambda f: (l.write(f + "\n"), l.flush()))
             now["files"] = files + alternatives(deb)
-            now["files"] += launchers(now)
+            now["files"] += launchers(now) + extras(n)
             now["partial"] = now["had"] = False
             note(now)
             os.unlink(f"{STATE}/pkgs/{n}.files")
@@ -683,7 +762,7 @@ class Plan:
                 say(f"{n} {self.s.pkgs[n]['version']} is installed." + (" You find it in Home." if shown else f" Type {' or '.join(cmds[:3])} to use it." if cmds else ""))
         bad = [(k, f) for k, f in odd if re.match(r"/usr/s?bin/|/opt/", f)]
         if bad:
-            say(f"Note: {bad[0][1].rpartition('/')[2]} is " + ("a 32-bit program" if bad[0][0] == "32" else "built in an old way (at a fixed address)") + ", which CareOS cannot start yet.")
+            say(f"Note: {bad[0][1].rpartition('/')[2]} is a 32-bit program, which CareOS cannot start.")
 
 
 def orphans(s):
@@ -702,8 +781,9 @@ def orphans(s):
 
 def remove(s, names):
     gone = []
+    names = [n for w in names for n in ([m for m in SETS[k] if m in s.pkgs and not s.pkgs[m]["auto"]] or [w] if (k := ALSO.get(w.lower(), w.lower())) in SETS else [w])]
     for word in names:
-        w = ALSO.get(word.lower(), word.lower())
+        w = word.lower() if word.lower() in s.pkgs else ALSO.get(word.lower(), word.lower())
         n = MAKERS[w][5] if w in MAKERS and MAKERS[w][1] == "repo" else next((p["name"] for p in s.pkgs.values() if p["src"] == "maker:" + w), w)
         if n in s.pkgs:
             users = [p["name"] for p in s.pkgs.values() if p["name"] != n and p["name"] not in names and any(len(a) == 1 and a[0][0] == n for a in deps(p["needs"]))]
@@ -749,6 +829,9 @@ def update(s, names):
             continue
         if src.startswith("maker:"):
             m = MAKERS.get(src[6:])
+            if m and m[1] == "node":
+                plan.named(src[6:], True)
+                continue
             if m and m[1] == "deb":
                 try:                                           # the same address in the end: the same version
                     r, end = ask(m[2], "HEAD")
@@ -826,7 +909,7 @@ def main(a):
         clear(s, [])
         say("Done.")
     elif verb == "update":
-        update(s, [ALSO.get(x, x) for x in rest])
+        update(s, [n for x in rest for n in SETS.get(ALSO.get(x, x), [ALSO.get(x, x)])])
     elif verb == "search":
         if not rest:
             raise Stop("Look for what? For example: care search paint")
@@ -843,7 +926,7 @@ def main(a):
             if w in MAKERS:
                 say(f"{w}: {MAKERS[w][0]}. From its maker, {urllib.parse.urlparse(MAKERS[w][2]).hostname}.")
             else:
-                e = index(DEBIAN, "debian").get(w)
+                e = index(DEBIAN, "debian").get(SETS.get(w, [w])[0])
                 say(f"{w} {e[0]}: {e[6]}. From Debian, {size(e[3])} to download." if e else f"There is no app called {w}.")
     else:
         raise Stop("install, remove, update, search, list or info?")

@@ -3,6 +3,7 @@
  * reference counts and the mount table. */
 #include "lx.h"
 #include "lx_vfs.h"
+#include "lx_side.h"
 
 static inline u64 irq_save(void) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); return f; }
 static inline void irq_restore(u64 f) { if (f & 0x200) __asm__ volatile ("sti" ::: "memory"); }
@@ -67,6 +68,7 @@ void lx_file_put(lx_file_t *f) {
     irq_restore(i);
     if (left) return;
     lx_lock_drop(f, 0);
+    lx_notify(f->path, (f->wr ? LX_IN_CLOSE_WRITE : LX_IN_CLOSE_NOWRITE) | (f->node->type == LX_NT_DIR ? LX_IN_ISDIR : 0));
     lx_node_put(f->node);
     kfree(f);
 }
@@ -279,6 +281,7 @@ void lx_vfs_init(void) {
     lx_mount("/dev/shm", lx_fs_tmp_new(01777, 0, 0));
     lx_node_t *home = lx_fs_home_root("home"), *su = lx_fs_home_root("root");
     lx_mount("/home", home ? home : lx_fs_tmp_new(0755, 0, 0));
+    lx_side_init(home ? lx_fs_home_root("side") : 0);
     lx_mount("/root", su ? su : lx_fs_tmp_new(0700, 0, 0));
     lx_mount("/dev", lx_fs_dev_new());
     lx_mount("/proc", lx_fs_proc_new());

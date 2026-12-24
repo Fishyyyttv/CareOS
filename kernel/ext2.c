@@ -917,6 +917,18 @@ static int write_data_impl(u32 ino_num, u32 off, const void *buf, u32 len) {
 }
 
 /* Update permission bits (low 12) and owner of an inode, preserving the type. */
+u32 ext2_volume_id(void) {
+    if (!ext2_ready) return 0;
+    u32 h = 2166136261u ^ sb.s_inodes_count;
+    for (u32 i = 0; i < sizeof sb.s_uuid; i++) h = (h ^ sb.s_uuid[i]) * 16777619u;
+    return h ? h : 1;
+}
+int ext2_set_generation(u32 ino_num, u32 gen) {
+    ext2_inode_t inode;
+    if (ext2_read_inode(ino_num, &inode) != 0) return -1;
+    inode.i_generation = gen;
+    return write_inode(ino_num, &inode);
+}
 int ext2_set_attrs(u32 ino_num, u32 mode_bits, u32 uid, u32 gid) {
     ext2_inode_t inode;
     if (ext2_read_inode(ino_num, &inode) != 0) return -1;

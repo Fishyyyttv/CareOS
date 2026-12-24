@@ -10,9 +10,13 @@
  * already is read directly, with interrupts off.
  *
  * A CareOS file's place in memory is used again after it: a node here knows the
- * file by its id too, and an open file that was deleted says ESTALE. */
+ * file by its id too, and an open file that was deleted says ESTALE.
+ *
+ * CareOS knows no links: one that a program makes is a file with the name it
+ * leads to in it, and mode bit 01000. Some folders are elsewhere: lx_side.c. */
 #include "lx.h"
 #include "lx_vfs.h"
+#include "lx_side.h"
 #include "pageref.h"
 #include "../ext2.h"
 
@@ -21,7 +25,7 @@
 #define KEPT     512u                                     /* nodes; past that those nobody has go */
 #define DEEP     14u                                      /* folders in folders (homefs keeps 16) */
 
-typedef struct cnode { lx_node_t n; fs_node_t *f; u32 id; struct cnode *next; } cnode_t;
+typedef struct cnode { lx_node_t n; fs_node_t *f; u32 id; lx_node_t *side; struct cnode *next; } cnode_t;
 #define C(n) ((cnode_t *)(n))
 static cnode_t *s_map[BRIDGE]; static u32 s_count;
 
@@ -31,6 +35,7 @@ static inline void irq_restore(u64 f) { if (f & 0x200) __asm__ volatile ("sti" :
 static const lx_node_ops_t care_ops;
 
 static u64 ino_of(const fs_node_t *f) { return f->inode_num ? f->inode_num : 0x100000000ull + f->id; }
+static bool is_link(const fs_node_t *f) { return f->type == FS_FILE && (f->permissions & 01000); }
 static bool here(const cnode_t *c) { return c->f->id == c->id; }
 static bool loaded(const fs_node_t *d) { return !d->inode_num || d->children_loaded; }
 
@@ -49,18 +54,21 @@ static void refresh(cnode_t *c) {
     fs_node_t *f = c->f;
     if (!here(c)) return;
     c->n.size = f->type == FS_FILE ? f->size : 4096;
-    c->n.mode = f->permissions & 0777;
+    c->n.mode = c->n.type == LX_NT_LNK ? 0777 : f->permissions & 0777;
     c->n.uid = f->uid; c->n.gid = f->gid;
     c->n.atime = c->n.mtime = c->n.ctime = f->mtime;
 }
 static void tidy(void) {
+    lx_node_t *side = 0;
     for (u32 b = 0; b < BRIDGE; b++) for (cnode_t **p = &s_map[b]; *p;) {
         cnode_t *c = *p;
         if (c->n.refs) { p = &c->next; continue; }
+        if (c->side) { if (side) { p = &c->next; continue; } side = c->side; }      /* one at a time */
         *p = c->next; s_count--;
         if (c->n.name) kfree(c->n.name);
         kfree(c);
     }
+    if (side) lx_node_put(side);
 }
 /* The node of f, held; NULL: no memory, or f is not id any more. */
 static lx_node_t *wrap(fs_node_t *f, u32 id) {
@@ -80,7 +88,7 @@ static lx_node_t *wrap(fs_node_t *f, u32 id) {
         c = fresh; fresh = 0;
         c->f = f; c->id = id;
         c->n.cached = true;                               /* refs 0: nobody has it; the table does */
-        c->n.type = f->type == FS_DIR ? LX_NT_DIR : LX_NT_REG;
+        c->n.type = f->type == FS_DIR ? LX_NT_DIR : is_link(f) ? LX_NT_LNK : LX_NT_REG;
         c->n.nlink = f->type == FS_DIR ? 2 : 1;
         c->n.ino = ino_of(f); c->n.dev = CARE_DEV;
         c->n.ops = &care_ops;
@@ -93,7 +101,7 @@ static lx_node_t *wrap(fs_node_t *f, u32 id) {
 }
 
 /* ── asked by programs, done by the desktop ───────────────────────────────── */
-enum { OP_LOAD, OP_DATA, OP_WRITE, OP_SIZE, OP_MAKE, OP_GONE, OP_MOVE, OP_ATTR, OP_SYNC };
+enum { OP_LOAD, OP_DATA, OP_WRITE, OP_SIZE, OP_MAKE, OP_GONE, OP_MOVE, OP_ATTR, OP_SYNC, OP_GEN, OP_NUMBER };
 enum { ASKED = 1, DOING };
 typedef struct {
     u32 op, state; volatile bool done; int tid; i64 rc;
@@ -138,7 +146,7 @@ static i64 make(ask_t *o, fs_node_t *d) {
     if (d->child_count >= FS_DIR_MAX || !vfs_nodes_free() || !vfs_room(d, 128, 0)) return -LX_ENOSPC;
     fs_node_t *f = o->dir ? vfs_mkdir(d, o->name) : vfs_mkfile(d, o->name);
     if (!f) return -LX_ENOSPC;
-    f->uid = o->uid; f->gid = o->gid; f->permissions = o->mode & 0777;
+    f->uid = o->uid; f->gid = o->gid; f->permissions = o->mode & 01777;
     if (f->inode_num) ext2_set_attrs(f->inode_num, f->permissions, f->uid, f->gid);
     o->f = f; o->id = f->id;
     files_outside(d, 0);
@@ -167,6 +175,11 @@ static i64 move(ask_t *o, fs_node_t *d, fs_node_t *to) {
 }
 static i64 carry_out(ask_t *o) {
     if (o->op == OP_SYNC) { vfs_home_settle(); return 0; }
+    if (o->op == OP_GEN || o->op == OP_NUMBER) {          /* n: the inode; off: the number to give it */
+        ext2_inode_t in;
+        if (o->op == OP_NUMBER) return ext2_set_generation(o->n, (u32)o->off) ? -LX_EIO : 0;
+        return ext2_read_inode(o->n, &in) || (in.i_mode & 0xF000u) != 0x4000u || !in.i_links_count ? -1 : (i64)in.i_generation;
+    }
     if (!here(o->a) || (o->b && !here(o->b))) return -LX_ESTALE;
     fs_node_t *f = o->a->f;
     if (o->op != OP_LOAD && o->op != OP_DATA) s_seen = true;
@@ -189,7 +202,7 @@ static void perform(ask_t *o) {
     vfs_home_batch(true);                                 /* the small store is written as a whole: not for every piece */
     o->rc = carry_out(o);
     vfs_home_batch(false);
-    u64 fl = irq_save(); refresh(o->a); irq_restore(fl);
+    if (o->a) { u64 fl = irq_save(); refresh(o->a); irq_restore(fl); }
 }
 bool lx_care_tick(bool desktop) {
     if (desktop) s_desktop = true;
@@ -202,7 +215,7 @@ bool lx_care_tick(bool desktop) {
         s_nask--; for (u32 i = 0; i < s_nask; i++) s_ask[i] = s_ask[i + 1];
         irq_restore(fl);
         perform(o);
-        if (o->op != OP_LOAD && o->op != OP_DATA) { s_last = timer_ms(); if (!s_first) s_first = s_last ? s_last : 1; }
+        if (o->op != OP_LOAD && o->op != OP_DATA && o->op != OP_GEN) { s_last = timer_ms(); if (!s_first) s_first = s_last ? s_last : 1; }
         int tid = o->tid;
         fl = irq_save(); o->done = true; task_wake(tid); irq_restore(fl);      /* o is gone from here on */
     }
@@ -261,7 +274,7 @@ static int c_truncate(lx_node_t *n, u64 size) {
     ask_t o; kmemset(&o, 0, sizeof o); o.op = OP_SIZE; o.a = C(n); o.off = size;
     return (int)ask(&o);
 }
-static int c_lookup(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) {
+static int c_find(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) {
     cnode_t *c = C(dir); fs_node_t *d = c->f, *f = 0; char nm[FS_NAME_MAX]; u32 id = 0;
     if (len >= FS_NAME_MAX) return -LX_ENAMETOOLONG;
     kmemcpy(nm, name, len); nm[len] = 0;
@@ -279,6 +292,24 @@ static int c_lookup(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) 
     *out = wrap(f, id);
     return *out ? 0 : f->id != id ? -LX_ENOENT : -LX_ENOMEM;
 }
+i64 lx_care_generation(u32 ino) {
+    ask_t o; kmemset(&o, 0, sizeof o); o.op = OP_GEN; o.n = ino;
+    return ask(&o);
+}
+static u32 generation(const cnode_t *c) { i64 g = c->n.ino >> 32 ? 0 : lx_care_generation((u32)c->n.ino); return g < 0 ? 0 : (u32)g; }
+static int c_lookup(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) {
+    int rc = c_find(dir, name, len, out);
+    if (rc || (*out)->type != LX_NT_DIR || !lx_side_maybe((*out)->ino)) return rc;
+    cnode_t *c = C(*out); lx_node_t *s, *old = 0;
+    u64 fl = irq_save(); if ((s = c->side) && s->nlink) lx_node_hold(s); else s = 0; irq_restore(fl);
+    if (!s) {
+        if (!(s = lx_side_get(c->n.ino, generation(c)))) return 0;
+        fl = irq_save(); old = c->side; c->side = lx_node_hold(s); irq_restore(fl);
+        if (old) lx_node_put(old);
+    }
+    lx_node_put(*out); *out = s;
+    return 0;
+}
 static int c_readdir(lx_node_t *dir, u64 *cookie, char name[LX_NAME_MAX + 1], u64 *ino, u8 *dtype) {
     cnode_t *c = C(dir); fs_node_t *d = c->f;
     if (!loaded(d)) { ask_t o; kmemset(&o, 0, sizeof o); o.op = OP_LOAD; o.a = c; o.name = ""; i64 rc = ask(&o); if (rc) return (int)rc; }
@@ -286,7 +317,7 @@ static int c_readdir(lx_node_t *dir, u64 *cookie, char name[LX_NAME_MAX + 1], u6
     if (!here(c)) r = 0;
     else if (i < 2) { kstrncpy(name, i ? ".." : ".", LX_NAME_MAX); *ino = ino_of(i && d->parent ? d->parent : d); *dtype = LX_DT_DIR; }
     else if (i - 2 >= d->child_count) r = 0;
-    else { fs_node_t *f = d->children[i - 2]; kstrncpy(name, f->name, LX_NAME_MAX); *ino = ino_of(f); *dtype = f->type == FS_DIR ? LX_DT_DIR : LX_DT_REG; }
+    else { fs_node_t *f = d->children[i - 2]; kstrncpy(name, f->name, LX_NAME_MAX); *ino = ino_of(f); *dtype = f->type == FS_DIR ? LX_DT_DIR : is_link(f) ? LX_DT_LNK : LX_DT_REG; }
     irq_restore(fl);
     if (r) (*cookie)++;
     return r;
@@ -330,8 +361,46 @@ static int make_one(lx_node_t *dir, const char *name, u32 mode, const cred_t *c,
     if ((rc = (int)ask(&o)) || !out) return rc;
     return (*out = wrap(o.f, o.id)) ? 0 : -LX_ENOMEM;
 }
+static int remove_one(lx_node_t *dir, const char *name, bool folder);
 static int c_create(lx_node_t *dir, const char *name, u32 mode, const cred_t *c, lx_node_t **out) { return make_one(dir, name, mode, c, false, out); }
-static int c_mkdir(lx_node_t *dir, const char *name, u32 mode, const cred_t *c) { return make_one(dir, name, mode, c, true, 0); }
+static int c_mkdir(lx_node_t *dir, const char *name, u32 mode, const cred_t *c) {
+    lx_node_t *n = 0, *t = 0;
+    bool cargo = !kstrcmp(name, "target") && !c_find(dir, "Cargo.toml", 10, &t);
+    if (t) lx_node_put(t);
+    int rc = make_one(dir, name, mode, c, true, &n);
+    if (rc || !lx_side_wanted(name, cargo)) { if (n) lx_node_put(n); return rc; }
+    u32 gen = 0; net_random((u8 *)&gen, sizeof gen); gen |= 1;
+    if (!(n->ino >> 32)) {
+        ask_t o; kmemset(&o, 0, sizeof o); o.op = OP_NUMBER; o.n = (u32)n->ino; o.off = gen;
+        if (ask(&o)) gen = 0;
+    }
+    if (gen) lx_side_new(n->ino, gen, mode, c);           /* if it cannot be: a folder like any other */
+    lx_node_put(n);
+    return 0;
+}
+/* What dir has by this name is about to go: is it empty elsewhere too? */
+static int vacate(lx_node_t *dir, const char *name) {
+    lx_node_t *n; int rc = 0;
+    if (c_find(dir, name, (u32)kstrlen(name), &n)) return 0;
+    if (n->type == LX_NT_DIR && lx_side_maybe(n->ino)) rc = lx_side_remove(n->ino, generation(C(n)));
+    lx_node_put(n);
+    return rc;
+}
+static int c_symlink(lx_node_t *dir, const char *name, const char *target, const cred_t *c) {
+    lx_node_t *n; u32 l = (u32)kstrlen(target);
+    int rc = make_one(dir, name, 01777, c, false, &n);
+    if (rc) return rc;
+    i64 r = c_write(n, 0, target, l);
+    lx_node_put(n);
+    if (r != (i64)l) { remove_one(dir, name, false); return r < 0 ? (int)r : -LX_ENOSPC; }
+    return 0;
+}
+static int c_readlink(lx_node_t *n, char *buf, u32 cap) {
+    if (n->type != LX_NT_LNK) return -LX_EINVAL;
+    i64 r = c_read(n, 0, buf, cap - 1);
+    if (r >= 0) buf[r] = 0;
+    return (int)r;
+}
 static int remove_one(lx_node_t *dir, const char *name, bool folder) {
     int rc = may_name(dir, name);
     if (rc) return rc;
@@ -339,11 +408,12 @@ static int remove_one(lx_node_t *dir, const char *name, bool folder) {
     return (int)ask(&o);
 }
 static int c_unlink(lx_node_t *dir, const char *name) { return remove_one(dir, name, false); }
-static int c_rmdir(lx_node_t *dir, const char *name) { return remove_one(dir, name, true); }
+static int c_rmdir(lx_node_t *dir, const char *name) { int rc = may_name(dir, name); if (!rc) rc = vacate(dir, name); return rc ? rc : remove_one(dir, name, true); }
 static int c_rename(lx_node_t *od, const char *on, lx_node_t *nd, const char *nn, u32 flags) {
     if (flags & ~1u) return -LX_EINVAL;
     int rc = may_name(od, on);
     if (!rc) rc = may_name(nd, nn);
+    if (!rc && !(flags & 1)) rc = vacate(nd, nn);
     if (rc) return rc;
     ask_t o; kmemset(&o, 0, sizeof o); o.op = OP_MOVE; o.a = C(od); o.b = C(nd); o.name = on; o.to = nn; o.flags = flags;
     return (int)ask(&o);
@@ -360,7 +430,7 @@ static int c_sync(lx_node_t *n) { ask_t o; kmemset(&o, 0, sizeof o); o.op = OP_S
 static const lx_node_ops_t care_ops = {
     .read = c_read, .write = c_write, .lookup = c_lookup, .readdir = c_readdir, .getpage = c_getpage, .access = c_access,
     .create = c_create, .mkdir = c_mkdir, .unlink = c_unlink, .rmdir = c_rmdir, .rename = c_rename,
-    .truncate = c_truncate, .setattr = c_setattr, .sync = c_sync,
+    .truncate = c_truncate, .setattr = c_setattr, .symlink = c_symlink, .readlink = c_readlink, .sync = c_sync,
 };
 
 lx_node_t *lx_fs_careos_root(void) {

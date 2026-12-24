@@ -264,12 +264,20 @@ i64 lx_sys_ioctl(u64 fd, u64 req, u64 arg, u64 d, u64 e, u64 f) {
         i32 n = (i32)lx_pipe_unread(x);
         return copy_to_user((void *)(uintptr_t)arg, &n, 4) ? -LX_EFAULT : 0;
     }
+    if (req == 0x541B && x->kind == LX_FD_EVENT && x->obj && ((lx_event_t *)x->obj)->inotify) {
+        i32 n = (i32)lx_inotify_unread(((lx_event_t *)x->obj)->inotify);
+        return copy_to_user((void *)(uintptr_t)arg, &n, 4) ? -LX_EFAULT : 0;
+    }
     if (x->kind == LX_FD_SOCK && (req == 0x541B || req == 0x5421)) {                    /* FIONREAD, FIONBIO */
         lx_sock_t *s = (lx_sock_t *)x->obj;
         i32 v = req == 0x541B ? (i32)s->ops->unread(s) : 0;
         if (req == 0x541B) return copy_to_user((void *)(uintptr_t)arg, &v, 4) ? -LX_EFAULT : 0;
         if (copy_from_user(&v, (const void *)(uintptr_t)arg, 4)) return -LX_EFAULT;
         s->nonblock = v != 0; return 0;
+    }
+    if (x->kind == LX_FD_PTM || x->kind == LX_FD_PTS) {
+        lx_pty_t *p = (lx_pty_t *)x->obj; bool m = x->kind == LX_FD_PTM;
+        i64 r = lx_pty_ioctl(p, m, (u32)req, arg); if (r != -LX_ENOTTY) return r;
     }
     if (x->kind == LX_FD_SOCK) { i64 r = lx_netif_ioctl(req, arg); if (r != -LX_ENOTTY) return r; }
     if (req == 0x5421) {                                                                 /* FIONBIO */

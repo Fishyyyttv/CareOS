@@ -1,0 +1,9 @@
+#!/bin/sh
+# care, sudo and apt among Linux programs (VS Code's terminal, a script). What changes the
+# computer asks for the password, and that is done by CareOS's own Terminal.
+me=${0##*/}
+[ "$me" = care ] && [ "$1" = apt ] && shift
+case "$1" in search|list|info|show) exec python3 /careos/System/linux/care-apps "$@";; esac
+[ $# = 0 ] && { echo "care install <app> puts an app on this computer. Type it in CareOS's Terminal."; exit 0; }
+echo "That needs your password, so type it in CareOS's own Terminal: $me $*" >&2
+exit 1

@@ -184,7 +184,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [111] = lx_sys_own_pgid,
     [112] = lx_sys_setsid,
     [121] = lx_sys_pgid,
-    [124] = lx_sys_pgid,
+    [124] = lx_sys_getsid,
     [9]   = lx_sys_mmap,
     [10]  = lx_sys_mprotect,
     [11]  = lx_sys_munmap,
@@ -265,7 +265,9 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [14]  = lx_sys_rt_sigprocmask,
     [16]  = lx_sys_ioctl,
     [20]  = lx_sys_writev,
-    [40]  = lx_sys_nosys_quiet, /* sendfile: callers fall back to read+write */
+    [40]  = lx_sys_sendfile,      [326] = lx_sys_copy_file_range,
+    [253] = lx_sys_inotify_init,  [294] = lx_sys_inotify_init1, [254] = lx_sys_inotify_add_watch, [255] = lx_sys_inotify_rm_watch,
+    [203] = lx_sys_zero,          /* sched_setaffinity: CareOS spreads the work itself */
     [39]  = lx_sys_getpid,
     [63]  = lx_sys_uname,
     [96]  = lx_sys_gettimeofday,

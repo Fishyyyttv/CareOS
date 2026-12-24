@@ -16,7 +16,7 @@
 #define SYNTH_DEV_ETC  0x0018u     /* CareOS's /etc files */
 
 enum {                              /* what a node is */
-    K_FILE = 1, K_LINK, K_DEVNULL, K_DEVZERO, K_DEVFULL, K_DEVRAND, K_DEVTTY,
+    K_FILE = 1, K_LINK, K_DEVNULL, K_DEVZERO, K_DEVFULL, K_DEVRAND, K_DEVTTY, K_DEVPTY, K_DEVPTS,
     K_DEVROOT, K_PROCROOT, K_PID, K_PIDFD, K_PIDTASK, K_PSYS, K_PSYSK, K_PSYSVM, K_PSYSFS, K_PSYSINO, K_PNET,
     K_SYSROOT, K_SYSDEVICES, K_SYSSYSTEM, K_SYSCLASS, K_SYSNET, K_SYSIF, K_SYSCPU, K_EMPTY, K_ETC,
 };
@@ -112,13 +112,15 @@ static const dent_t dev_ents[] = {
     { "stdout",  LX_NT_LNK, K_LINK, 0, "/proc/self/fd/1" },
     { "stderr",  LX_NT_LNK, K_LINK, 0, "/proc/self/fd/2" },
     { "shm",     LX_NT_DIR, K_EMPTY, 0, 0 },                       /* a tmpfs mounted over it */
+    { "ptmx",    LX_NT_CHR, K_DEVPTY, 0x502, 0 },                  /* number 11: LX_INO_PTMX */
+    { "pts",     LX_NT_DIR, K_DEVPTS, 0, 0 },
 };
 #define NDEV (sizeof dev_ents / sizeof dev_ents[0])
 
 static lx_node_t *dev_node(u32 i) {
     const dent_t *e = &dev_ents[i];
     if (e->type == LX_NT_LNK) return link_to(SYNTH_DEV_DEV, 100 + i, e->target);
-    snode_t *s = snew(e->type, e->kind, e->type == LX_NT_DIR ? 01777 : e->kind == K_DEVTTY ? 0666 : 0666, SYNTH_DEV_DEV, 100 + i);
+    snode_t *s = snew(e->type, e->kind, e->kind == K_DEVPTS ? 0755 : e->type == LX_NT_DIR ? 01777 : e->kind == K_DEVTTY ? 0666 : 0666, SYNTH_DEV_DEV, 100 + i);
     if (s && e->type == LX_NT_CHR) { s->n.rdev = e->rdev; s->n.ops = &dev_ops; }
     return s ? &s->n : 0;
 }
@@ -269,7 +271,7 @@ static void gen_pidstat(tb_t *t, lx_proc_t *p) {
     u64 rss = vm ? lx_vm_rss_pages(vm) : 0, vsz = vm ? vm_size(vm) : 0;
     if (vm) lx_vm_put(vm);
     tb_u(t, p->pid); tb_s(t, " ("); put_comm(t, p); tb_s(t, ") R "); tb_u(t, p->ppid);
-    tb_c(t, ' '); tb_u(t, p->pid); tb_c(t, ' '); tb_u(t, p->pid);            /* pgrp, session */
+    tb_c(t, ' '); tb_u(t, p->pgid); tb_c(t, ' '); tb_u(t, p->sid);           /* pgrp, session */
     tb_s(t, " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 "); tb_u(t, p->nthreads);
     tb_s(t, " 0 0 "); tb_u(t, vsz); tb_c(t, ' '); tb_u(t, rss);
     tb_s(t, " 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
@@ -314,7 +316,9 @@ static bool fd_target(lx_proc_t *p, u32 fd, tb_t *t) {
         case LX_FD_STDIO: tb_s(t, "/dev/tty"); break;
         case LX_FD_PIPE_R: case LX_FD_PIPE_W: tb_s(t, "pipe:["); tb_u(t, (u64)(uintptr_t)x.obj >> 4 & 0xffffff); tb_c(t, ']'); break;
         case LX_FD_SOCK: tb_s(t, "socket:["); tb_u(t, (u64)(uintptr_t)x.obj >> 4 & 0xffffff); tb_c(t, ']'); break;
-        case LX_FD_EVENT: tb_s(t, "anon_inode:[eventfd]"); break;
+        case LX_FD_EVENT: tb_s(t, ((lx_event_t *)x.obj)->inotify ? "anon_inode:inotify" : "anon_inode:[eventfd]"); break;
+        case LX_FD_PTM: tb_s(t, "/dev/ptmx"); break;
+        case LX_FD_PTS: tb_s(t, "/dev/pts/"); tb_u(t, lx_pty_number((lx_pty_t *)x.obj)); break;
         case LX_FD_EPOLL: tb_s(t, "anon_inode:[eventpoll]"); break;
         default: tb_s(t, "anon_inode:[unknown]"); break;
         }
@@ -537,6 +541,14 @@ static int s_lookup(lx_node_t *dn, const char *name, u32 len, lx_node_t **out) {
             if (kstrlen(dev_ents[i].name) == len && !kstrncmp(dev_ents[i].name, name, len)) { *out = dev_node(i); return *out ? 0 : -LX_ENOMEM; }
         return -LX_ENOENT;
     }
+    if (d->kind == K_DEVPTS) {                             /* a terminal that is there (lx_pty.c) */
+        u32 no, uid;
+        if (!parse_u32(name, len, &no) || !lx_pty_there(no, &uid)) return -LX_ENOENT;
+        snode_t *s = snew(LX_NT_CHR, K_DEVPTY, 0620, SYNTH_DEV_DEV, LX_INO_PTS + no);
+        if (s) { s->n.rdev = 0x8800 + no; s->n.uid = uid; s->n.ops = &dev_ops; }
+        *out = s ? &s->n : 0;
+        return s ? 0 : -LX_ENOMEM;
+    }
     u32 n; const fent_t *tab = table(d->kind, &n);
     for (u32 i = 0; i < n; i++)
         if (kstrlen(tab[i].name) == len && !kstrncmp(tab[i].name, name, len)) return make_entry(d, i, out);
@@ -598,6 +610,10 @@ static int s_readdir(lx_node_t *dn, u64 *cookie, char name[LX_NAME_MAX + 1], u64
         if (i >= NDEV) return 0;
         kstrncpy(name, dev_ents[i].name, LX_NAME_MAX); *ino = 100 + i; *dtype = dt[dev_ents[i].type]; (*cookie)++;
         return 1;
+    }
+    if (d->kind == K_DEVPTS) {
+        for (u32 uid; i < 1024; i++) if (lx_pty_there((u32)i, &uid)) { ksprintf(name, "%u", (u32)i); *ino = LX_INO_PTS + i; *dtype = LX_DT_CHR; *cookie = i + 3; return 1; }
+        return 0;
     }
     u32 n; const fent_t *tab = table(d->kind, &n);
     if (i < n) { kstrncpy(name, tab[i].name, LX_NAME_MAX); *ino = ino_of(d->pid, (d->kind << 6) + (u32)i + 1); *dtype = dt[tab[i].type]; (*cookie)++; return 1; }

@@ -1,0 +1,19 @@
+#!/bin/sh
+# What bash asks when there is no such program (/usr/lib/command-not-found points here).
+[ "$1" = -- ] && shift
+case "$1" in
+  node|npm|npx|nodejs) get=node;;
+  pip|pip3) get=pip;;
+  gcc|g++|cc|c++|make) get=gcc;;
+  git) get=git;;
+  go|gofmt) get=go;;
+  rustc|cargo) get=rust;;
+  java|javac|jar) get=java;;
+  ruby|gem|irb) get=ruby;;
+  php) get=php;;
+  lua) get=lua;;
+  code) get=vscode;;
+  *) echo "$1: command not found" >&2; exit 127;;
+esac
+echo "$1 is not installed yet. In CareOS's Terminal, type: care install $get" >&2
+exit 127

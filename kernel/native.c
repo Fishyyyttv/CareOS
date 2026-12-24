@@ -130,12 +130,12 @@ static bool valid_lib_name(const char *s) {
 }
 
 static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_node_t *sys) {
-    if (bytes < 64 || bytes > FS_FILE_MAX_BYTES) return;
-    bool plain = false;
+    if (bytes < 16 || bytes > FS_FILE_MAX_BYTES) return;
+    bool plain = false, script = data[0] == '#' && data[1] == '!';      /* tools/linux-tools, care-apps */
 #ifdef CAREOS_LINUX_SELFTEST
     plain = !kstrcmp(name, "x_ca");                  /* the test server's certificate, not a program */
 #endif
-    if (!plain && (data[0] != 127 || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
+    if (!plain && !script && (bytes < 64 || data[0] != 127 || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
         data[4] != 2 || data[5] != 1 || data[18] != 62 || data[19] != 0)) return;
     fs_node_t *dir = vfs_find(sys, "linux");
     if (!dir) dir = vfs_mkdir(sys, "linux");

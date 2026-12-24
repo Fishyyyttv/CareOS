@@ -132,6 +132,7 @@ i64 lx_console_kread(lx_console_t *c, void *kbuf, u64 n) {
 static lx_proc_t *s_tab[LX_PROC_MAX];
 
 void lx_proc_register(lx_proc_t *p) {
+    if (!p->pgid) p->pgid = p->sid = p->pid;                /* the first of a run */
     u64 f; IRQ_OFF(f);
     for (u32 i = 0; i < LX_PROC_MAX; i++) if (!s_tab[i]) { s_tab[i] = p; p->refs++; break; }
     if (p->pid) task_slot_hold(p->pid - 1, true);          /* released when the process is freed */
@@ -141,6 +142,14 @@ static lx_proc_t *find_pid(u32 pid) {
     for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] && s_tab[i]->pid == pid) return s_tab[i];
     return 0;
 }
+u32 lx_signal_group(u32 pgid, int sig) {
+    u32 n = 0; lx_kinfo_t k = { 0x80, 0, 0, 0 };           /* SI_KERNEL */
+    u64 f; IRQ_OFF(f);
+    for (u32 i = 0; pgid && i < LX_PROC_MAX; i++) if (s_tab[i] && s_tab[i]->pgid == pgid && s_tab[i]->state == LX_PS_ALIVE) { n++; if (sig) lx_signal_send_proc(s_tab[i], sig, &k); }
+    IRQ_ON(f);
+    return n;
+}
+bool lx_group_there(u32 pgid) { return lx_signal_group(pgid, 0) != 0; }
 /* Drop p from the table; the caller has interrupts off and puts the ref after. */
 static void unlist(lx_proc_t *p) {
     for (u32 i = 0; i < LX_PROC_MAX; i++) if (s_tab[i] == p) { s_tab[i] = 0; return; }
@@ -294,6 +303,7 @@ __attribute__((noreturn)) void lx_thread_exit(u32 code) {
 static void proc_exit(lx_proc_t *p, u32 word, lx_proc_t **drop, u32 *ndrop) {
     p->state = LX_PS_ZOMBIE; p->status = word; p->vfork_done = true;
     lx_fd_free(p);                                    /* pipe ends close now: readers see EOF */
+    if (p->sid == p->pid) lx_pty_session_over(p->sid);
     for (u32 i = 0; i < LX_PROC_MAX; i++) {
         lx_proc_t *q = s_tab[i];
         if (!q || q->ppid != p->pid || q == p) continue;
@@ -410,7 +420,7 @@ static lx_proc_t *proc_copy(lx_proc_t *p) {
     if (lx_fd_copy(c, p)) { lx_proc_put(c); return 0; }
     kmemcpy(c->sighand->act, p->sighand->act, sizeof c->sighand->act);
     c->con = p->con; if (c->con) c->con->refs++;
-    c->ppid = p->pid; c->nthreads = 1; c->session = p->session; c->apart = p->apart;
+    c->ppid = p->pid; c->pgid = p->pgid; c->sid = p->sid; c->nthreads = 1; c->session = p->session; c->apart = p->apart;
     return c;
 }
 
@@ -498,7 +508,7 @@ i64 lx_sys_vfork(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
 }
 
 /* ── wait ─────────────────────────────────────────────────────────────────── */
-/* pid > 0: that child; -1, 0 or < -1: any child (no process groups yet). */
+/* pid > 0: that child; -1: any; 0: of the caller's group; < -1: of that group. */
 static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {
     lx_proc_t *self = lx_proc_current();
     for (;;) {
@@ -507,7 +517,7 @@ static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {
         u64 f; IRQ_OFF(f);
         for (u32 i = 0; i < LX_PROC_MAX && !z; i++) {
             lx_proc_t *q = s_tab[i];
-            if (!q || q->ppid != self->pid || (pid > 0 && q->pid != (u32)pid)) continue;
+            if (!q || q->ppid != self->pid || (pid > 0 && q->pid != (u32)pid) || (!pid && q->pgid != self->pgid) || (pid < -1 && q->pgid != (u32)-pid)) continue;
             any = true;
             if (q->state == LX_PS_ZOMBIE) { z = q; s_tab[i] = 0; }
         }
@@ -653,29 +663,47 @@ i64 lx_sys_gettid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     return task_current()->id;
 }
-/* getpgid(pid) / getsid(pid), getpgrp() / setsid(): every process is its own group and session. */
+/* getpgrp(), setsid(), getpgid(pid), getsid(pid), setpgid(). */
 i64 lx_sys_own_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
-    return lx_proc_current()->pid;
+    return lx_proc_current()->pgid;
 }
 i64 lx_sys_setsid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    lx_proc_current()->apart = true;
-    return lx_sys_own_pgid(a, b, c, d, e, f);
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    lx_proc_t *p = lx_proc_current();
+    p->apart = true;
+    if (p->pgid == p->pid && p->ppid) return -LX_EPERM;       /* it leads a group */
+    p->pgid = p->sid = p->pid;
+    return p->pid;
 }
+static i64 one_of(u64 a, bool sid) {
+    u64 fl; IRQ_OFF(fl);
+    lx_proc_t *q = (i32)a ? find_pid((u32)a) : lx_proc_current();
+    i64 rc = q ? (i64)(sid ? q->sid : q->pgid) : -LX_ESRCH;
+    IRQ_ON(fl);
+    return rc;
+}
+i64 lx_sys_getsid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { (void)b; (void)c; (void)d; (void)e; (void)f; return one_of(a, true); }
 i64 lx_sys_pgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)b; (void)c; (void)d; (void)e; (void)f;
-    if ((i32)a > 0 && (u32)a != lx_proc_current()->pid) {
-        u64 fl; IRQ_OFF(fl);
-        lx_proc_t *q = find_pid((u32)a);
-        i64 rc = q ? (i64)q->pid : -LX_ESRCH;
-        IRQ_ON(fl);
-        return rc;
-    }
-    return lx_proc_current()->pid;
+    return one_of(a, false);
 }
 i64 lx_sys_setpgid(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
-    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
-    return 0;
+    (void)c; (void)d; (void)e; (void)f;
+    lx_proc_t *me = lx_proc_current(); i64 rc = 0;
+    if ((i32)b < 0) return -LX_EINVAL;
+    u64 fl; IRQ_OFF(fl);
+    lx_proc_t *q = (i32)a ? find_pid((u32)a) : me;
+    u32 g = b ? (u32)b : q ? q->pid : 0;
+    if (!q || (q != me && q->ppid != me->pid)) rc = -LX_ESRCH;
+    else if (q->sid != me->sid || q->sid == q->pid) rc = -LX_EPERM;        /* another session; or it leads one */
+    else {
+        bool ok = g == q->pid;
+        for (u32 i = 0; i < LX_PROC_MAX && !ok; i++) ok = s_tab[i] && s_tab[i]->pgid == g && s_tab[i]->sid == q->sid;
+        if (ok) q->pgid = g; else rc = -LX_EPERM;
+    }
+    IRQ_ON(fl);
+    return rc;
 }
 
 #ifdef CAREOS_QA_WL

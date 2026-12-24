@@ -65,6 +65,8 @@ u32  ext2_path_to_inode(const char *path);
 int  ext2_write_data(u32 ino_num, u32 off, const void *buf, u32 len);
 u32  ext2_create_file(u32 parent_ino, const char *name);
 u32  ext2_mkdir(u32 parent_ino, const char *name);
+u32  ext2_volume_id(void);                /* which file system this is; 0: none */
+int  ext2_set_generation(u32 ino, u32 gen);
 int  ext2_set_attrs(u32 ino, u32 mode_bits, u32 uid, u32 gid);
 int  ext2_unlink(u32 parent_ino, const char *name);
 bool ext2_space(u64 *total, u64 *free_bytes);   /* false when unmounted */
