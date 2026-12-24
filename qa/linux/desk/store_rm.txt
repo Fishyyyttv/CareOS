@@ -1,0 +1,9 @@
+# disk rm fresh
+# size 2000M
+# ide
+# A Linux program empties folders of the person's.
+setup 60000
+make Documents/big 1000
+start /usr/bin/bash -c "cd /careos/home/user/Documents; date +%s; rm -r big; echo rm said $?; ls big | wc -l; date +%s; mkdir a && touch a/b && rmdir a; echo rmdir said $?; rm -r a; echo rm said $?; echo yes > fine"
+over 40000
+there Documents/fine 4

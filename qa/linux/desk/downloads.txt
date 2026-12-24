@@ -5,6 +5,7 @@
 # want download: more.iso is larger than 16 MB
 # want which is full
 # never linux-out. FAIL
+make Downloads 4071
 start x_dl
 over 75000
 shot downloads

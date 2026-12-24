@@ -103,6 +103,7 @@ typedef struct { u64 type, val; } lx_auxv_t;
 #define LX_AT_NULL    0
 #define LX_AT_RANDOM 25
 #define LX_AT_EXECFN 31
+u64 lx_stack_need(const char *const *argv, const char *const *envp, u32 naux, const char *execfn);
 int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
                    const char *const *argv, const char *const *envp,
                    const lx_auxv_t *aux, u32 naux, const u8 random16[16],

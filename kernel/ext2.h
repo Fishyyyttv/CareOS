@@ -79,6 +79,18 @@ int  ext2_rename(u32 old_parent, const char *old_name, u32 new_parent, const cha
 int  ext2_rename_replace(u32 parent, const char *tmp_name, const char *name);   /* atomic swap */
 u32  ext2_put_atomic(u32 parent, const char *name, const void *data, u32 len); /* new inode or 0 */
 int  ext2_truncate(u32 ino, u32 new_size);
+int  ext2_set_mtime(u32 ino, u32 t);
+void ext2_forget(u32 bn);               /* somebody else wrote this block */
+int  ext2_mount_hidden(const ext2_superblock_t *made);
+int  ext2_reveal(void);
+int  ext2_sync(void);
+void ext2_abandon(void);
+/* kernel/fs/mkfs.c: 1 there is more to do, 0 done, < 0 no (nothing of anybody's was touched) */
+typedef struct { ext2_superblock_t sb; ext2_bgd_t *gd; u8 *buf; u32 ovh, itb, at, step; bool again; } mkfs_t;
+int  mkfs_begin(mkfs_t *m, u32 sectors);
+int  mkfs_step(mkfs_t *m);
+void mkfs_end(mkfs_t *m);
+u32  mkfs_percent(const mkfs_t *m);
 void ext2_journal_init(void);           /* create/arm the metadata journal */
 bool ext2_journal_active(void);
 bool ext2_is_mounted(void);

@@ -6,8 +6,11 @@
 #include "ext2.h"
 #include "recovery.h"
 
-static fs_node_t node_pool[FS_MAX_FILES + FS_MAX_DIRS];
-static u32       node_count = 0;
+#define CHUNK 256u
+static fs_node_t *s_chunk[FS_MAX_NODES / CHUNK];              /* they stay where they are: the whole system points at nodes */
+static u32       s_chunks;
+static fs_node_t *s_free;                                     /* through parent */
+static u32       node_count = 0;                              /* in use */
 static fs_node_t *fs_root_node = NULL;
 
 #define HOMEFS_MAGIC   0x43484F4Du /* CHOM */
@@ -46,21 +49,32 @@ static fs_node_t *fresh(fs_node_t *n) {
     n->id = s_ids; n->permissions = 0755; n->mtime = vfs_now();
     return n;
 }
-u32 vfs_nodes_free(void) {
-    u32 n = FS_MAX_FILES + FS_MAX_DIRS - node_count;
-    for (u32 i = 0; i < node_count; i++) if (!node_pool[i].name[0]) n++;
-    return n;
-}
+u32 vfs_nodes_free(void) { return FS_MAX_NODES - node_count; }
 static fs_node_t *alloc_node(void) {
-    /* Recycle slots zeroed by vfs_wipe_subtree (name[0]=='\0' means freed) */
-    for (u32 i = 0; i < node_count; i++) {
-        if (node_pool[i].name[0] == '\0') {
-            return fresh(&node_pool[i]);
-        }
+    if (!s_free) {
+        if (s_chunks == FS_MAX_NODES / CHUNK) return NULL;
+        fs_node_t *c = (fs_node_t *)kmalloc(CHUNK * sizeof(fs_node_t));
+        if (!c) return NULL;
+        kmemset(c, 0, CHUNK * sizeof(fs_node_t));
+        s_chunk[s_chunks++] = c;
+        for (u32 i = CHUNK; i-- > 0;) { c[i].parent = s_free; s_free = &c[i]; }
     }
-    if (node_count >= FS_MAX_FILES + FS_MAX_DIRS) return NULL;
-    return fresh(&node_pool[node_count++]);
+    fs_node_t *n = s_free;
+    s_free = n->parent; node_count++;
+    return fresh(n);
 }
+static void free_node(fs_node_t *n) {                         /* whoever remembers it sees that its id is another */
+    if (n->children) kfree(n->children);
+    kmemset(n, 0, sizeof *n);
+    n->parent = s_free; s_free = n; node_count--;
+}
+#ifdef HOST_SIM
+static inline u64 irqs_off(void) { return 0; }
+static inline void irqs_back(u64 f) { (void)f; }
+#else
+static inline u64 irqs_off(void) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); return f; }
+static inline void irqs_back(u64 f) { if (f & 0x200) __asm__ volatile ("sti" ::: "memory"); }
+#endif
 
 static void add_child(fs_node_t *parent, fs_node_t *child);
 
@@ -109,7 +123,52 @@ int vfs_file_reserve(fs_node_t *f, u32 bytes) {
     return 0;
 }
 
+/* The file's content, from the disk. Linux programs read data with interrupts off: it is there whole, or not. */
+static bool read_in(fs_node_t *f) {
+    ext2_inode_t ino;
+    if (ext2_read_inode(f->inode_num, &ino) != 0) return false;
+    u32 n = ino.i_size > FS_FILE_MAX_BYTES ? FS_FILE_MAX_BYTES : ino.i_size;
+    char *b = (char *)kmalloc(n + 1u);
+    if (!b) return false;
+    if (n && ext2_read_data(&ino, 0, b, n) != (int)n) { kfree(b); return false; }
+    b[n] = 0;
+    u64 fl = irqs_off();
+    char *old = f->data_owned ? f->data : NULL;
+    f->data = b; f->capacity = n + 1u; f->data_owned = true; f->size = n;
+    irqs_back(fl);
+    if (old) kfree(old);
+    return true;
+}
+bool vfs_load(fs_node_t *f) {
+    if (!f || f->type != FS_FILE) return false;
+    f->used = timer_ms();
+    return f->data || !f->size || !f->inode_num || read_in(f);
+}
+/* The first bytes only, without keeping the file: how many. */
+u32 vfs_peek(const fs_node_t *f, void *buf, u32 n) {
+    if (!f || f->type != FS_FILE || !f->size) return 0;
+    if (n > f->size) n = f->size;
+    if (f->data) { kmemcpy(buf, f->data, n); return n; }
+    ext2_inode_t in;
+    int r = f->inode_num && ext2_read_inode(f->inode_num, &in) == 0 ? ext2_read_data(&in, 0, buf, n) : -1;
+    return r > 0 ? (u32)r : 0;
+}
+#define IDLE_MS 15000u
+void vfs_idle(void) {
+    static u32 s_last;
+    u32 now = timer_ms();
+    if (now - s_last < 2000) return;
+    s_last = now;
+    for (u32 c = 0; c < s_chunks; c++) for (u32 i = 0; i < CHUNK; i++) {
+        fs_node_t *f = &s_chunk[c][i];
+        if (!f->id || f->type != FS_FILE || !f->inode_num || !f->data || !f->data_owned || now - f->used < IDLE_MS) continue;
+        u64 fl = irqs_off(); char *d = f->data; f->data = NULL; f->capacity = 0; f->data_owned = false; irqs_back(fl);
+        kfree(d);
+    }
+}
+
 const char *vfs_file_str(fs_node_t *f) {
+    vfs_load(f);
     return (f && f->data) ? f->data : "";
 }
 
@@ -129,21 +188,18 @@ static fs_node_t *find_cached_child(fs_node_t *dir, const char *name) {
     return NULL;
 }
 
-static void vfs_ext2_cache_file(fs_node_t *node) {
-    ext2_inode_t ino;
-    if (!node || node->type != FS_FILE || node->inode_num == 0) return;
-    if (ext2_read_inode(node->inode_num, &ino) != 0) return;
-
-    u32 to_read = ino.i_size;
-    if (to_read > FS_FILE_MAX_BYTES) to_read = FS_FILE_MAX_BYTES;
-    if (vfs_file_reserve(node, to_read) != 0) return;
-
-    if (to_read > 0) {
-        if (ext2_read_data(&ino, 0, node->data, to_read) < 0) return;
-    }
-    node->data[to_read] = '\0';
-    /* size tracks what we actually cached, so it can never exceed capacity. */
-    node->size = to_read;
+bool vfs_dir_full(const fs_node_t *d) { return d->child_count >= FS_DIR_MAX; }
+/* A place for one more. The list may be read with interrupts off meanwhile. */
+static bool room_in(fs_node_t *d) {
+    if (d->child_count < d->child_cap) return true;
+    if (vfs_dir_full(d)) return false;
+    u32 cap = d->child_cap ? d->child_cap * 2u : 8u;
+    fs_node_t **c = (fs_node_t **)kmalloc(cap * sizeof *c), **old = d->children;
+    if (!c) return false;
+    if (d->child_count) kmemcpy(c, old, d->child_count * sizeof *c);
+    u64 fl = irqs_off(); d->children = c; d->child_cap = cap; irqs_back(fl);
+    if (old) kfree(old);
+    return true;
 }
 
 static fs_node_t *vfs_ext2_cache_child(fs_node_t *parent, u32 inode_num,
@@ -154,7 +210,7 @@ static fs_node_t *vfs_ext2_cache_child(fs_node_t *parent, u32 inode_num,
     ext2_inode_t ino;
     if (ext2_read_inode(inode_num, &ino) != 0) return NULL;
 
-    child = alloc_node();
+    child = room_in(parent) ? alloc_node() : NULL;
     if (!child) return NULL;
 
     kstrncpy(child->name, name, FS_NAME_MAX - 1);
@@ -174,7 +230,7 @@ static fs_node_t *vfs_ext2_cache_child(fs_node_t *parent, u32 inode_num,
         child->permissions = 0644;
         child->uid = ino.i_uid; child->gid = ino.i_gid;
         if (ino.i_mode & 0777) child->permissions = ino.i_mode & 0777;
-        vfs_ext2_cache_file(child);
+        if (child->size > FS_FILE_MAX_BYTES) child->size = FS_FILE_MAX_BYTES;
     }
 
     add_child(parent, child);
@@ -184,12 +240,17 @@ static fs_node_t *vfs_ext2_cache_child(fs_node_t *parent, u32 inode_num,
 static void vfs_ext2_sync_dir(fs_node_t *dir) {
     if (!dir || dir->type != FS_DIR || dir->inode_num == 0 || dir->children_loaded) return;
 
-    ext2_dirent_info_t entries[32];
-    u32 count = 0;
-    if (ext2_list_dir(dir->inode_num, entries, 32, &count) != 0) return;
+    ext2_inode_t in;
+    if (ext2_read_inode(dir->inode_num, &in) != 0) return;
+    u32 count = 0, most = in.i_size / 12u;                    /* the shortest entry */
+    if (most > FS_DIR_MAX) most = FS_DIR_MAX;
+    ext2_dirent_info_t *entries = most ? (ext2_dirent_info_t *)kmalloc(most * sizeof *entries) : NULL;
+    if (!entries) return;
+    if (ext2_list_dir(dir->inode_num, entries, most, &count) != 0) { kfree(entries); return; }
 
     for (u32 i = 0; i < count; i++)
         vfs_ext2_cache_child(dir, entries[i].inode, entries[i].file_type, entries[i].name);
+    kfree(entries);
 
     dir->children_loaded = true;
 }
@@ -210,12 +271,10 @@ fs_node_t *vfs_find(fs_node_t *dir, const char *name) {
     return NULL;
 }
 
-static void add_child(fs_node_t *parent, fs_node_t *child) {
+static void add_child(fs_node_t *parent, fs_node_t *child) {  /* after room_in() */
     vfs_touch();
-    if (parent->child_count < 32) {
-        parent->children[parent->child_count++] = child;
-        child->parent = parent;
-    }
+    parent->children[parent->child_count++] = child;
+    child->parent = parent;
 }
 
 /* -- Home persistence helpers ---------------------------------------------- */
@@ -299,6 +358,8 @@ static bool homefs_append(const void *src, u32 len, u32 *off, u32 max) {
     return true;
 }
 
+static bool home_lost;
+bool vfs_home_lost(void) { return home_lost && home_storage_ready; }
 static void homefs_serialize_node(fs_node_t *node, u32 *off, u32 max, u32 *entries) {
     if (!node || !off || !entries) return;
 
@@ -315,7 +376,7 @@ static void homefs_serialize_node(fs_node_t *node, u32 *off, u32 max, u32 *entri
             serial_write("[homefs] file too large to persist, skipping data: ");
             serial_write(rel);
             serial_write("\n");
-            dlen = 0;
+            dlen = 0; home_lost = true;
         }
 
         homefs_entry_hdr_t eh;
@@ -323,9 +384,12 @@ static void homefs_serialize_node(fs_node_t *node, u32 *off, u32 max, u32 *entri
         eh.path_len = (u16)plen;
         eh.data_len = (u16)dlen;
 
-        if (!homefs_append(&eh, sizeof(eh), off, max)) return;
-        if (plen && !homefs_append(rel, plen, off, max)) return;
-        if (dlen && !homefs_append(node->data, dlen, off, max)) return;
+        /* All of an entry, or its name alone, or nothing: half of one would garble those after it. */
+        if (*off + sizeof(eh) + plen + dlen > max) { home_lost = true; dlen = 0; eh.data_len = 0; }
+        if (*off + sizeof(eh) + plen > max) return;
+        homefs_append(&eh, sizeof(eh), off, max);
+        homefs_append(rel, plen, off, max);
+        if (dlen) homefs_append(node->data, dlen, off, max);
         (*entries)++;
     }
 
@@ -399,7 +463,7 @@ static bool home_batch, home_waits;
 static void homefs_save(void) {
     if (!home_storage_ready || !homefs_available()) return;
     if (home_batch) { home_waits = true; return; }
-    home_waits = false;
+    home_waits = false; home_lost = false;
 
     kmemset(home_io, 0, sizeof(home_io));
     u32 off = sizeof(homefs_hdr_t);
@@ -532,6 +596,7 @@ fs_node_t *vfs_mkdir(fs_node_t *parent, const char *name) {
     fs_node_t *existing = vfs_find(parent, name);
     if (existing) return existing->type == FS_DIR ? existing : NULL;
 
+    if (!room_in(parent) || !vfs_nodes_free()) return NULL;
     u32 new_inode = 0;
     if (parent->inode_num != 0) {
         new_inode = ext2_mkdir(parent->inode_num, name);
@@ -557,6 +622,7 @@ fs_node_t *vfs_mkfile(fs_node_t *parent, const char *name) {
     fs_node_t *existing = vfs_find(parent, name);
     if (existing) return existing->type == FS_FILE ? existing : NULL;
 
+    if (!room_in(parent) || !vfs_nodes_free()) return NULL;
     u32 new_inode = 0;
     if (parent->inode_num != 0) {
         new_inode = ext2_create_file(parent->inode_num, name);
@@ -576,12 +642,6 @@ fs_node_t *vfs_mkfile(fs_node_t *parent, const char *name) {
     return n;
 }
 
-static i32 vfs_ext2_read(fs_node_t *node, u32 off, u32 len, u8 *buf) {
-    ext2_inode_t ino;
-    if (ext2_read_inode(node->inode_num, &ino) != 0) return -1;
-    return ext2_read_data(&ino, off, buf, len);
-}
-
 static i32 vfs_ext2_write(fs_node_t *node, u32 off, u32 len, const u8 *buf) {
     return ext2_write_data(node->inode_num, off, buf, len);
 }
@@ -590,7 +650,7 @@ int vfs_write(fs_node_t *f, const char *data, u32 len) {
     if (!f || f->type != FS_FILE || !data) return -1;
     if (!vfs_enforce(f, ACC_W)) return -13;
     if (len > FS_FILE_MAX_BYTES) len = FS_FILE_MAX_BYTES;
-    vfs_touch(); f->mtime = vfs_now();
+    vfs_touch(); f->mtime = vfs_now(); f->used = timer_ms();
     if (f->inode_num != 0) {
         ext2_truncate(f->inode_num, len);   /* a shorter rewrite must not keep the old tail */
         int written = (int)vfs_ext2_write(f, 0, len, (const u8*)data);
@@ -617,9 +677,7 @@ int vfs_read(fs_node_t *f, char *buf, u32 len) {
     if (!f || f->type != FS_FILE) return -1;
     if (!vfs_enforce(f, ACC_R)) return -13;
     if (f->inode_num != 0) {
-        int n = (int)vfs_ext2_read(f, 0, len, (u8*)buf);
-        if (n >= 0) vfs_ext2_cache_file(f);
-        return n;
+        if (!vfs_load(f)) return -1;
     }
     if (!f->data) return 0;
     u32 n = f->size < len ? f->size : len;
@@ -638,7 +696,7 @@ static void vfs_wipe_subtree(fs_node_t *node) {
     /* Must run before the kmemset, which would otherwise drop the pointer
      * and leak the heap allocation. */
     vfs_file_release(node);
-    kmemset(node, 0, sizeof(fs_node_t));
+    free_node(node);
 }
 
 int vfs_delete(fs_node_t *node) {
@@ -670,8 +728,8 @@ int vfs_delete(fs_node_t *node) {
  * nodes just change parent. Returns 0 on success. */
 int vfs_move(fs_node_t *node, fs_node_t *new_parent, const char *new_name) {
     if (!node || !node->parent || !new_parent || !new_name || !new_name[0]) return -1;
-    if (new_parent->type != FS_DIR || new_parent->child_count >= 32) return -1;
-    if (vfs_find(new_parent, new_name)) return -1;
+    if (new_parent->type != FS_DIR) return -1;
+    if (vfs_find(new_parent, new_name) || !room_in(new_parent)) return -1;
     fs_node_t *p = node->parent;
     if (!vfs_enforce(p, ACC_W) || !vfs_enforce(new_parent, ACC_W)) return -13;
     bool on_disk = node->inode_num != 0 && p->inode_num != 0;
@@ -744,6 +802,7 @@ fs_node_t *vfs_resolve_path(const char *path) {
 }
 
 /* -- Build default filesystem ---------------------------------------------- */
+static void text(fs_node_t *f, const char *t) { vfs_write(f, t, (u32)kstrlen(t)); }
 void vfs_init(void) {
     home_storage_ready = false;
     home_loading = false;
@@ -781,38 +840,38 @@ void vfs_init(void) {
 
     fs_node_t *etc = vfs_find(fs_root_node, "etc");
     fs_node_t *hostname = vfs_mkfile(etc, "hostname");
-    vfs_write(hostname, "careos", 6);
+    text(hostname, "careos");
 
     fs_node_t *os_release = vfs_mkfile(etc, "os-release");
-    vfs_write(os_release,
-        "NAME=CareOS\nVERSION=1.0\nID=careos\nPRETTY_NAME=\"CareOS 1.0\"\n", 60);
+    text(os_release,
+        "NAME=CareOS\nVERSION=1.0\nID=careos\nPRETTY_NAME=\"CareOS 1.0\"\n");
 
     fs_node_t *passwd = vfs_mkfile(etc, "passwd");
-    vfs_write(passwd,
-        "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\n", 70);
+    text(passwd,
+        "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\n");
 
     fs_node_t *proc = vfs_find(fs_root_node, "proc");
     fs_node_t *cpuinfo = vfs_mkfile(proc, "cpuinfo");
-    vfs_write(cpuinfo,
-        "processor : 0\nvendor_id : CareOS Virtual CPU\ncpu MHz   : 1000\n", 62);
+    text(cpuinfo,
+        "processor : 0\nvendor_id : CareOS Virtual CPU\ncpu MHz   : 1000\n");
 
     fs_node_t *meminfo = vfs_mkfile(proc, "meminfo");
-    vfs_write(meminfo,
-        "MemTotal:    4096 MB\nMemFree:     3400 MB\nMemAvailable: 3200 MB\n", 65);
+    text(meminfo,
+        "MemTotal:    4096 MB\nMemFree:     3400 MB\nMemAvailable: 3200 MB\n");
 
     fs_node_t *version = vfs_mkfile(proc, "version");
-    vfs_write(version, "CareOS version 1.0 (careos@localhost) #1 SMP", 43);
+    text(version, "CareOS version 1.0 (careos@localhost) #1 SMP");
 
     fs_node_t *docs = vfs_find(user, "Documents");
     fs_node_t *readme = vfs_mkfile(docs, "README.txt");
-    vfs_write(readme,
+    text(readme,
         "Welcome to CareOS!\n\nThis is your Documents folder.\n"
         "CareOS is a lightweight operating system.\n\n"
-        "Type 'help' in the terminal for available commands.\n", 158);
+        "Type 'help' in the terminal for available commands.\n");
 
     fs_node_t *desktop = vfs_find(user, "Desktop");
     fs_node_t *link = vfs_mkfile(desktop, "terminal.lnk");
-    vfs_write(link, "app=terminal", 12);
+    text(link, "app=terminal");
 
     fs_node_t *bin = vfs_find(usr, "bin");
     const char *bins[] = {
@@ -822,17 +881,17 @@ void vfs_init(void) {
     };
     for (int i = 0; bins[i]; i++) {
         fs_node_t *f = vfs_mkfile(bin, bins[i]);
-        vfs_write(f, "ELF binary", 10);
+        text(f, "ELF binary");
     }
 
     fs_node_t *var = vfs_find(fs_root_node, "var");
     fs_node_t *log = vfs_mkdir(var, "log");
     fs_node_t *syslog = vfs_mkfile(log, "syslog");
-    vfs_write(syslog,
+    text(syslog,
         "[boot] CareOS kernel loaded\n"
         "[init] Starting system services\n"
         "[net]  Network interface up\n"
-        "[desk] CareDesktop started\n", 115);
+        "[desk] CareDesktop started\n");
 }
 
 /* -- Extra helpers expected by shell.c / apps.c ---------------------------- */
@@ -840,13 +899,8 @@ int vfs_copy(fs_node_t *src, fs_node_t *dst_dir, const char *new_name) {
     if (!src || src->type != FS_FILE || !dst_dir) return -1;
     fs_node_t *n = vfs_mkfile(dst_dir, new_name ? new_name : src->name);
     if (!n) return -1;
-    if (src->size == 0 || !src->data) { n->size = 0; return 0; }
-    if (vfs_file_reserve(n, src->size) != 0) return -1;
-    kmemcpy(n->data, src->data, src->size);
-    n->size = src->size;
-    n->data[n->size] = '\0';
-    homefs_maybe_save(dst_dir);
-    return 0;
+    if (!vfs_load(src)) return -1;
+    return vfs_write(n, src->data ? src->data : "", src->size) == (int)src->size ? 0 : -1;
 }
 
 int vfs_rename(fs_node_t *node, const char *new_name) {
@@ -877,7 +931,11 @@ int vfs_write_at(fs_node_t *f, u32 off, const char *data, u32 len) {
     u32 end = off + len;
     if (end < off || end > FS_FILE_MAX_BYTES) return -1;
     vfs_touch(); f->mtime = vfs_now();
-    if (f->inode_num != 0 && vfs_ext2_write(f, off, len, (const u8 *)data) != (i32)len) return -1;
+    if (f->inode_num != 0) {
+        if (vfs_ext2_write(f, off, len, (const u8 *)data) != (i32)len) return -1;
+        f->used = timer_ms();
+        if (!f->data) { if (end > f->size) f->size = end; return (int)len; }      /* nobody looks at it: it is on the disk */
+    }
     if (vfs_file_reserve(f, end) != 0) return -1;
     kmemcpy(f->data + off, data, len);
     if (end > f->size) f->size = end;
@@ -923,4 +981,80 @@ bool vfs_node_times(fs_node_t *node, u32 *mtime, u32 *ctime) {
     if (mtime) *mtime = ino.i_mtime;
     if (ctime) *ctime = ino.i_ctime;
     return true;
+}
+
+/* -- A home for /home (kernel/fs/mkfs.c, Settings > Storage) ------------------
+ * From the small store at the disk's end to ext2 on all the rest of it. The files are written
+ * and read back before the disk says that it is one; the small store keeps what it held. */
+static mkfs_t s_mk; static bool s_making;
+
+bool vfs_setup_possible(u64 *bytes) {
+    if (ext2_home_ready || ext2_is_mounted() || !homefs_available()) return false;
+    static u32 s_asked; static bool s_ok;                     /* the start of a disk that is not in use does not change */
+    if (s_asked != homefs_lba()) {
+        mkfs_t *m = (mkfs_t *)kmalloc(sizeof *m);
+        if (!m) return false;
+        s_ok = mkfs_begin(m, homefs_lba()) > 0; mkfs_end(m); kfree(m);
+        s_asked = homefs_lba();
+    }
+    if (bytes) *bytes = (u64)homefs_lba() * 512u;
+    return s_ok;
+}
+u32 vfs_setup_percent(void) { return s_making ? mkfs_percent(&s_mk) : 0; }
+int vfs_setup_begin(void) {
+    if (s_making) return 1;
+    if (!vfs_setup_possible(NULL)) return -1;
+    int r = mkfs_begin(&s_mk, homefs_lba());
+    s_making = r > 0;
+    return r;
+}
+
+static bool as_read(const fs_node_t *f) {                     /* what the disk has is what we have */
+    ext2_inode_t in;
+    if (ext2_read_inode(f->inode_num, &in) != 0 || in.i_size != f->size) return false;
+    if (!f->size) return true;
+    u8 *b = (u8 *)kmalloc(f->size);
+    bool ok = b && ext2_read_data(&in, 0, b, f->size) == (int)f->size && !kmemcmp(b, f->data, f->size);
+    if (b) kfree(b);
+    return ok;
+}
+static bool carry(fs_node_t *d, u32 uid, u32 gid) {
+    extern bool user_ids_by_name(const char *name, u32 *uid, u32 *gid);
+    for (u32 i = 0; i < d->child_count; i++) {
+        fs_node_t *c = d->children[i];
+        if (c->type == FS_FILE && c->data && !c->data_owned) continue;      /* part of CareOS itself (DOOM's data) */
+        if (d->parent == fs_root_node) { uid = gid = 0; user_ids_by_name(c->name, &uid, &gid); }
+        if (!c->uid) { c->uid = uid; c->gid = gid; }          /* the small store kept no owners: whose home it is */
+        u32 ino = c->type == FS_DIR ? ext2_mkdir(d->inode_num, c->name) : ext2_create_file(d->inode_num, c->name);
+        if (!ino) return false;
+        c->inode_num = ino;
+        if (ext2_set_attrs(ino, c->permissions & 0777u, c->uid, c->gid) != 0) return false;
+        if (c->type == FS_DIR) { if (!carry(c, uid, gid)) return false; }
+        else if ((c->size && (!c->data || ext2_write_data(ino, 0, c->data, c->size) != (int)c->size)) || !as_read(c)) return false;
+        ext2_set_mtime(ino, c->mtime);
+    }
+    d->children_loaded = true;
+    return true;
+}
+static void uncarry(fs_node_t *d) { d->inode_num = 0; for (u32 i = 0; i < d->child_count; i++) uncarry(d->children[i]); }
+
+int vfs_setup_step(void) {
+    if (!s_making) return -1;
+    int r = mkfs_step(&s_mk);
+    if (r > 0) return r;
+    s_making = false;
+    if (r == 0) {
+        vfs_home_settle();
+        fs_node_t *home = vfs_find(fs_root_node, "home");
+        r = -5;
+        if (home && ext2_mount_hidden(&s_mk.sb) == 0) {
+            ext2_journal_init();
+            home->inode_num = ext2_mkdir(EXT2_ROOT_INODE, "home");
+            if (home->inode_num && carry(home, 0, 0) && ext2_reveal() == 0) { ext2_home_ready = true; home_storage_ready = false; vfs_touch(); r = 0; }
+            else { uncarry(home); ext2_abandon(); }
+        }
+    }
+    mkfs_end(&s_mk);
+    serial_write(r ? "[vfs] the disk was not set up; /home stays in the small store\n" : "[vfs] the disk is set up; /home is on it\n");
+    return r;
 }

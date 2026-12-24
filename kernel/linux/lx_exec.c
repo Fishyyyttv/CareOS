@@ -3,7 +3,7 @@
  * everything else is filled on first touch (lx_vm.c). */
 #include "lx.h"
 
-#define LX_STACK_IMG   (64u * 1024u)
+#define LX_STACK_IMG   (64u * 1024u)       /* at least; more for many arguments */
 
 const char *lx_exec_error(int code) {
     switch (code) {
@@ -130,8 +130,10 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
         rc = idata ? lx_elf_plan(idata, ilen, in->size, ip) : LX_E_INTERP;
         if (!rc && (ip->base == 0 || ip->interp[0])) rc = LX_E_BAD;   /* the loader: ET_DYN, itself static */
     }
+    u64 simg = (lx_stack_need(argv, envp, 24, path) + PAGE_SIZE) & ~(u64)(PAGE_SIZE - 1);
+    if (simg < LX_STACK_IMG) simg = LX_STACK_IMG;
     if (!rc) {   /* refuse up front what would eat the memory CareOS keeps for itself */
-        u64 need = LX_STACK_IMG + (u64)(pl->nseg + (in ? ip->nseg : 0)) * 2 * PAGE_SIZE;   /* the copied pages */
+        u64 need = simg + (u64)(pl->nseg + (in ? ip->nseg : 0)) * 2 * PAGE_SIZE;   /* the copied pages */
         if (!lx_can_commit(need)) rc = -LX_ENOMEM;
     }
     lx_vm_t *vm = rc ? 0 : lx_vm_new();
@@ -168,16 +170,16 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
         {15, 0}, {16, cpuid1_edx()}, {17, 100}, {23, 0}, {26, 0}, {33, vdso},
     };
     u8 rnd[16]; net_random(rnd, sizeof rnd);
-    u8 *img = (u8 *)kmalloc(LX_STACK_IMG);
+    u8 *img = (u8 *)kmalloc(simg);
     if (!img) { lx_vm_put(vm); return -LX_ENOMEM; }
-    kmemset(img, 0, LX_STACK_IMG);
+    kmemset(img, 0, simg);
     u64 rsp = 0;
-    if (lx_stack_build(img, LX_STACK_IMG, LX_STACK_TOP, argv, envp, aux, sizeof aux / sizeof aux[0],
+    if (lx_stack_build(img, simg, LX_STACK_TOP, argv, envp, aux, sizeof aux / sizeof aux[0],
                        rnd, path, &rsp) != 0) {
         kfree(img); lx_vm_put(vm); return -LX_E2BIG_;
     }
-    for (u64 off = 0; off < LX_STACK_IMG; off += PAGE_SIZE) {
-        u64 va = LX_STACK_TOP - LX_STACK_IMG + off;
+    for (u64 off = 0; off < simg; off += PAGE_SIZE) {
+        u64 va = LX_STACK_TOP - simg + off;
         u8 *kva = lx_vm_map_new(vm, va, true);
         if (!kva) { kfree(img); lx_vm_put(vm); return -LX_ENOMEM; }
         kmemcpy(kva, img + off, PAGE_SIZE);

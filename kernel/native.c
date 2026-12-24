@@ -53,7 +53,7 @@ const char *native_error(int code) {
     }
 }
 static int check_app(fs_node_t *f) {
-    if (!f || f->type != FS_FILE) return -1;
+    if (!vfs_load(f)) return -1;
     int rc = elf_image_validate(f->data, f->size, true);
     return rc == -2 ? -2 : rc ? -3 : 0;
 }
@@ -72,7 +72,7 @@ int native_install(const char *source, const char *name) {
     if (vfs_find(bin, name)) return -8;
     fs_node_t *dst = vfs_mkfile(bin, name);
     if (!dst) return -7;
-    if (vfs_write(dst, (const char *)src->data, src->size) != (int)src->size) {
+    if (!vfs_load(src) || vfs_write(dst, (const char *)src->data, src->size) != (int)src->size) {
         vfs_delete(dst); return -7;
     }
     return 0;
@@ -140,7 +140,7 @@ static void native_import_linux(const char *name, const u8 *data, u32 bytes, fs_
     fs_node_t *dir = vfs_find(sys, "linux");
     if (!dir) dir = vfs_mkdir(sys, "linux");
     if (!dir) return;
-    if (!plain && dir->child_count >= 28) {          /* a folder holds 32 files */
+    if (!plain && vfs_dir_full(dir)) {
         dir = vfs_find(sys, "linux2");
         if (!dir) dir = vfs_mkdir(sys, "linux2");
         if (!dir) return;

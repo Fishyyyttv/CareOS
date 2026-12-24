@@ -25,13 +25,13 @@ static u32         v_size(fo_node n) { return ((fs_node_t *)n)->size; }
 static fo_node     v_parent(fo_node n) { return ((fs_node_t *)n)->parent; }
 static fo_node     v_find(fo_node d, const char *nm) { return vfs_find((fs_node_t *)d, nm); }
 /* Why the last create failed, for a message people can act on: a folder
- * holds 32 items, and the in-memory store a fixed number of nodes (the VFS
+ * holds FS_DIR_MAX items, and the in-memory store a fixed number of nodes (the VFS
  * would otherwise hand back a node it could not attach). */
 enum { WHY_NONE = 0, WHY_FOLDER_FULL, WHY_NO_NODES };
 static u8 s_why;
 static fo_node v_make(fo_node d, const char *nm, bool dir) {
     fs_node_t *p = (fs_node_t *)d;
-    if (!vfs_find(p, nm) && p->child_count >= 32) { s_why = WHY_FOLDER_FULL; return NULL; }
+    if (!vfs_find(p, nm) && vfs_dir_full(p)) { s_why = WHY_FOLDER_FULL; return NULL; }
     fs_node_t *n = dir ? vfs_mkdir(p, nm) : vfs_mkfile(p, nm);
     if (!n && !s_why) s_why = WHY_NO_NODES;
     return n;
@@ -42,7 +42,7 @@ static int v_read(fo_node f, u32 off, void *buf, u32 len) {
     fs_node_t *n = f;
     if (off + len > n->size || off + len < off) return -1;
     if (!len) return 0;
-    if (!n->data) return -1;
+    if (!vfs_load(n) || !n->data) return -1;
     kmemcpy(buf, n->data + off, len);
     return (int)len;
 }
@@ -56,14 +56,22 @@ static const fo_fs_t VFS_OPS = { v_is_dir, v_count, v_child, v_name, v_size, v_p
                                  v_read, v_write, v_remove, v_move, v_same, v_valid, v_flush };
 
 /* -- Undo ---------------------------------------------------------------------- */
-#define UNDO_MAX 16
 enum { U_NONE = 0, U_TRASH, U_MOVE };
 static struct {
     u8 kind; u32 n;
-    char cur[UNDO_MAX][FS_PATH_MAX];      /* trash: name in the Trash; move: where it is now */
-    char dir[UNDO_MAX][FS_PATH_MAX];      /* move: the folder it came from */
-    char nm[UNDO_MAX][FS_NAME_MAX];       /* move: its name there */
+    u32 cap;
+    char (*cur)[FS_PATH_MAX];             /* trash: name in the Trash; move: where it is now */
+    char (*dir)[FS_PATH_MAX];             /* move: the folder it came from */
+    char (*nm)[FS_NAME_MAX];              /* move: its name there */
 } s_undo;
+static void undo_new(u8 kind, u32 n) {                     /* room for n */
+    if (s_undo.cur) kfree(s_undo.cur);
+    if (s_undo.dir) kfree(s_undo.dir);
+    if (s_undo.nm) kfree(s_undo.nm);
+    kmemset(&s_undo, 0, sizeof s_undo);
+    s_undo.cur = (char (*)[FS_PATH_MAX])kmalloc(n * FS_PATH_MAX); s_undo.dir = (char (*)[FS_PATH_MAX])kmalloc(n * FS_PATH_MAX); s_undo.nm = (char (*)[FS_NAME_MAX])kmalloc(n * FS_NAME_MAX);
+    if (s_undo.cur && s_undo.dir && s_undo.nm) { s_undo.kind = kind; s_undo.cap = n; }
+}
 
 static void home_dir(char *out) {
     if (user_current_uid() == 0) kstrcpy(out, "/root"); else ksprintf(out, "/home/%s", user_current_name());
@@ -102,7 +110,7 @@ static fjob_req_t *s_q[QMAX];
 static u32 s_nq;
 
 static bool job_launch(u8 op, fs_node_t **src, u32 n, fs_node_t *dest) {
-    fo_node v[FO_MAXSRC];
+    static fo_node v[FO_MAXSRC];
     if (n > FO_MAXSRC) n = FO_MAXSRC;
     for (u32 i = 0; i < n; i++) v[i] = src[i];
     s_why = WHY_NONE;
@@ -143,8 +151,8 @@ static void job_finished(void) {
         u32 n = j->op == FO_MOVE && j->nmoved ? j->nmoved : (j->op == FO_DELETE ? j->items_done : j->nsrc);
         ksprintf(line, "%u item%s", n, n == 1 ? "" : "s");
         if (j->op == FO_MOVE && j->nmoved) {
-            s_undo.kind = U_MOVE; s_undo.n = 0;
-            for (u32 i = 0; i < j->nmoved && i < UNDO_MAX; i++) {
+            undo_new(U_MOVE, j->nmoved);
+            for (u32 i = 0; i < j->nmoved && i < s_undo.cap; i++) {
                 if (!fnode_valid((fs_node_t *)j->moved[i]) || !fnode_valid((fs_node_t *)j->from[i])) continue;
                 vfs_get_path((fs_node_t *)j->moved[i], s_undo.cur[s_undo.n], FS_PATH_MAX);
                 vfs_get_path((fs_node_t *)j->from[i], s_undo.dir[s_undo.n], FS_PATH_MAX);
@@ -161,7 +169,7 @@ static void job_finished(void) {
         notify_push("Stopped", line, g_theme->muted);
     } else {
         const char *m = j->msg[0] ? j->msg : "That didn't work";
-        if (s_why == WHY_FOLDER_FULL) m = "That folder is full: a folder holds up to 32 items";
+        if (s_why == WHY_FOLDER_FULL) m = "That folder is full: a folder holds up to 4096 items";
         else if (s_why == WHY_NO_NODES) m = "No room for more files in memory. Delete some first.";
         notify_push("Files", m, g_theme->error);
     }
@@ -177,7 +185,7 @@ bool fjob_tick(void) {
         fjob_req_t *r = s_q[0];
         for (u32 i = 1; i < s_nq; i++) s_q[i - 1] = s_q[i];
         s_nq--;
-        fs_node_t *src[FO_MAXSRC]; u32 n = 0;
+        static fs_node_t *src[FO_MAXSRC]; u32 n = 0;
         for (u32 i = 0; i < r->n; i++) { fs_node_t *x = vfs_resolve_path(r->src[i]); if (x) src[n++] = x; }
         fs_node_t *dest = r->dest[0] ? vfs_resolve_path(r->dest) : NULL;
         u8 op = r->op;
@@ -210,13 +218,13 @@ bool fjob_view(fjob_view_t *v) {
 /* -- Trash ----------------------------------------------------------------------- */
 u32 ftrash_put(fs_node_t **src, u32 n) {
     u32 ok = 0; int last = 0;
-    s_undo.kind = U_TRASH; s_undo.n = 0;
+    undo_new(U_TRASH, n ? n : 1);
     char first[FS_NAME_MAX]; first[0] = '\0';
     for (u32 i = 0; i < n; i++) {
         if (!fnode_valid(src[i])) continue;
         int r = trash_put(src[i]);              /* renames the node to its name in the Trash */
         if (r == 0) {
-            if (s_undo.n < UNDO_MAX) { kstrncpy(s_undo.cur[s_undo.n], src[i]->name, FS_PATH_MAX - 1); s_undo.cur[s_undo.n][FS_PATH_MAX - 1] = '\0'; s_undo.n++; }
+            if (s_undo.n < s_undo.cap) { kstrncpy(s_undo.cur[s_undo.n], src[i]->name, FS_PATH_MAX - 1); s_undo.cur[s_undo.n][FS_PATH_MAX - 1] = '\0'; s_undo.n++; }
             if (!first[0]) { kstrncpy(first, src[i]->name, FS_NAME_MAX - 1); first[FS_NAME_MAX - 1] = '\0'; }
             ok++;
         } else last = r;
@@ -242,7 +250,7 @@ bool ftrash_origin(const char *name, char *out, u32 max) {
     ksprintf(p, "%s/.Trash/.trashinfo", home);
     fs_node_t *f = vfs_resolve_path(p);
     out[0] = '\0';
-    if (!f || !f->data) return false;
+    if (!vfs_load(f) || !f->data) return false;
     const char *s = f->data; u32 len = f->size, nl = (u32)kstrlen(name);
     for (u32 i = 0; i < len;) {
         u32 j = i; while (j < len && s[j] != '\n') j++;
@@ -275,12 +283,14 @@ void ftrash_empty(void) {
 }
 
 /* -- Clipboard ---------------------------------------------------------------------- */
-static char s_clip[FO_MAXSRC][FS_PATH_MAX];
+static char (*s_clip)[FS_PATH_MAX];
 static u32 s_nclip;
 
 void fclip_set(fs_node_t **n, u32 cnt, bool cut) {
     s_nclip = 0;
-    for (u32 i = 0; i < cnt && s_nclip < FO_MAXSRC; i++) vfs_get_path(n[i], s_clip[s_nclip++], FS_PATH_MAX);
+    if (s_clip) kfree(s_clip);
+    if (!cnt || !(s_clip = (char (*)[FS_PATH_MAX])kmalloc(cnt * FS_PATH_MAX))) { s_clip = NULL; return; }
+    for (u32 i = 0; i < cnt; i++) vfs_get_path(n[i], s_clip[s_nclip++], FS_PATH_MAX);
     if (!s_nclip) return;
     clip_set_source(APP_FILES);
     clip_set_file(s_clip[0], cut);
@@ -306,7 +316,7 @@ void fclip_paste(fs_node_t *dest) {
     if (!paths) return;
     bool cut = false;
     u32 n = fclip_get(paths, FO_MAXSRC, &cut);
-    fs_node_t *src[FO_MAXSRC]; u32 k = 0;
+    static fs_node_t *src[FO_MAXSRC]; u32 k = 0;
     for (u32 i = 0; i < n; i++) { fs_node_t *x = vfs_resolve_path(paths[i]); if (x) src[k++] = x; }
     kfree(paths);
     if (!n) return;
@@ -316,11 +326,12 @@ void fclip_paste(fs_node_t *dest) {
 }
 
 /* -- Search ---------------------------------------------------------------------------- */
-static bool looks_text(const fs_node_t *n) {
-    if (!n->data || !n->size) return false;
-    u32 m = n->size < 512 ? n->size : 512;
+static bool looks_text(fs_node_t *n) {
+    char b[512];
+    u32 m = n->size > (4u << 20) ? 0 : vfs_peek(n, b, sizeof b);
+    if (!m) return false;
     for (u32 i = 0; i < m; i++) {
-        u8 c = (u8)n->data[i];
+        u8 c = (u8)b[i];
         if (c == 0 || (c < 32 && c != '\n' && c != '\r' && c != '\t')) return false;
     }
     return true;
@@ -345,7 +356,7 @@ static void add_hit(fsearch_t *s, fs_node_t *n, const char *snip, bool content) 
 bool fsearch_step(fsearch_t *s, u32 budget) {
     if (!s->running) return false;
     while (budget && s->qh < s->qt) {
-        fs_node_t *d = s->queue[s->qh % 128];
+        fs_node_t *d = s->queue[s->qh % FS_QUEUE];
         s->qh++;
         if (!fnode_valid(d) || d->type != FS_DIR) continue;
         if (d->inode_num && !d->children_loaded) { char p[FS_PATH_MAX]; vfs_get_path(d, p, sizeof p); vfs_resolve_path(p[0] ? p : "/"); }
@@ -354,13 +365,13 @@ bool fsearch_step(fsearch_t *s, u32 budget) {
             if (c->name[0] == '.' && s->q[0] != '.') continue;      /* the shell's own dot-files stay hidden */
             u32 cost = 64;
             if (fp_name_has(c->name, s->q)) add_hit(s, c, NULL, false);
-            else if (c->type == FS_FILE && looks_text(c)) {
+            else if (c->type == FS_FILE && looks_text(c) && vfs_load(c) && c->data) {
                 i32 at = fp_find_ci(c->data, c->size, s->q);
                 cost += c->size;
                 s->files++;
                 if (at >= 0) { char sn[72]; fp_snippet(c->data, c->size, at, sn, sizeof sn); add_hit(s, c, sn, true); }
             }
-            if (c->type == FS_DIR && s->qt - s->qh < 128) s->queue[s->qt++ % 128] = c;
+            if (c->type == FS_DIR && s->qt - s->qh < FS_QUEUE) s->queue[s->qt++ % FS_QUEUE] = c;
             budget = budget > cost ? budget - cost : 0;
         }
     }

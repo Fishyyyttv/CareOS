@@ -48,6 +48,18 @@ static bool is_reg_inode(u32 ino, u32 *size) {
     return true;
 }
 
+/* What a folder on the disk holds; to be freed. */
+static ext2_dirent_info_t *list_of(u32 ino, u32 *n) {
+    ext2_inode_t in;
+    *n = 0;
+    if (ext2_read_inode(ino, &in) != 0) return NULL;
+    u32 most = in.i_size / 12u;                               /* the shortest entry */
+    if (most > FS_DIR_MAX) most = FS_DIR_MAX;
+    ext2_dirent_info_t *e = most ? (ext2_dirent_info_t*)kmalloc(most * sizeof *e) : NULL;
+    if (e) ext2_list_dir(ino, e, most, n);
+    return e;
+}
+
 /* Remove a directory tree on disk: children first, then the entry itself. */
 int rec_rm_tree(u32 parent_ino, const char *name) {
     u32 ino = ext2_lookup(parent_ino, name);
@@ -58,7 +70,9 @@ int rec_rm_tree(u32 parent_ino, const char *name) {
         for (;;) {
             u32 n = 0;
             if (ext2_list_dir(ino, ents, 64, &n) != 0 || n == 0) break;
-            for (u32 i = 0; i < n; i++) rec_rm_tree(ino, ents[i].name);
+            u32 went = 0;
+            for (u32 i = 0; i < n; i++) went += rec_rm_tree(ino, ents[i].name) == 0;
+            if (!went) break;                                 /* the disk refuses: not for ever */
         }
         kfree(ents);
     }
@@ -197,12 +211,10 @@ static void info_save(fs_node_t *t, const char *buf, u32 len) {
 }
 
 static void info_add(fs_node_t *t, const char *tname, const char *orig) {
-    u32 n = 0;
-    char *buf = info_load(t, &n);
-    if (!buf) return;
-    n += (u32)ksprintf(buf + n, "%s|%s\n", tname, orig);
-    info_save(t, buf, n);
-    kfree(buf);
+    char line[FS_NAME_MAX + FS_PATH_MAX + 4];
+    int n = ksprintf(line, "%s|%s\n", tname, orig);
+    fs_node_t *f = vfs_mkfile(t, TRASH_INFO);
+    if (f && vfs_write_at(f, f->size, line, (u32)n) == n) vfs_flush_hint(f);
 }
 
 /* Remove the entry for tname; copy its original path to orig (may be NULL). */
@@ -244,7 +256,7 @@ int trash_put(fs_node_t *node) {
      * store), so Delete can be undone in a session without a disk. */
     fs_node_t *t = trash_dir(home, true);
     if (!t) return -5;
-    if (t->child_count >= 31) return -6;           /* Trash full: empty it first */
+    if (t->child_count >= FS_DIR_MAX - 1u) return -6;           /* Trash full: empty it first */
 
     char tname[FS_NAME_MAX];
     kstrncpy(tname, node->name, FS_NAME_MAX - 12);
@@ -454,10 +466,9 @@ static int put_file(u32 dir_ino, const char *name, const void *data, u32 len) {
 /* Copy src (a home folder) into dst on disk. Hidden entries are skipped. */
 static void rp_copy_tree(u32 src, u32 dst, u32 depth, rp_stats_t *st) {
     if (depth > RP_DEPTH_MAX) return;
-    ext2_dirent_info_t *ents = (ext2_dirent_info_t*)kmalloc(sizeof(ext2_dirent_info_t) * 96);
-    if (!ents) return;
     u32 n = 0;
-    ext2_list_dir(src, ents, 96, &n);
+    ext2_dirent_info_t *ents = list_of(src, &n);
+    if (!ents) return;
     for (u32 i = 0; i < n; i++) {
         if (ents[i].name[0] == '.') continue;
         u32 sz = 0;
@@ -488,10 +499,9 @@ static bool user_home(char *home, u32 max) {
 }
 
 static u32 rp_next_number(u32 root) {
-    ext2_dirent_info_t *ents = (ext2_dirent_info_t*)kmalloc(sizeof(ext2_dirent_info_t) * 96);
     u32 best = 0, n = 0;
+    ext2_dirent_info_t *ents = list_of(root, &n);
     if (ents) {
-        ext2_list_dir(root, ents, 96, &n);
         for (u32 i = 0; i < n; i++)
             if (!kstrncmp(ents[i].name, "rp-", 3)) {
                 u32 v = (u32)parse_int(ents[i].name + 3);
@@ -566,9 +576,8 @@ static bool manifest_field(u32 rp, const char *key, char *val, u32 max) {
 
 static void cmd_backup_list(rec_out_fn out) {
     u32 root = ext2_path_to_inode(RP_ROOT);
-    ext2_dirent_info_t *ents = root ? (ext2_dirent_info_t*)kmalloc(sizeof(ext2_dirent_info_t) * 96) : NULL;
     u32 n = 0;
-    if (ents) ext2_list_dir(root, ents, 96, &n);
+    ext2_dirent_info_t *ents = list_of(root, &n);
     u32 shown = 0;
     for (u32 i = 0; i < n; i++) {
         if (kstrncmp(ents[i].name, "rp-", 3)) continue;
@@ -587,10 +596,9 @@ static void cmd_backup_list(rec_out_fn out) {
 /* Restore files of snapshot dir `src` (ext2) into the VFS folder `dst`. */
 static void rp_restore_tree(u32 src, fs_node_t *dst, u32 depth, rp_stats_t *st) {
     if (depth > RP_DEPTH_MAX) return;
-    ext2_dirent_info_t *ents = (ext2_dirent_info_t*)kmalloc(sizeof(ext2_dirent_info_t) * 96);
-    if (!ents) return;
     u32 n = 0;
-    ext2_list_dir(src, ents, 96, &n);
+    ext2_dirent_info_t *ents = list_of(src, &n);
+    if (!ents) return;
     for (u32 i = 0; i < n; i++) {
         u32 sz = 0;
         if (is_dir_inode(ents[i].inode)) {

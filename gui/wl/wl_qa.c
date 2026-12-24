@@ -9,6 +9,7 @@
  *   picker 0|1 (is CareOS's file window open) | pick NAME|#N|ok|cancel (the pointer goes there) | tap (a click where it is)
  *   snap (a screenshot into Pictures) | files DIR (Files at a folder of the person's) | filesat N (the pointer on its nth file)
  *   carry X Y (what the pointer is on is dragged to there) | there PATH [MIN] (a file of the person's, at least so large)
+ *   settings N (the page of it) | setup MS (the disk gets ready within MS) | make DIR N (so many files) | holds DIR N | reads PATH TEXT | save PATH TEXT
  *   fps MIN | scrollfps MIN | clip TEXT | clipis TEXT | shot NAME | heap | heapis KB */
 #include "audio_mixer.h"
 #include "care_wallpaper.h"
@@ -226,6 +227,35 @@ static bool step(u32 now) {                                 /* true: on to the n
         char full[FS_PATH_MAX], name[128]; u32 n = 0; while (*p && *p != ' ' && n < sizeof name - 1) name[n++] = *p++; name[n] = 0;
         ksprintf(full, "/home/%s/%s", user_current_name(), name); fs_node_t *f = vfs_resolve_path(full); u32 min = (u32)num(&p);
         ksprintf(got, f ? "%u bytes" : "it is not", f ? (u32)f->size : 0); return settled(f && f->type == FS_FILE && f->size >= min, now, 12000, got);
+    }
+    if (word(&p, "settings")) { extern void app_settings_show(u32 s); app_settings_show((u32)num(&p)); return true; }
+    if (word(&p, "setup")) {
+        extern void disk_setup_start(void); extern bool disk_setup_busy(u32 *pct); static bool s_on;
+        if (!s_on) { if (ext2_is_mounted()) { s_failed++; say("FAIL: ", "set up already"); return true; } disk_setup_start(); s_on = true; return false; }
+        if (disk_setup_busy(0) && now - s_since < (u32)num(&p)) return false;
+        ksprintf(got, "%s after %u ms", ext2_is_mounted() ? "on the disk" : "not set up", now - s_since); say("setup: ", got);
+        return settled(ext2_is_mounted() && !disk_setup_busy(0), now, 1, got);
+    }
+    bool mk = word(&p, "make");
+    if (mk || word(&p, "holds")) {
+        char full[FS_PATH_MAX], name[128]; u32 n = 0; while (*p && *p != ' ' && n < sizeof name - 1) name[n++] = *p++; name[n] = 0;
+        ksprintf(full, "/home/%s/%s", user_current_name(), name); u32 want = (u32)num(&p), t0 = timer_ms(), ok = 0; fs_node_t *d = vfs_resolve_path(full);
+        if (mk && !d) { fs_node_t *h = 0; char *l = kstrrchr(full, '/'); *l = 0; h = vfs_resolve_path(full); d = h ? vfs_mkdir(h, l + 1) : 0; }
+        if (d) vfs_find(d, "");
+        for (u32 i = 0; d && i < want; i++) {
+            char t[64], b[64] = { 0 }; ksprintf(name, "file %u.txt", i); ksprintf(t, "This is file number %u.", i);
+            fs_node_t *f = mk ? vfs_mkfile(d, name) : vfs_find(d, name);
+            ok += f && (mk ? vfs_write(f, t, (u32)kstrlen(t)) == (int)kstrlen(t) : vfs_read(f, b, 63) == (int)kstrlen(t) && !kstrcmp(b, t));
+        }
+        ksprintf(got, "%u of %u in %u ms", ok, want, timer_ms() - t0); say("files: ", got); return settled(ok == want, now, 1, got);
+    }
+    bool wr = word(&p, "save");
+    if (wr || word(&p, "reads")) {
+        char full[FS_PATH_MAX], name[128], b[128] = { 0 }; u32 n = 0; while (*p && *p != ' ' && n < sizeof name - 1) name[n++] = *p++; name[n] = 0; while (*p == ' ') p++;
+        ksprintf(full, "/home/%s/%s", user_current_name(), name); fs_node_t *f = vfs_resolve_path(full);
+        if (wr) { char *l = kstrrchr(full, '/'); *l = 0; fs_node_t *d = vfs_resolve_path(full); f = d ? vfs_mkfile(d, l + 1) : 0; return settled(f && vfs_write(f, p, (u32)kstrlen(p)) >= 0, now, 1, "not saved"); }
+        if (f) vfs_read(f, b, 127);
+        return settled(f && !kstrcmp(b, p), now, 3000, f ? b : "it is not there");
     }
     if (word(&p, "wait")) return now - s_since >= (u32)num(&p);
     if (word(&p, "over")) { bool on = linux_session_alive(s_ses); return settled(!on, now, (u32)num(&p), on ? "still going" : "ended"); }   /* the last one started, within MS */

@@ -1,0 +1,27 @@
+# disk st fresh
+# size 13760M
+# ide
+# want bus master DMA
+# want the disk is set up
+# never DMA failed
+# The small store becomes a real disk while the person works; many files; Linux programs too (store_b: after a restart).
+save Documents/letter.txt Dear reader, this was in the small store.
+save .hidden kept too
+settings 7
+wait 1500
+shot store_before
+setup 60000
+wait 800
+shot store_after
+reads Documents/letter.txt Dear reader, this was in the small store.
+save Documents/new.txt written on the real disk
+make Documents/big 1000
+holds Documents/big 1000
+files Documents/big
+wait 1200
+shot store_files
+start /usr/bin/bash -c "cd /careos/home/user/Documents; mkdir lin && cd lin && for i in $(seq 600); do echo line $i > f$i; done; yes care | head -c 9000000 > large; ls | wc -l > ../count"
+over 40000
+there Documents/lin/f600 9
+there Documents/lin/large 9000000
+do poweroff

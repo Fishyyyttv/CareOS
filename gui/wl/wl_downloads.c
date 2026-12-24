@@ -4,7 +4,7 @@
 #include "gui.h"
 #include "../../kernel/linux/lx_dl.h"
 
-#define FOLDER_MAX 32                                      /* what a CareOS folder holds */
+#define FOLDER_MAX FS_DIR_MAX                                      /* what a CareOS folder holds */
 
 /* name (or "name (n).ext") at most FS_NAME_MAX - 1 long, cut between characters. */
 static void name_as(char out[FS_NAME_MAX], const char *name, u32 n) {

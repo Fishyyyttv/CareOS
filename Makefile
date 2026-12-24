@@ -247,7 +247,7 @@ C_SRC     := kernel/kernel.c       \
              kernel/linux/lx_elf.c kernel/linux/lx_stack.c kernel/linux/lx_entry.c \
              kernel/linux/lx_exec.c kernel/linux/lx_sys_proc.c kernel/linux/lx_run.c \
              kernel/linux/lx_mm.c kernel/linux/lx_vm.c kernel/linux/lx_signal.c kernel/linux/lx_proc.c kernel/linux/lx_futex.c kernel/linux/lx_lock.c kernel/linux/lx_pipe.c kernel/linux/lx_poll.c kernel/linux/lx_timer.c kernel/linux/lx_sock.c kernel/linux/lx_sock_unix.c kernel/linux/lx_kio.c kernel/linux/lx_sock_inet.c kernel/linux/lx_netif.c kernel/linux/lx_crash.c kernel/linux/lx_vdso.c kernel/pageref.c kernel/linux/lx_sys_mem.c kernel/linux/lx_sys_file.c kernel/linux/lx_vfs.c kernel/linux/lx_fs_disk.c kernel/linux/lx_fs_careos.c kernel/linux/lx_pgtree.c kernel/linux/lx_fs_tmp.c kernel/linux/lx_fs_home.c kernel/linux/lx_fs_apps.c kernel/linux/lx_dl.c kernel/linux/lx_sound.c kernel/linux/pulse.c kernel/linux/portal.c kernel/linux/lx_fs_synth.c \
-             kernel/fs/ext2v.c kernel/fs/ext2w.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
+             kernel/fs/mkfs.c kernel/fs/ext2v.c kernel/fs/ext2w.c kernel/fs/pcache.c kernel/fs/lxdisk.c \
              kernel/crash.c        \
              tests/native_smoke.c  \
              tests/ipc_smoke.c     \
@@ -414,7 +414,7 @@ C_SRC     := kernel/kernel.c       \
              gui/dnd.c \
              gui/dnd_wire.c \
              gui/fassoc.c \
-             gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c gui/wl/wl_careos.c gui/wl/dentry.c gui/wl/wl_apps.c gui/wl/wl_downloads.c gui/wl/wl_portal.c gui/wl/wl_qa.c gui/webopen.c gui/weburl.c \
+             gui/wl/wl_core.c gui/wl/wl_surface.c gui/wl/wl_xdg.c gui/wl/wl_seat.c gui/wl/wl_keymap.c gui/wl/wl_careos.c gui/wl/dentry.c gui/wl/wl_apps.c gui/wl/wl_downloads.c gui/wl/wl_portal.c gui/wl/wl_qa.c gui/webopen.c gui/weburl.c gui/disksetup.c \
              gui/fassoc_ui.c \
              gui/taskbar.c         \
              gui/widget.c          \
@@ -907,6 +907,12 @@ $(HOST_TEST_DIR)/test_pip_look: gui/pip/pip_look.h
 HT_SRC_mip := gui/mip.c
 HT_SRC_gfx_target := gui/gfx.c gui/image.c gui/blit.c gui/aa.c gui/shadow.c gui/scale.c gui/frost.c gui/shadow9.c gui/glass.c gui/mip.c
 $(HOST_TEST_DIR)/test_gfx_target: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -DPAR_SERIAL -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
+HT_SRC_disk_choice :=
+$(HOST_TEST_DIR)/test_disk_choice: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -DHOST_SIM -w -fno-builtin -no-pie -Wl,--unresolved-symbols=ignore-all
+$(HOST_TEST_DIR)/test_disk_choice: drivers/storage/blk.c
+HT_SRC_homestore := kernel/vfs.c kernel/ext2.c kernel/fs/mkfs.c kernel/fsck.c kernel/kfmt.c
+$(HOST_TEST_DIR)/test_homestore: HOST_CFLAGS := $(filter-out -DHOST_TEST,$(HOST_CFLAGS)) -DHOST_SIM -w -fno-builtin
+$(HOST_TEST_DIR)/test_homestore: kernel/ext2.h include/kernel.h
 HT_SRC_inputq := gui/inputq.c
 HT_SRC_wcache := gui/wcache.c
 HT_SRC_damage := gui/damage.c
@@ -943,7 +949,7 @@ $(HOST_TEST_DIR)/test_careflow: gui/careflow/careflow.h
 HOST_TESTS    += svga_fifo
 HT_SRC_svga_fifo := drivers/svga_fifo.c
 HOST_TESTS    += svga_cmd
-HOST_TESTS    += lx_elf lx_stack lx_mm pageref ext2v ext2w
+HOST_TESTS    += lx_elf lx_stack lx_mm pageref ext2v ext2w homestore disk_choice
 HT_SRC_ext2v := kernel/fs/ext2v.c
 HT_SRC_ext2w := kernel/fs/ext2w.c kernel/fs/ext2v.c
 $(HOST_TEST_DIR)/test_ext2v $(HOST_TEST_DIR)/test_ext2w: include/ext2v.h include/ext2v_priv.h include/ext2w.h

@@ -265,8 +265,8 @@ void serial_log_clear(void);
 __attribute__((noreturn)) void kernel_panic(u32 code, const char *msg);
 
 /* -- VFS / Filesystem ----------------------------------------------------- */
-#define FS_MAX_FILES    448         /* with FS_MAX_DIRS: all files and folders in memory, the built-in ones included */
-#define FS_MAX_DIRS     64
+#define FS_MAX_NODES    32768       /* all files and folders in memory, the built-in ones included */
+#define FS_DIR_MAX      4096        /* in one folder */
 #define FS_NAME_MAX     64
 #define FS_PATH_MAX     256
 
@@ -282,18 +282,20 @@ typedef struct fs_node {
     char            name[FS_NAME_MAX];
     fs_node_type_t  type;
     u32             size;          /* valid bytes in data */
-    char           *data;          /* heap or borrowed; NULL until content exists */
+    char           *data;          /* heap or borrowed; NULL until content exists, or, of a file on the disk, while nobody
+                                      needs it: vfs_load() before a look, each time (vfs_idle lets go of it) */
     u32             capacity;      /* allocated bytes; 0 when borrowed */
     bool            data_owned;    /* false = borrowed memory, never kfree'd */
     struct fs_node *parent;
-    struct fs_node *children[32];
-    u32             child_count;
+    struct fs_node **children;     /* child_cap places; moves when it grows */
+    u32             child_count, child_cap;
     u32             permissions;   /* rwxrwxrwx bitmask */
     u32             inode_num;     /* ext2 inode number; 0 = in-memory only */
     bool            children_loaded;
     u32             uid, gid;      /* owner; 0/0 = root */
     u32             id;            /* this file's or folder's alone: a place in memory is used again, 0 when free */
     u32             mtime;         /* last changed, Unix seconds */
+    u32             used;          /* timer_ms() when data was last needed */
 } fs_node_t;
 
 void       vfs_init(void);
@@ -315,6 +317,17 @@ fs_node_t *vfs_resolve_path(const char *path);
 int         vfs_file_reserve(fs_node_t *f, u32 bytes); /* 0 ok, -1 fail */
 const char *vfs_file_str(fs_node_t *f);                /* never NULL; "" if empty */
 void        vfs_file_release(fs_node_t *f);
+bool        vfs_load(fs_node_t *f);                    /* its content is in data (or it has none); false: cannot be read */
+u32         vfs_peek(const fs_node_t *f, void *buf, u32 n);
+void        vfs_idle(void);                            /* now and then, by the desktop between two frames */
+bool        vfs_dir_full(const fs_node_t *d);
+bool        vfs_home_lost(void);                       /* something in /home did not fit in the small store */
+
+/* A disk nothing is on yet, made ready to hold /home. 1: go on with step; 0: done; < 0: the disk is as it was. */
+bool        vfs_setup_possible(u64 *bytes);
+int         vfs_setup_begin(void);
+int         vfs_setup_step(void);
+u32         vfs_setup_percent(void);
 
 /* -- Paging types & flags -------------------------------------------------- */
 typedef u64 pml4e_t;
@@ -668,6 +681,8 @@ int         ata_write_sectors(u32 lba, u8 count, const void *buf);
 int         ata_cached_read(u32 lba, void *buf);
 int         ata_cached_write(u32 lba, const void *buf);
 void        ata_cache_flush(void);
+int         ata_write_quick(u32 lba, u8 count, const void *buf);
+int         ata_flush(void);                                 /* what was written is on the disk: 0 */
 #define CAREOS_DISK_HOMEFS_SECTORS    96u
 #define CAREOS_DISK_SETTINGS_SECTORS   4u
 /* 8 sectors = 4096 B, enough for MAX_USERS (16) v4 records of 198 B each

@@ -754,6 +754,7 @@ void gui_run(void) {
             { extern void browser_cookies_tick(void); browser_cookies_tick(); }
             if (wl_win_pump()) { partial_req = true; g_redraw_why |= 1u << 28; }      /* Linux programs' windows */
             { extern bool lx_care_tick(bool); if (lx_care_tick(true)) needs_redraw = true; }     /* and their changes to CareOS's files */
+            { extern bool disk_setup_tick(void); if (disk_setup_tick()) needs_redraw = true; }
             wl_downloads_tick();
             wl_portal_tick();
             webopen_tick();

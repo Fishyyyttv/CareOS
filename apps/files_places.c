@@ -17,7 +17,7 @@ static void pins_load(void) {
     kstrncpy(s_pin_user, who ? who : "", sizeof s_pin_user - 1);
     s_npin = 0;
     fs_node_t *f = carehub_home_file(".places", false);
-    if (!f || !f->data || !f->size) return;
+    if (!vfs_load(f) || !f->data) return;
     const char *s = f->data;
     for (u32 i = 0; i < f->size && s_npin < PIN_MAX;) {
         u32 j = i; while (j < f->size && s[j] != '\n') j++;
@@ -70,7 +70,7 @@ bool fplaces_pin(const char *path, bool on) {
 
 u32 fplaces_recent(char (*out)[FS_PATH_MAX], u32 max) {
     fs_node_t *f = carehub_home_file(".recents", false);
-    if (!f || !f->data || !f->size) return 0;
+    if (!vfs_load(f) || !f->data) return 0;
     const char *s = f->data;
     u32 n = 0;
     for (u32 i = 0; i < f->size && n < max;) {

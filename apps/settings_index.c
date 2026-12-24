@@ -9,7 +9,7 @@ const settings_section_t SETTINGS_SECTIONS[SET_COUNT] = {
     { "Notifications", "do not disturb dnd focus alerts toasts clear" },
     { "Date & time",   "clock 24-hour hour time zone region utc" },
     { "Accounts",      "user password avatar display name administrator profile sign" },
-    { "Storage",       "disk space ext2 free used drive" },
+    { "Storage",       "disk space ext2 free used drive set up format" },
     { "Flows",         "flow workspace desktops focus later rename accent" },
     { "Keyboard",      "care key super ctrl space shortcuts keys home snap tile" },
     { "Accessibility", "reduce motion animation transparency blur" },

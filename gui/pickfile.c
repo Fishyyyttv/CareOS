@@ -8,7 +8,7 @@
 #include "session/session.h"
 #include "../kernel/linux/portal.h"
 
-#define FILES   32                      /* what a CareOS folder holds */
+#define FILES   FS_DIR_MAX                    /* what a CareOS folder holds */
 #define SIDE_W  176
 #define TILE_W  154
 #define TILE_H  140
@@ -194,7 +194,7 @@ static bool take(char *out, u32 cap) {                      /* true: that is the
         fs_node_t *old = vfs_find(P.dir, P.ti.buf);
         if (old && old->type == FS_DIR) { enter(old); return false; }
         if (old && dialog_confirm("Replace file?", "A file with that name already exists. Replace it?", "Replace", "Cancel") != DLG_YES) return false;
-        if (!old && P.dir->child_count >= FILES) { dialog_message("This folder is full", "A CareOS folder holds 32 things. Choose another one."); return false; }
+        if (!old && vfs_dir_full(P.dir)) { dialog_message("This folder is full", "A CareOS folder holds 4096 things. Choose another one."); return false; }
         return add(out, cap, full);
     }
     bool any = false;

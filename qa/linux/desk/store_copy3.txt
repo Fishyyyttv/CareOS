@@ -1,0 +1,4 @@
+# disk copy
+# ide
+wait 3000
+do poweroff

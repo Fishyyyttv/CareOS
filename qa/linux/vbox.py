@@ -12,7 +12,7 @@ def vb(*a, ok=True):
     r = subprocess.run([VB, *a], capture_output=True, text=True)
     if ok and r.returncode: sys.exit(f"VBoxManage {' '.join(a)}\n{r.stderr}")
     return r.stdout
-def off(): return 'VMState="running"' not in vb("showvminfo", VM, "--machinereadable")
+def off(): return not re.search('VMState="(running|stopping|starting)"', vb("showvminfo", VM, "--machinereadable"))
 HAND = r"""$v = New-Object -ComObject VirtualBox.VirtualBox; $s = New-Object -ComObject VirtualBox.Session
 $v.FindMachine('CareOS-qa-linux').LockMachine($s, 1); $c = $s.Console
 while (($l = [Console]::In.ReadLine()) -ne $null) { $a = $l.Split(' ')
@@ -76,6 +76,16 @@ ddb.uuid.parentmodification = "00000000-0000-0000-0000-000000000000"
 vb("storageattach", VM, "--storagectl", "SATA", "--port", "1", "--device", "0", "--type", "hdd", "--medium", "none", ok=False)
 vb("storageattach", VM, "--storagectl", "SATA", "--port", "1", "--device", "0", "--type", "hdd", "--medium", D + r"\linux.vmdk", "--mtype", "immutable")      # what the machine writes is forgotten at its next start
 vb("storageattach", VM, "--storagectl", "IDE", "--port", "1", "--device", "0", "--type", "dvddrive", "--medium", D + r"\careos.iso")
+# "# ide": CareOS's disk is an IDE one, as in the person's machine: "# size", or CAREOS_DISK (a copy: it is written to)
+txt = open(HERE + rf"\qa\linux\desk\{name}.txt").read(); I = os.environ.get("CAREOS_DISK") or D + r"\ide.vdi"
+vb("storageattach", VM, "--storagectl", "IDE", "--port", "0", "--device", "0", "--type", "hdd", "--medium", "none", ok=False)
+vb("storageattach", VM, "--storagectl", "SATA", "--port", "0", "--device", "0", "--type", "hdd", "--medium", "none" if re.search("^# ide", txt, re.M) else D + r"\careos.vdi", ok=False)
+if re.search("^# ide", txt, re.M):
+    if not os.environ.get("CAREOS_DISK") and re.search("^# disk .* fresh", txt, re.M):
+        vb("closemedium", "disk", I, ok=False)
+        if os.path.exists(I): os.remove(I)
+        vb("createmedium", "disk", "--filename", I, "--size", re.search(r"^# size (\d+)M", txt, re.M)[1])
+    vb("storageattach", VM, "--storagectl", "IDE", "--port", "0", "--device", "0", "--type", "hdd", "--medium", I)
 vb("modifyvm", VM, "--memory", mb, "--cpus", cpus, "--audio-enabled", "on" if os.environ.get("VBAUDIO") else "off", "--audio-driver", "was" if os.environ.get("VBAUDIO") == "was" else "null", "--audio-controller", "ac97", "--audio-out", "on")
 if re.search(r"^# bench", open(HERE + rf"\qa\linux\desk\{name}.txt").read(), re.M):
     import benchserver; benchserver.serve(D + r"\www", lambda l: (print(f"{time.time() - t0:7.2f} {l}", flush=True), out.write(l + "\n")))
@@ -98,13 +108,17 @@ try:
             if m: out_(m[1])
             m = re.match(r"\[wl-qa\] shot (\w+)", l)
             if m: time.sleep(0.3); vb("controlvm", VM, "screenshotpng", HERE + rf"\shots\vb_{m[1]}.png", ok=False)
-            done |= "[wl-qa] done" in l
+            done |= "[wl-qa] done" in l or "shutdown requested" in l
     ran = seen.count(b"[wl-qa]")
     if done and ran < 2: print("FAIL: the machine ran nothing of the script")
     if not done: print("never finished"); vb("controlvm", VM, "screenshotpng", HERE + r"\shots\vb_end.png", ok=False)
 finally:
     if hand: hand.stdin.close(); hand.wait(20)
-    vb("controlvm", VM, "poweroff", ok=False); out.close()
+    if b"shutdown requested" in seen:                      # it goes off by itself: told to at the same moment, VirtualBox can hang
+        t1 = time.time()
+        while not off() and time.time() - t1 < 15: time.sleep(0.3)
+    if not off(): vb("controlvm", VM, "poweroff", ok=False)
+    out.close()
     while not off(): time.sleep(0.2)
     time.sleep(1)
 sys.exit(0 if done and ran > 1 and b"[wl-qa] FAIL" not in seen else 1)

@@ -1,0 +1,12 @@
+# disk copy
+# ide
+# want bus master DMA
+# A copy of a person's disk (CAREOS_DISK): set up, nothing lost.
+settings 7
+wait 1500
+setup 60000
+wait 1500
+make storetest 300
+holds storetest 300
+wait 500
+do poweroff

@@ -58,6 +58,7 @@ static int rd(ctx_t *c, u32 blk, void *buf) {
     return 0;
 }
 static int wr(ctx_t *c, u32 blk, const void *buf) {
+    ext2_forget(blk);
     u32 lba = blk * c->spb, left = c->spb;
     const u8 *p = (const u8*)buf;
     while (left) {

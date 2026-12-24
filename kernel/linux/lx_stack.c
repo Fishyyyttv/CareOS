@@ -10,12 +10,19 @@
 static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 static u32 count(const char *const *v) { u32 n = 0; if (v) while (v[n]) n++; return n; }
 
+/* The most lx_stack_build takes of the stack for these. */
+u64 lx_stack_need(const char *const *argv, const char *const *envp, u32 naux, const char *execfn) {
+    u64 n = 16 + slen(execfn) + 1 + 16 + 7 + 15 + (5 + 2 * ((u64)naux + 3)) * 8;
+    for (u32 i = 0; argv && argv[i]; i++) n += slen(argv[i]) + 1 + 8;
+    for (u32 i = 0; envp && envp[i]; i++) n += slen(envp[i]) + 1 + 8;
+    return n;
+}
+
 int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
                    const char *const *argv, const char *const *envp,
                    const lx_auxv_t *aux, u32 naux, const u8 random16[16],
                    const char *execfn, u64 *out_rsp) {
     u32 argc = count(argv), envc = count(envp);
-    if (argc > 64 || envc > 256) return -1;
     bool want_platform = false;
     for (u32 i = 0; i < naux; i++) if (aux[i].type == LX_AT_PLATFORM && aux[i].val == 0) want_platform = true;
 
@@ -35,9 +42,9 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
     u64 rnd_uva = PUSH_BYTES(random16, 16);
     u64 fn_uva = PUSH_BYTES(execfn, slen(execfn) + 1);
     u64 plat_uva = want_platform ? PUSH_BYTES("x86_64", 7) : 0;
-    u64 a_uva[64], e_uva[256];
-    for (u32 i = 0; i < argc; i++) a_uva[i] = PUSH_BYTES(argv[i], slen(argv[i]) + 1);
-    for (u32 i = 0; i < envc; i++) e_uva[i] = PUSH_BYTES(envp[i], slen(envp[i]) + 1);
+    u64 str = sp;                              /* argv's and envp's go from here down, one after the other */
+    for (u32 i = 0; i < argc; i++) sp -= slen(argv[i]) + 1;
+    for (u32 i = 0; i < envc; i++) sp -= slen(envp[i]) + 1;
 
     sp &= ~15ULL;
     if (words & 1) sp -= 8;                    /* final rsp 16-aligned */
@@ -46,9 +53,9 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
     u64 w = sp;
     #define PUT(v) do { u64 _v = (v); lx_memcpy(U2K(w), &_v, 8); w += 8; } while (0)
     PUT(argc);
-    for (u32 i = 0; i < argc; i++) PUT(a_uva[i]);
+    for (u32 i = 0; i < argc; i++) { u64 l = slen(argv[i]) + 1; str -= l; lx_memcpy(U2K(str), argv[i], l); PUT(str); }
     PUT(0);
-    for (u32 i = 0; i < envc; i++) PUT(e_uva[i]);
+    for (u32 i = 0; i < envc; i++) { u64 l = slen(envp[i]) + 1; str -= l; lx_memcpy(U2K(str), envp[i], l); PUT(str); }
     PUT(0);
     for (u32 i = 0; i < naux; i++) {
         PUT(aux[i].type);

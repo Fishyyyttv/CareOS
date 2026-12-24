@@ -19,7 +19,6 @@
 #define CARE_DEV 0x0801u
 #define BRIDGE   256u
 #define KEPT     512u                                     /* nodes; past that those nobody has go */
-#define FOLDER   32u                                      /* what a CareOS folder holds */
 #define DEEP     14u                                      /* folders in folders (homefs keeps 16) */
 
 typedef struct cnode { lx_node_t n; fs_node_t *f; u32 id; struct cnode *next; } cnode_t;
@@ -115,14 +114,12 @@ static bool deep(fs_node_t *d, const char *name) {        /* too deep, or too lo
     for (; d && d->parent; d = d->parent) { k++; l += (u32)kstrlen(d->name) + 1; }
     return k > DEEP || l >= FS_PATH_MAX - 8;
 }
-static bool in_memory(fs_node_t *f) { char x; return !f->inode_num || f->data || !f->size || vfs_read(f, &x, 1) >= 0; }
 static i64 write_to(fs_node_t *f, u64 off, const void *data, u32 n) {
     static const char zero[4096];
     if (f->type != FS_FILE) return -LX_EISDIR;
     if (off > FS_FILE_MAX_BYTES || off + n > FS_FILE_MAX_BYTES) return -LX_EFBIG;
     u32 end = (u32)off + n;
     if (end > f->size && !vfs_room(f, end - f->size, end)) return -LX_ENOSPC;
-    if (!in_memory(f)) return -LX_EIO;
     while (f->size < off) { u32 k = (u32)off - f->size; if (k > sizeof zero) k = sizeof zero; if (vfs_write_at(f, f->size, zero, k) != (int)k) return -LX_ENOSPC; }
     if (n && vfs_write_at(f, (u32)off, (const char *)data, n) != (int)n) return -LX_ENOSPC;
     vfs_flush_hint(f);
@@ -130,7 +127,6 @@ static i64 write_to(fs_node_t *f, u64 off, const void *data, u32 n) {
 }
 static i64 resize(fs_node_t *f, u64 size) {
     if (size >= f->size) return size > FS_FILE_MAX_BYTES ? -LX_EFBIG : write_to(f, size, 0, 0);
-    if (!in_memory(f)) return -LX_EIO;
     if (f->inode_num && ext2_truncate(f->inode_num, (u32)size)) return -LX_EIO;
     u64 fl = irq_save(); f->size = (u32)size; if (f->data && f->data_owned) f->data[size] = 0; f->mtime = vfs_now(); irq_restore(fl);
     vfs_touch(); vfs_flush_hint(f);
@@ -139,7 +135,7 @@ static i64 resize(fs_node_t *f, u64 size) {
 static i64 make(ask_t *o, fs_node_t *d) {
     if (vfs_find(d, o->name)) return -LX_EEXIST;
     if (deep(d, o->name)) return -LX_ENAMETOOLONG;
-    if (d->child_count >= FOLDER || !vfs_nodes_free() || !vfs_room(d, 128, 0)) return -LX_ENOSPC;
+    if (d->child_count >= FS_DIR_MAX || !vfs_nodes_free() || !vfs_room(d, 128, 0)) return -LX_ENOSPC;
     fs_node_t *f = o->dir ? vfs_mkdir(d, o->name) : vfs_mkfile(d, o->name);
     if (!f) return -LX_ENOSPC;
     f->uid = o->uid; f->gid = o->gid; f->permissions = o->mode & 0777;
@@ -165,7 +161,7 @@ static i64 move(ask_t *o, fs_node_t *d, fs_node_t *to) {
     if (deep(to, o->to)) return -LX_ENAMETOOLONG;
     if (old && old->type != f->type) return old->type == FS_DIR ? -LX_EISDIR : -LX_ENOTDIR;
     if (old && old->type == FS_DIR) { vfs_find(old, ""); if (old->child_count) return -LX_ENOTEMPTY; }
-    if (!old && d != to && to->child_count >= FOLDER) return -LX_ENOSPC;
+    if (!old && d != to && vfs_dir_full(to)) return -LX_ENOSPC;
     files_outside(d, old); if (to != d) files_outside(to, old);
     return vfs_replace(f, to, o->to) ? -LX_EIO : 0;
 }
@@ -176,7 +172,7 @@ static i64 carry_out(ask_t *o) {
     if (o->op != OP_LOAD && o->op != OP_DATA) s_seen = true;
     switch (o->op) {
     case OP_LOAD: { fs_node_t *c = vfs_find(f, o->name); o->f = c; o->id = c ? c->id : 0; return 0; }
-    case OP_DATA: return in_memory(f) ? 0 : -LX_EIO;
+    case OP_DATA: return vfs_load(f) ? 0 : -LX_EIO;
     case OP_WRITE: return write_to(f, o->off, o->data, o->n);
     case OP_SIZE: return resize(f, o->off);
     case OP_MAKE: return make(o, f);
@@ -245,7 +241,7 @@ static i64 c_read(lx_node_t *n, u64 off, void *kbuf, u64 len) {
     for (bool asked = false;; asked = true) {
         u64 fl = irq_save();
         i64 r = !here(c) ? -LX_ESTALE : off >= f->size ? 0 : 1;
-        if (r == 1 && f->data) { r = (i64)(len > f->size - off ? f->size - off : len); kmemcpy(kbuf, f->data + off, (size_t)r); }
+        if (r == 1 && f->data) { f->used = timer_ms(); r = (i64)(len > f->size - off ? f->size - off : len); kmemcpy(kbuf, f->data + off, (size_t)r); }
         else if (r == 1 && (asked || !f->inode_num)) r = 0;
         else if (r == 1) {
             irq_restore(fl);
@@ -270,7 +266,7 @@ static int c_lookup(lx_node_t *dir, const char *name, u32 len, lx_node_t **out) 
     if (len >= FS_NAME_MAX) return -LX_ENAMETOOLONG;
     kmemcpy(nm, name, len); nm[len] = 0;
     u64 fl = irq_save();
-    bool ok = here(c), all = ok && loaded(d) && (!d->inode_num || d->child_count < FOLDER);
+    bool ok = here(c), all = ok && loaded(d) && (!d->inode_num || d->child_count < FS_DIR_MAX);
     for (u32 i = 0; ok && !f && i < d->child_count; i++) if (!kstrcmp(d->children[i]->name, nm)) { f = d->children[i]; id = f->id; }
     irq_restore(fl);
     if (!ok) return -LX_ENOENT;

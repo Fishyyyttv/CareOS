@@ -1,0 +1,8 @@
+# disk copy
+# ide
+# want home bridged to ext2
+# The same disk after a restart.
+holds storetest 300
+settings 7
+wait 1500
+do poweroff

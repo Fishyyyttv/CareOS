@@ -53,7 +53,7 @@ enum {
     A_NOTE_APP,
     A_CONTRAST, A_TEXTSIZE, A_BIGPTR, A_SPATIAL, A_WHEELZOOM, A_WALLCOLORS, A_OWNPIC, A_OWNDIR, A_WIDGET, A_WIDGET_EDIT, A_WIDGET_DIR,
     A_LOOK, A_LOOK_SCROLL, A_TOKENS, A_TOK_DEC, A_TOK_INC, A_TOK_WORD, A_TOK_EDIT, A_TOK_RESET, A_TOK_ALL_RESET,
-    A_PACK_EXPORT, A_PACK_IMPORT, A_BROWSER
+    A_PACK_EXPORT, A_PACK_IMPORT, A_BROWSER, A_DISK_SETUP
 };
 typedef struct { rect_t r; u8 act; i16 arg; bool content; } shit_t;
 #define SHIT_MAX 256
@@ -1065,6 +1065,7 @@ window_t *app_files_open_path(const char *path);     /* apps/app_files.c */
 #define STOR_FILES  CD_STOR_FILES
 #define STOR_PICS   CD_STOR_PICS
 #define STOR_TRASH  CD_STOR_TRASH
+#include "disksetup.h"
 static bool s_stor_valid;
 static u64  s_stor_home, s_stor_pics, s_stor_trash;
 static u32  s_stor_npics, s_stor_ntrash;
@@ -1076,7 +1077,7 @@ static u64 du(fs_node_t *d, u32 depth, u32 *files) {
     char path[FS_PATH_MAX]; vfs_get_path(d, path, sizeof path);
     if (path[0]) { fs_node_t *r = vfs_resolve_path(path); if (r) d = r; }   /* loads ext2 children */
     u64 t = 0;
-    for (u32 i = 0; i < d->child_count && i < 32; i++) t += du(d->children[i], depth + 1, files);
+    for (u32 i = 0; i < d->child_count; i++) t += du(d->children[i], depth + 1, files);
     return t;
 }
 static void home_dir(char *out) {
@@ -1106,7 +1107,23 @@ static void fmt_size(u64 b, char *out) {
 static i32 sec_storage(window_t *w, const spal_t *p, i32 x, i32 y, i32 cw) {
     (void)w;
     i32 y0 = y;
-    u64 total = 0, freeb = 0;
+    u64 total = 0, freeb = 0, could = 0; u32 pct = 0;
+    if (disk_setup_busy(&pct) || (!ext2_is_mounted() && vfs_home_space(&total, &freeb))) {      /* files are kept, but few */
+        bool busy = disk_setup_busy(NULL), can = vfs_setup_possible(&could); char d[24], t[80];
+        card(p, x, y, cw, SR + 18);
+        if (busy) {
+            row_label_h(p, x + SP, y, SR + 6, cw - 2 * SP, "Setting up your disk", "You can go on working. If it is interrupted, your files stay where they are.");
+            ui_progress(rect_make(x + SP, y + SR + 2, cw - 2 * SP, 6), pct, g_theme->ac);
+            return SR + 18;
+        }
+        if (can) fmt_size(could, d);
+        i32 bx = can ? row_button(p, x, y, cw, SR + 18, "Set up", true, A_DISK_SETUP, 0) : x + cw - SP;
+        if (can) ksprintf(t, "Your disk has room for %s", d); else kstrcpy(t, "Only 48 KB of files are kept");
+        row_label_h(p, x + SP, y, SR + 18, bx - x - 2 * SP, t,
+                    disk_setup_failed() ? "Setting it up did not work. Nothing was changed; you can try again."
+                    : can ? "Until it is set up, only 48 KB of files are kept. Setting it up keeps all you have." : "CareOS found something else on this disk and leaves it alone.");
+        return SR + 18;
+    }
     if (!ext2_space(&total, &freeb) || !total) {
         card(p, x, y, cw, SR + 18);
         row_label_h(p, x + SP, y, SR + 18, cw - 2 * SP, "No disk is mounted",
@@ -1839,6 +1856,7 @@ static void do_action(window_t *w, const shit_t *h, i32 x) {
         break;
     }
     case A_DIAG:    run_diagnostics(); break;
+    case A_DISK_SETUP: disk_setup_start(); s_stor_valid = false; break;
     case A_EMPTY_TRASH: {
         char home[64], msg[96];
         home_dir(home);
@@ -1959,3 +1977,10 @@ void app_settings_key(window_t *w, char c) {
 }
 
 void app_settings_apply_theme(u32 mode) { apply_theme_mode(mode); }
+
+void app_settings_show(u32 section) {
+    extern void shell_launch(app_id_t app, const char *title); extern const char *shell_app_name(app_id_t app);
+    shell_launch(APP_SETTINGS, shell_app_name(APP_SETTINGS));
+    window_t *w = wm_find_app(APP_SETTINGS);
+    if (w) { w->settings_tab = section; w->scroll = 0; w->input_buf[0] = 0; w->input_len = 0; s_stor_valid = false; wm_touch(w); }
+}

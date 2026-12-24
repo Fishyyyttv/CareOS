@@ -51,7 +51,7 @@ int main(void) {
     CHECK(!close(put(big, 'l', 77))); CHECK(soon(big) && strlen(strrchr(at, '/') + 1) == 63 && strstr(at, "n.txt") && holds(big, 'l', 77));
     CHECK(!close(put("most.bin", 'm', 16 << 20))); CHECK(soon("most.bin") && holds("most.bin", 'm', 16 << 20));
     CHECK(!close(put("more.iso", 'i', (16 << 20) + 1))); sleep(6); CHECK(!linked("more.iso") && holds("more.iso", 'i', (16 << 20) + 1));
-    /* The folder is full at 32: the rest stays here. */
+    /* The folder is full (downloads.txt put 4071 files there, 4096 is the most): the rest stays here. */
     int in = 0; for (int i = 0; i < 34; i++) { char n[20]; snprintf(n, sizeof n, "f%d", i); CHECK(!close(put(n, 'f', 10))); }
     sleep(9); for (int i = 0; i < 34; i++) { char n[20]; snprintf(n, sizeof n, "f%d", i); in += linked(n); CHECK(holds(n, 'f', 10)); }
     printf("[dl] %d of 34 taken in\n", in); CHECK(in > 5 && in < 34);

@@ -648,7 +648,7 @@ int ipc_spawn(const char *path, int in_fd, int out_fd) {
     char canon[FS_PATH_MAX];
     vfs_get_path(node, canon, sizeof canon);
     if (!cur_is_kernel() && !spawn_path_ok(canon)) return -IPC_EPERM;
-    if (elf_image_validate(node->data, node->size, true) != 0) return -IPC_EINVAL;
+    if (!vfs_load(node) || elf_image_validate(node->data, node->size, true) != 0) return -IPC_EINVAL;
     u64 f = irq_save(); int r;
     int tid = elf_load_user(node, node->name, (int)user_current_uid());
     if (tid < 0) { irq_restore(f); return -IPC_ENOMEM; }

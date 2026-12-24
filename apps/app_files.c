@@ -73,13 +73,13 @@ typedef struct {
     char   search[40]; u32 search_len; bool search_focus;
     bool   grid, menu_open;
     rect_t new_btn;
-    u32    vis[32]; u32 nvis;               /* children shown */
+    u32    vis[FS_DIR_MAX]; u32 nvis;               /* children shown */
     i32    cols;                            /* grid columns, as last drawn */
     i32    mx, my;                          /* pointer, for hover states */
     image_t *img; char img_path[FS_PATH_MAX];
     rect_t up_btn, filter, seg, folder_btn;
     /* selection: a bit per child index; fm_sel is the anchor */
-    u32    selm;
+    u32    selm[FS_DIR_MAX / 32];
     u32    gen;                             /* files_gen() the selection belongs to */
     fs_node_t *gen_dir;
     bool   preview;
@@ -236,10 +236,10 @@ static bool fm_is_image(const fkind_t *k) { return k->col == CD_KIND_IMAGE; }
 
 /* Plain text by content: no NULs or stray control bytes in the first 512. */
 static bool fm_looks_text(const fs_node_t *n) {
-    if (!n->data || !n->size) return true;
-    u32 m = n->size < 512 ? n->size : 512;
+    char b[512];
+    u32 m = vfs_peek(n, b, sizeof b);
     for (u32 i = 0; i < m; i++) {
-        u8 c = (u8)n->data[i];
+        u8 c = (u8)b[i];
         if (c == 0 || (c < 32 && c != '\n' && c != '\r' && c != '\t')) return false;
     }
     return true;
@@ -323,12 +323,14 @@ static void node_path(fs_node_t *n, char *out) { vfs_get_path(n, out, FS_PATH_MA
 static bool in_trash_dir(window_t *w) { return w->fm_dir && !kstrcmp(w->fm_dir->name, ".Trash"); }
 
 /* -- Selection ----------------------------------------------------------------- */
-static void sel_clear(window_t *w, fstate_t *s) { s->selm = 0; w->fm_sel = FM_NONE; }
-static void sel_only(window_t *w, fstate_t *s, u32 idx) { s->selm = idx < 32 ? 1u << idx : 0; w->fm_sel = idx; }
-static bool is_sel(window_t *w, fstate_t *s, u32 idx) { return idx < 32 && ((s->selm >> idx) & 1u) && w->fm_dir && idx < w->fm_dir->child_count; }
+static void sel_none(fstate_t *s) { kmemset(s->selm, 0, sizeof s->selm); }
+static void sel_add(fstate_t *s, u32 i) { if (i < FS_DIR_MAX) s->selm[i / 32] |= 1u << (i % 32); }
+static void sel_clear(window_t *w, fstate_t *s) { sel_none(s); w->fm_sel = FM_NONE; }
+static void sel_only(window_t *w, fstate_t *s, u32 idx) { sel_none(s); sel_add(s, idx); w->fm_sel = idx; }
+static bool is_sel(window_t *w, fstate_t *s, u32 idx) { return idx < FS_DIR_MAX && ((s->selm[idx / 32] >> (idx % 32)) & 1u) && w->fm_dir && idx < w->fm_dir->child_count; }
 static u32 sel_count(window_t *w, fstate_t *s) {
     u32 n = 0;
-    for (u32 i = 0; w->fm_dir && i < w->fm_dir->child_count && i < 32; i++) if (is_sel(w, s, i)) n++;
+    for (u32 i = 0; w->fm_dir && i < w->fm_dir->child_count; i++) if (is_sel(w, s, i)) n++;
     return n;
 }
 static u32 sel_nodes(window_t *w, fstate_t *s, fs_node_t **out, u32 max) {
@@ -343,12 +345,12 @@ static void sel_range(window_t *w, fstate_t *s, u32 to) {
     if (a < 0) { sel_only(w, s, to); return; }
     if (b < 0) return;
     if (a > b) { i32 t = a; a = b; b = t; }
-    s->selm = 0;
-    for (i32 k = a; k <= b; k++) if (s->vis[k] < 32) s->selm |= 1u << s->vis[k];
+    sel_none(s);
+    for (i32 k = a; k <= b; k++) sel_add(s, s->vis[k]);
 }
 static void sel_all(window_t *w, fstate_t *s) {
-    s->selm = 0;
-    for (u32 k = 0; k < s->nvis; k++) if (s->vis[k] < 32) s->selm |= 1u << s->vis[k];
+    sel_none(s);
+    for (u32 k = 0; k < s->nvis; k++) sel_add(s, s->vis[k]);
     if (s->nvis && w->fm_sel == FM_NONE) w->fm_sel = s->vis[0];
 }
 
@@ -378,7 +380,7 @@ static void fm_go(window_t *w, fs_node_t *d, bool record) {
     }
     w->fm_dir = d; w->fm_sel = FM_NONE; w->scroll = 0;
     if (s) {
-        s->selm = 0;
+        sel_none(s);
         search_stop(s);
         s->path_edit = false;
         kstrncpy(TAB(s)->path, p, FS_PATH_MAX - 1);
@@ -392,7 +394,7 @@ void files_outside(fs_node_t *dir, fs_node_t *leaves) {
         if (!w || !w->active || w->app != APP_FILES || !w->fm_dir) continue;
         if (leaves && w->fm_dir == leaves) fm_go(w, dir, false);
         else if (w->fm_dir != dir) continue;
-        if (leaves) { fstate_t *s = fst(w); if (s) s->selm = 0; w->fm_sel = FM_NONE; }      /* the places after it change */
+        if (leaves) { fstate_t *s = fst(w); if (s) sel_none(s); w->fm_sel = FM_NONE; }      /* the places after it change */
         wm_touch(w);
     }
 }
@@ -519,7 +521,7 @@ static void fm_commit_input(window_t *w) {
     fstate_t *s = fst(w);
     if (w->tab == FM_MODE_CONFIRM) {
         if (s && s->confirm) {
-            fs_node_t *src[FO_MAXSRC]; u32 n = 0;
+            static fs_node_t *src[FO_MAXSRC]; u32 n = 0;
             for (u32 i = 0; i < s->nconfirm; i++) { fs_node_t *x = vfs_resolve_path(s->confirm[i]); if (x) src[n++] = x; }
             if (n) fjob_start(FO_DELETE, src, n, NULL);
             sel_clear(w, s);
@@ -547,7 +549,7 @@ static void fm_commit_input(window_t *w) {
 
 /* Delete: to the Trash, or (inside the Trash, or with Shift) for good after asking. */
 static void fm_delete(window_t *w, fstate_t *s, bool permanent) {
-    fs_node_t *src[FO_MAXSRC];
+    static fs_node_t *src[FO_MAXSRC];
     u32 n = sel_nodes(w, s, src, FO_MAXSRC);
     if (!n) return;
     bool trashed_already = trash_is_inside(src[0]);
@@ -557,7 +559,9 @@ static void fm_delete(window_t *w, fstate_t *s, bool permanent) {
         s->gen = files_gen(); s->gen_dir = w->fm_dir;
         return;
     }
-    if (!s->confirm) s->confirm = (char (*)[FS_PATH_MAX])kmalloc(FO_MAXSRC * FS_PATH_MAX);
+    if (s->confirm) kfree(s->confirm);
+    s->nconfirm = 0;
+    s->confirm = (char (*)[FS_PATH_MAX])kmalloc(n * FS_PATH_MAX);
     if (!s->confirm) return;
     s->nconfirm = n;
     for (u32 i = 0; i < n; i++) node_path(src[i], s->confirm[i]);
@@ -565,7 +569,7 @@ static void fm_delete(window_t *w, fstate_t *s, bool permanent) {
 }
 
 static void fm_copy_sel(window_t *w, fstate_t *s, bool cut) {
-    fs_node_t *src[FO_MAXSRC];
+    static fs_node_t *src[FO_MAXSRC];
     u32 n = sel_nodes(w, s, src, FO_MAXSRC);
     if (!n) return;
     fclip_set(src, n, cut);
@@ -931,7 +935,7 @@ static void fm_preview(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, 
     }
     u32 nsel = sel_count(w, s);
     if (nsel > 1) {
-        fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
+        static fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
         u32 items = 0; u64 bytes = 0;
         for (u32 i = 0; i < n; i++) { items++; if (src[i]->type == FS_DIR) tree_total(src[i], 0, &items, &bytes); else bytes += src[i]->size; }
         ui_glyph(UI_GLYPH_LAYERS, ix + (iw - 30) / 2, iy + 22, 30, p->ink2);
@@ -987,7 +991,7 @@ static void fm_preview(window_t *w, fstate_t *s, const fpal_t *p, i32 x, i32 y, 
             rect_t card = rect_make(ix, iy + 18, iw, nl * mlh + 16);
             gfx_rect_rounded(card.x, card.y, card.w, card.h, TK_R_CONTROL, g_theme->window_body);
             gfx_rect_rounded_outline(card.x, card.y, card.w, card.h, TK_R_CONTROL, tk_hair(g_theme->window_body));
-            const char *d = n->data; u32 len = n->size, pos = 0;
+            const char *d = vfs_file_str(n); u32 len = n->data ? n->size : 0, pos = 0;
             for (i32 li = 0; li < nl && pos < len; li++) {
                 char line[96]; u32 o = 0;
                 while (pos < len && d[pos] != '\n') {
@@ -1276,7 +1280,7 @@ void app_files_draw(window_t *w) {
     /* A change made through Files (a copy finishing, a trash) moves indexes:
      * drop a selection that may now point at something else. */
     if (s->gen != files_gen() || s->gen_dir != w->fm_dir) {
-        if (s->gen_dir != w->fm_dir || s->gen != files_gen()) { s->selm = 0; w->fm_sel = FM_NONE; }
+        if (s->gen_dir != w->fm_dir || s->gen != files_gen()) { sel_none(s); w->fm_sel = FM_NONE; }
         s->gen = files_gen(); s->gen_dir = w->fm_dir;
     }
 
@@ -1284,13 +1288,13 @@ void app_files_draw(window_t *w) {
     fm_sidebar(w, s, &p, cr, sbw);
 
     s->nvis = 0;
-    for (u32 i = 0; i < w->fm_dir->child_count && s->nvis < 32; i++) {
+    for (u32 i = 0; i < w->fm_dir->child_count && s->nvis < FS_DIR_MAX; i++) {
         const char *nm = w->fm_dir->children[i]->name;
         if (nm[0] == '.') continue;          /* dot-files (.flows, .trashinfo, ...) stay out of the way */
         s->vis[s->nvis++] = i;
     }
     if (w->fm_sel != FM_NONE && w->fm_sel >= w->fm_dir->child_count) w->fm_sel = FM_NONE;
-    if (w->fm_sel != FM_NONE && w->fm_sel < 32) s->selm |= 1u << w->fm_sel;
+    if (w->fm_sel != FM_NONE) sel_add(s, w->fm_sel);
     bool searching = s->search_len > 0;
     if (searching) search_sync(w, s);
 
@@ -1418,7 +1422,7 @@ void app_files_draw(window_t *w) {
         else {
             ksprintf(st, "%u item%s", s->nvis, s->nvis == 1 ? "" : "s");
             if (ns) {
-                fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
+                static fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
                 u64 b = 0; bool files_only = true;
                 for (u32 i = 0; i < n; i++) { if (src[i]->type == FS_DIR) files_only = false; else b += src[i]->size; }
                 char x2[48];
@@ -1534,7 +1538,7 @@ static void ctx_run(window_t *w, fstate_t *s, u8 act) {
     case MA_OPEN:
         if (by_path) { fm_open_node(w, pn); break; }
         {
-            fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
+            static fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
             if (n == 1) fm_open_node(w, src[0]);
             else for (u32 i = 0; i < n; i++) if (src[i]->type == FS_FILE) fm_open_node(w, src[i]);
         }
@@ -1578,7 +1582,7 @@ static void ctx_run(window_t *w, fstate_t *s, u8 act) {
     case MA_EMPTY_TRASH: ftrash_empty(); sel_clear(w, s); break;
     case MA_UNDO: fundo_run(); break;
     case MA_RESTORE: {
-        fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
+        static fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
         char names[FO_MAXSRC][FS_NAME_MAX];
         for (u32 i = 0; i < n; i++) kstrcpy(names[i], src[i]->name);   /* restoring shifts the list */
         for (u32 i = 0; i < n; i++) ftrash_restore(names[i]);
@@ -1595,9 +1599,9 @@ static bool click_item(window_t *w, fstate_t *s, u32 idx, mouse_t *m, i32 x, i32
     bool dbl = s->last_click_idx == (i32)idx && (u32)(now - s->last_click_ms) < 450u;
     s->last_click_idx = (i32)idx; s->last_click_ms = now;
     if (keyboard_ctrl_held()) {
-        if (idx < 32) s->selm ^= 1u << idx;
+        if (idx < FS_DIR_MAX) s->selm[idx / 32] ^= 1u << (idx % 32);
         if (is_sel(w, s, idx)) w->fm_sel = idx;
-        else if (w->fm_sel == idx) { w->fm_sel = FM_NONE; for (u32 k = 0; k < 32; k++) if (is_sel(w, s, k)) { w->fm_sel = k; break; } }
+        else if (w->fm_sel == idx) { w->fm_sel = FM_NONE; for (u32 k = 0; k < w->fm_dir->child_count; k++) if (is_sel(w, s, k)) { w->fm_sel = k; break; } }
         return true;
     }
     if (keyboard_shift_held() && w->fm_sel != FM_NONE) { u32 a = w->fm_sel; sel_range(w, s, idx); w->fm_sel = a; return true; }
@@ -1606,8 +1610,8 @@ static bool click_item(window_t *w, fstate_t *s, u32 idx, mouse_t *m, i32 x, i32
     else w->fm_sel = idx;
     /* Arm a drag of this item (starts once the pointer moves). */
     if (m && m->left_clicked && idx < w->fm_dir->child_count) {
-        fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC), at = 0;     /* the item is one of them */
-        char *all = (char *)kmalloc((size_t)FO_MAXSRC * FS_PATH_MAX);
+        static fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC), at = 0;     /* the item is one of them */
+        char *all = (char *)kmalloc((size_t)(n + 1) * FS_PATH_MAX);
         for (u32 i = 0; all && i < n; i++) { if (at) all[at++] = '\n'; vfs_get_path(src[i], all + at, FS_PATH_MAX); at += (u32)kstrlen(all + at); }
         if (all && n) dnd_arm_files(w, all, n, x, y);
         if (all) kfree(all);
@@ -1704,7 +1708,7 @@ static void fm_move(window_t *w, fstate_t *s, i32 delta, bool extend) {
     i32 nxt = cur + delta;
     if (nxt < 0) nxt = 0;
     if (nxt >= (i32)s->nvis) nxt = (i32)s->nvis - 1;
-    if (extend) { u32 a = w->fm_sel; if (s->vis[nxt] < 32) s->selm |= 1u << s->vis[nxt]; w->fm_sel = s->vis[nxt]; (void)a; }
+    if (extend) { u32 a = w->fm_sel; sel_add(s, s->vis[nxt]); w->fm_sel = s->vis[nxt]; (void)a; }
     else sel_only(w, s, s->vis[nxt]);
     i32 cols = s->cols > 0 ? s->cols : 1;
     u32 row = (u32)nxt / (u32)cols;
@@ -1833,7 +1837,7 @@ void app_files_key(window_t *w, char c) {
     }
     switch (c) {
     case '\n': {
-        fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
+        static fs_node_t *src[FO_MAXSRC]; u32 n = sel_nodes(w, s, src, FO_MAXSRC);
         if (n == 1) fm_open_node(w, src[0]);
         else for (u32 i = 0; i < n; i++) if (src[i]->type == FS_FILE) fm_open_node(w, src[i]);
         return;
@@ -1898,7 +1902,7 @@ bool app_files_drop(window_t *w, const dnd_payload_t *p, i32 x, i32 y) {
         if (!src) return false;
         if (src == dest) return false;
         if (src->parent == dest) { notify_push("Files", "Already in that folder", g_theme->muted); return true; }
-        fs_node_t *all[FO_MAXSRC] = { src }; u32 n = 1;
+        static fs_node_t *all[FO_MAXSRC]; u32 n = 1; all[0] = src;
         if (p->more) {
             n = 0;
             for (const char *q = p->more; *q && n < FO_MAXSRC;) {

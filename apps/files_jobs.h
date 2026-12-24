@@ -44,10 +44,11 @@ void fclip_paste(fs_node_t *dest);
 
 /* Search below a folder: names, and the text of files that look like text. */
 #define FS_HITS 80
+#define FS_QUEUE 2048
 typedef struct { char path[FS_PATH_MAX]; char snip[72]; bool dir, content; } fsearch_hit_t;
 typedef struct {
     char q[40]; bool running, done, cancelled;
-    fs_node_t *queue[128]; u32 qh, qt;   /* folders still to look in */
+    fs_node_t *queue[FS_QUEUE]; u32 qh, qt;   /* folders still to look in */
     u32 files, nhits; bool more;
     fsearch_hit_t hit[FS_HITS];
 } fsearch_t;

@@ -44,8 +44,27 @@ static void stack_too_small(void) {
     CHECK(lx_stack_build(img, 64, TOP, argv, envp, NULL, 0, rnd, "/p", &rsp) == -1);
 }
 
+/* As many arguments as "cat *" in a big folder gives. */
+static void stack_many(void) {
+    static const char *argv[5001], *envp[601]; static char names[5000][12]; static u8 big[1 << 20];
+    for (int i = 0; i < 5000; i++) { sprintf(names[i], "file%d", i); argv[i] = names[i]; }
+    for (int i = 0; i < 600; i++) envp[i] = "K=v";
+    u8 rnd[16] = {0}; u64 rsp = 0;
+    int rc = lx_stack_build(big, sizeof big, TOP, argv, envp, NULL, 0, rnd, "/p", &rsp);
+    CHECK(rc == 0); if (rc) return;
+    #define BIG(uva) (big + sizeof big - (TOP - (uva)))
+    #define W(uva) (*(u64 *)BIG(uva))
+    CHECK(rsp % 16 == 0 && W(rsp) == 5000);
+    for (int i = 0; i < 5000; i++) if (strcmp((char *)BIG(W(rsp + 8 + i * 8)), names[i])) { CHECK(!"an argument"); break; }
+    CHECK(W(rsp + 8 + 5000 * 8) == 0 && W(rsp + 8 + 5601 * 8) == 0);
+    CHECK(!strcmp((char *)BIG(W(rsp + 8 + 5600 * 8)), "K=v"));
+    u64 need = lx_stack_need(argv, envp, 0, "/p");
+    CHECK(TOP - rsp <= need && need < sizeof big);
+    CHECK(lx_stack_build(big, need, TOP, argv, envp, NULL, 0, rnd, "/p", &rsp) == 0);
+}
+
 int main(void) {
-    stack_layout(); stack_too_small();
+    stack_layout(); stack_too_small(); stack_many();
     if (fails) { printf("test_lx_stack: %d failures\n", fails); return 1; }
     printf("test_lx_stack: ok\n");
     return 0;

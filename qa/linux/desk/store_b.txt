@@ -1,0 +1,14 @@
+# disk st
+# ide
+# want bus master DMA
+reads Documents/letter.txt Dear reader, this was in the small store.
+reads .hidden kept too
+reads Documents/new.txt written on the real disk
+holds Documents/big 1000
+there Documents/lin/large 9000000
+start /usr/bin/bash -c "cd /careos/home/user/Documents/lin; [ $(yes care | head -c 9000000 | cat - large | md5sum | head -c 6) = 8eb5b7 ] && [ $(ls | wc -l) = 601 ] && [ $(cat f* | wc -l) = 600 ] && rm -r ../big && echo yes > ../fine"
+over 30000
+there Documents/fine 4
+settings 7
+wait 1500
+shot store_later

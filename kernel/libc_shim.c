@@ -173,7 +173,7 @@ FILE *fopen(const char *path, const char *mode) {
         fh->writable = writable;
         if (writable) {
             /* Seed the buffer with current contents unless truncating. */
-            u32 keep = (trunc || !node->data) ? 0 : node->size;
+            u32 keep = (trunc || !vfs_load(node) || !node->data) ? 0 : node->size;
             if (!shim_reserve(fh, keep ? keep : 1)) { fh->used = false; return NULL; }
             if (keep) kmemcpy(fh->wbuf, node->data, keep);
             fh->wlen  = keep;
@@ -214,6 +214,7 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp) {
     if (total > (size_t)avail) total = (size_t)avail;
     if (total == 0) return 0;
     /* Owned and borrowed content now share one pointer. */
+    if (!fh->writable) vfs_load(fh->node);
     const char *src = fh->writable ? fh->wbuf : fh->node->data;
     if (!src) return 0;
     kmemcpy(ptr, src + fh->pos, total);
@@ -339,7 +340,7 @@ int rename(const char *oldpath, const char *newpath) {
     if (src->parent == dst_dir) return vfs_rename(src, leaf);
     if (src->type != FS_FILE) return -1;
     fs_node_t *dst = vfs_mkfile(dst_dir, leaf);
-    if (!dst || vfs_write(dst, src->data ? src->data : "", src->size) < 0) return -1;
+    if (!dst || !vfs_load(src) || vfs_write(dst, src->data ? src->data : "", src->size) < 0) return -1;
     return vfs_delete(src);
 }
 

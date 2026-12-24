@@ -43,7 +43,7 @@ typedef struct {
 enum { FO_COPY = 1, FO_MOVE, FO_DELETE };
 enum { FO_RUNNING = 0, FO_DONE, FO_FAILED, FO_CANCELLED };
 
-#define FO_MAXSRC  32
+#define FO_MAXSRC  4096            /* what a folder holds (FS_DIR_MAX) */
 #define FO_DEPTH   24
 #define FO_NAME    64
 #define FO_BUF     (64u * 1024u)

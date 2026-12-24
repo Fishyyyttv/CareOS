@@ -41,11 +41,41 @@ static int read_sectors(u32 lba, u32 count, void *buf) {
     return 0;
 }
 
+/* What blocks held when last read or written: the driver looks at a few of them (bitmaps,
+ * descriptors, inode tables, folders) again and again. Whole pieces of files go past it. */
+#define BC_N 1024u
+static struct { u32 tag; u8 *d; } s_bc[BC_N];                /* tag: the block's number + 1 */
+static void bc_drop(u32 bn) { if (s_bc[bn % BC_N].tag == bn + 1) s_bc[bn % BC_N].tag = 0; }
+static void bc_empty(void) { for (u32 i = 0; i < BC_N; i++) s_bc[i].tag = 0; }
+static void bc_keep(u32 bn, const void *buf) {
+    u32 i = bn % BC_N;
+    s_bc[i].tag = 0;
+    if (!s_bc[i].d && !(s_bc[i].d = (u8 *)kmalloc(4096))) return;
+    kmemcpy(s_bc[i].d, buf, block_size); s_bc[i].tag = bn + 1;
+}
+void ext2_forget(u32 bn) { bc_drop(bn); }
+
 static int read_block(u32 bn, void *buf) {
     /* Read-your-writes: blocks changed by the open transaction are served
      * from its buffer, not from the (stale) disk copy. */
     if (txn_lookup(bn, buf)) return 0;
-    return read_sectors(bn * sectors_per_block, sectors_per_block, buf);
+    if (s_bc[bn % BC_N].tag == bn + 1) { kmemcpy(buf, s_bc[bn % BC_N].d, block_size); return 0; }
+    int r = read_sectors(bn * sectors_per_block, sectors_per_block, buf);
+    if (r == 0) bc_keep(bn, buf);
+    return r;
+}
+
+/* The volume CareOS is preparing has no magic number on the disk before all else is there. */
+static bool s_hidden;
+static int geometry(void) {
+    block_size        = 1024u << sb.s_log_block_size;
+    sectors_per_block = block_size / 512;
+    inodes_per_group  = sb.s_inodes_per_group;
+    blocks_per_group  = sb.s_blocks_per_group;
+    if (sb.s_log_block_size > 2 || inodes_per_group == 0 || blocks_per_group == 0) return -3;
+    num_groups        = (sb.s_blocks_count + blocks_per_group - 1) / blocks_per_group;
+    bc_empty();
+    return 0;
 }
 
 int ext2_mount(void) {
@@ -64,12 +94,7 @@ int ext2_mount(void) {
         for (u32 k = 0; k < sizeof lx; k++) if (sb.s_volume_name[k] != (u8)lx[k]) { same = false; break; }
         if (same) { serial_write("[ext2] refusing the CareOS-Linux guest disk as the system disk\n"); return -4; }
     }
-    block_size        = 1024u << sb.s_log_block_size;
-    sectors_per_block = block_size / 512;
-    inodes_per_group  = sb.s_inodes_per_group;
-    blocks_per_group  = sb.s_blocks_per_group;
-    num_groups        = (sb.s_blocks_count + blocks_per_group - 1) / blocks_per_group;
-    if (block_size > 4096u || inodes_per_group == 0 || blocks_per_group == 0) {
+    if (geometry() != 0) {
         serial_write("[ext2] unsupported geometry\n");
         return -3;
     }
@@ -145,23 +170,30 @@ static u32 alloc_block(void);
 /* Allocate a block and zero it on disk, so a freshly linked data block reads
  * back as zeros and a freshly linked indirect block contains only null
  * pointers. Returns 0 on failure. */
-static u32 alloc_zeroed_block(void) {
+static u32 alloc_zeroed_block(void) {                         /* for a table of blocks */
     u8 *zero = (u8*)kmalloc(block_size);
     if (!zero) return 0;
     u32 b = alloc_block();
     if (b == 0) { kfree(zero); return 0; }
     kmemset(zero, 0, block_size);
-    txn_drop(b);
-    int r = write_block_raw(b, zero);
+    int r = write_block(b, zero);
     kfree(zero);
     return r == 0 ? b : 0;
+}
+
+/* A block for data: what is on it is not a file's yet. The caller writes all of it. */
+static bool s_fresh;
+static u32 alloc_leaf(void) {
+    u32 b = alloc_block();
+    if (b) { txn_drop(b); bc_drop(b); s_fresh = true; }
+    return b;
 }
 
 /* Read entry `index` out of indirect block `ind_block`. When `alloc` is set
  * and the slot is empty, allocate a block, link it in and write the indirect
  * block back. *allocated reports whether a new block was consumed so the
  * caller can keep i_blocks accurate. */
-static int ind_entry(u32 ind_block, u32 index, bool alloc,
+static int ind_entry(u32 ind_block, u32 index, bool alloc, bool leaf,
                      u32 *out, bool *allocated) {
     u32 *tbl = (u32*)kmalloc(block_size);
     if (!tbl) return -1;
@@ -169,7 +201,7 @@ static int ind_entry(u32 ind_block, u32 index, bool alloc,
 
     u32 v = tbl[index];
     if (v == 0 && alloc) {
-        v = alloc_zeroed_block();
+        v = leaf ? alloc_leaf() : alloc_zeroed_block();
         if (v == 0) { kfree(tbl); return -1; }
         tbl[index] = v;
         if (write_block(ind_block, tbl) != 0) { kfree(tbl); return -1; }
@@ -204,7 +236,7 @@ static int map_block(ext2_inode_t *ino, u32 logical, bool alloc,
     if (logical < 12) {
         u32 b = ino->i_block[logical];
         if (b == 0 && alloc) {
-            b = alloc_zeroed_block();
+            b = alloc_leaf();
             if (b == 0) return -1;
             ino->i_block[logical] = b;
             ino->i_blocks += sectors_per_block;
@@ -249,7 +281,7 @@ static int map_block(ext2_inode_t *ino, u32 logical, bool alloc,
 
         u32 next = 0;
         bool allocated = false;
-        if (ind_entry(cur, index, alloc, &next, &allocated) != 0) return -1;
+        if (ind_entry(cur, index, alloc, level == 1, &next, &allocated) != 0) return -1;
         if (allocated) {
             ino->i_blocks += sectors_per_block;
             if (dirty) *dirty = true;
@@ -282,8 +314,17 @@ int ext2_read_data(const ext2_inode_t *ino, u32 off, void *buf, u32 len) {
         u32 blk_off   = (off + written) % block_size;
         u32 chunk     = block_size - blk_off;
         if (chunk > len - written) chunk = len - written;
-        u32 phys = resolve_block(ino, logical);
-        if (phys == 0 || read_block(phys, blk) != 0) { kfree(blk); return -3; }
+        u32 phys = 0;
+        if (map_block((ext2_inode_t*)ino, logical, false, &phys, NULL) != 0) { kfree(blk); return -3; }
+        if (phys == 0) { kmemset((u8*)buf + written, 0, chunk); written += chunk; continue; }      /* never written: zeros */
+        if (chunk == block_size) {                           /* whole blocks that lie one after the other: at once */
+            u32 n = 1;
+            while (n < 32 && len - written >= (n + 1) * block_size && resolve_block(ino, logical + n) == phys + n) n++;
+            if (read_sectors(phys * sectors_per_block, n * sectors_per_block, (u8*)buf + written) != 0) { kfree(blk); return -3; }
+            written += n * block_size;
+            continue;
+        }
+        if (read_block(phys, blk) != 0) { kfree(blk); return -3; }
         kmemcpy((u8*)buf + written, blk + blk_off, chunk);
         written += chunk;
     }
@@ -389,12 +430,20 @@ u32 ext2_path_to_inode(const char *path) {
 
 /* ── Write-path helpers (Task 9) ──────────────────────────────────────────── */
 
+/* The disk may keep what it was given in its own memory, and write it in any order, until this. */
+static bool s_unsure;
+static int barrier(void) {
+    if (!s_unsure) return 0;
+    s_unsure = false;
+    return ata_flush();
+}
 static int write_sectors(u32 lba, u32 count, const void *buf) {
     u32 done = 0;
     while (done < count) {
         u32 chunk = count - done;
         if (chunk > 255) chunk = 255;
-        if (ata_write_sectors(lba + done, (u8)chunk, (const u8*)buf + done * 512) != 0)
+        s_unsure = true;
+        if (ata_write_quick(lba + done, (u8)chunk, (const u8*)buf + done * 512) != 0)
             return -1;
         done += chunk;
     }
@@ -402,7 +451,9 @@ static int write_sectors(u32 lba, u32 count, const void *buf) {
 }
 
 static int write_block_raw(u32 block_num, const void *buf) {
-    return write_sectors(block_num * sectors_per_block, sectors_per_block, buf);
+    int r = write_sectors(block_num * sectors_per_block, sectors_per_block, buf);
+    if (r == 0) bc_keep(block_num, buf); else bc_drop(block_num);
+    return r;
 }
 
 /* ── Metadata journal ─────────────────────────────────────────────────────────
@@ -483,9 +534,18 @@ static int txn_commit(void) {
             h->magic = JNL_MAGIC; h->seq = ++jnl_seq; h->count = txn_n;
             for (u32 i = 0; i < txn_n; i++) { h->target[i] = txn[i].blk; blocks[i] = txn[i].data; }
             h->csum = jnl_csum(h, blocks);
-            for (u32 i = 0; i < txn_n && r == 0; i++)
-                r = write_block_raw(jnl_phys[1 + i], txn[i].data);
-            if (r == 0) r = write_block_raw(jnl_phys[0], h);   /* commit point */
+            /* First the files' own data, and the last header's end. Then header and blocks, in
+             * any order: the sum in the header tells whether all of them arrived. */
+            r = barrier();
+            u8 *all = (u8*)kmalloc((txn_n + 1) * block_size);
+            for (u32 i = 0, n; i <= txn_n && r == 0; i += n) {      /* as few writes as the journal's own blocks allow */
+                for (n = 1; all && i + n <= txn_n && jnl_phys[i + n] == jnl_phys[i] + n; n++) ;
+                if (n == 1) { r = write_block_raw(jnl_phys[i], i ? (const void*)txn[i - 1].data : h); continue; }
+                for (u32 k = 0; k < n; k++) { kmemcpy(all + k * block_size, i + k ? (const void*)txn[i + k - 1].data : h, block_size); bc_drop(jnl_phys[i + k]); }
+                r = write_sectors(jnl_phys[i] * sectors_per_block, n * sectors_per_block, all);
+            }
+            if (all) kfree(all);
+            if (r == 0) r = barrier();                       /* commit point */
             kfree(h);
             if (r != 0) { txn_free_all(); return r; }
         } else {
@@ -494,7 +554,8 @@ static int txn_commit(void) {
     }
     for (u32 i = 0; i < txn_n; i++)
         if (write_block_raw(txn[i].blk, txn[i].data) != 0) r = -1;
-    if (jnl_ready) jnl_clear_header();
+    if (barrier() != 0) r = -1;                              /* in their places, before the header goes */
+    if (jnl_ready) { jnl_clear_header(); barrier(); }
     txn_free_all();
     return r;
 }
@@ -512,7 +573,7 @@ static void txn_checkpoint(void) {
 }
 
 static int write_block(u32 block_num, const void *buf) {
-    if (txn_depth == 0 || !jnl_ready) return write_block_raw(block_num, buf);
+    if (txn_depth == 0 || !jnl_ready) { int r = write_block_raw(block_num, buf); return r ? r : barrier(); }
     for (u32 i = 0; i < txn_n; i++)
         if (txn[i].blk == block_num) { kmemcpy(txn[i].data, buf, block_size); return 0; }
     if (txn_n >= TXN_MAX) {
@@ -537,6 +598,7 @@ static int write_sb(void) {
     if (!blk) return -1;
     if (read_block(bn, blk) != 0) { kfree(blk); return -2; }
     kmemcpy(blk + off, &sb, 1024);
+    if (s_hidden) ((ext2_superblock_t*)(blk + off))->s_magic = 0;
     int r = write_block(bn, blk);
     kfree(blk);
     return r;
@@ -575,6 +637,7 @@ static int journal_replay(void) {
         }
         if (ok) {
             for (u32 i = 0; i < h->count; i++) write_block_raw(h->target[i], blocks[i]);
+            barrier();                                       /* before the journal lets go of them */
             serial_write("[ext2] journal: replayed committed transaction\n");
             result = 1;
             read_sectors(2, 2, &sb);   /* in-memory superblock may predate it */
@@ -609,18 +672,20 @@ void ext2_journal_init(void) {
 bool ext2_journal_active(void) { return jnl_ready; }
 
 /* Allocate a free block. Returns block number or 0 on failure. */
+static u32 s_goal_g, s_goal_byte, s_goal_ig;                 /* where the last ones were found */
 static u32 alloc_block(void) {
     u8 *bitmap = (u8*)kmalloc(block_size);
     if (!bitmap) return 0;
 
-    for (u32 g = 0; g < num_groups; g++) {
+    for (u32 t = 0; t <= num_groups; t++) {                  /* the first group twice: from the goal on, then all of it */
+        u32 g = (s_goal_g + t) % num_groups;
         ext2_bgd_t bgd;
         if (read_bgd(g, &bgd) != 0) continue;
         if (bgd.bg_free_blocks_count == 0) continue;
 
         if (read_block(bgd.bg_block_bitmap, bitmap) != 0) continue;
         u32 scan_bytes = (blocks_per_group + 7) / 8;
-        for (u32 byte = 0; byte < scan_bytes; byte++) {
+        for (u32 byte = t ? 0 : s_goal_byte; byte < scan_bytes; byte++) {
             if (bitmap[byte] == 0xFF) continue;
             for (u32 bit = 0; bit < 8; bit++) {
                 if (!(bitmap[byte] & (1u << bit))) {
@@ -630,7 +695,8 @@ static u32 alloc_block(void) {
                      * end of the filesystem. */
                     u32 blk = sb.s_first_data_block + g * blocks_per_group
                             + byte * 8 + bit;
-                    if (blk >= sb.s_blocks_count) { kfree(bitmap); return 0; }
+                    if (blk >= sb.s_blocks_count) { byte = scan_bytes; break; }
+                    s_goal_g = g; s_goal_byte = byte;
 
                     bitmap[byte] |= (1u << bit);
                     write_block(bgd.bg_block_bitmap, bitmap);
@@ -653,7 +719,8 @@ static u32 alloc_inode(void) {
     u8 *bitmap = (u8*)kmalloc(block_size);
     if (!bitmap) return 0;
 
-    for (u32 g = 0; g < num_groups; g++) {
+    for (u32 t = 0; t < num_groups; t++) {
+        u32 g = (s_goal_ig + t) % num_groups;
         ext2_bgd_t bgd;
         if (read_bgd(g, &bgd) != 0) continue;
         if (bgd.bg_free_inodes_count == 0) continue;
@@ -664,6 +731,7 @@ static u32 alloc_inode(void) {
             if (bitmap[byte] == 0xFF) continue;
             for (u32 bit = 0; bit < 8; bit++) {
                 if (!(bitmap[byte] & (1u << bit))) {
+                    s_goal_ig = g;
                     bitmap[byte] |= (1u << bit);
                     write_block(bgd.bg_inode_bitmap, bitmap);
                     bgd.bg_free_inodes_count--;
@@ -777,10 +845,18 @@ static int add_dirent(u32 parent_ino, u32 child_ino,
 /* ── Write-path implementations (Task 9) ───────────────────────────────────── */
 
 /* Wall-clock time for inode stamps (RTC is UTC). Files shows these dates. */
-u32 fp_unix(u32 y, u32 mo, u32 d, u32 h, u32 mi, u32 s);
 static u32 ext2_now(void) {
-    rtc_time_t t; rtc_read(&t);
-    return fp_unix(t.year, t.month, t.day, t.hour, t.minute, t.second);
+    return vfs_now();
+}
+
+/* Whole blocks, one after the other on the disk, not written yet. */
+typedef struct { u32 phys, n; const u8 *src; } run_t;
+static int run_out(run_t *r) {
+    if (!r->n) return 0;
+    for (u32 i = 0; i < r->n; i++) bc_drop(r->phys + i);
+    int rc = write_sectors(r->phys * sectors_per_block, r->n * sectors_per_block, r->src);
+    r->n = 0;
+    return rc;
 }
 
 static int write_data_impl(u32 ino_num, u32 off, const void *buf, u32 len) {
@@ -792,7 +868,9 @@ static int write_data_impl(u32 ino_num, u32 off, const void *buf, u32 len) {
     if (!blk) return -3;
 
     u32 written = 0;
+    int rc = 0;
     bool dirty = false;
+    run_t run = { 0, 0, NULL };
     while (written < len) {
         u32 logical   = (off + written) / block_size;
         u32 blk_off   = (off + written) % block_size;
@@ -800,36 +878,42 @@ static int write_data_impl(u32 ino_num, u32 off, const void *buf, u32 len) {
         if (chunk > len - written) chunk = len - written;
 
         /* Long writes commit in slices so one transaction never outgrows the
-         * journal. The inode goes out with each slice, so every committed
-         * state is consistent (blocks are never allocated-but-unlinked). */
+         * journal. The data is out before, the inode goes with each slice:
+         * every committed state is consistent. */
         if (txn_depth > 0 && txn_n + 8 >= TXN_MAX) {
+            if (run_out(&run) != 0) { rc = -7; break; }
+            if (off + written > inode.i_size) { inode.i_size = off + written; dirty = true; }
             if (dirty) { write_inode(ino_num, &inode); dirty = false; }
             txn_commit();
         }
 
-        /* map_block allocates the data block plus any single-, double- or
-         * triple-indirect blocks needed to address it, so writes are no
-         * longer capped at the 12 direct blocks. Newly allocated blocks are
-         * already zeroed on disk, so the read-modify-write below is correct
-         * for a partial first/last block. */
+        /* map_block allocates the data block and the tables needed to reach
+         * it. A new block holds whatever was there before: all of it is
+         * written here. Ordered mode: data goes straight to its place, only
+         * the metadata describing it is journaled. */
         u32 phys = 0;
-        if (map_block(&inode, logical, true, &phys, &dirty) != 0 || phys == 0) {
-            kfree(blk); return -4;
+        s_fresh = false;
+        if (map_block(&inode, logical, true, &phys, &dirty) != 0 || phys == 0) { rc = -4; break; }
+        if (chunk == block_size) {
+            if (run.n && (phys != run.phys + run.n || run.n >= 32) && run_out(&run) != 0) { rc = -7; break; }
+            if (!run.n) { run.phys = phys; run.src = (const u8*)buf + written; }
+            run.n++;
+        } else {
+            if (s_fresh) kmemset(blk, 0, block_size);
+            else if (read_block(phys, blk) != 0) { rc = -6; break; }
+            kmemcpy(blk + blk_off, (const u8*)buf + written, chunk);
+            if (write_block_raw(phys, blk) != 0) { rc = -7; break; }
         }
-
-        if (read_block(phys, blk) != 0) { kfree(blk); return -6; }
-        kmemcpy(blk + blk_off, (const u8*)buf + written, chunk);
-        /* Ordered mode: file data goes straight to its final home; only the
-         * metadata describing it is journaled. */
-        if (write_block_raw(phys, blk) != 0) { kfree(blk); return -7; }
         written += chunk;
     }
+    if (run_out(&run) != 0) rc = -7;
+    kfree(blk);
 
-    if (off + len > inode.i_size) inode.i_size = off + len;
+    /* On a full disk what went before is the file's too: its blocks are taken. */
+    if (off + written > inode.i_size && written && rc != -7) inode.i_size = off + written;
     inode.i_mtime = inode.i_ctime = ext2_now();
     write_inode(ino_num, &inode);
-    kfree(blk);
-    return (int)written;
+    return rc ? rc : (int)written;
 }
 
 /* Update permission bits (low 12) and owner of an inode, preserving the type. */
@@ -1248,31 +1332,101 @@ u32 ext2_put_atomic(u32 parent, const char *name, const void *data, u32 len) {
     return ino;
 }
 
-/* Shrink a file. To zero length this frees all storage; to a smaller non-zero
- * size it only lowers i_size (the tail blocks stay allocated but unreachable,
- * which is consistent and harmless). Growing is a no-op. */
+/* Free what a table of blocks holds at or after its `from`th block of data. The table is put on
+ * the disk without them first: cut off in between, blocks are lost until the next check, never
+ * in two places. Counts what went; says whether the table itself is needed no more. */
+static bool trim_tree(u32 blk, u32 depth, u32 from, u32 *gone) {
+    u32 ptrs = block_size / 4, span = 1;
+    for (u32 k = 1; k < depth; k++) span *= ptrs;
+    u32 *tbl = (u32*)kmalloc(block_size), *cut = (u32*)kmalloc(block_size);
+    if (!tbl || !cut || read_block(blk, tbl) != 0) { if (tbl) kfree(tbl); if (cut) kfree(cut); return false; }
+    u32 i = from / span;
+    if (depth > 1 && from % span && tbl[i]) { trim_tree(tbl[i], depth - 1, from % span, gone); }
+    if (from % span) i++;
+    kmemcpy(cut, tbl, block_size);
+    for (u32 k = i; k < ptrs; k++) tbl[k] = 0;
+    write_block(blk, tbl);
+    for (u32 k = i; k < ptrs; k++) {
+        if (!cut[k]) continue;
+        if (depth > 1) trim_tree(cut[k], depth - 1, 0, gone);
+        free_block(cut[k]); (*gone)++;
+        txn_checkpoint();
+    }
+    kfree(tbl); kfree(cut);
+    return i == 0;
+}
+
+/* Shrink a file and free what lay after its new end. Growing is a no-op. */
 int ext2_truncate(u32 ino, u32 new_size) {
     ext2_inode_t in;
     if (!ext2_ready || ext2_read_inode(ino, &in) != 0) return -1;
     if (new_size >= in.i_size) return 0;
-    txn_begin();
-    if (new_size == 0 && (in.i_mode & 0xF000u) == EXT2_S_IFREG) {
-        /* Publish the zero size first so a crash mid-free leaves a short
-         * file with spare blocks, not a long file with freed blocks. */
-        ext2_inode_t keep = in;
-        in.i_size = 0;
-        write_inode(ino, &in);
-        txn_commit();
-        release_blocks(&keep);
-        keep.i_size = 0;
-        write_inode(ino, &keep);
-    } else {
-        in.i_size = new_size;
-        write_inode(ino, &in);
+    u32 rest = new_size % block_size;
+    if (rest) {                                              /* the end of the last block: zeros, should it grow again */
+        u32 phys = resolve_block(&in, new_size / block_size);
+        u8 *blk = phys ? (u8*)kmalloc(block_size) : NULL;
+        if (blk && read_block(phys, blk) == 0) {
+            txn_begin(); in.i_size = new_size; write_inode(ino, &in); txn_end();      /* shorter first: the zeros are past its end */
+            kmemset(blk + rest, 0, block_size - rest);
+            write_block_raw(phys, blk);
+        }
+        if (blk) kfree(blk);
     }
+    txn_begin();
+    in.i_size = new_size;
+    in.i_mtime = in.i_ctime = ext2_now();
+    write_inode(ino, &in);
+    txn_commit();
+    u32 keep = (new_size + block_size - 1) / block_size, ptrs = block_size / 4, base = 12, gone = 0, was[15];
+    kmemcpy(was, in.i_block, sizeof was);
+    for (u32 i = keep; i < 12; i++) in.i_block[i] = 0;
+    for (u32 d = 0, n = ptrs; d < 3; d++, base += n, n *= ptrs) if (keep <= base) in.i_block[12 + d] = 0;
+    write_inode(ino, &in);
+    for (u32 i = keep; i < 12; i++) if (was[i]) { free_block(was[i]); gone++; txn_checkpoint(); }
+    base = 12;
+    for (u32 d = 0, n = ptrs; d < 3; d++, base += n, n *= ptrs) {
+        u32 t = was[12 + d];
+        if (!t || (keep > base && keep - base >= n)) continue;
+        trim_tree(t, d + 1, keep > base ? keep - base : 0, &gone);
+        if (keep <= base) { free_block(t); gone++; txn_checkpoint(); }
+    }
+    in.i_blocks -= gone * sectors_per_block;
+    write_inode(ino, &in);
     txn_end();
     return 0;
 }
+int ext2_set_mtime(u32 ino, u32 t) {
+    ext2_inode_t in;
+    if (!ext2_ready || ext2_read_inode(ino, &in) != 0) return -1;
+    in.i_mtime = t;
+    return write_inode(ino, &in);
+}
+
+/* ── A volume CareOS is preparing (kernel/fs/mkfs.c) ──────────────────────── */
+
+/* Work on it as if it were there; the disk itself does not say so yet. */
+/* Everything written so far is on the disk. */
+int ext2_sync(void) { return ext2_ready ? barrier() : 0; }
+int ext2_mount_hidden(const ext2_superblock_t *made) {
+    if (ext2_ready) return -1;
+    sb = *made;
+    if (geometry() != 0) return -3;
+    s_goal_g = s_goal_byte = s_goal_ig = 0;
+    s_hidden = ext2_ready = true; jnl_ready = false;
+    mount_prev_state = EXT2_VALID_FS; mount_was_clean = true; sticky_error = false;
+    sb.s_mnt_count = 1; sb.s_state = 0;
+    return write_sb();
+}
+/* All is there: say so. The sector with the magic number is the last, and one write. */
+int ext2_reveal(void) {
+    if (!s_hidden) return -1;
+    if (ata_flush() != 0) return -1;
+    if (write_sectors(3, 1, (const u8*)&sb + 512) != 0 || ata_flush() != 0) return -1;
+    if (write_sectors(2, 1, &sb) != 0 || ata_flush() != 0) return -1;
+    bc_drop(0); bc_drop(1); s_hidden = false;
+    return 0;
+}
+void ext2_abandon(void) { if (s_hidden) { s_hidden = ext2_ready = jnl_ready = false; bc_empty(); } }
 
 /* ── Clean/dirty mount flag and fsck support ──────────────────────────────── */
 
@@ -1297,6 +1451,7 @@ void ext2_flag_error(bool on) { sticky_error = on; }
 void ext2_reload(void) {
     if (!ext2_ready) return;
     u16 st = sb.s_state;
+    bc_empty();
     read_sectors(2, 2, &sb);
     sb.s_state = st;
 }

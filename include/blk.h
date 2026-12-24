@@ -23,12 +23,15 @@ typedef struct blk_dev {
 int         blk_register(const blk_dev_t *d);   /* returns index or -1 */
 u32         blk_count(void);
 blk_dev_t  *blk_get(u32 idx);
+bool        blk_foreign(const u8 *first_two_sectors);   /* somebody else's disk: never written to */
 blk_dev_t  *blk_primary(void);                  /* device used by ata_* when no PIO disk */
 typedef struct { u32 reads, writes, flushes; u64 rsec, wsec; } blk_stats_t;     /* commands given to disks, and how much they moved */
 extern blk_stats_t blk_stats;
 int         blk_read (blk_dev_t *d, u64 lba, u32 count, void *buf);
 int         blk_write(blk_dev_t *d, u64 lba, u32 count, const void *buf);
 int         blk_flush(blk_dev_t *d);
+void        blk_hold(void);
+void        blk_release(void);
 void        blk_init_all(void);                 /* probes AHCI, virtio-blk, NVMe */
 void        blk_selftest(void);                 /* CAREOS_BLK_SELFTEST */
 

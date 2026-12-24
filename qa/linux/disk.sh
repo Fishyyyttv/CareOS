@@ -53,8 +53,8 @@ one() {
   case $n in
     aside) w="start /usr/bin/python3 /opt/careos-test/sql.py aside"; tell='\[d\] aside' ;;
     ff*)   w="start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/first http://10.0.2.100/file.bin"; tell='download: file.bin is in' ;;
-    cut-*|eio-*) w="start $T hammer $D"; tell='^\[linux-out\] \[d\] ' ;;
-    sql-*) w="start /usr/bin/python3 /opt/careos-test/sql.py hammer"; tell='^\[linux-out\] \[d\] ' ;;
+    cut-*|eio-*) w="start $T hammer $D"; tell='\[linux-out\] \[d\] ' ;;
+    sql-*) w="start /usr/bin/python3 /opt/careos-test/sql.py hammer"; tell='\[linux-out\] \[d\] ' ;;
     fill)  w="start $T fill $D"; tell='filled .*: good' ;;
   esac
   printf '%s\nwait 600000\n' "$w" > $Q/$n.txt; [[ $n = ffkeep* ]] && printf '%s\nwait 32000\ndo poweroff\n' "$w" > $Q/$n.txt
@@ -66,7 +66,7 @@ one() {
     *) sleep $((k / 10)).$((k % 10)) ;;
   esac
   kill -9 $pid; wait $pid 2>/dev/null
-  last=$(grep -aE '^\[linux-out\] \[d\] [0-9]+.?$' $l1 | tail -1 | tr -d '\r' | sed 's/.* //'); [ -n "$last" ] || last=0
+  last=$(grep -aE '\[linux-out\] \[d\] [0-9]+.?$' $l1 | tail -1 | tr -d '\r' | sed 's/.* //'); [ -n "$last" ] || last=0
   case $n in
     cut-*|eio-*) w="start $T check $D $last" ;;
     sql-*) w="start /usr/bin/python3 /opt/careos-test/sql.py check $last" ;;

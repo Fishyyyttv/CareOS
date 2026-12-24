@@ -1,0 +1,10 @@
+# disk win
+# want belongs to another system
+# never using block backend
+# A disk with Windows on it (st3.sh makes and compares it): nothing is written there.
+wait 1500
+save Documents/x.txt not kept
+settings 7
+wait 1500
+shot store_win
+do poweroff

@@ -15,6 +15,7 @@ static void blk_lock(void) {
         else task_sleep_until(timer_ms() + 1);      /* also past a task of high priority */
     }
 }
+void blk_hold(void) { blk_lock(); }                 /* the IDE driver (ata.c) is not one of these, but waits like them */
 /* Whoever waits comes next, or a task that only reads would have the disk for itself. */
 static void blk_unlock(void) {
     int w = g_waits;
@@ -53,8 +54,19 @@ static bool g_linux[BLK_MAX_DEVS];
 bool blk_is_linux_disk(u32 i) { return i < g_ndevs && g_linux[i]; }
 blk_dev_t *blk_primary(void) { return g_primary >= 0 && (u32)g_primary < g_ndevs ? &g_devs[g_primary] : NULL; }
 
+/* The first two sectors of a disk that somebody else uses: a boot sector, a partition table, an encrypted
+ * volume. CareOS's own disks have nothing there but the mark of a set-up (mkfs.c). It writes to the end of
+ * its disk without being asked (settings, accounts), where another system may keep a copy of its table. */
+bool blk_foreign(const u8 *two) {
+    static const char mark[] = "CareOS is setting up";
+    bool ours = true;
+    for (u32 i = 0; mark[i]; i++) if (two[512 + i] != (u8)mark[i]) ours = false;
+    for (u32 i = 0; i < (ours ? 512u : 1024u); i++) if (two[i]) return true;
+    return false;
+}
+
 static void blk_pick_primary(void) {
-    static u8 sec[512] __attribute__((aligned(16)));
+    static u8 sec[1024] __attribute__((aligned(16)));
     g_primary = -1;
     for (u32 i = 0; i < g_ndevs; i++) {
         /* superblock at byte 1024 = sector 2: magic at 56, volume name at 120 */
@@ -66,7 +78,9 @@ static void blk_pick_primary(void) {
         }
         g_linux[i] = lx;
         if (lx) { serial_write("[blk] "); serial_write(g_devs[i].name); serial_write(" is the Linux guest disk\n"); }
-        else if (g_primary < 0) g_primary = (int)i;
+        else if (g_primary >= 0) continue;
+        else if (blk_read(&g_devs[i], 0, 2, sec) != 0 || blk_foreign(sec)) { serial_write("[blk] "); serial_write(g_devs[i].name); serial_write(" belongs to another system: left alone\n"); }
+        else g_primary = (int)i;
     }
 }
 
@@ -109,6 +123,7 @@ int blk_write(blk_dev_t *d, u64 lba, u32 count, const void *buf) {
     blk_unlock();
     return rc;
 }
+void blk_release(void) { blk_unlock(); }
 int blk_flush(blk_dev_t *d) {
     if (!d || !d->flush) return 0;
     blk_lock(); blk_stats.flushes++; int rc = d->flush(d->ctx); blk_unlock();

@@ -199,6 +199,7 @@ static i32 sys_read(u32 fd, char *buf, u32 count) {
     fs_node_t *node = vfs_resolve_path(fd_table[fd].path);
     if (!node || node->type != FS_FILE) return -(i32)EBADF;
     if (!vfs_enforce(node, ACC_R)) return -13;
+    if (!vfs_load(node)) return -5;
     if (!node->data || fd_table[fd].offset >= node->size) return 0;
     u32 avail = node->size - fd_table[fd].offset;
     if (avail == 0) return 0;
@@ -239,6 +240,7 @@ static i32 sys_write(u32 fd, const char *buf, u32 count) {
     if (node->size >= FS_FILE_MAX_BYTES) return -(i32)EINVAL;
     u32 space = FS_FILE_MAX_BYTES - node->size;
     u32 n = count < space ? count : space;
+    if (!vfs_load(node)) return -5;
     if (vfs_file_reserve(node, node->size + n) != 0) return -(i32)EINVAL;
     kmemcpy(node->data + node->size, buf, n);
     u32 old_size = node->size;

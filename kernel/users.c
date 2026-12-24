@@ -1189,6 +1189,12 @@ void *user_get_by_uid(u32 uid) {
     return NULL;
 }
 
+bool user_ids_by_name(const char *name, u32 *uid, u32 *gid) {
+    for (u32 i = 0; i < user_count; i++)
+        if (users[i].active && !kstrcmp(users[i].name, name)) { *uid = users[i].uid; *gid = users[i].gid; return true; }
+    return false;
+}
+
 bool user_is_admin(u32 uid) {
     user_rec_t *u = find_user_by_uid(uid);
     return u ? u->is_root : false;

@@ -553,26 +553,45 @@ i64 lx_sys_waitid(u64 idtype, u64 id, u64 infop, u64 options, u64 rusage, u64 f)
 }
 
 /* ── execve ───────────────────────────────────────────────────────────────── */
-#define EXEC_STRS (60u * 1024u)
-#define EXEC_PTRS 512u
+#define EXEC_MAX (2u << 20)       /* strings and pointers together, as on Linux (a quarter of the stack) */
 
-/* Copy a user string vector into pool; ptrs gets kernel pointers, NULL-terminated. */
-static int copy_vec(u64 uvec, char *pool, u32 *used, const char **ptrs) {
-    u32 n = 0;
-    for (; uvec; n++) {
-        u64 up;
-        if (n + 1 >= EXEC_PTRS) return -LX_E2BIG_;
-        if (copy_from_user(&up, (const void *)(uintptr_t)(uvec + n * 8), 8)) return -LX_EFAULT;
+typedef struct { char *p; u32 used, cap; } exec_buf_t;
+static int buf_room(exec_buf_t *b, u32 more) {
+    if (b->used + more <= b->cap) return 0;
+    u32 cap = b->cap ? b->cap : 4096;
+    while (cap < b->used + more) cap *= 2;
+    char *p = (char *)kmalloc(cap);
+    if (!p) return -LX_ENOMEM;
+    if (b->p) { kmemcpy(p, b->p, b->used); kfree(b->p); }
+    b->p = p; b->cap = cap;
+    return 0;
+}
+
+/* Copy a user string vector into pool; at gets, for each string, where in pool it is (which still moves). */
+static int copy_vec(u64 uvec, exec_buf_t *pool, exec_buf_t *at, u32 *total) {
+    for (u32 n = 0; uvec; n++) {
+        u64 up, off = pool->used; int rc;
+        if (copy_from_user(&up, (const void *)(uintptr_t)(uvec + n * 8ull), 8)) return -LX_EFAULT;
         if (!up) break;
-        ptrs[n] = pool + *used;
-        for (;; (*used)++, up++) {
-            if (*used >= EXEC_STRS) return -LX_E2BIG_;
-            if (copy_from_user(pool + *used, (const void *)(uintptr_t)up, 1)) return -LX_EFAULT;
-            if (!pool[*used]) { (*used)++; break; }
+        if ((*total += 8) > EXEC_MAX) return -LX_E2BIG_;
+        if ((rc = buf_room(at, 8))) return rc;
+        *(u64 *)(at->p + at->used) = off; at->used += 8;
+        for (char c = 1; c; up++) {
+            if (++*total > EXEC_MAX) return -LX_E2BIG_;
+            if ((rc = buf_room(pool, 1))) return rc;
+            if (copy_from_user(&c, (const void *)(uintptr_t)up, 1)) return -LX_EFAULT;
+            pool->p[pool->used++] = c;
         }
     }
-    ptrs[n] = 0;
     return 0;
+}
+/* Now that pool stays: pointers in place of offsets, a 0 at the end, room for `more` behind it. */
+static const char **vec_done(exec_buf_t *at, const exec_buf_t *pool, u32 more) {
+    if (buf_room(at, (more + 1) * 8)) return 0;
+    u64 *v = (u64 *)at->p; u32 n = at->used / 8;
+    for (u32 i = 0; i < n; i++) v[i] += (u64)(uintptr_t)pool->p;
+    v[n] = 0;
+    return (const char **)at->p;
 }
 
 i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
@@ -584,12 +603,10 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
     lx_node_t *node;
     int rc = lx_exec_lookup(upath, abs, &node);
     if (rc) { kfree(abs); return rc; }
-    char *pool = (char *)kmalloc(EXEC_STRS);
-    const char **av = (const char **)kmalloc((EXEC_PTRS + LX_SCRIPT_MORE + 1) * 8), **ev = (const char **)kmalloc(EXEC_PTRS * 8);
-    rc = (!pool || !av || !ev) ? -LX_ENOMEM : 0;
-    u32 used = 0;
-    if (!rc) rc = copy_vec(uargv, pool, &used, av);
-    if (!rc) rc = copy_vec(uenvp, pool, &used, ev);
+    exec_buf_t pool = { 0 }, avb = { 0 }, evb = { 0 }; const char **av = 0, **ev = 0; u32 total = 0;
+    rc = copy_vec(uargv, &pool, &avb, &total);
+    if (!rc) rc = copy_vec(uenvp, &pool, &evb, &total);
+    if (!rc && (!(av = vec_done(&avb, &pool, LX_SCRIPT_MORE)) || !(ev = vec_done(&evb, &pool, 0)))) rc = -LX_ENOMEM;
     lx_vm_t *vm = 0; u64 entry = 0, rsp = 0;
     cred_t *c = cred_of_current(); char *keep = 0;
     if (!rc) rc = lx_script(c, &node, abs, av, &keep);
@@ -600,10 +617,10 @@ i64 lx_sys_execve(u64 upath, u64 uargv, u64 uenvp, u64 d, u64 e, u64 f) {
         if (cmdn + l > sizeof cmd) break;
         kmemcpy(cmd + cmdn, av[i], l); cmdn = (u16)(cmdn + l);
     }
-    if (pool) kfree(pool);
+    if (pool.p) kfree(pool.p);
     if (keep) kfree(keep);
-    if (av) kfree(av);
-    if (ev) kfree(ev);
+    if (avb.p) kfree(avb.p);
+    if (evb.p) kfree(evb.p);
     lx_node_put(node);
     if (rc) { kfree(abs); return (rc <= LX_E_NOTELF && rc >= LX_E_BAD) ? -LX_ENOEXEC : rc; }
 

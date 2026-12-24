@@ -791,7 +791,7 @@ static void exec_cmd(char *line){
      shell_init();
      /* Print MOTD */
      fs_node_t *motd=vfs_resolve_path("/etc/motd");
-     if(motd&&motd->data){ terminal_write(motd->data); terminal_write("\n"); }
+     if(motd&&vfs_load(motd)&&motd->data){ terminal_write(motd->data); terminal_write("\n"); }
  
      while(1){
          print_prompt();

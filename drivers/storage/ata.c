@@ -131,7 +131,90 @@ static int ata_identify(void) {
     return 0;
 }
 
-/* ── Read sectors (LBA28, PIO) ──────────────────────────────────────────────── */
+/* ── Bus master DMA (PIIX and what is like it) ──────────────────────────────── *
+ * The controller moves the data itself. By PIO each two bytes are a port access, and in a
+ * virtual machine each of those stops it: a thousand times slower. Should DMA ever fail, the
+ * command is given again by PIO, and so are all after it. */
+#define ATA_CMD_READ_DMA   0xC8
+#define ATA_CMD_WRITE_DMA  0xCA
+#define DMA_SECTORS 128u
+static u16 s_bm;                                             /* its ports; 0: PIO */
+static u8  s_dma[DMA_SECTORS * 512u] __attribute__((aligned(65536)));      /* must not cross 64 KB */
+static struct { u32 addr; u16 bytes, last; } s_prd __attribute__((aligned(8)));
+
+static void dma_init(void) {
+    pci_device_t *d = pci_find_class(0x01, 0x01);
+    if (!d || !(d->prog_if & 0x80) || (d->prog_if & 0x01)) return;      /* no bus master, or not at the old ports */
+    u32 bar = pci_read32(d->bus, d->device, d->function, 0x20);
+    if (!(bar & 1) || !(bar & 0xFFF0u)) return;
+    pci_enable_busmaster(d);
+    s_bm = (u16)(bar & 0xFFF0u);
+    serial_write("[ata] bus master DMA\n");
+}
+static int wait_idle(void) {                                 /* for as long as a slow disk may take */
+    ata_400ns_delay();
+    for (u32 t = 0; t < 20000000u; t++) {
+        u8 st = inb(ATA_PRIMARY_BASE + ATA_REG_STATUS);
+        if (!(st & ATA_SR_BSY)) return st & (ATA_SR_ERR | ATA_SR_DF) ? -1 : 0;
+    }
+    return -3;
+}
+static void command(u32 lba, u32 n, u8 cmd) {
+    outb(ATA_PRIMARY_BASE + ATA_REG_DRIVE_SEL, (u8)(0xE0 | ((lba >> 24) & 0x0F)));      /* LBA, master, top 4 bits */
+    ata_400ns_delay();
+    outb(ATA_PRIMARY_BASE + ATA_REG_SECCOUNT, (u8)n);
+    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_LO,  (u8)lba);
+    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_MID, (u8)(lba >> 8));
+    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_HI,  (u8)(lba >> 16));
+    outb(ATA_PRIMARY_BASE + ATA_REG_CMD, cmd);
+}
+static int dma(u32 lba, u32 n, bool to_disk) {
+    s_prd.addr = (u32)(uintptr_t)s_dma; s_prd.bytes = (u16)(n * 512u); s_prd.last = 0x8000;      /* 0: 64 KB */
+    outb(s_bm, 0);
+    outl((u16)(s_bm + 4), (u32)(uintptr_t)&s_prd);
+    outb((u16)(s_bm + 2), (u8)(inb((u16)(s_bm + 2)) | 6));   /* forget the last one's interrupt and error */
+    command(lba, n, to_disk ? ATA_CMD_WRITE_DMA : ATA_CMD_READ_DMA);
+    outb(s_bm, to_disk ? 1 : 9);
+    u8 st = 1;
+    for (u32 t = 0; t < 20000000u && (st & 1); t++) {
+        st = inb((u16)(s_bm + 2));
+        if ((st & 2) || (inb(ATA_PRIMARY_CTRL) & (ATA_SR_BSY | ATA_SR_ERR)) == ATA_SR_ERR) { st |= 2; break; }
+    }
+    outb(s_bm, 0);
+    int rc = wait_idle();
+    return (st & 3) || rc ? -1 : 0;
+}
+static int pio(u32 lba, u32 n, u8 *p, bool to_disk) {
+    command(lba, n, to_disk ? ATA_CMD_WRITE_PIO : ATA_CMD_READ_PIO);
+    for (u32 s = 0; s < n; s++, p += 512) {
+        if (ata_poll(true) != 0) return -3;
+        u64 c = 256; void *q = p;
+        if (to_disk) __asm__ volatile ("rep outsw" : "+S"(q), "+c"(c) : "d"((u16)ATA_PRIMARY_BASE) : "memory");
+        else         __asm__ volatile ("rep insw"  : "+D"(q), "+c"(c) : "d"((u16)ATA_PRIMARY_BASE) : "memory");
+    }
+    return 0;
+}
+static int flush(void) {
+    outb(ATA_PRIMARY_BASE + ATA_REG_CMD, ATA_CMD_FLUSH);
+    return wait_idle();
+}
+static int transfer(u32 lba, u32 count, u8 *p, bool to_disk) {
+    int rc = 0;
+    blk_hold();                                              /* the ports and the buffer are one for all */
+    for (u32 n; count && !rc; lba += n, count -= n, p += n * 512u) {
+        n = count > DMA_SECTORS ? DMA_SECTORS : count;
+        if (s_bm) {
+            if (to_disk) kmemcpy(s_dma, p, n * 512u);
+            if (dma(lba, n, to_disk) == 0) { if (!to_disk) kmemcpy(p, s_dma, n * 512u); continue; }
+            serial_write("[ata] DMA failed: by PIO from now on\n");
+            s_bm = 0;
+        }
+        rc = pio(lba, n, p, to_disk);
+    }
+    blk_release();
+    return rc;
+}
+
 int ata_read_sectors(u32 lba, u8 count, void *buf) {
     if (!ata_present) {   /* no IDE disk: forward to AHCI / virtio-blk / NVMe */
         blk_dev_t *bd = blk_primary();
@@ -140,28 +223,15 @@ int ata_read_sectors(u32 lba, u8 count, void *buf) {
     }
     if (count == 0 || !buf) return -1;
     if (lba + count > ata_sectors)          return -2;
-
-    outb(ATA_PRIMARY_BASE + ATA_REG_DRIVE_SEL,
-         (u8)(0xE0 | ((lba >> 24) & 0x0F)));  /* LBA mode, master, top 4 bits */
-    ata_400ns_delay();
-
-    outb(ATA_PRIMARY_BASE + ATA_REG_SECCOUNT, count);
-    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_LO,  (u8)(lba & 0xFF));
-    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_MID, (u8)((lba >>  8) & 0xFF));
-    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_HI,  (u8)((lba >> 16) & 0xFF));
-    outb(ATA_PRIMARY_BASE + ATA_REG_CMD,      ATA_CMD_READ_PIO);
-
-    u16 *ptr = (u16*)buf;
-    for (u8 s = 0; s < count; s++) {
-        if (ata_poll(true) != 0) return -3;
-        for (int w = 0; w < 256; w++)
-            ptr[s * 256 + w] = inw(ATA_PRIMARY_BASE + ATA_REG_DATA);
-    }
-    return 0;
+    return transfer(lba, count, (u8 *)buf, false);
 }
-
-/* ── Write sectors (LBA28, PIO) ─────────────────────────────────────────────── */
-int ata_write_sectors(u32 lba, u8 count, const void *buf) {
+int ata_write_sectors(u32 lba, u8 count, const void *buf) {      /* it is on the disk when this returns */
+    int r = ata_write_quick(lba, count, buf);
+    if (r || !ata_present) return r;
+    blk_hold(); r = flush(); blk_release();
+    return r ? -3 : 0;
+}
+int ata_write_quick(u32 lba, u8 count, const void *buf) {        /* not before ata_flush() */
     if (!ata_present) {
         blk_dev_t *bd = blk_primary();
         if (!bd || count == 0 || !buf) return -1;
@@ -169,28 +239,7 @@ int ata_write_sectors(u32 lba, u8 count, const void *buf) {
     }
     if (count == 0 || !buf) return -1;
     if (lba + count > ata_sectors)          return -2;
-
-    outb(ATA_PRIMARY_BASE + ATA_REG_DRIVE_SEL,
-         (u8)(0xE0 | ((lba >> 24) & 0x0F)));
-    ata_400ns_delay();
-
-    outb(ATA_PRIMARY_BASE + ATA_REG_SECCOUNT, count);
-    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_LO,  (u8)(lba & 0xFF));
-    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_MID, (u8)((lba >>  8) & 0xFF));
-    outb(ATA_PRIMARY_BASE + ATA_REG_LBA_HI,  (u8)((lba >> 16) & 0xFF));
-    outb(ATA_PRIMARY_BASE + ATA_REG_CMD,      ATA_CMD_WRITE_PIO);
-
-    const u16 *ptr = (const u16*)buf;
-    for (u8 s = 0; s < count; s++) {
-        if (ata_poll(true) != 0) return -3;
-        for (int w = 0; w < 256; w++)
-            outw(ATA_PRIMARY_BASE + ATA_REG_DATA, ptr[s * 256 + w]);
-    }
-
-    /* Flush write cache */
-    outb(ATA_PRIMARY_BASE + ATA_REG_CMD, ATA_CMD_FLUSH);
-    ata_poll(false);
-    return 0;
+    return transfer(lba, count, (u8 *)(uintptr_t)buf, true);
 }
 
 /* ── Simple sector cache ────────────────────────────────────────────────────── */
@@ -266,6 +315,12 @@ void ata_cache_flush(void) {
 }
 
 /* ── Public getters ─────────────────────────────────────────────────────────── */
+int ata_flush(void) {
+    if (!ata_present) return blk_primary() ? blk_flush(blk_primary()) : -1;
+    blk_hold(); int r = flush(); blk_release();
+    return r;
+}
+
 bool ata_is_present(void) { return ata_present || blk_primary() != NULL; }
 u32  ata_get_sectors(void){
     if (ata_present) return ata_sectors;
@@ -291,6 +346,9 @@ void ata_init(void) {
         serial_write(", sectors=");
         char tmp[12]; kutoa(ata_sectors, tmp, 10);
         serial_write(tmp); serial_write("\n");
+        dma_init();
+        static u8 two[1024] __attribute__((aligned(16)));
+        if (ata_read_sectors(0, 2, two) != 0 || blk_foreign(two)) { ata_present = false; serial_write("[ata] it belongs to another system: left alone\n"); }
         pci_claim(pci_find_class(0x01, 0x01), "ATA disk (IDE)");   /* Monitor > Devices */
     } else {
         serial_write("[ata] no drive found (");
