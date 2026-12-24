@@ -1,5 +1,5 @@
 /* tests/host/test_careui.c -- CareUI widgets: layout, focus, input, menus, lifecycle events. */
-#include "careui.h"
+#include "../../careui/careui.h"
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
