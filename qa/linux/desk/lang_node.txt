@@ -1,0 +1,28 @@
+# mem 6144
+# linux lang-node.img
+# keep
+# want added [0-9]+ packages
+# Node from nodejs.org, npm, a project with a package, links between them.
+tty
+wait 1500
+type care install npm
+key 1C
+wait 1500
+type CareOS123
+key 1C
+saw 200 is installed
+shot lang_node1
+type node -v && npm -v && echo "ok $((1+1))"
+key 1C
+saw 40 ok 2
+type mkdir -p web && cd web
+key 1C
+wait 1500
+type cd web && npm init -y && npm install cowsay && npx cowsay moo$((1+2))
+key 1C
+saw 120 < moo3 >
+shot lang_node2
+type ls -la . node_modules/.bin
+key 1C
+saw 10 cowthink
+shot lang_node3

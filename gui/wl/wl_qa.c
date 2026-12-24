@@ -86,6 +86,9 @@ static void typed(char ch) {
     static const char *const R[] = { "1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./" }; static const u8 at[] = { 2, 16, 30, 44 };
     bool up = ch >= 'A' && ch <= 'Z'; u32 k = ch == ' ' ? 57 : 0;
     if (up) ch += 32;
+    static const char *const sh = "!@#$%^&*()_+{}:\"|<>?~", *const un = "1234567890-=[];'\\,./`";
+    for (u32 i = 0; sh[i]; i++) if (sh[i] == ch) { up = true; ch = un[i]; break; }
+    if (ch == '`') k = 41; else if (ch == '\\') k = 43;
     for (u32 r = 0; r < 4; r++) for (u32 i = 0; R[r][i]; i++) if (R[r][i] == ch) k = at[r] + i;
     if (up) scan(42, true);
     scan(k, true); scan(k, false);

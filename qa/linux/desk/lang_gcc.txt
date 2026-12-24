@@ -1,0 +1,24 @@
+# mem 4096
+# linux lang-gcc.img
+# keep
+# ext2
+tty
+wait 1500
+type care install gcc
+key 1C
+wait 1500
+type CareOS123
+key 1C
+saw 240 is installed
+shot lang_gcc1
+type printf '#include <stdio.h>\nint main(void){printf("sum %%d\\n",40+2);return 0;}\n' > h.c && gcc h.c -o h && ./h
+key 1C
+saw 40 sum 42
+type care install pip
+key 1C
+wait 2000
+saw 200 is installed
+type python -m venv v && v/bin/pip install six && v/bin/python -c "import six; print('six', len(six.__name__))"
+key 1C
+saw 120 six 3
+shot lang_gcc2

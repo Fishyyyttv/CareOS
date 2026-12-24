@@ -1027,6 +1027,58 @@ i64 lx_sys_fchmod(u64 fd, u64 mode, u64 c, u64 d, u64 e, u64 f) {
     lx_file_put(fl);
     return do_chmod(n, p, (u32)mode);
 }
+/* Whose it is: only root gives things away; saying what is so already is fine. -1: as it is. */
+static i64 do_chown(lx_node_t *n, char *path, u32 uid, u32 gid) {
+    lx_attr_t at; kmemset(&at, 0, sizeof at); i64 rc = 0;
+    if (uid != ~0u && uid != n->uid) { at.valid |= LX_ATTR_UID; at.uid = uid; }
+    if (gid != ~0u && gid != n->gid) { at.valid |= LX_ATTR_GID; at.gid = gid; }
+    if (at.valid) rc = euid() ? -LX_EPERM : set_attr(n, &at, true);
+    if (at.valid) changed(rc, path, n); else kfree(path);
+    lx_node_put(n);
+    return rc;
+}
+i64 lx_sys_fchownat(u64 dirfd, u64 path, u64 uid, u64 gid, u64 flags, u64 f) {
+    u64 a = 0, b = 0, c = 0, d = 0, e = 0; UNUSED6;
+    if (flags & ~0x1100ULL) return -LX_EINVAL;           /* AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH */
+    lx_node_t *n; char *p; i64 rc = node_at((i64)(i32)dirfd, path, flags & AT_SYMLINK_NOFOLLOW ? LX_WALK_NOFOLLOW : 0, (flags & 0x1000) != 0, &n, &p);
+    return rc ? rc : do_chown(n, p, (u32)uid, (u32)gid);
+}
+i64 lx_sys_chown(u64 path, u64 uid, u64 gid, u64 d, u64 e, u64 f) { (void)d; (void)e; (void)f; return lx_sys_fchownat((u64)AT_FDCWD, path, uid, gid, 0, 0); }
+i64 lx_sys_lchown(u64 path, u64 uid, u64 gid, u64 d, u64 e, u64 f) { (void)d; (void)e; (void)f; return lx_sys_fchownat((u64)AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW, 0); }
+i64 lx_sys_fchown(u64 fd, u64 uid, u64 gid, u64 d, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0; UNUSED6;
+    u32 ofl = 0;
+    lx_file_t *fl = fd_file_fl(fd, 0, &ofl);
+    if (!fl) return lx_fd_get(fd) ? 0 : -LX_EBADF;       /* a pipe, a terminal: whoever has it */
+    if (ofl & O_PATH) { lx_file_put(fl); return -LX_EBADF; }
+    lx_node_t *n = lx_node_hold(fl->node);
+    char *p = path_copy(fl->path);
+    lx_file_put(fl);
+    return do_chown(n, p, (u32)uid, (u32)gid);
+}
+/* preadv, pwritev and their newer forms (whose flags only hint). */
+static i64 pvec(u64 fd, u64 iov, u64 cnt, u64 off, bool wr) {
+    if (cnt > 1024 || (i64)off < 0) return -LX_EINVAL;
+    i64 total = 0;
+    for (u64 i = 0; i < cnt; i++) {
+        u64 v[2];
+        if (copy_from_user(v, (const void *)(uintptr_t)(iov + i * 16), sizeof v)) return total ? total : -LX_EFAULT;
+        if (!v[1]) continue;
+        i64 r = wr ? lx_sys_pwrite64(fd, v[0], v[1], off + (u64)total, 0, 0) : lx_sys_pread64(fd, v[0], v[1], off + (u64)total, 0, 0);
+        if (r < 0) return total ? total : r;
+        total += r;
+        if ((u64)r < v[1]) break;
+    }
+    return total;
+}
+i64 lx_sys_preadv(u64 fd, u64 iov, u64 cnt, u64 off, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
+    return off == ~0ULL ? lx_sys_readv(fd, iov, cnt, 0, 0, 0) : pvec(fd, iov, cnt, off, false);
+}
+i64 lx_sys_pwritev(u64 fd, u64 iov, u64 cnt, u64 off, u64 e, u64 f) {
+    u64 a = 0, b = 0, c = 0, d = 0; UNUSED6;
+    return off == ~0ULL ? lx_sys_writev(fd, iov, cnt, 0, 0, 0) : pvec(fd, iov, cnt, off, true);
+}
 static char *path_copy(const char *s) { u32 n = (u32)kstrlen(s) + 1; char *p = (char *)kmalloc(n); if (p) kmemcpy(p, s, n); return p; }
 #define UTIME_NOW  ((1L << 30) - 1)
 #define UTIME_OMIT ((1L << 30) - 2)

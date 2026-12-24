@@ -8,6 +8,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/sendfile.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -95,6 +96,15 @@ int main(void) {
     close(a); close(b); close(ro);
     unlink(D "/big"); unlink(D "/copy"); unlink(D "/b"); unlink(D "/kid");
     CHECK(rmdir(D) == 0);
+    /* whose it is, and several pieces at a place */
+    {
+    int o = open("/tmp/own", O_RDWR | O_CREAT | O_TRUNC, 0644); char x[4] = "", y[4] = "";
+    CHECK(o >= 0 && !fchown(o, -1, -1) && !fchown(o, getuid(), getgid()) && !chown("/tmp/own", getuid(), -1) && !symlink("own", "/tmp/ownl") && !lchown("/tmp/ownl", getuid(), getgid()) && !fchownat(AT_FDCWD, "/tmp/own", getuid(), getgid(), 0));
+    CHECK(chown("nothere", -1, -1) == -1 && errno == ENOENT); CHECK(getuid() == 0 || (fchown(o, 0, 0) == -1 && errno == EPERM));
+    struct iovec v[2] = { { "abc", 3 }, { "de", 2 } }, u[2] = { { x, 2 }, { y, 2 } };
+    CHECK(pwritev(o, v, 2, 4) == 5 && lseek(o, 0, SEEK_CUR) == 0 && lseek(o, 0, SEEK_END) == 9 && preadv(o, u, 2, 5) == 4 && !strcmp(x, "bc") && !strcmp(y, "de"));
+    close(o); unlink("/tmp/own"); unlink("/tmp/ownl");
+    }
     printf("notify_test: %d failures\n", fails);
     return fails != 0;
 }

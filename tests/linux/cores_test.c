@@ -103,6 +103,7 @@ int main(void) {
     printf("a signal reached a busy thread after %.1f ms\n", (now() - t) * 1000); CHECK(now() - t < 0.2 && got == SIGUSR1);
     pid_t p = child(spin_two); usleep(30000); t = now(); kill(p, SIGKILL); int st = ended(p); CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && now() - t < 0.5);
     st = ended(child(spin_then_exit)); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    unsigned c = 99, nd = 99; CHECK(!getcpu(&c, &nd) && (int)c < cpus && !nd && sched_getcpu() >= 0 && sched_getcpu() < cpus);
     puts(fails ? "cores_test: bad" : "cores_test: ok");
     return fails != 0;
 }

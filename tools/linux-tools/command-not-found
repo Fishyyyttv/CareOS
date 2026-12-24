@@ -13,6 +13,7 @@ case "$1" in
   php) get=php;;
   lua) get=lua;;
   code) get=vscode;;
+  sed|grep|awk|find|less|nano|tree|unzip|zip|xz|diff|file|which) get=tools;;
   *) echo "$1: command not found" >&2; exit 127;;
 esac
 echo "$1 is not installed yet. In CareOS's Terminal, type: care install $get" >&2

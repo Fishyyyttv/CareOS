@@ -27,6 +27,17 @@ i64 lx_sys_sched_getaffinity(u64 pid, u64 len, u64 umask, u64 d, u64 e, u64 f) {
     u64 m = n ? (1ULL << n) - 1 : 1;
     return copy_to_user((void *)(uintptr_t)umask, &m, 8) ? -LX_EFAULT : 8;
 }
+/* Java stops where there is no such call. */
+i64 lx_sys_getcpu(u64 ucpu, u64 unode, u64 c, u64 d, u64 e, u64 f) {
+    (void)c; (void)d; (void)e; (void)f;
+#ifdef CAREOS_SMP
+    u32 cpu = sched_last_cpu(), node = 0;
+#else
+    u32 cpu = 0, node = 0;
+#endif
+    if (ucpu && copy_to_user((void *)(uintptr_t)ucpu, &cpu, 4)) return -LX_EFAULT;
+    return unode && copy_to_user((void *)(uintptr_t)unode, &node, 4) ? -LX_EFAULT : 0;
+}
 i64 lx_sys_sched_yield(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     task_yield();

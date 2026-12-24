@@ -489,7 +489,7 @@ LX_SYS(lx_sys_clock_nanosleep); LX_SYS(lx_sys_pause); LX_SYS(lx_sys_prctl);
 LX_SYS(lx_sys_open); LX_SYS(lx_sys_openat); LX_SYS(lx_sys_close); LX_SYS(lx_sys_dup); LX_SYS(lx_sys_dup2);
 LX_SYS(lx_sys_dup3); LX_SYS(lx_sys_fcntl); LX_SYS(lx_sys_pread64); LX_SYS(lx_sys_lseek); LX_SYS(lx_sys_fstat);
 LX_SYS(lx_sys_newfstatat); LX_SYS(lx_sys_stat); LX_SYS(lx_sys_lstat); LX_SYS(lx_sys_fchdir);
-LX_SYS(lx_sys_pwrite64); LX_SYS(lx_sys_fsync); LX_SYS(lx_sys_sync); LX_SYS(lx_sys_msync); LX_SYS(lx_sys_truncate); LX_SYS(lx_sys_ftruncate);
+LX_SYS(lx_sys_pwrite64); LX_SYS(lx_sys_preadv); LX_SYS(lx_sys_getcpu); LX_SYS(lx_sys_pwritev); LX_SYS(lx_sys_chown); LX_SYS(lx_sys_lchown); LX_SYS(lx_sys_fchown); LX_SYS(lx_sys_fchownat); LX_SYS(lx_sys_fsync); LX_SYS(lx_sys_sync); LX_SYS(lx_sys_msync); LX_SYS(lx_sys_truncate); LX_SYS(lx_sys_ftruncate);
 LX_SYS(lx_sys_rename); LX_SYS(lx_sys_renameat); LX_SYS(lx_sys_renameat2); LX_SYS(lx_sys_mkdir); LX_SYS(lx_sys_mkdirat);
 LX_SYS(lx_sys_rmdir); LX_SYS(lx_sys_unlink); LX_SYS(lx_sys_unlinkat); LX_SYS(lx_sys_symlink); LX_SYS(lx_sys_symlinkat);
 LX_SYS(lx_sys_chmod); LX_SYS(lx_sys_fchmod); LX_SYS(lx_sys_fchmodat); LX_SYS(lx_sys_utimensat); LX_SYS(lx_sys_umask);

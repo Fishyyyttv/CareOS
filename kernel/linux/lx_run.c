@@ -29,13 +29,15 @@ static int  s_as_uid = -1;          /* selftest: run as this uid instead of the 
  * 0 with *out held, or -errno. */
 static int resolve(const cred_t *c, const char *name, char *full, lx_node_t **out) {
     if (name[0] == '/' || kstrchr(name, '/')) return lx_walk(c, "/", name, 0, out, full, 0);
-    static const char *const dirs[] = { "/careos/System/linux/", "/careos/System/linux2/", "/usr/local/bin/", "/usr/bin/", "/usr/games/" };
+    static const char *const dirs[] = { "/careos/System/linux/", "/careos/System/linux2/", "/usr/local/bin/", "/usr/bin/", "/usr/games/", "" };           /* "": what they put into their own ~/.local/bin (npm -g, pip) */
+    char own[80] = ""; lx_home_of(c->uid, own, 64); kstrcat(own, "/.local/bin/");
     char *p = (char *)kmalloc(LX_PATH_MAX);
     if (!p) return -LX_ENOMEM;
     int rc = -LX_ENOENT;
-    for (u32 i = 0; i < 5 && rc; i++) {
-        if (kstrlen(dirs[i]) + kstrlen(name) >= LX_PATH_MAX) { rc = -LX_ENAMETOOLONG; break; }
-        ksprintf(p, "%s%s", dirs[i], name);
+    for (u32 i = 0; i < 6 && rc; i++) {
+        const char *in = dirs[i][0] ? dirs[i] : own;
+        if (kstrlen(in) + kstrlen(name) >= LX_PATH_MAX) { rc = -LX_ENAMETOOLONG; break; }
+        ksprintf(p, "%s%s", in, name);
         rc = lx_walk(c, "/", p, 0, out, full, 0);
         if (!rc && (*out)->type != LX_NT_REG) { lx_node_put(*out); rc = -LX_ENOENT; }
         else if (rc && rc != -LX_ENOENT && rc != -LX_ENOTDIR) break;
@@ -198,7 +200,7 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
         if (e) { lx_node_put(f); kfree(path); return e - 1000; }
     }
     /* HOME: /root for root, else /home/<name>, made on first use. */
-    char home[64], home_env[sizeof home + 5], run[32], run_env[sizeof run + 16];
+    char home[64], path_env[sizeof home + 100], home_env[sizeof home + 5], run[32], run_env[sizeof run + 16];
     lx_home_of(uid, home, sizeof home);
     if (uid) home_ready(home, uid, gid);
     lx_dl_start();
@@ -208,9 +210,9 @@ static int start(run_ctx_t *c, const char *name, int argc, char **argv, const ch
     lx_vfs_mkdir_owned(run, 0700, uid, gid);
     ksprintf(run_env, "XDG_RUNTIME_DIR=%s", run);
     if (!c->admin) lx_sound_start(run, uid, gid);          /* care something: the sound stays with who sits here */
-    const char *envp[ENV_MAX + 1] = { home_env, run_env, "PATH=/usr/local/bin:/usr/bin:/bin:/usr/games:/careos/System/linux",
-                                      "TERM=dumb", "LANG=C.UTF-8" };
-    for (u32 n = 5; env && *env && n < ENV_MAX; ) envp[n++] = *env++;
+    const char *envp[ENV_MAX + 1] = { home_env, run_env, path_env, "TERM=dumb", "LANG=C.UTF-8", "SHELL=/bin/bash" };
+    ksprintf(path_env, "PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/games:/careos/System/linux", home);
+    for (u32 n = 6; env && *env && n < ENV_MAX; ) envp[n++] = *env++;
     const char *av[33 + LX_SCRIPT_MORE]; char *keep = 0;
     int n = 0;
     for (; n < argc && n < 32; n++) av[n] = argv[n];
@@ -306,6 +308,9 @@ int linux_job_start(lx_job_t *j, fs_node_t *cwd, int argc, char **argv, bool adm
     task_hold();
     int e = start(&c, argv[0], argc, argv, env, true);
     if (!e) c.con->live = true;                           /* it has not run yet */
+#ifdef CAREOS_QA_WL
+    if (!e) c.con->log = true;                            /* QA: what the Terminal shows is in the serial log too */
+#endif
     task_release();
     if (e) return e + 1000;
     j->session = c.session; j->con = c.con; j->root = c.root;

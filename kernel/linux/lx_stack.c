@@ -42,9 +42,10 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
     u64 rnd_uva = PUSH_BYTES(random16, 16);
     u64 fn_uva = PUSH_BYTES(execfn, slen(execfn) + 1);
     u64 plat_uva = want_platform ? PUSH_BYTES("x86_64", 7) : 0;
-    u64 str = sp;                              /* argv's and envp's go from here down, one after the other */
     for (u32 i = 0; i < argc; i++) sp -= slen(argv[i]) + 1;
     for (u32 i = 0; i < envc; i++) sp -= slen(envp[i]) + 1;
+
+    u64 str = sp;                              /* argv's, then envp's, upwards from here as on Linux: who renames itself (npm) writes over them */
 
     sp &= ~15ULL;
     if (words & 1) sp -= 8;                    /* final rsp 16-aligned */
@@ -53,9 +54,9 @@ int lx_stack_build(u8 *img, u64 img_size, u64 top_uva,
     u64 w = sp;
     #define PUT(v) do { u64 _v = (v); lx_memcpy(U2K(w), &_v, 8); w += 8; } while (0)
     PUT(argc);
-    for (u32 i = 0; i < argc; i++) { u64 l = slen(argv[i]) + 1; str -= l; lx_memcpy(U2K(str), argv[i], l); PUT(str); }
+    for (u32 i = 0; i < argc; i++) { u64 l = slen(argv[i]) + 1; lx_memcpy(U2K(str), argv[i], l); PUT(str); str += l; }
     PUT(0);
-    for (u32 i = 0; i < envc; i++) { u64 l = slen(envp[i]) + 1; str -= l; lx_memcpy(U2K(str), envp[i], l); PUT(str); }
+    for (u32 i = 0; i < envc; i++) { u64 l = slen(envp[i]) + 1; lx_memcpy(U2K(str), envp[i], l); PUT(str); str += l; }
     PUT(0);
     for (u32 i = 0; i < naux; i++) {
         PUT(aux[i].type);

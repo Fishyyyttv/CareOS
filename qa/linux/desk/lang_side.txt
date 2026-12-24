@@ -1,0 +1,18 @@
+# mem 3072
+# ext2
+# A project folder with node_modules (which really lives on the Linux disk): renamed, copied out of, deleted, made again.
+tty
+wait 1500
+type mkdir -p p1/node_modules/a && echo "in $((20+1))" > p1/node_modules/a/x && ln -s a/x p1/node_modules/l && mv p1 p2 && cat p2/node_modules/l
+key 1C
+saw 30 in 21
+type mv p2/node_modules/a p2/node_modules/b && ls p2/node_modules && cp -r p2 p3 && cat p3/node_modules/b/x && echo "copied $((20+2))"
+key 1C
+saw 30 copied 22
+type rm -r p2 && mkdir -p p2/node_modules && ls -A p2/node_modules | python3 -c "import sys; print('left', len(sys.stdin.read()))"
+key 1C
+saw 30 left 0
+type rm -r p2 p3 && ls -d p2 p3; echo "gone $((20+3))"
+key 1C
+saw 30 gone 23
+shot lang_side

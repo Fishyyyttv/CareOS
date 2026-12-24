@@ -150,7 +150,7 @@ He works with no network at all.
 | Files | Browse folders on the ext2 disk |
 | Notes | Markdown notes saved in your home folder |
 | Editor | Write and run scripts in the **Care** language |
-| Browser | Native Weave engine with HTML, CSS, layout, forms, JavaScript (QuickJS) and video, including Media Source streaming |
+| Browser | Firefox with the Linux disk, or the native Weave engine with HTML, CSS, layout, forms, JavaScript (QuickJS) and video, including Media Source streaming |
 | Packages | Install, update and remove `.care` packages |
 | Settings | Network, display, appearance, sound, notifications, date and time, accounts, storage, Pip |
 | System Monitor, Network Monitor, Calculator, Clock, Paint, Users | The everyday tools |
@@ -164,6 +164,35 @@ He works with no network at all.
 - AC'97 sound
 - Software-rendered UI: custom vector icons, runtime fonts, an integer rasterizer for Pip
 - Host-side unit tests for the pure logic (`make host-test`)
+
+---
+
+## Linux programs on CareOS
+
+CareOS is not a Linux distribution: there is no Linux kernel in it. Its own kernel understands the system calls that
+Linux programs make, and its own window manager speaks Wayland, so programs made for Linux open as ordinary CareOS
+windows next to the built-in apps. They need the Linux disk (below), which holds the libraries such programs expect.
+
+- **Firefox** is the default browser when the Linux disk is there; the built-in Weave browser is when it is not
+- **An app installer**: `care install discord`, `spotify`, `vscode`, `claude`, `chrome`, `signal`, a `.deb` file, or
+  most packages from Debian. `care search`, `care list`, `care update` and `care remove` do the rest
+- **Programs save in your CareOS folders**, and VS Code opens and saves with the CareOS file picker
+- **Sound, several processors at once, copy and paste, full screen** all go through CareOS
+- **Flows**: each Flow is a desktop of its own, and an app can have windows in several
+
+**Programming**
+
+| Type this in the Terminal | You get |
+|---|---|
+| `python3` | Python, already there. `care install pip` adds pip and venv |
+| `care install node` | Node.js with npm and npx, for example `npx create-next-app@latest` and `npm run dev` |
+| `care install gcc` | C and C++ with make |
+| `care install go`, `rust`, `java`, `ruby`, `php`, `lua`, `haskell` | The language of that name |
+| `care install vscode` | Visual Studio Code, with a working terminal in it |
+
+The Terminal hands lines with pipes, `&&` or `>` to bash, and names the command to type when something is missing.
+
+What does not work: programs that need the graphics card, 32-bit programs, and programs that need Linux kernel modules.
 
 ---
 
@@ -186,6 +215,9 @@ To include it, put the doomgeneric sources in `doomgeneric/` (from [ozkl/doomgen
 and your own `DOOM1.WAD` in the repository root, then build again. Neither is included. `make NODOOM=1` leaves DOOM out
 even when both are there.
 
+The Linux disk is optional too. `make linux-root` (as root, on Debian or Ubuntu) builds it from Debian's packages; see
+`tools/linux-root/build.sh`. Attach it as the second disk.
+
 To try it in VirtualBox, create a 64-bit "Other" VM, attach `careos.iso`, and use an Intel PRO/1000 network adapter.
 
 ---
@@ -197,6 +229,7 @@ To try it in VirtualBox, create a 64-bit "Other" VM, attach `careos.iso`, and us
 | `boot/`, `kernel/`, `drivers/`, `net/` | Boot code, kernel, hardware drivers, network stack |
 | `gui/` | Window manager, compositor, UI kit, fonts, icons, and `gui/pip/` (Pip) |
 | `apps/` | The built-in applications |
+| `kernel/linux/`, `gui/wl/` | Linux programs: system calls, sound, files; and their windows (Wayland) |
 | `web/` | The browser engine and its vendored third-party libraries |
 | `shell/`, `include/` | Text shell fallback, headers, minimal libc |
 | `tests/` | Host unit tests and ring 3 test programs |

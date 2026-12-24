@@ -1,0 +1,28 @@
+# mem 6144
+# linux vsc-linux.img
+# VS Code's own terminal: Python, Ctrl+C into what is in front; the files land in the CareOS folder.
+start /usr/bin/bash -c "mkdir -p /careos/home/user/Documents/Lang; echo 'print(\"Hello from\", 6*7)' > /careos/home/user/Documents/Lang/hello.py; exec /usr/local/bin/code --verbose --disable-workspace-trust --skip-welcome /careos/home/user/Documents/Lang"
+windows 1 60000
+wait 22000
+keydown 1D
+key 29
+keyup 1D
+wait 7000
+click 700 790
+wait 500
+type python hello.py | tee out.txt
+key 1C
+there Documents/Lang/out.txt 14
+wait 1500
+type tty; stty size; python -c "import time; time.sleep(100)"
+key 1C
+wait 2500
+keydown 1D
+key 2E
+keyup 1D
+wait 800
+type echo $? > code.txt
+key 1C
+there Documents/Lang/code.txt 4
+wait 1500
+shot lang_vsc2

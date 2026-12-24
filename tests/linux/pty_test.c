@@ -114,6 +114,15 @@ int main(void) {
     CHECK(upto(m, "bye", 1000) && read(m, b, 1) == -1 && errno == EIO);
     p = (struct pollfd){ m, POLLIN, 0 }; CHECK(poll(&p, 1, 0) == 1 && (p.revents & POLLHUP)); close(m);
     CHECK(open(name, O_RDWR | O_NOCTTY) == -1);
+    /* looked at first (as Go does), then waited for; and by group */
+    pid_t p1 = fork(); if (!p1) _exit(5);
+    siginfo_t w1 = {0};
+    CHECK(!waitid(P_PID, p1, &w1, WEXITED | WNOWAIT) && w1.si_pid == p1 && w1.si_code == CLD_EXITED && w1.si_status == 5);
+    CHECK(!waitid(P_PID, p1, &w1, WEXITED | WNOWAIT | WNOHANG) && w1.si_pid == p1);
+    CHECK(waitpid(p1, &st, 0) == p1 && WEXITSTATUS(st) == 5 && waitid(P_PID, p1, &w1, WEXITED) == -1 && errno == ECHILD);
+    p1 = fork(); if (!p1) { setpgid(0, 0); _exit(6); }
+    setpgid(p1, p1); CHECK(!waitid(P_PGID, p1, &w1, WEXITED) && w1.si_pid == p1 && w1.si_status == 6 && waitid(P_PGID, p1, &w1, WEXITED) == -1 && errno == ECHILD);
+    CHECK(waitid(99, 1, &w1, WEXITED) == -1 && errno == EINVAL);
     printf("pty_test: %d failures\n", fails);
     return fails != 0;
 }

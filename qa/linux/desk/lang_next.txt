@@ -1,0 +1,26 @@
+# mem 8192
+# linux lang-next.img
+# keep
+# ext2
+# want Create Next App|Success
+# A new Next.js project in a CareOS folder, its server, and Firefox looking at it.
+tty
+wait 1500
+type care install node
+key 1C
+wait 1500
+type CareOS123
+key 1C
+saw 200 is installed
+type npx --yes create-next-app@latest shop --yes --no-git
+key 1C
+saw 300 Success!
+shot lang_next1
+type cd shop && npm run dev
+key 1C
+saw 90 Ready in
+shot lang_next2
+start /usr/bin/firefox-esr http://localhost:3000
+windows 1 40000
+wait 45000
+shot lang_next3

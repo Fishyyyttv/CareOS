@@ -1,0 +1,42 @@
+# mem 4096
+# want Hello 42
+# Lines as people type them: Python, pipes, && after cd, what is not there yet.
+tty
+wait 1500
+type print("Hello", 6*7)
+key 1C
+saw 25 Hello 42
+type python -c "print('a'*3 + 'b')"
+key 1C
+saw 25 aaab
+type python
+key 1C
+saw 25 >>>
+type print("Hello", 7*7)
+key 1C
+saw 20 Hello 49
+type exit()
+key 1C
+wait 1500
+type echo one two | wc -w > n.txt && echo "got $(cat n.txt)"
+key 1C
+saw 20 got 2
+type mkdir -p proj/a/b && cd proj/a && pwd
+key 1C
+wait 2000
+type cd proj/a && echo here $((40+2))
+key 1C
+saw 20 here 42
+type pwd
+key 1C
+saw 5 /proj/a
+type cd ../..
+key 1C
+wait 300
+type npm install
+key 1C
+saw 5 care install node
+type gcc hello.c
+key 1C
+saw 5 care install gcc
+shot lang_term

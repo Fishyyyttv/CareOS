@@ -34,6 +34,7 @@ void syscall_ui_cleanup(int tid);
 #define CLONE_CHILD_CLEARTID 0x00200000u
 #define CLONE_CHILD_SETTID   0x01000000u
 #define WNOHANG 1
+#define WNOWAIT 0x01000000u
 #define LX_SIGCHLD 17
 #define CLD_EXITED 1
 #define CLD_KILLED 2
@@ -509,7 +510,7 @@ i64 lx_sys_vfork(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
 
 /* ── wait ─────────────────────────────────────────────────────────────────── */
 /* pid > 0: that child; -1: any; 0: of the caller's group; < -1: of that group. */
-static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {
+static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {      /* WNOWAIT: it can be waited for again */
     lx_proc_t *self = lx_proc_current();
     for (;;) {
         lx_reap_dead();
@@ -519,7 +520,9 @@ static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {
             lx_proc_t *q = s_tab[i];
             if (!q || q->ppid != self->pid || (pid > 0 && q->pid != (u32)pid) || (!pid && q->pgid != self->pgid) || (pid < -1 && q->pgid != (u32)-pid)) continue;
             any = true;
-            if (q->state == LX_PS_ZOMBIE) { z = q; s_tab[i] = 0; }
+            if (q->state != LX_PS_ZOMBIE) continue;
+            if (options & WNOWAIT) { *status = q->status; *who = q->pid; IRQ_ON(f); return (i64)*who; }
+            z = q; s_tab[i] = 0;
         }
         IRQ_ON(f);
         if (z) { *status = z->status; *who = z->pid; lx_proc_put(z); return (i64)*who; }
@@ -533,6 +536,7 @@ static i64 wait_common(i64 pid, u32 options, u32 *status, u32 *who) {
 
 i64 lx_sys_wait4(u64 pid, u64 ustatus, u64 options, u64 rusage, u64 e, u64 f) {
     (void)e; (void)f;
+    if (options & WNOWAIT) return -LX_EINVAL;
     u32 st = 0, who = 0;
     i64 rc = wait_common((i64)(i32)pid, (u32)options, &st, &who);
     if (rc <= 0) return rc;
@@ -544,8 +548,8 @@ i64 lx_sys_wait4(u64 pid, u64 ustatus, u64 options, u64 rusage, u64 e, u64 f) {
 /* waitid(idtype, id, infop, options): P_ALL 0, P_PID 1, P_PGID 2; WEXITED required. */
 i64 lx_sys_waitid(u64 idtype, u64 id, u64 infop, u64 options, u64 rusage, u64 f) {
     (void)rusage; (void)f;
-    if (!(options & 4)) return -LX_EINVAL;
-    i64 pid = idtype == 1 ? (i64)(u32)id : -1;
+    if (!(options & 4) || idtype > 2) return -LX_EINVAL;
+    i64 pid = idtype == 1 ? (i64)(u32)id : idtype == 2 ? -(i64)(u32)id : -1;
     u32 st = 0, who = 0;
     i64 rc = wait_common(pid, (u32)options, &st, &who);
     if (rc < 0) return rc;

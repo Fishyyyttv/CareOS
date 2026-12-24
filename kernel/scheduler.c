@@ -310,6 +310,8 @@ static bool kept(u32 c) {
     s_kept[c] = 0;
     return false;
 }
+/* Which of the processors that programs see the current one was on. */
+u32 sched_last_cpu(void) { u32 c = tasks[current_task].last; return c ? c - 1 : 0; }
 static void collect(void) { for (u32 c = 1; c <= smp_user_cpus(); c++) if (s_on[c] && smp_user_back(c)) collect_one(c); }
 static bool any_back(void) { for (u32 c = 1; c <= smp_user_cpus(); c++) if (s_on[c] && smp_user_back(c)) return true; return false; }
 /* Bring it back now, wherever it is: it is about to end. */

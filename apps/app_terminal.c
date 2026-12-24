@@ -290,7 +290,7 @@ void app_terminal_scroll(window_t *w, i32 delta) {
 
 /* A Linux program running in a terminal (see term_linux). */
 #define TERM_JOBS 6
-typedef struct { window_t *w; lx_job_t j; bool cr, installs; u8 esc; char next[4][256]; u32 n_next; } term_job_t;
+typedef struct { window_t *w; lx_job_t j; bool cr, installs, chained; u8 esc; char next[4][256]; u32 n_next; } term_job_t;
 static term_job_t s_jobs[TERM_JOBS];
 static term_job_t *term_job(const window_t *w) {
     for (u32 i = 0; i < TERM_JOBS; i++) if (s_jobs[i].w == w) return &s_jobs[i];
@@ -573,7 +573,7 @@ static bool term_linux(window_t *w, int argc, char **argv, bool admin, bool inst
     if (!t) { term_out(w, "Too many programs are running in terminals.\n"); return false; }
     kmemset(t, 0, sizeof *t);
     char *talk[3] = { argv[0], (char *)(uintptr_t)"-i", NULL };       /* alone, these are for talking to */
-    if (argc == 1 && (!kstrcmp(argv[0], "python3") || !kstrcmp(argv[0], "bash") || !kstrcmp(argv[0], "sh"))) { argv = talk; argc = 2; }
+    if (argc == 1 && (!kstrcmp(argv[0], "python3") || !kstrcmp(argv[0], "python") || !kstrcmp(argv[0], "node") || !kstrcmp(argv[0], "bash") || !kstrcmp(argv[0], "sh"))) { argv = talk; argc = 2; }
     int e = linux_job_start(&t->j, term_cwd, argc, argv, admin);
     if (e) {
         char m[200];
@@ -613,15 +613,15 @@ static void term_job_text(window_t *w, term_job_t *t, const char *s, u32 n) {
     tmp[k] = '\0'; term_out(w, tmp);
 }
 static void term_line_end(window_t *w) { if (w->text_len && w->text_buf[w->text_len - 1] != '\n') term_raw(w, "\n"); }
-static void term_job_end(term_job_t *t, bool stop) {
-    window_t *w = t->w; char next[4][256]; u32 n = t->n_next; bool installs = t->installs;
+static void term_job_end(term_job_t *t, bool stop, int code) {
+    window_t *w = t->w; char next[4][256]; u32 n = t->n_next, from = t->chained && code; bool installs = t->installs;       /* a && b */
     kmemcpy(next, t->next, sizeof next);
     linux_job_drop(&t->j, stop);
     t->w = NULL;
     term_line_end(w);
     term_raw(w, "\n");
     if (installs) { extern void wl_apps_again(void); wl_apps_again(); }        /* Home shows what is there now */
-    for (u32 i = 0; i < n && !stop; i++) app_terminal_run(w, next[i]);
+    for (u32 i = from; i < n && !stop; i++) app_terminal_run(w, next[i]);
 }
 bool app_terminal_tick(void) {
     bool any = false;
@@ -632,7 +632,7 @@ bool app_terminal_tick(void) {
         for (u32 k = 0; k < 16 && (n = linux_job_read(&t->j, b, sizeof b)); k++) { term_job_text(t->w, t, b, n); any = true; }
         if (linux_job_waiting(&t->j)) continue;
         if (over && code && !t->installs) { char m[64]; ksprintf(m, code > 128 ? "(ended by signal %d)\n" : "(ended with code %d)\n", code > 128 ? code - 128 : code); term_line_end(t->w); term_out(t->w, m); }
-        if (over || linux_job_window(&t->j)) { term_job_end(t, false); any = true; }
+        if (over || linux_job_window(&t->j)) { term_job_end(t, false, over ? code : 0); any = true; }
     }
     return any;
 }
@@ -675,7 +675,8 @@ static bool term_care(window_t *w, const char *typed) {
             char what[200]; kstrcpy(what, "care"); for (int i = 0; i < ac && kstrlen(what) + 40 < sizeof what; i++) { kstrcat(what, " "); u32 l = (u32)kstrlen(what), m = (u32)kstrlen(av[i]); if (m > 39) kstrcat(what, "..."); kstrcat(what, m > 39 ? av[i] + m - 36 : av[i]); (void)l; }       /* the end of a long one: that is its name */
             if (!admin_ask(what)) { term_out(w, "Not allowed: nothing was changed.\n"); return true; }
         }
-        av[-1] = (char *)(uintptr_t)"/usr/lib/careos/care-apps"; av[-2] = (char *)(uintptr_t)"python3"; av[ac] = NULL;
+        /* this version's own, which may be newer than the disk */
+        av[-1] = (char *)(uintptr_t)(vfs_resolve_path("/System/linux/care-apps") ? "/careos/System/linux/care-apps" : "/usr/lib/careos/care-apps"); av[-2] = (char *)(uintptr_t)"python3"; av[ac] = NULL;
         term_linux(w, ac + 2, av - 2, ch, true);
         return true;
     }
@@ -692,8 +693,90 @@ static bool term_care(window_t *w, const char *typed) {
     return true;
 }
 
+/* A folder as it was typed: from here, from home (~) or from the top. */
+static struct fs_node *term_folder(const char *p) {
+    struct fs_node *d = term_cwd;
+    if (*p == '/') return vfs_resolve_path(p);
+    if (*p == '~' && (!p[1] || p[1] == '/')) { d = term_default_home(); p++; }
+    while (d && *p) {
+        char s[FS_NAME_MAX]; u32 n = 0;
+        while (*p == '/') p++;
+        while (*p && *p != '/') { if (n + 1 >= sizeof s) return NULL; s[n++] = *p++; }
+        s[n] = '\0';
+        if (!n || !kstrcmp(s, ".")) continue;
+        d = !kstrcmp(s, "..") ? (d->parent ? d->parent : d) : vfs_find(d, s);
+    }
+    return d;
+}
+/* -- Lines for the shell ----------------------------------------------------
+ * CareOS's own commands take one line as it is. What has pipes, > or && in it,
+ * or options only Linux's file commands know, goes to bash; so does what is
+ * started by its path. */
+typedef struct { bool shell, dash; const char *then, *rest; } term_look_t;     /* then: the first && or ; and what is behind */
+static term_look_t term_look(const char *l) {
+    term_look_t r = { 0 }; char q = 0;
+    for (const char *p = l; *p; p++) {
+        if (*p == '\\' && q != '\'' && p[1]) { p++; r.shell = true; continue; }
+        if (q) { if (*p == q) q = 0; else if (q == '"' && (*p == '$' || *p == '`')) r.shell = true; continue; }
+        if (*p == '"' || *p == '\'') { q = *p; continue; }
+        if (*p == '-' && p > l && p[-1] == ' ') r.dash = true;
+        if (kstrchr("|><&;$`*()", *p)) r.shell = true;
+        if (!r.then && (*p == ';' || (*p == '&' && p[1] == '&'))) { r.then = p; r.rest = p + (*p == '&' ? 2 : 1); }
+    }
+    return r;
+}
+static const char *term_get(const char *cmd) {            /* well known, and how to get it */
+    static const char *const known[][2] = {
+        { "node", "node" }, { "npm", "node" }, { "npx", "node" }, { "nodejs", "node" }, { "pip", "pip" }, { "pip3", "pip" }, { "gcc", "gcc" }, { "g++", "gcc" },
+        { "cc", "gcc" }, { "make", "gcc" }, { "git", "git" }, { "go", "go" }, { "rustc", "rust" }, { "cargo", "rust" }, { "java", "java" }, { "javac", "java" },
+        { "ruby", "ruby" }, { "gem", "ruby" }, { "php", "php" }, { "lua", "lua" }, { "ghc", "haskell" }, { "code", "vscode" },
+        { "sed", "tools" }, { "grep", "tools" }, { "awk", "tools" }, { "find", "tools" }, { "less", "tools" }, { "nano", "tools" }, { "tree", "tools" }, { "unzip", "tools" }, { "zip", "tools" }, { "xz", "tools" }, { "diff", "tools" }, { "file", "tools" }, { "which", "tools" } };
+    for (u32 i = 0; i < sizeof known / sizeof known[0]; i++) if (!kstrcmp(cmd, known[i][0])) return known[i][1];
+    return NULL;
+}
+static bool term_shell(window_t *w, const char *line) {
+    static const char *const files[] = { "ls", "cat", "mkdir", "rm", "touch", "echo", "pwd", "ps", "date", "uname", "whoami", "curl", NULL },
+        *const ours[] = { "cd", "care", "sudo", "apt", "apt-get", NULL }, *const words[] = { "for", "while", "if", "export", "source", ".", "[", "test", "true", "false", "time", "exec", NULL };
+    char first[64]; u32 n = 0;
+    while (*line == ' ') line++;
+    while (line[n] && !kstrchr(" |><&;()\"'", line[n]) && n + 1 < sizeof first) { first[n] = line[n]; n++; }
+    first[n] = '\0';
+    if (!lxk_disk()) return false;
+    term_look_t k = term_look(line);
+    if (term_word(first, ours)) {                         /* these are CareOS's: one part after the other */
+        if (!k.then) return false;
+        char one[256]; u32 l = (u32)(k.then - line); if (l > 255) l = 255;
+        kmemcpy(one, line, l); while (l && one[l - 1] == ' ') l--; one[l] = '\0';
+        bool both = *k.then == '&', cd = !kstrcmp(first, "cd");
+        const char *at = one + 2; while (*at == ' ') at++;
+        struct fs_node *to = cd ? (*at ? term_folder(at) : term_default_home()) : NULL;
+        char rest[256]; kstrncpy(rest, k.rest, 255); rest[255] = '\0';
+        term_exec(w, one);
+        term_job_t *t = term_job(w);
+        if (t) { if (t->n_next < 4) { const char *r = rest; while (*r == ' ') r++; kstrcpy(t->next[t->n_next++], r); t->chained = both; } }
+        else if (!both || (cd && to && to == term_cwd)) term_exec(w, rest);
+        return true;
+    }
+    char *av[4] = { (char *)(uintptr_t)"bash", (char *)(uintptr_t)"-c", (char *)(uintptr_t)line, NULL };
+    bool there = first[0] && linux_program_there(first);
+    if (term_is_cmd(first)) {
+        if (!term_word(first, files) || !there || !(k.shell || (k.dash && kstrcmp(first, "curl")))) return false;
+    } else if (!kstrcmp(first, "print") && line[n] == '(') {
+        av[0] = (char *)(uintptr_t)"python3";             /* a line of Python */
+    } else if (!kstrcmp(first, "console.log") && linux_program_there("node")) {
+        av[0] = (char *)(uintptr_t)"node"; av[1] = (char *)(uintptr_t)"-e";
+    } else if (!there) {
+        const char *get = term_get(first);
+        if (get) { char m[160]; ksprintf(m, "%s is not installed yet. Get it with: care install %s\n", first, get); term_out(w, m); return true; }
+        if (!kstrchr(first, '/') && !kstrchr(first, '=') && !term_word(first, words)) return false;
+    } else if (!k.shell) return false;
+    term_linux(w, 3, av, false, false);
+    return true;
+}
+
 static void term_exec(window_t *w,char *line){
     if(!term_cwd) term_cwd=term_default_home();
+    if (term_shell(w, line)) return;
     if (term_care(w, line)) return;
     { const char *q=line; while(*q==' ')q++;
       if(!kstrncmp(q,"linux ",6)){                       /* quotes group words here */
@@ -780,10 +863,7 @@ static void term_exec(window_t *w,char *line){
     }
     else if(!kstrcmp(cmd,"cd")){
         const char *dest=(argc<2)?"~":argv[1];
-        struct fs_node *nd=NULL;
-        if(kstrcmp(dest,"~")==0) nd=term_default_home();
-        else if(kstrcmp(dest,"..")==0) nd=term_cwd->parent?term_cwd->parent:term_cwd;
-        else nd=dest[0]=='/'?vfs_resolve_path(dest):vfs_find(term_cwd,dest);
+        struct fs_node *nd=term_folder(dest);
         if(nd&&nd->type==FS_DIR) term_cwd=nd;
         else if(!term_suggest_path(w,"cd",dest,true)) term_out(w,"cd: not found\n");
     }
@@ -1743,7 +1823,7 @@ static void term_key_impl(window_t *w,char c){
             if (st) st->follow = true;
             return;
         }
-        if (c == 0x03 && !term_copy_sel(w, st)) { term_out(w, "^C"); term_job_end(job, true); w->input_len = 0; w->input_buf[0] = '\0'; w->cursor_pos = 0; return; }
+        if (c == 0x03 && !term_copy_sel(w, st)) { term_out(w, "^C"); term_job_end(job, true, 0); w->input_len = 0; w->input_buf[0] = '\0'; w->cursor_pos = 0; return; }
         if (c == '\t' || k == KEY_NAV_UP || k == KEY_NAV_DOWN) return;
     }
     if (st && st->menu_open) {

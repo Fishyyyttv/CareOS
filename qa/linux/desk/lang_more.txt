@@ -1,0 +1,29 @@
+# mem 6144
+# linux lang-more.img
+# keep
+# ext2
+# Other languages: each one says a sum.
+tty
+wait 1500
+type care install go rust java ruby php lua
+key 1C
+wait 1500
+type CareOS123
+key 1C
+saw 280 is installed
+type mkdir -p L && cd L
+key 1C
+wait 1000
+type printf 'package main\nimport "fmt"\nfunc main(){fmt.Println("go",40+2)}\n' > a.go && go run a.go
+key 1C
+saw 90 go 42
+type printf 'fn main(){println!("rust {}",40+3);}' > b.rs && rustc b.rs && ./b
+key 1C
+saw 60 rust 43
+type printf 'class C{public static void main(String[] a){System.out.println("java "+(40+4));}}' > C.java && java C.java
+key 1C
+saw 60 java 44
+type ruby -e 'puts "ruby #{40+5}"' && php -r 'echo "php ",40+6,"\n";' && lua -e 'print("lua",40+7)'
+key 1C
+saw 40 47
+shot lang_more

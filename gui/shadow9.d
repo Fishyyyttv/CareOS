@@ -1,9 +1,0 @@
-gui/shadow9.o: gui/shadow9.c gui/shadow9.h include/pure.h \
- include/kernel.h include/libc/stdbool.h include/heap_types.h \
- include/cred.h
-gui/shadow9.h:
-include/pure.h:
-include/kernel.h:
-include/libc/stdbool.h:
-include/heap_types.h:
-include/cred.h:

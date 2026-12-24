@@ -30,6 +30,10 @@ SETS = {  # what people call it: Debian's packages for it, the one that has its 
     "pip": ["python3-pip", "python3-venv"], "gcc": ["gcc", "g++", "make", "libc6-dev"], "go": ["golang-go"], "rust": ["cargo", "rustc", "gcc", "libc6-dev"],
     "java": ["default-jdk-headless"], "php": ["php-cli"], "lua": ["lua5.4"], "haskell": ["ghc"],
 }
+# Small things that scripts, and VS Code's terminal, take for granted: they come along with what people write programs with, and stay.
+TOOLS = "sed grep mawk findutils less nano gzip bzip2 xz-utils unzip zip file diffutils patch tree hostname ncurses-bin debianutils".split()
+SETS["tools"] = TOOLS
+WORKS = {"node", "vscode", "git", "ruby", "ghc", *SETS}
 WEB = {"figma": "https://www.figma.com", "chatgpt": "https://chatgpt.com", "netflix": "https://www.netflix.com", "youtube": "https://www.youtube.com", "whatsapp": "https://web.whatsapp.com", "notion": "https://www.notion.so"}
 # CareOS does these itself, or no program on CareOS needs them.
 OURS = set("""adduser alsa-topology-conf alsa-ucm-conf apparmor apt at-spi2-core base-passwd dbus dbus-user-session dbus-x11 dconf-gsettings-backend dconf-service
@@ -447,12 +451,16 @@ def run(*a, **k):
     return subprocess.run(a, stdin=subprocess.DEVNULL, stdout=k.pop("out", subprocess.DEVNULL), stderr=subprocess.DEVNULL, **k).returncode
 
 
-def alternatives(deb):
-    """update-alternatives --install LINK NAME PATH PRIORITY [--slave LINK NAME PATH]: the link, when nothing has the name."""
+def alternatives(postinst, files):
+    """update-alternatives --install LINK NAME PATH PRIORITY [--slave LINK NAME PATH]: the link, when nothing has the name.
+    Once everything is unpacked: gcc is a link into a package that comes after it."""
     made = []
-    text = re.sub(r"\\\n", " ", deb.scripts.get("postinst", ""))
-    for m in re.finditer(r"--(?:install|slave)\s+(/\S+)\s+\S+\s+(/\S+)", text):
-        link, to = m.groups()
+    text = re.sub(r"\\\n", " ", postinst)
+    want = [m.groups() for m in re.finditer(r"--(?:install|slave)\s+(/\S+)\s+\S+\s+(/\S+)", text)]
+    if "update-alternatives" in text:                          # names a loop goes through: Java's tools, php for php8.4
+        want += [("/usr/bin/" + f.rpartition("/")[2], f) for f in files if re.fullmatch(r"/usr/lib/jvm/[^/]+/bin/[^/]+", f)]
+        want += [(m[1], f) for f in files if (m := re.fullmatch(r"(/usr/bin/[a-z.]*[a-z])-?\d+(?:\.\d+)?", f))]
+    for link, to in want:
         if "$" in link + to or os.path.lexists(link) or not os.path.exists(to):
             continue
         at = place(link, {})
@@ -615,6 +623,11 @@ class Plan:
                 return p, self.debian[p]
         return None
 
+    def tools(self):
+        for n in TOOLS:
+            if n not in self.s.pkgs and n not in self.new and n not in self.s.base and n in self.debian:
+                self.take(n, self.debian[n], None, True, "")
+
     def take(self, name, entry, deb, auto, src):
         self.new[name] = {"entry": entry, "deb": deb, "auto": auto, "src": src}
         todo = [(name, entry[4])]
@@ -704,17 +717,19 @@ class Plan:
         self.take(c["Package"], (c["Version"], "", came, 0, need, c.get("Provides", ""), c.get("Description", "").split("\n")[0]), d, False, src)
 
     def carry_out(self):
-        todo = []
+        todo, there = [], []
         for n, p in self.new.items():
             old = self.s.pkgs.get(n)
             if old and not old.get("partial") and old["version"] == p["entry"][0] and not p["deb"]:
                 if not p["auto"] and old["auto"]:
                     old["auto"] = False; note(old)
                 if not p["auto"]:
-                    say(f"{n} {old['version']} is installed already.")
+                    there.append(f"{n} {old['version']} is installed already.")
                 continue
             todo.append(n)
         if not todo:
+            for t in there:
+                say(t)
             return
         extra = [n for n in todo if self.new[n]["auto"]]
         get = sum(self.new[n]["entry"][3] for n in todo if not self.new[n]["deb"])
@@ -733,7 +748,7 @@ class Plan:
             at = f"{CACHE}/{n}.deb"
             fetch(e[2], at, n if len(todo) == 1 else f"{n} ({i + 1} of {len(todo)})", e[1], e[3])
             p["deb"] = Deb(at)
-        every, odd = [], set()
+        every, odd, posts = [], set(), {}
         for n in sorted(todo, key=lambda n: not self.new[n]["auto"]):
             p, deb = self.new[n], self.new[n]["deb"]
             old = self.s.pkgs.get(n, {})
@@ -743,7 +758,7 @@ class Plan:
             note(now)                                          # cut short here, it is known to be unfinished
             with open(f"{STATE}/pkgs/{n}.files", "w") as l:
                 files, o = unpack(deb, now["files"], lambda f: (l.write(f + "\n"), l.flush()))
-            now["files"] = files + alternatives(deb)
+            now["files"] = files; posts[n] = deb.scripts.get("postinst", "")
             now["files"] += launchers(now) + extras(n)
             now["partial"] = now["had"] = False
             note(now)
@@ -753,7 +768,13 @@ class Plan:
             if deb.path.startswith(CACHE):
                 os.unlink(deb.path)
             print("\r", end="")
+        for n in todo:
+            made = alternatives(posts[n], self.s.pkgs[n]["files"])
+            if made:
+                self.s.pkgs[n]["files"] += made; every += made; note(self.s.pkgs[n])
         settle(every)
+        for t in there:                                        # last, where it is seen
+            say(t)
         for n in todo:
             if not self.new[n]["auto"]:
                 files = self.s.pkgs[n]["files"]
@@ -767,7 +788,7 @@ class Plan:
 
 def orphans(s):
     """Parts that came along with a program and that nothing needs any more."""
-    keep, todo = set(), [n for n, p in s.pkgs.items() if not p["auto"]]
+    keep, todo = set(), [n for n, p in s.pkgs.items() if not p["auto"] or n in TOOLS]
     while todo:
         n = todo.pop()
         if n in keep:
@@ -781,7 +802,7 @@ def orphans(s):
 
 def remove(s, names):
     gone = []
-    names = [n for w in names for n in ([m for m in SETS[k] if m in s.pkgs and not s.pkgs[m]["auto"]] or [w] if (k := ALSO.get(w.lower(), w.lower())) in SETS else [w])]
+    names = [n for w in names for n in ([m for m in SETS.get(ALSO.get(w.lower(), w.lower()), ()) if m in s.pkgs and not s.pkgs[m]["auto"]] or [w])]
     for word in names:
         w = word.lower() if word.lower() in s.pkgs else ALSO.get(word.lower(), word.lower())
         n = MAKERS[w][5] if w in MAKERS and MAKERS[w][1] == "repo" else next((p["name"] for p in s.pkgs.values() if p["src"] == "maker:" + w), w)
@@ -846,6 +867,8 @@ def update(s, names):
             e = plan.debian.get(p["name"])
             if e and vercmp(e[0], p["version"]) > 0 and p["name"] not in plan.new:
                 plan.take(p["name"], e, None, p["auto"], "")
+    if any(p["name"] in ("node", "code") or p["name"] in SETS["gcc"] + SETS["pip"] for p in s.pkgs.values()):
+        plan.tools()
     plan.new = {n: p for n, p in plan.new.items() if was.get(n) != p["entry"][0]}
     if not plan.new:
         return say("Everything is up to date.")
@@ -900,6 +923,8 @@ def main(a):
         plan = Plan(s)
         for w in rest:
             plan.named(w)
+        if any(ALSO.get(w.lower(), w.lower()) in WORKS for w in rest):
+            plan.tools()
         plan.carry_out()
     elif verb == "remove":
         if not rest:

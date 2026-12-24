@@ -36,6 +36,7 @@ bool smp_user_awake(u32 cpu);
 u64  smp_user_cr2(u32 cpu);
 void smp_user_pull(u32 cpu);         /* bring it back soon */
 void smp_self_kick(void);
+u32  sched_last_cpu(void);           /* scheduler.c: counted as programs see them, from 0 */
 void smp_bsp_eoi(void);
 void smp_bsp_heard(void);            /* first thing when rung: who comes back from now on rings again */
 bool smp_peek(u64 at, u32 *v);       /* on another processor: a word of the program that runs there */

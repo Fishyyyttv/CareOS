@@ -26,6 +26,8 @@ static void stack_layout(void) {
     CHECK(word(rsp + 24) == 0);
     CHECK(strcmp(at(word(rsp + 32)), "X=1") == 0);
     CHECK(word(rsp + 40) == 0);
+    /* one after the other, upwards: programs that rename themselves (npm) count on it */
+    CHECK(word(rsp + 16) == word(rsp + 8) + 5 && word(rsp + 32) == word(rsp + 16) + 2);
     u64 a = rsp + 48; int seen_pg = 0, seen_rnd = 0, seen_fn = 0, n = 0;
     for (; word(a) != LX_AT_NULL && n < 32; a += 16, n++) {
         u64 t = word(a), v = word(a + 8);

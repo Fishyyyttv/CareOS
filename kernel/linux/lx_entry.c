@@ -172,7 +172,7 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [34]  = lx_sys_pause,
     [157] = lx_sys_prctl,
     [202] = lx_sys_futex,
-    [204] = lx_sys_sched_getaffinity,
+    [204] = lx_sys_sched_getaffinity, [309] = lx_sys_getcpu,
     [24]  = lx_sys_sched_yield,
     [435] = lx_sys_nosys_quiet,      /* clone3: glibc falls back to clone */
     [57]  = lx_sys_fork,
@@ -213,6 +213,8 @@ const lx_sys_fn lx_table[LX_NSYS] = {
     [88]  = lx_sys_symlink,
     [90]  = lx_sys_chmod,
     [91]  = lx_sys_fchmod,
+    [92]  = lx_sys_chown,        [93]  = lx_sys_fchown,        [94]  = lx_sys_lchown,       [260] = lx_sys_fchownat,
+    [295] = lx_sys_preadv,       [296] = lx_sys_pwritev,       [327] = lx_sys_preadv,       [328] = lx_sys_pwritev,
     [95]  = lx_sys_umask,
     [258] = lx_sys_mkdirat,
     [263] = lx_sys_unlinkat,
