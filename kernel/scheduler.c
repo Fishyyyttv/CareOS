@@ -238,6 +238,7 @@ void signal_send(u32 task_id, u32 sig) {
 
 static sched_row_t s_row;
 static u64 s_lent;                                  /* the time others had since the desktop's beat began */
+static u64 s_waited;                                /* the time others had since it last ran, its beat over and its work not */
 static u64 s_far[MAX_TASKS], s_far_low;             /* the same as below for time on the other processors: a reckoning of its own */
 static u64 s_used[MAX_TASKS], s_low, s_since, s_ticklen = 1000000;      /* processor time, in TSC cycles */
 static inline u64 tsc(void) { u32 lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return ((u64)hi << 32) | lo; }
@@ -246,6 +247,8 @@ static void charge(const registers_t *r, bool tick) {                /* the time
     if (tick) { u64 d = now - last; if (last && d < s_ticklen * 64) s_ticklen = s_ticklen - s_ticklen / 16 + d / 16; last = now; }
     bool idled = r && !(r->cs & 3) && r->rip > 0x1000 && *(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4;
     if (current_task && tasks[0].beat && tasks[0].state == TASK_READY && now > s_since) s_lent += now - s_since;
+    if (!current_task) s_waited = 0;
+    else if (!tasks[0].beat && tasks[0].state == TASK_READY && now > s_since) s_waited += now - s_since;
     if (!idled && now > s_since) { s_used[current_task] += now - s_since; if (tasks[current_task].burst) s_far[current_task] += now - s_since; }      /* its processor there is kept for it */
     s_since = now;
 }
@@ -332,6 +335,7 @@ static void put(u32 i, u32 c, bool goes_on) {
     s_event = t->away_since = tsc();
     smp_user_run(c, user_frame(t), t->sse_state, t->cr3, t->fs_base, t->gs_base);
 }
+volatile bool sched_crowded;                        /* more threads than processors: giving way means something */
 /* Free processors get the threads that wait for one. leaves: the current one is just back from its wish. */
 static void place(bool leaves) {
     u32 n = smp_user_cpus(), lazy = 0, open = 0;
@@ -346,13 +350,14 @@ static void place(bool leaves) {
     for (u32 c = 1; c <= n; c++) if (!s_on[c] && !kept(c)) { open++; if (!smp_user_awake(c)) lazy |= 1u << c; }
     while (open) {
         u32 i = next_user();
-        if (i == NOBODY) return;
+        if (i == NOBODY) { sched_crowded = false; return; }
         tcb_t *t = &tasks[i];
         if (lx_wants_kernel(t->lx) && i != current_task) { user_frame(t)->int_no = SMP_PULLED; to_kernel(t); continue; }
         u32 to = t->last && !s_on[t->last] && !s_kept[t->last] ? t->last : 0;
         if (!to || (lazy >> to & 1)) for (u32 c = 1; c <= n; c++) if (!s_on[c] && !s_kept[c] && (!to || !(lazy >> c & 1))) { to = c; if (!(lazy >> c & 1)) break; }
         put(i, to, false); open--;
     }
+    sched_crowded = next_user() != NOBODY;
 }
 /* Every tick: their time counts, signals reach them, and who had its turn makes room. */
 static void away_tick(void) {
@@ -389,6 +394,7 @@ static void scheduler_run(registers_t *r, int why) {
 
     tcb_t *cur = &tasks[current_task];
     charge(r, hardware_tick);
+    if (sched_desk_due(s_waited, s_ticklen)) { tasks[0].beat = SCHED_BACK; s_waited = s_lent = 0; }
 #ifdef CAREOS_SMP
     const bool apart = sched_apart(), idling = apart && current_task == s_idle;
     if (apart) { collect(); if (hardware_tick) away_tick(); }
@@ -567,9 +573,9 @@ static void bsp_idle(void) {
     }
 }
 #ifdef CAREOS_QA_WL
-static void bsp_ipi(registers_t *r) { u64 a = tsc(); smp_bsp_eoi(); sched_qa[2] += tsc() - a; sched_qa[3]++; scheduler_run(r, RUN_WOKEN); }
+static void bsp_ipi(registers_t *r) { u64 a = tsc(); smp_bsp_heard(); smp_bsp_eoi(); sched_qa[2] += tsc() - a; sched_qa[3]++; scheduler_run(r, RUN_WOKEN); }
 #else
-static void bsp_ipi(registers_t *r) { smp_bsp_eoi(); scheduler_run(r, RUN_WOKEN); }
+static void bsp_ipi(registers_t *r) { smp_bsp_heard(); smp_bsp_eoi(); scheduler_run(r, RUN_WOKEN); }
 #endif
 static void bsp_fine(registers_t *r) { smp_bsp_eoi(); s_ring = 0; scheduler_run(r, RUN_WOKEN); }
 void smp_bsp_stub(void);

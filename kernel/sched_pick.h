@@ -76,6 +76,11 @@ static inline void sched_use_tick(sched_use_t *u, u32 ms) { sched_use_roll(u, ms
  * only for so many ticks; a longer job then takes turns like the rest. */
 #define SCHED_BEAT 3u
 static inline u8 sched_beat_tick(u8 left) { return left ? (u8)(left - 1) : 0; }
+/* A picture that takes longer goes on soon: once the others have had a tick since
+ * it last ran, it goes first again for a moment. (In the circle it would wait for
+ * every thread of a busy program between two pieces of the same picture.) */
+#define SCHED_BACK 2u
+static inline bool sched_desk_due(u64 waited, u64 tick) { return waited >= tick; }
 /* While it does, short jobs may still cut in (who asks the sound server waits for
  * several of them, one after the other): for so much of a tick altogether. */
 #define SCHED_BEATS 4u               /* with SCHED_HIGH: first only because of its beat */

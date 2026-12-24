@@ -8,7 +8,7 @@
 #include "kernel.h"
 
 #define BLK_MAX_DEVS    8
-#define BLK_MAX_XFER    128      /* sectors per driver call (64 KiB bounce) */
+#define BLK_MAX_XFER    512      /* sectors per driver call (256 KiB bounce) */
 
 typedef struct blk_dev {
     char  name[12];              /* "ahci0", "vblk0", "nvme0" */

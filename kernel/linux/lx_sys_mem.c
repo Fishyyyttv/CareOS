@@ -55,6 +55,8 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
     lx_vm_t *vm = lx_vm_current();
     if (!vm) return -LX_ENOMEM;
     if (len == 0) return -LX_EINVAL;
+    if (low_has((u64)vm->dir) && addr < LOW_FIRST) { if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) return -LX_EPERM; addr = 0; }
+    if (addr) addr = lx_addr(vm, addr);
     if ((flags & (MAP_SHARED | MAP_PRIVATE)) == 0) return -LX_EINVAL;
     lx_node_t *file = 0;
     if (!(flags & MAP_ANONYMOUS)) {
@@ -78,7 +80,7 @@ i64 lx_sys_mmap(u64 addr, u64 len, u64 prot, u64 flags, u64 fd, u64 off) {
     }
     i64 rc = map_at(vm, addr, len, prot, flags, file, off);
     if (file) lx_node_put(file);
-    return rc;
+    return rc < 0 ? rc : (i64)lx_addr_out(vm, (u64)rc);
 }
 
 /* What the fd was opened for bounds the mapping: it must be readable, and a
@@ -127,6 +129,7 @@ i64 lx_sys_munmap(u64 addr, u64 len, u64 c, u64 d, u64 e, u64 f) {
     (void)c; (void)d; (void)e; (void)f;
     lx_vm_t *vm = lx_vm_current();
     if (!vm) return -LX_ENOMEM;
+    addr = lx_addr(vm, addr);
     if ((addr & (PG - 1)) || len == 0 || addr < LX_USER_MIN || addr + len < addr || addr + len > LX_USER_MAX) return -LX_EINVAL;
     u64 irq = lx_irq_save();
     int rc = lx_mm_remove(&vm->mm, addr, addr + ((len + PG - 1) & ~(PG - 1)), unmap, vm);
@@ -140,6 +143,7 @@ i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
     if (!vm) return -LX_ENOMEM;
     if (addr & (PG - 1)) return -LX_EINVAL;
     if (len == 0) return 0;
+    addr = lx_addr(vm, addr);
     u64 end = addr + ((len + PG - 1) & ~(PG - 1));
     if (end < addr) return -LX_ENOMEM;
     u64 irq = lx_irq_save();
@@ -152,6 +156,7 @@ i64 lx_sys_mprotect(u64 addr, u64 len, u64 prot, u64 d, u64 e, u64 f) {
 i64 lx_sys_msync(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {
     (void)d; (void)e; (void)f;
     lx_vm_t *vm = lx_vm_current();
+    if (vm) addr = lx_addr(vm, addr);
     u64 end = addr + ((len + PG - 1) & ~(PG - 1)), at = addr;
     if (!vm || (addr & (PG - 1)) || (flags & ~7ULL) || (flags & 5) == 5) return -LX_EINVAL;       /* ASYNC 1, INVALIDATE 2, SYNC 4 */
     if (end < addr) return -LX_ENOMEM;
@@ -176,6 +181,7 @@ i64 lx_sys_msync(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {
 i64 lx_sys_mlock(u64 addr, u64 len, u64 flags, u64 d, u64 e, u64 f) {       /* mlock, munlock, mlock2 */
     (void)flags; (void)d; (void)e; (void)f;
     lx_vm_t *vm = lx_vm_current();
+    if (vm) addr = lx_addr(vm, addr);
     u64 at = addr & ~(PG - 1), end = (addr + len + PG - 1) & ~(PG - 1);
     if (!vm || end < addr) return -LX_EINVAL;
     bool few = end - at <= 64 * PG;
@@ -193,6 +199,7 @@ i64 lx_sys_madvise(u64 addr, u64 len, u64 how, u64 d, u64 e, u64 f) {
     bool hint = how <= 3 || (how >= 10 && how <= 17) || how == 20 || how == 21, give = how == 4 || how == 8;    /* DONTNEED, FREE */
     if (!hint && !give) return -LX_EINVAL;
     lx_vm_t *vm = lx_vm_current();
+    if (vm) addr = lx_addr(vm, addr);
     u64 end = addr + ((len + PG - 1) & ~(PG - 1));
     if (!vm || (addr & (PG - 1)) || end < addr) return -LX_EINVAL;
     if (hint) return 0;
@@ -240,6 +247,7 @@ i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
     (void)naddr; (void)f;
     lx_vm_t *vm = lx_vm_current();
     if (!vm) return -LX_ENOMEM;
+    addr = lx_addr(vm, addr);
     if ((addr & (PG - 1)) || (flags & ~3ULL) || nlen == 0) return -LX_EINVAL;
     if (flags & 2) return -LX_EINVAL;                       /* MREMAP_FIXED needs moving */
     olen = (olen + PG - 1) & ~(PG - 1); nlen = (nlen + PG - 1) & ~(PG - 1);
@@ -261,5 +269,5 @@ i64 lx_sys_mremap(u64 addr, u64 olen, u64 nlen, u64 flags, u64 naddr, u64 f) {
         else { lx_region_t g = *r; u32 who = smp_vm_stop((u64)vm->dir); rc = move(vm, g, addr, olen, nlen); smp_vm_go(who); }
     }
     lx_irq_restore(irq);
-    return rc;
+    return rc < 0 ? rc : (i64)lx_addr_out(vm, (u64)rc);
 }

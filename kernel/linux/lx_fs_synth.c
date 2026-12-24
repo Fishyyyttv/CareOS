@@ -282,7 +282,7 @@ static void gen_maps(tb_t *t, lx_proc_t *p) {
     for (u32 i = 0; i < vm->mm.n && !t->oom; i++) {
         const lx_region_t *r = &vm->mm.r[i];
         u32 at = t->n;
-        tb_x(t, r->start, 8); tb_c(t, '-'); tb_x(t, r->end, 8); tb_c(t, ' ');
+        tb_x(t, lx_addr_out(vm, r->start), 8); tb_c(t, '-'); tb_x(t, lx_addr_out(vm, r->end), 8); tb_c(t, ' ');
         tb_c(t, (r->prot & LX_PROT_R) ? 'r' : '-'); tb_c(t, (r->prot & LX_PROT_W) ? 'w' : '-');
         tb_c(t, (r->prot & LX_PROT_X) ? 'x' : '-'); tb_c(t, (r->flags & 1u) && !(r->flags & LX_REGION_BRK) ? 's' : 'p');
         tb_c(t, ' '); tb_x(t, r->file ? r->foff : 0, 8); tb_c(t, ' ');

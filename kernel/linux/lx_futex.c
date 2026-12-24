@@ -26,14 +26,20 @@ int copy_from_user(void *dst, const void *user_src, u32 len);
 typedef struct { const void *of; u64 at; } fkey_t;
 typedef struct { fkey_t key; u32 bitset; bool active, woken; } waiter_t;
 static waiter_t s_w[MAX_TASKS];
+/* How many sleep on a word, by its place in the page (the same at every address it is seen at).
+ * Read by the other processors (lx_quick.c): counted before the word is looked at. */
+volatile u32 lx_futex_waiting[1024];
+static volatile u32 *many(const waiter_t *w) { return &lx_futex_waiting[(w->key.at & 4095) >> 2]; }
+static void gone(waiter_t *w) { if (w->active && !w->woken) (*many(w))--; w->active = false; }
 
 #define IRQ_OFF(f) __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory")
 #define IRQ_ON(f)  do { if ((f) & 0x200) __asm__ volatile ("sti" ::: "memory"); } while (0)
 
-void lx_futex_forget(int idx) { if (idx >= 0 && idx < MAX_TASKS) s_w[idx].active = false; }
+void lx_futex_forget(int idx) { u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory"); if (idx >= 0 && idx < MAX_TASKS) gone(&s_w[idx]); if (f & 0x200) __asm__ volatile ("sti" ::: "memory"); }
 
 /* Interrupts off. */
 static fkey_t key_of(lx_vm_t *vm, u64 uaddr) {
+    uaddr = lx_addr(vm, uaddr);
     const lx_region_t *r = lx_vm_region(vm, uaddr);
     if (r && r->file && (r->flags & 1u)) return (fkey_t){ r->file, r->foff + (uaddr - r->start) };       /* MAP_SHARED */
     return (fkey_t){ vm, uaddr };
@@ -42,6 +48,7 @@ static fkey_t key_of(lx_vm_t *vm, u64 uaddr) {
 static int swap_user(u64 uaddr, u32 *old, u32 nv) {
     u32 was = *old; u8 ok;
     if (lx_fault_in(uaddr, 4, true)) return -LX_EFAULT;
+    uaddr = lx_addr(lx_vm_current(), uaddr);
     __asm__ volatile ("lock cmpxchgl %3, %1; sete %2" : "+a"(was), "+m"(*(volatile u32 *)(uintptr_t)uaddr), "=q"(ok) : "r"(nv) : "cc", "memory");
     *old = was;
     return ok;
@@ -53,8 +60,8 @@ static int wake(fkey_t k, u32 n, u32 bitset) {
     for (int i = 0; i < MAX_TASKS && (u32)woke < n; i++) {
         waiter_t *w = &s_w[i];
         if (!w->active || w->woken || !same(w->key, k) || !(w->bitset & bitset)) continue;
-        if (task_slot_dead(i)) { w->active = false; continue; }
-        w->woken = true;
+        if (task_slot_dead(i)) { gone(w); continue; }
+        w->woken = true; (*many(w))--;
         task_wake(i);
         woke++;
     }
@@ -74,10 +81,12 @@ static i64 wait(lx_vm_t *vm, u64 uaddr, u32 val, u32 deadline, u32 bitset) {
     if (me < 0 || me >= MAX_TASKS) return -LX_EAGAIN;
     u64 f; IRQ_OFF(f);
     u32 cur;
-    if (copy_from_user(&cur, (const void *)(uintptr_t)uaddr, 4)) { IRQ_ON(f); return -LX_EFAULT; }
-    if (cur != val) { IRQ_ON(f); return -LX_EAGAIN; }
     waiter_t *w = &s_w[me];
-    w->key = key_of(vm, uaddr); w->bitset = bitset; w->woken = false; w->active = true;
+    gone(w);
+    w->key = key_of(vm, uaddr); w->bitset = bitset; w->woken = false; w->active = true; (*many(w))++;
+    __sync_synchronize();
+    if (copy_from_user(&cur, (const void *)(uintptr_t)uaddr, 4)) { gone(w); IRQ_ON(f); return -LX_EFAULT; }
+    if (cur != val) { gone(w); IRQ_ON(f); return -LX_EAGAIN; }
     i64 rc = 0;
     while (!w->woken) {
         u32 now = timer_ms_fine();
@@ -88,7 +97,7 @@ static i64 wait(lx_vm_t *vm, u64 uaddr, u32 val, u32 deadline, u32 bitset) {
         if (until == deadline) task_block_fine(until); else task_block_timed(until);
         task_yield();                               /* interrupts stay off until we run again */
     }
-    w->active = false;
+    gone(w);
     IRQ_ON(f);
     return rc;
 }
@@ -145,7 +154,7 @@ i64 lx_sys_futex(u64 uaddr, u64 op, u64 val, u64 utime, u64 uaddr2, u64 val3) {
         u32 moved = 0, limit = (u32)utime;                      /* val2 rides in the timeout slot */
         for (int i = 0; i < MAX_TASKS && moved < limit; i++) {
             waiter_t *w = &s_w[i];
-            if (w->active && !w->woken && same(w->key, from)) { w->key = to; moved++; }
+            if (w->active && !w->woken && same(w->key, from)) { volatile u32 *was = many(w); w->key = to; (*many(w))++; __sync_synchronize(); (*was)--; moved++; }
         }
         IRQ_ON(f);
         return r + (i64)moved;

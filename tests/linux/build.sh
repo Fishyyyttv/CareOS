@@ -13,6 +13,8 @@ for src in *.c; do
     flags="-nostdlib -static-pie -fno-stack-protector -fno-builtin -O2"
   elif head -1 "$src" | grep -q '^// dynamic'; then
     flags="-O2 -pthread"; libs="-lm"
+  elif head -1 "$src" | grep -q '^// fixed'; then
+    flags="-static -no-pie -fno-pie -O2 -pthread"          # for one address, 0x400000
   else
     flags="-static-pie -O2"
   fi

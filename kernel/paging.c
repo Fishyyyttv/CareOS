@@ -6,6 +6,7 @@
 #include "fb_wc.h"
 #include "crash.h"
 #include "mb2mmap.h"
+#include "lowmap.h"
 
 /* ── Physical frame allocator ──────────────────────────────────────────────── */
 /* Two pools. Below 4 GiB: for whoever hands a frame to a device or keeps its
@@ -269,6 +270,7 @@ void paging_init(void) {
 
     /* Identity map 0-4GB physical memory using 2MB pages (Huge pages) */
     kernel_pml4[0] = (u64)kernel_pdpt | PDE_PRESENT | PDE_RW;
+    kernel_pml4[ALIAS_SLOT] = kernel_pml4[0];        /* lowmap.h */
     kernel_pdpt[0] = (u64)kernel_pd1  | PDE_PRESENT | PDE_RW;
     kernel_pdpt[1] = (u64)kernel_pd2  | PDE_PRESENT | PDE_RW;
     kernel_pdpt[2] = (u64)kernel_pd3  | PDE_PRESENT | PDE_RW;
@@ -399,6 +401,7 @@ pde_t *paging_create_dir(void) {
     pml4e_t *pml4 = (pml4e_t*)((u64)frame * PAGE_SIZE);
     kmemset(pml4, 0, PAGE_SIZE);
     pml4[0] = kernel_pml4[0]; /* Share kernel identity map */
+    pml4[ALIAS_SLOT] = kernel_pml4[ALIAS_SLOT];      /* lowmap.h */
     return (pde_t*)pml4;
 }
 

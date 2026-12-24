@@ -11,9 +11,13 @@ static inline u64 rdtsc64(void) { u32 lo, hi; __asm__ volatile("rdtsc" : "=a"(lo
 #ifdef CAREOS_QA_WL
 u64 cpustat_prof[1000]; u32 cpustat_prof_n = 1000;   /* where the ticks found CPU 0, while n < 1000 */
 #endif
+#ifdef CAREOS_QA_WL
+u64 cpustat_frame[48]; u32 cpustat_frame_n;            /* where the ticks found the desktop in this frame */
+#endif
 void cpustat_tick(const registers_t *r, u32 task_idx) {
     s_ticks++;
 #ifdef CAREOS_QA_WL
+    if (r && !task_idx && cpustat_frame_n < 48) cpustat_frame[cpustat_frame_n++] = r->rip;
     if (r && cpustat_prof_n < 1000) cpustat_prof[cpustat_prof_n++] = (r->cs & 3u) ? 1 : *(const volatile u8 *)(uintptr_t)(r->rip - 1) == 0xF4 ? 0 : r->rip;
 #endif
     if (!r || (r->cs & 3u) != 0 || r->rip < 0x1000) return;      /* user code: busy */

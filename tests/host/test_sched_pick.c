@@ -121,6 +121,17 @@ int main(void) {
       u8 s[] = { b, R, R | H }; assert(!sched_preempts(s, 3, 0)); sched_lend(s, 3); assert(sched_preempts(s, 3, 0));
       u32 back = 0; assert(sched_pick(s, 3, 0, &back, false) == 2);
       u8 a[] = { b, R, H }; sched_lend(a, 3); assert(sched_pick(a, 3, 2, &back, true) == 0); }
+    /* A picture that takes ten ticks, with twelve threads in the kernel that never pause: it is done in at most
+     * twice the time, and they had a third of it. */
+    { u8 t[13]; for (int i = 0; i < 13; i++) t[i] = R; u8 beat = SCHED_BEAT; u32 cur = 0, left = 2, need = 10, ticks = 0, others = 0; u64 waited = 0; resume = 0;
+      while (need && ticks < 1000) {
+          ticks++; left--; bool over = !left;
+          if (cur) { others++; if (!beat) waited += 1000; } else { need--; waited = 0; beat = sched_beat_tick(beat); }
+          if (sched_desk_due(waited, 1000)) { beat = SCHED_BACK; waited = 0; }
+          t[0] = beat ? R | H : R;
+          if (over || sched_preempts(t, 13, cur)) { cur = sched_pick(t, 13, cur, &resume, over); left = 2; }
+      }
+      assert(ticks <= 20 && others >= 3); }
     puts("sched_pick: ok");
     return 0;
 }

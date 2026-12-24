@@ -38,6 +38,7 @@ void lx_crash_output(const char *t, u32 n) {
 }
 
 static void where(char *l, u32 cap, u64 va) {
+    if (lx_vm_current()) va = lx_addr(lx_vm_current(), va);
     const lx_region_t *g = lx_vm_region(lx_vm_current(), va);
     const lx_node_t *n = g ? (const lx_node_t *)g->file : 0;
     const char *nm = n && n->name ? n->name : "?", *b = nm; char f[64];

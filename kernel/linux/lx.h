@@ -29,6 +29,9 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_STACK_SIZE (8ULL << 20)
 #define LX_USER_MIN   0x0000008000000000ULL
 #define LX_USER_MAX   0x0000800000000000ULL
+/* Programs built for one address, below 4 GB: see lowmap.h. */
+#define LX_LOW_SIZE   0x100000000ULL
+#define LX_LOW_FIRST  0x10000ULL
 #define LX_IMAGE_MAX  (1ULL << 30)          /* total PT_LOAD memsz a program may ask for */
 
 #define LX_PROT_R 1u
@@ -86,6 +89,7 @@ typedef struct { u64 vaddr, memsz, filesz, offset; u32 prot; } lx_seg_t;
 typedef struct {
     u64 base, entry, phdr_vaddr, brk_start;
     u16 phnum, phentsize;
+    bool low;                         /* built for an address below 4 GB (lowmap.h) */
     u32 nseg;
     lx_seg_t seg[LX_MAX_SEG];
     char interp[128];                 /* PT_INTERP: the dynamic loader's path, "" if static */
@@ -140,7 +144,7 @@ int  lx_mm_protect(lx_mm_t *mm, u64 start, u64 end, u32 prot);
 #ifndef HOST_TEST
 /* ── Kernel side ──────────────────────────────────────────────────────────── */
 #include "lx_vfs.h"
-
+#include "lowmap.h"
 
 /* File descriptors (lx_sys_file.c). */
 #define LX_FD_LIMIT 1024              /* RLIMIT_NOFILE */
@@ -229,6 +233,9 @@ void     lx_vm_set_prot(lx_vm_t *vm, u64 va, u64 end, u32 prot); /* present page
 bool     lx_fault(registers_t *r, u64 addr, u64 err);   /* page fault in a Linux task: true = resolved */
 int      lx_fault_in(u64 addr, u64 len, bool write);    /* before the kernel touches user memory */
 lx_vm_t *lx_vm_current(void);
+bool     lx_vm_low(lx_vm_t *vm);                      /* it will hold a program with low addresses (lowmap.h); false: no memory */
+#define lx_addr(vm, a) low_in((u64)(vm)->dir, (a))     /* as the kernel sees what the program calls a */
+#define lx_addr_out(vm, a) low_out((u64)(vm)->dir, (a))
 const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va);  /* what is mapped there, or NULL; interrupts off */
 u64     *paging_pte(pde_t *dir, u64 virt);
 void     paging_free_user(pde_t *dir, void (*leaf)(u64 pte));

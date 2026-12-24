@@ -15,6 +15,7 @@ L="$D/last-serial.log"; bad=0
 if grep -a "error:\|Error [0-9]" /tmp/lxcheck-run.log; then echo "check: BUILD FAILED"; exit 2; fi
 while read -r name want; do
   [ -z "$name" ] || [ "${name#\#}" != "$name" ] && continue
+  [ "$name" = fixed_test ] && [ "${CPUS:-6}" = 1 ] && want=-4          # needs a second processor (include/lowmap.h)
   got=$(grep -a "^\[linux-test\] $name: exit " "$L" | tail -1 | sed 's/.*: exit //' | tr -d '\r')
   [ "$got" = "$want" ] || { echo "MISMATCH $name: got '${got:-none}' want $want"; bad=1; }
 done < "$D/expect.txt"

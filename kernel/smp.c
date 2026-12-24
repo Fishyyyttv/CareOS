@@ -18,6 +18,7 @@
 #include "smp.h"
 #include "fpu.h"
 #include "kfmt.h"
+#include "lowmap.h"
 #include <stdarg.h>
 
 #ifndef CAREOS_SMP
@@ -240,17 +241,25 @@ __asm__(
     ".balign 16\nsmp_ap_common:\n"
     "  push %rax; push %rbx; push %rcx; push %rdx; push %rsi; push %rdi; push %rbp; push %r8\n"
     "  push %r9; push %r10; push %r11; push %r12; push %r13; push %r14; push %r15\n"
-    "  cld\n  mov %rsp, %rdi\n  call smp_ap_trap\n"
-    "smp_ap_return:\n"
+    "  cld\n"
+    /* lowmap.h: this code runs at HIGH_ALIAS, on a stack there. A program's twin map: on to the kernel's */
+    "  mov %cr3, %rax; movabs $0xFFFF800000000000, %rbx; mov 257*8(%rax,%rbx), %rcx\n"
+    "  test $2, %cl; jz 1f\n  and $-4096, %rcx; mov %rcx, %cr3\n1:\n"
+    "  mov %rsp, %rdi\n  mov $smp_ap_trap, %eax\n  call *%rax\n"
+    ".global smp_ap_return\nsmp_ap_return:\n"
+    "  testb $3, 144(%rsp); jz 2f\n"               /* on into a program: its twin, if it has one */
+    "  mov %cr3, %rax; movabs $0xFFFF800000000000, %rbx; mov 257*8(%rax,%rbx), %rax\n"
+    "  test %rax, %rax; jz 2f\n  test $2, %al; jnz 2f\n  mov %rax, %cr3\n2:\n"
     "  pop %r15; pop %r14; pop %r13; pop %r12; pop %r11; pop %r10; pop %r9; pop %r8\n"
     "  pop %rbp; pop %rdi; pop %rsi; pop %rdx; pop %rcx; pop %rbx; pop %rax\n"
     "  add $16, %rsp\n  iretq\n"
     ".balign 64\n.global smp_ap_syscalls\nsmp_ap_syscalls:\n"
     ".set c, 0\n.rept 8\n .balign 64\n"
-    " mov %rsp, smp_ap_rsp + 8 * c(%rip)\n mov $(ap_stacks + (c + 1) * 16384), %rsp\n"
+    " mov %rsp, smp_ap_rsp + 8 * c(%rip)\n movabs $(ap_stacks + (c + 1) * 16384 + 0xFFFF800000000000), %rsp\n"
     " pushq $0x23\n pushq smp_ap_rsp + 8 * c(%rip)\n pushq %r11\n pushq $0x1B\n pushq %rcx\n pushq $0\n pushq $0x81\n"
     " jmp smp_ap_common\n .set c, c + 1\n.endr\n");
-_Static_assert(SMP_MAX_CPUS == 8 && AP_STACK_SZ == 16384, "the stubs above count on it");
+_Static_assert(SMP_MAX_CPUS == 8 && AP_STACK_SZ == 16384 && HIGH_ALIAS == 0xFFFF800000000000ULL && LOW_TWIN == 257, "the stubs above count on it");
+extern const u8 smp_ap_return[];
 
 /* ---- rows of pixels for whoever is free (gui/par.h) ------------------------- */
 #define PAR_LEAST 60000                  /* pixels: less is done before anybody has noticed */
@@ -277,14 +286,33 @@ static void __attribute__((noreturn)) ap_again(u32 me) {
 static void ap_hold(ap_t *a) {           /* the BSP changes this program's pages: wait */
     while (a->stop != a->go) { a->held = a->stop; __asm__ volatile("pause"); }
 }
+/* A word of the program's memory, or false: it is not there now, and the kernel sees to it. */
+extern const u8 smp_peek_at[], smp_peek_bad[];
+bool __attribute__((noinline, noclone)) smp_peek(u64 at, u32 *v) {
+    u32 ok = 1, x = 0;
+    __asm__ volatile(".global smp_peek_at, smp_peek_bad\nsmp_peek_at: movl (%2), %0\n jmp 1f\nsmp_peek_bad: xorl %1, %1\n1:" : "+r"(x), "+r"(ok) : "r"(at) : "memory", "cc");
+    *v = x;
+    return ok != 0;
+}
+bool lx_quick(registers_t *r);                       /* linux/lx_quick.c */
+static volatile u32 s_rung;                          /* the BSP has been rung and has not looked yet: once is enough */
+void smp_bsp_heard(void) { __sync_lock_test_and_set(&s_rung, 0); __sync_synchronize(); }
+#ifdef CAREOS_QA_WL
+volatile u32 smp_qa_quick[2];                        /* calls answered here; rings spared */
+#endif
 static void ap_finish(ap_t *a, u32 me) {
     cpustat_ap_busy(me, tsc_now() - a->since);
     a->done = a->job;
     __sync_synchronize();
-    if (smp_bsp_mode == SMP_BSP_ASLEEP || smp_bsp_mode == SMP_BSP_BUSY) icr_send(me, bsp_lapic_id, 0x4000 | VEC_BSP);
+    if (smp_bsp_mode != SMP_BSP_ASLEEP && smp_bsp_mode != SMP_BSP_BUSY) return;
+    if (!__sync_lock_test_and_set(&s_rung, 1)) icr_send(me, bsp_lapic_id, 0x4000 | VEC_BSP);
+#ifdef CAREOS_QA_WL
+    else __sync_fetch_and_add(&smp_qa_quick[1], 1);
+#endif
 }
 /* A program's thread stops here, for whatever reason (interrupts off, on this processor's stack). */
 void smp_ap_trap(registers_t *r) {
+    r = (registers_t *)((u64)(uintptr_t)r & ~HIGH_ALIAS);
     u32 me = (u32)(((u64)(uintptr_t)r - (u64)(uintptr_t)ap_stacks) / AP_STACK_SZ);
     ap_t *a = &aps[me];
     if (r->int_no == 0xFF) return;
@@ -295,9 +323,16 @@ void smp_ap_trap(registers_t *r) {
         if (a->pull != a->job) return;
     } else if (!(r->cs & 3)) {
         if (r->int_no == 2) return;
+        if (r->int_no == 14 && r->rip == (u64)(uintptr_t)smp_peek_at) { r->rip = (u64)(uintptr_t)smp_peek_bad; return; }
         if (s_hand[me].in) { s_par.bad = 1; s_par.next = s_par.end; __sync_synchronize(); s_hand[me].in = 0; ap_again(me); }
         smp_log("[smp] CPU %u: exception %u at %lx\n", me, (u32)r->int_no, r->rip);
         kernel_panic(0x5C1F, "a fault in the kernel on another processor");
+    }
+    if (r->int_no == 0x81 && a->pull != a->job && lx_quick(r)) {
+#ifdef CAREOS_QA_WL
+        __sync_fetch_and_add(&smp_qa_quick[0], 1);
+#endif
+        return;
     }
     if (r->int_no == 14) { u64 v; __asm__ volatile("mov %%cr2, %0" : "=r"(v)); a->cr2 = v; }
     kmemcpy(a->frame, r, sizeof *r);
@@ -305,6 +340,13 @@ void smp_ap_trap(registers_t *r) {
     __asm__ volatile("mov %0, %%cr3" : : "r"(s_cr3) : "memory");       /* the program's pages may go now */
     ap_finish(a, me);
     ap_again(me);
+}
+/* What was mapped lately is in the twin as well. Entries go with the whole map only. */
+static void twin_fill(u64 cr3) {
+    u64 *d = (u64 *)(uintptr_t)cr3, *t = (u64 *)(uintptr_t)(d[LOW_TWIN] & ~0xFFFULL);
+    if (!t) return;
+    for (u32 i = 1; i < 256; i++) if ((t[i] ^ d[i]) & ~0x60ULL) t[i] = d[i];
+    t[0] = d[LOW_SLOT];
 }
 static void ap_enter(ap_t *a, u32 me) {
     a->since = tsc_now();
@@ -314,18 +356,19 @@ static void ap_enter(ap_t *a, u32 me) {
         __asm__ volatile("mov %0, %%cr4" : : "r"(s_cr4));
         wrmsr64(0xC0000080, s_efer);
         wrmsr64(0xC0000081, (u64)0x08 << 32);
-        wrmsr64(0xC0000082, (u64)(uintptr_t)smp_ap_syscalls + 64 * me);
+        wrmsr64(0xC0000082, HIGH_ALIAS + (u64)(uintptr_t)smp_ap_syscalls + 64 * me);
         wrmsr64(0xC0000084, 0x47700);
         __asm__ volatile("mov %0, %%ds; mov %0, %%es; mov %0, %%fs; mov %0, %%gs" : : "r"(0x23));
         wrmsr64(0xC0000100, 0); wrmsr64(0xC0000101, 0);
     }
     ap_hold(a);
     if (a->pull == a->job) { a->frame->int_no = VEC_AP; ap_finish(a, me); return; }
+    twin_fill(a->cr3);
     __asm__ volatile("mov %0, %%cr3" : : "r"(a->cr3) : "memory");
     if (a->fs != a->fs_now) { a->fs_now = a->fs; wrmsr64(0xC0000100, a->fs); }
     if (a->gs != a->gs_now) { a->gs_now = a->gs; wrmsr64(0xC0000101, a->gs); }
     fpu_load(a->sse);
-    __asm__ volatile("mov %0, %%rsp\n jmp smp_ap_return\n" : : "r"(a->frame));
+    __asm__ volatile("mov %0, %%rsp\n jmp *%1\n" : : "r"(HIGH_ALIAS + (u64)(uintptr_t)a->frame), "r"(HIGH_ALIAS + (u64)(uintptr_t)smp_ap_return));
     __builtin_unreachable();
 }
 /* Waking a processor is dear in a virtual machine (some 50 us of the one that does it).
@@ -455,12 +498,12 @@ void smp_ap_main(void) {
     /* its own tables: a stack for traps, and where they go */
     kmemcpy(ap_gdt[me], gdt, sizeof ap_gdt[me]);
     ap_tss_t *t = &ap_tss[me];
-    t->rsp0 = (u64)(uintptr_t)(ap_stacks[me] + AP_STACK_SZ); t->iomap = sizeof *t;
-    u64 b = (u64)(uintptr_t)t;
+    t->rsp0 = HIGH_ALIAS + (u64)(uintptr_t)(ap_stacks[me] + AP_STACK_SZ); t->iomap = sizeof *t;
+    u64 b = HIGH_ALIAS + (u64)(uintptr_t)t;
     ap_gdt[me][5] = (sizeof *t - 1) | (b & 0xFFFFFF) << 16 | 0x89ULL << 40 | (b >> 24 & 0xFF) << 56;
     ap_gdt[me][6] = b >> 32;
-    gdt_ptr_t gp = { sizeof ap_gdt[me] - 1, (u64)(uintptr_t)ap_gdt[me] };
-    idt_ptr_t ip = { sizeof ap_idt - 1, (u64)(uintptr_t)ap_idt };
+    gdt_ptr_t gp = { sizeof ap_gdt[me] - 1, HIGH_ALIAS + (u64)(uintptr_t)ap_gdt[me] };
+    idt_ptr_t ip = { sizeof ap_idt - 1, HIGH_ALIAS + (u64)(uintptr_t)ap_idt };
     __asm__ volatile("lgdt %0\n lidt %1\n ltr %%ax" : : "m"(gp), "m"(ip), "a"((u16)(5 * 8)));
     cpustat_ap_start(me, tsc_now());
     __sync_fetch_and_add(&n_online, 1);
@@ -648,7 +691,7 @@ void smp_init(void) {
     s_cr3 = cr3; s_cr4 = cr4; s_efer = rdmsr64(0xC0000080) | 1;
     __asm__ volatile("mov %%cr0, %0" : "=r"(s_cr0));
     for (u32 v = 0; v < 256; v++) {
-        u64 at = (u64)(uintptr_t)smp_ap_vectors + 16 * v;
+        u64 at = HIGH_ALIAS + (u64)(uintptr_t)smp_ap_vectors + 16 * v;
         ap_idt[v] = (idt_entry_t){ .base_low = (u16)at, .selector = 0x08, .flags = v == 3 || v == 4 || v == 0x80 ? 0xEE : 0x8E,
                                    .base_mid = (u16)(at >> 16), .base_high = (u32)(at >> 32) };
     }

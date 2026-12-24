@@ -36,6 +36,17 @@ lx_vm_t *lx_vm_new(void) {
     return vm;
 }
 
+bool lx_vm_low(lx_vm_t *vm) {
+    u32 fr = pmm_alloc_frame();
+    if (fr == (u32)~0u) return false;
+    u64 *dir = (u64 *)vm->dir, *twin = (u64 *)((u64)fr * PAGE_SIZE);
+    kmemset(twin, 0, PAGE_SIZE);
+    twin[ALIAS_SLOT] = dir[ALIAS_SLOT];
+    twin[LOW_TWIN] = (u64)dir | 2;                       /* the rest: smp.c, each time it is used */
+    dir[LOW_TWIN] = (u64)twin;
+    return true;
+}
+
 lx_vm_t *lx_vm_get(lx_vm_t *vm) {
     u64 f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) :: "memory");
     vm->refs++;
@@ -51,6 +62,7 @@ void lx_vm_put(lx_vm_t *vm) {
     u32 left = --vm->refs;
     if (f & 0x200) __asm__ volatile ("sti" ::: "memory");
     if (left) return;
+    if (low_has((u64)vm->dir)) pmm_free_frame((u32)(((u64 *)vm->dir)[LOW_TWIN] / PAGE_SIZE));
     paging_free_user(vm->dir, put_leaf);
     lx_mm_release(&vm->mm);
     kfree(vm);
@@ -138,7 +150,7 @@ void lx_vm_set_prot(lx_vm_t *vm, u64 va, u64 end, u32 prot) {
     lx_irq_restore(irq);
 }
 
-const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va) { return region_at(&vm->mm, va); }
+const lx_region_t *lx_vm_region(lx_vm_t *vm, u64 va) { return region_at(&vm->mm, lx_addr(vm, va)); }
 
 #define NEED_PAGE 1
 
@@ -251,6 +263,7 @@ bool lx_fault(registers_t *r, u64 addr, u64 err) {
     (void)r;
     lx_vm_t *vm = lx_vm_current();
     lx_thread_t *t = lx_thread_current();
+    if (vm) addr = lx_addr(vm, addr);
     if (!vm || !t || addr < LX_USER_MIN || addr >= LX_USER_MAX) return false;
     t->faults++;                                         /* killed meanwhile, it ends below, with nothing in its hands */
     bool ok = resolve(vm, addr & ~(PG - 1), (err & 2) != 0) == 0;
@@ -263,6 +276,7 @@ int lx_fault_in(u64 addr, u64 len, bool write) {
     if (len == 0) return 0;
     lx_vm_t *vm = lx_vm_current();
     if (!vm) return -LX_EFAULT;
+    addr = lx_addr(vm, addr);
     if (addr < LX_USER_MIN || addr + len < addr || addr + len > LX_USER_MAX) return -LX_EFAULT;
     for (u64 va = addr & ~(PG - 1); va < addr + len; va += PG) {
         int rc = resolve(vm, va, write);
@@ -279,6 +293,7 @@ int lx_fault_in(u64 addr, u64 len, bool write) {
 lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
     lx_vm_t *c = lx_vm_new();
     if (!c) return 0;
+    if (low_has((u64)pv->dir) && !lx_vm_low(c)) { lx_vm_put(c); return 0; }
     u64 irq = lx_irq_save();
     u32 who = smp_vm_stop((u64)pv->dir);
     if (lx_mm_copy(&c->mm, &pv->mm)) { smp_vm_go(who); lx_irq_restore(irq); lx_vm_put(c); return 0; }
@@ -321,6 +336,7 @@ lx_vm_t *lx_vm_fork(lx_vm_t *pv) {
 /* Write into an address space that is not the current one (CLONE_CHILD_SETTID). */
 int lx_vm_copy_out(lx_vm_t *vm, u64 uaddr, const void *src, u32 len) {
     const u8 *s = (const u8 *)src;
+    uaddr = lx_addr(vm, uaddr);
     while (len) {
         u64 va = uaddr & ~(PG - 1);
         if (uaddr < LX_USER_MIN || uaddr >= LX_USER_MAX) return -LX_EFAULT;

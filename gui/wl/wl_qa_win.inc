@@ -168,6 +168,9 @@ static int step_win(const char **pp, u32 now) {
           ksprintf(b, "[core1] per mille: deciding %u, interrupt ends %u, idle task %u, waking others %u, own timer %u; a second: wakes %u, timers %u, decisions %u, interrupts %u, calls %u\n", (u32)((sched_qa[0] - had[0]) / all), (u32)((sched_qa[2] - had[2]) / all), (u32)((sched_qa_idle() - idle0) / all),
                    (u32)((sched_qa[5] - had[5]) / all), (u32)((sched_qa[7] - had[7]) / all), (u32)((sched_qa[6] - had[6]) * 1000 / t), (u32)((sched_qa[8] - had[8]) * 1000 / t),
                    (u32)((sched_qa[1] - had[1]) * 1000 / t), (u32)((sched_qa[3] - had[3]) * 1000 / t), (u32)((sched_qa[4] - had[4]) * 1000 / t)); serial_write(b); lx_qa_calls();
+#ifdef CAREOS_SMP
+          { extern volatile u32 smp_qa_quick[2]; ksprintf(b, "[quick] answered elsewhere %u, rings spared %u\n", smp_qa_quick[0], smp_qa_quick[1]); serial_write(b); smp_qa_quick[0] = smp_qa_quick[1] = 0; }
+#endif
           ksprintf(b, "[hands] works %u, strips here %u, by others %u, woken %u\n", par_qa[0] - ph[0], par_qa[1] - ph[1], par_qa[2] - ph[2], par_qa[3] - ph[3]); serial_write(b); }
         pics = 0; res(!most || s_work.sum / n <= most, got); return 2;
     }

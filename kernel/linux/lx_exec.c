@@ -10,7 +10,7 @@ const char *lx_exec_error(int code) {
     case LX_E_NOTELF:  return "not an x86-64 Linux program";
     case LX_E_CAREOS:  return "this is a CareOS program; use `native run`";
     case LX_E_INTERP:  return "its dynamic loader is missing (is the CareOS-Linux disk attached?)";
-    case LX_E_LOWADDR: return "non-PIE binary at 0x400000 not supported yet";
+    case LX_E_LOWADDR: return "built for a fixed address: that needs a computer with two processors or more";
     case LX_E_BAD:     return "damaged or unsupported ELF file";
     case -LX_ENOMEM:   return "out of memory";
     case -LX_E2BIG_:   return "too many arguments";
@@ -132,12 +132,21 @@ int lx_image_build(lx_node_t *f, const char *path, const char *const *argv, cons
     }
     u64 simg = (lx_stack_need(argv, envp, 24, path) + PAGE_SIZE) & ~(u64)(PAGE_SIZE - 1);
     if (simg < LX_STACK_IMG) simg = LX_STACK_IMG;
+    if (!rc && pl->low) {                               /* lowmap.h */
+#ifdef CAREOS_SMP
+        extern bool sched_apart(void);
+        if (!sched_apart()) rc = LX_E_LOWADDR;
+#else
+        rc = LX_E_LOWADDR;
+#endif
+        for (u32 i = 0; i < pl->nseg; i++) pl->seg[i].vaddr += LOW_BASE;      /* where the kernel puts them */
+    }
     if (!rc) {   /* refuse up front what would eat the memory CareOS keeps for itself */
         u64 need = simg + (u64)(pl->nseg + (in ? ip->nseg : 0)) * 2 * PAGE_SIZE;   /* the copied pages */
         if (!lx_can_commit(need)) rc = -LX_ENOMEM;
     }
     lx_vm_t *vm = rc ? 0 : lx_vm_new();
-    if (!rc && !vm) rc = -LX_ENOMEM;
+    if (!rc && (!vm || (pl->low && !lx_vm_low(vm)))) rc = -LX_ENOMEM;
     if (!rc) {
         rc = load_plan(vm, pl, f);
         if (!rc && lx_mm_insert(&vm->mm, LX_STACK_TOP - LX_STACK_SIZE, LX_STACK_TOP, LX_PROT_R | LX_PROT_W, 0)) rc = -LX_ENOMEM;

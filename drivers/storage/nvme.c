@@ -34,7 +34,8 @@ static nvme_cqe_t acq_mem[QD] __attribute__((aligned(4096)));
 static nvme_sqe_t isq_mem[QD] __attribute__((aligned(4096)));
 static nvme_cqe_t icq_mem[QD] __attribute__((aligned(4096)));
 static u8  ident[4096]               __attribute__((aligned(4096)));
-static u8  bounce[BLK_MAX_XFER * 512] __attribute__((aligned(4096)));
+#define NVME_XFER 128u                  /* sectors per command: every controller takes 64 KiB, not every one more */
+static u8  bounce[NVME_XFER * 512] __attribute__((aligned(4096)));
 static u64 prp_list[512]             __attribute__((aligned(4096)));
 
 static inline u32 rd32(u32 off) { return *(volatile u32 *)(regs + off); }
@@ -94,14 +95,24 @@ static int nvme_rw(void *ctx, u32 opc, u64 lba, u32 n, int has_data) {
 }
 
 static int nvme_read(void *ctx, u64 lba, u32 n, void *buf) {
-    int r = nvme_rw(ctx, 0x02, lba, n, 1);
-    if (r) return r ? r : -1;
-    kmemcpy(buf, bounce, (size_t)n * 512);
+    for (u8 *to = buf; n; ) {
+        u32 k = n < NVME_XFER ? n : NVME_XFER;
+        int r = nvme_rw(ctx, 0x02, lba, k, 1);
+        if (r) return r;
+        kmemcpy(to, bounce, (size_t)k * 512);
+        to += k * 512; lba += k; n -= k;
+    }
     return 0;
 }
 static int nvme_write(void *ctx, u64 lba, u32 n, const void *buf) {
-    kmemcpy(bounce, buf, (size_t)n * 512);
-    return nvme_rw(ctx, 0x01, lba, n, 1);
+    for (const u8 *from = buf; n; ) {
+        u32 k = n < NVME_XFER ? n : NVME_XFER;
+        kmemcpy(bounce, from, (size_t)k * 512);
+        int r = nvme_rw(ctx, 0x01, lba, k, 1);
+        if (r) return r;
+        from += k * 512; lba += k; n -= k;
+    }
+    return 0;
 }
 static int nvme_flush(void *ctx) { return nvme_rw(ctx, 0x00, 0, 0, 0); }
 

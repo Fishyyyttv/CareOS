@@ -63,10 +63,15 @@ static int node_get(u32 ino, lx_node_t **out) {
 }
 
 #define DISK_KEY_OF(in) (DISK_KEY | (in)->ino)
-#define AHEAD 16u                                        /* pages: what one command to the disk moves */
+#ifdef CAREOS_QA_WL
+u32 lx_qa_ahead = 64;                                    /* 16, 32, 64: compared by desk/twice.txt */
+#define AHEAD lx_qa_ahead
+#else
+#define AHEAD 64u                                        /* pages: what one command to the disk moves */
+#endif
 typedef struct { const u8 *b; u64 first; } ahead_t;
 static int from_ahead(void *obj, u64 index, u8 *page) { const ahead_t *a = (const ahead_t *)obj; kmemcpy(page, a->b + (index - a->first) * PAGE_SIZE, PAGE_SIZE); return 0; }
-/* Page index lies in block b, and its neighbours of the same 64 KiB mostly next
+/* Page index lies in block b, and its neighbours of the same 256 KiB mostly next
  * to it: all of them in one go, or a program that starts asks the disk ten
  * thousand times. false: not possible, the page is to be read alone. */
 static bool fill_ahead(ext2v_inode_t *in, u64 index, u64 b, u8 *page) {

@@ -48,7 +48,7 @@ int lx_elf_plan_base(const u8 *data, u64 size, u64 file_size, u64 base, lx_plan_
     out->base = eh.type == 3 ? base : 0;
     out->phnum = eh.phnum; out->phentsize = eh.phentsize;
     bool have_phdr = false;
-    u64 top = 0, total = 0;
+    u64 top = 0, total = 0; u32 lows = 0;
 
     for (u32 i = 0; i < eh.phnum; i++) {
         lx_phdr_t ph; lx_memcpy(&ph, data + eh.phoff + (u64)i * sizeof ph, sizeof ph);
@@ -69,8 +69,9 @@ int lx_elf_plan_base(const u8 *data, u64 size, u64 file_size, u64 base, lx_plan_
         u64 start = out->base + ph.vaddr;
         if (start < ph.vaddr || start + ph.memsz < start) return LX_E_BAD;    /* wraps */
         u64 end = start + ph.memsz;
-        if (eh.type == 2 && start < LX_USER_MIN) return LX_E_LOWADDR;
-        if (start < LX_USER_MIN || end > LX_USER_MAX) return LX_E_BAD;
+        bool low = eh.type == 2 && start >= LX_LOW_FIRST && end <= LX_LOW_SIZE;
+        if (!low && (start < LX_USER_MIN || end > LX_USER_MAX)) return LX_E_BAD;
+        lows += low;
         for (u32 j = 0; j < out->nseg; j++) {                                  /* byte ranges must not overlap */
             const lx_seg_t *s = &out->seg[j];
             if (start < s->vaddr + s->memsz && s->vaddr < end) return LX_E_BAD;
@@ -83,13 +84,14 @@ int lx_elf_plan_base(const u8 *data, u64 size, u64 file_size, u64 base, lx_plan_
             out->phdr_vaddr = start + (eh.phoff - ph.offset);
         if (end > top) top = end;
     }
-    if (out->nseg == 0) return LX_E_BAD;
+    if (out->nseg == 0 || (lows && lows != out->nseg)) return LX_E_BAD;
+    out->low = lows != 0;
 
     out->entry = out->base + eh.entry;
     bool entry_ok = false;
     for (u32 j = 0; j < out->nseg; j++)
         if (out->entry >= out->seg[j].vaddr && out->entry < out->seg[j].vaddr + out->seg[j].memsz) entry_ok = true;
     if (!entry_ok) return LX_E_BAD;
-    out->brk_start = (top + 0xFFFULL) & ~0xFFFULL;
+    out->brk_start = out->low ? LX_PIE_BASE : (top + 0xFFFULL) & ~0xFFFULL;
     return 0;
 }

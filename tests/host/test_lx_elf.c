@@ -63,10 +63,16 @@ static void reject_careos_stamp(void) {
     CHECK(plan(&p) == LX_E_CAREOS);
     CHECK(!lx_is_linux_elf(img, sizeof img));
 }
-static void reject_low_exec(void) {
+/* Built for one address: as it asks, with the heap far away; the kernel sees it LX_LOW_BASE higher. */
+static void low_exec(void) {
     lx_plan_t p; build_pie(); eh()->type = 2;
     ph(0)->vaddr = 0x400000; ph(1)->vaddr = 0x401000; eh()->entry = 0x400120; ph(2)->type = 0;
-    CHECK(plan(&p) == LX_E_LOWADDR);
+    CHECK(plan(&p) == 0 && p.low && p.base == 0 && p.entry == 0x400120 && p.seg[0].vaddr == 0x400000 && p.seg[1].vaddr == 0x401000);
+    CHECK(p.phdr_vaddr == 0x400040 && p.brk_start == LX_PIE_BASE);
+    ph(1)->vaddr = LX_USER_MIN;                CHECK(plan(&p) == LX_E_BAD);      /* both here and there */
+    ph(1)->vaddr = LX_LOW_SIZE - 0x10;         CHECK(plan(&p) == LX_E_BAD);
+    ph(1)->vaddr = 0x401000; ph(0)->vaddr = 0; eh()->entry = 0x120; CHECK(plan(&p) == LX_E_BAD);      /* page 0 stays empty */
+    build_pie(); CHECK(plan(&p) == 0 && !p.low);
 }
 static void accept_high_exec(void) {
     lx_plan_t p; build_pie(); eh()->type = 2;
@@ -115,7 +121,7 @@ static void plan_header_only(void) {
 }
 
 int main(void) {
-    plan_static_pie(); plan_interp(); reject_careos_stamp(); reject_low_exec();
+    plan_static_pie(); plan_interp(); reject_careos_stamp(); low_exec();
     accept_high_exec(); not_elf(); reject_bad(); plan_header_only();
     if (fails) { printf("test_lx_elf: %d failures\n", fails); return 1; }
     printf("test_lx_elf: ok\n");

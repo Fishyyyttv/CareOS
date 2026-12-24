@@ -37,6 +37,8 @@ u64  smp_user_cr2(u32 cpu);
 void smp_user_pull(u32 cpu);         /* bring it back soon */
 void smp_self_kick(void);
 void smp_bsp_eoi(void);
+void smp_bsp_heard(void);            /* first thing when rung: who comes back from now on rings again */
+bool smp_peek(u64 at, u32 *v);       /* on another processor: a word of the program that runs there */
 void smp_fine_tick(void);            /* every tick: measures that timer at first */
 bool smp_fine_arm(u32 us);           /* once, in so many microseconds; false: cannot */
 u32  smp_vm_stop(u64 cr3);           /* around every change that takes something away from a program's pages */

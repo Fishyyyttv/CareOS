@@ -6,6 +6,7 @@
 #include "native.h"
 #include "ipc.h"
 #include "klog.h"
+#include "lowmap.h"
 #include "audio_mixer.h"
 #include "crash.h"
 #include "../sdk/include/careos_abi.h"
@@ -122,13 +123,18 @@ static bool user_range_ok(const void *ptr, u64 len, bool for_write) {
     return paging_user_range_ok((pde_t *)cr3, (u64)ptr, len, for_write);
 }
 
+/* lowmap.h: a program built for one address */
+#define SEEN(p) low_in(task_current_cr3(), (u64)(p))
+
 int copy_from_user(void *dst, const void *user_src, u32 len) {
+    user_src = (const void *)SEEN(user_src);
     if (!user_range_ok(user_src, (u64)len, false)) return -(int)EFAULT;
     kmemcpy(dst, user_src, len);
     return 0;
 }
 
 int copy_to_user(void *user_dst, const void *src, u32 len) {
+    user_dst = (void *)SEEN(user_dst);
     if (!user_range_ok(user_dst, (u64)len, true)) return -(int)EFAULT;
     kmemcpy(user_dst, src, len);
     return 0;
@@ -144,6 +150,7 @@ int copy_to_user(void *user_dst, const void *src, u32 len) {
 static int copy_str_from_user(char *dst, const char *user_src, u32 max) {
     if (!dst || !user_src || max == 0) return -(int)EINVAL;
 
+    user_src = (const char *)SEEN(user_src);
     u64 addr = (u64)user_src;
     u64 checked_upto = 0;   /* exclusive end of the validated region */
 

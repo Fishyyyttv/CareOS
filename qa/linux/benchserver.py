@@ -17,6 +17,14 @@ setInterval(()=>{let t=performance.now(),x=0;while(performance.now()-t<8)for(let
 SYNC = """<!doctype html><title>Sync</title><style>body{margin:0;background:#222}</style><video loop src=/sync.webm></video><script>
 let v=document.querySelector("video"),was=-1;v.volume=+(location.search.slice(1)||1);function pic(t,m){let s=Math.floor(m.mediaTime-FLASH);if(s!=was&&s>=0){was=s;fetch("/s?"+s+" "+(m.mediaTime-FLASH-s).toFixed(3))}v.requestVideoFrameCallback(pic)}
 v.requestVideoFrameCallback(pic);v.play().catch(e=>{fetch("/r?play "+e);onclick=()=>v.play()})</script>"""
+# A page as rich as the ones people read: many boxes, shadows, pictures, text, a bar that stays, things that move.
+RICH = """<!doctype html><title>Rich</title><style>body{margin:0;font:16px sans-serif;background:#f4f5f8}header{position:sticky;top:0;background:#fffd;padding:16px;box-shadow:0 2px 12px #0003;z-index:9}
+main{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;padding:18px}.c{background:#fff;border-radius:14px;box-shadow:0 4px 18px #0002;overflow:hidden}.c p{padding:0 14px}.p{height:150px}
+.s{width:22px;height:22px;border:4px solid #ccd;border-top-color:#55f;border-radius:50%;animation:t 1s linear infinite;margin:8px}@keyframes t{to{transform:rotate(1turn)}}</style><header><b>Rich page</b> <input id=i></header><main id=m></main><script>
+let h="";for(let k=0;k<600;k++)h+=`<div class=c><div class=p style="background:linear-gradient(${k*37%360}deg,hsl(${k*47%360} 70% 60%),hsl(${k*91%360} 70% 40%))"></div><p><b>Card ${k}</b></p><p>${"Words that make a line of text, and then some more. ".repeat(3+k%3)}</p>${k%5?"":"<div class=s></div>"}</div>`;m.innerHTML=h;
+let n=0,last=0,gap=0,t0=0,sl=0;function fr(t){n++;if(last){gap=Math.max(gap,t-last);if(t-last>34)sl++}last=t;requestAnimationFrame(fr)}requestAnimationFrame(fr);let lat=[];
+i.oninput=e=>{let a=e.timeStamp;requestAnimationFrame(()=>setTimeout(()=>lat.push(performance.now()-a)))};
+setInterval(()=>{let t=performance.now(),s=(t-t0)/1000;if(t0)fetch(`/r?rich ${(n/s).toFixed(1)} pictures a second, longest ${gap.toFixed(0)} ms, slow ${sl}, at ${scrollY|0}`+(lat.length?`, key to screen ${(lat.reduce((a,b)=>a+b)/lat.length).toFixed(0)} ms, worst ${Math.max(...lat).toFixed(0)}`:""));t0=t;n=gap=sl=0;lat=[]},2000)</script>"""
 def serve(folder, say=lambda l: print(l, flush=True)):
     class Web(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -29,6 +37,7 @@ def serve(folder, say=lambda l: print(l, flush=True)):
                 w = os.environ.get("WAV"); say(f"[bench] sync {time.time():.3f} {os.path.getsize(w) if w and os.path.exists(w) else 0} " + urllib.parse.unquote(q)[:40]); body = b"ok"
             elif path == "/sync": body = SYNC.replace("FLASH", open(os.path.join(folder, "sync.txt")).read().split()[0]).encode()
             elif path == "/v": body = (VIDEO % ("1080" if "1080" in q else "720")).encode()
+            elif path == "/rich": body = RICH.encode()
             elif path == "/work": body = WORK.encode()
             elif m:
                 body = open(os.path.join(folder, path[1:]), "rb").read(); kind = "video/webm"; size = len(body)

@@ -64,6 +64,7 @@ static perf_ring_t s_render;        /* us the apps took to draw into their surfa
 static u32 s_why_now;
 #ifdef CAREOS_QA_WL
 u64 sched_qa_used(u32 i);
+extern u64 cpustat_frame[]; extern u32 cpustat_frame_n;
 static u64 s_qa_own; u64 winqa_own;                  /* cycles of the desktop's own in its frames */
 #endif
 static perf_ring_t s_input;         /* us from a mouse report to the frame that shows it */
@@ -76,7 +77,7 @@ void perf_frame_begin(void) {
     s_idle_seen_us = s_idle_total_us;
     s_frame_t0 = s_compose_t0 = perf_now_us();
 #ifdef CAREOS_QA_WL
-    s_qa_own = sched_qa_used(0);
+    s_qa_own = sched_qa_used(0); cpustat_frame_n = 0;
 #endif
 }
 void perf_render_end(void) {
@@ -103,7 +104,7 @@ void perf_frame_end(void) {
     s_frames_this_sec++;
 #ifdef CAREOS_QA_WL
     winqa_own += sched_qa_used(0) - s_qa_own;
-    { u32 own = (u32)((sched_qa_used(0) - s_qa_own) / s_clock.mhz); if (us > 40000) { char b[128]; ksprintf(b, "[frame] %u us, %u of them its own; apps %u, screen %u, why %x\n", us, own, s_render.v[(s_render.head + PERF_WIN - 1) % PERF_WIN], pres, s_why_now); serial_write(b); } }
+    { u32 own = (u32)((sched_qa_used(0) - s_qa_own) / s_clock.mhz); if (us > 40000) { char b[128]; ksprintf(b, "[frame] %u us, %u of them its own; apps %u, screen %u, why %x\n", us, own, s_render.v[(s_render.head + PERF_WIN - 1) % PERF_WIN], pres, s_why_now); serial_write(b); serial_write("[slow]"); for (u32 i = 0, n = cpustat_frame_n; i < n; i++) { ksprintf(b, " %lx", cpustat_frame[i]); serial_write(b); } serial_write("\n"); } }
     { extern u32 winqa_part[3]; u32 l = PERF_WIN - 1;
       winqa_part[0] += s_render.v[(s_render.head + l) % PERF_WIN]; winqa_part[1] += s_compose.v[(s_compose.head + l) % PERF_WIN]; winqa_part[2] += pres; }
     { extern void winqa_frame(u32 us); winqa_frame(us); }

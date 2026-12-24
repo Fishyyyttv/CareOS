@@ -152,7 +152,7 @@ __attribute__((noreturn)) static void die_by(int sig) {
 }
 
 /* ── frame building ───────────────────────────────────────────────────────── */
-static bool user_ok(u64 v) { return v >= LX_USER_MIN && v < LX_USER_MAX; }
+static bool user_ok(u64 v) { v = lx_addr(lx_vm_current(), v); return v >= LX_USER_MIN && v < LX_USER_MAX; }
 static bool on_alt(lx_thread_t *t, u64 sp) { return t->alt_size && sp - t->alt_sp < t->alt_size; }
 
 static u32 s_mxcsr_mask;
@@ -267,6 +267,7 @@ void lx_signal_deliver(registers_t *r) {
 /* QA: a program faulted: where (file+offset), Firefox's own reason if it has one, and the code
  * addresses on the stack, to be looked up on the PC. */
 static void qa_where(char *l, u64 va) {
+    va = lx_addr(lx_vm_current(), va);
     const lx_region_t *g = lx_vm_region(lx_vm_current(), va);
     const lx_node_t *n = g ? (const lx_node_t *)g->file : 0;
     const char *nm = n && n->name ? n->name : "?", *b = nm;

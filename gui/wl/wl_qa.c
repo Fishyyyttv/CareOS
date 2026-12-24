@@ -281,6 +281,7 @@ static bool step(u32 now) {                                 /* true: on to the n
     }
     if (word(&p, "livewall")) { ((careos_settings_t *)(uintptr_t)settings_get())->wallpaper = WALLPAPER_CARE + CARE_WALL_LIVE + (u32)num(&p); gui_damage_all_qa(); return true; }     /* livewall STYLE: the background moves */
     if (word(&p, "threads")) { extern void lx_threads_dump(void); lx_threads_dump(); return true; }
+    if (word(&p, "ahead")) { extern u32 lx_qa_ahead; lx_qa_ahead = (u32)num(&p); return true; }
     if (word(&p, "slowdisk")) { extern u32 blk_qa_delay; blk_qa_delay = (u32)num(&p); return true; }
     if (word(&p, "home")) { launcher_open = true; gui_damage_all_qa(); return true; }
     if (word(&p, "program")) return settled(w && !kstrcmp(shell_win_name(w), p), now, 3000, w ? shell_win_name(w) : "no window");
