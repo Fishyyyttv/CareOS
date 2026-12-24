@@ -98,7 +98,7 @@ function bbox(rgba, w, h) {
 }
 
 (async () => {
-  const exe = process.env.CHROME || 'C:/Users/mhetm/AppData/Local/ms-playwright/chromium-1255/chrome-win64/chrome.exe';
+  const exe = process.env.CHROME || require('os').homedir() + '/AppData/Local/ms-playwright/chromium-1255/chrome-win64/chrome.exe';
   const browser = await chromium.launch({ executablePath: fs.existsSync(exe) ? exe : undefined });
   const page = await browser.newPage({ deviceScaleFactor: 1 });
   const entries = [];   // {kind, key, size, dx, dy, w, h, blob}
