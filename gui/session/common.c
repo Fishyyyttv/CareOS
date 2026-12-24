@@ -81,6 +81,7 @@ void session_frame_end(const mouse_t *m) {
     static u32 last_ms;
     if (m) mouse_draw_cursor(m->x, m->y);
     gfx_flip();
+    { extern bool lx_care_tick(bool); lx_care_tick(true); }
     do { __asm__ volatile("sti; hlt"); } while (timer_ms() - last_ms < 16u && !keyboard_haschar());
     last_ms = timer_ms();
 }

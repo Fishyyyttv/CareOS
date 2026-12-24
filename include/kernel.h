@@ -292,6 +292,8 @@ typedef struct fs_node {
     u32             inode_num;     /* ext2 inode number; 0 = in-memory only */
     bool            children_loaded;
     u32             uid, gid;      /* owner; 0/0 = root */
+    u32             id;            /* this file's or folder's alone: a place in memory is used again, 0 when free */
+    u32             mtime;         /* last changed, Unix seconds */
 } fs_node_t;
 
 void       vfs_init(void);
@@ -791,6 +793,13 @@ int  vfs_copy(fs_node_t *src, fs_node_t *dst_dir, const char *new_name);
 int  vfs_rename(fs_node_t *node, const char *new_name);
 int  vfs_move(fs_node_t *node, fs_node_t *new_parent, const char *new_name);
 /* kernel/vfs_atomic.c: whole-file rewrite that a crash cannot tear (temp + swap). */
+int  vfs_replace(fs_node_t *node, fs_node_t *new_parent, const char *new_name);   /* vfs_move, over what is there */
+u32  vfs_now(void);                                          /* Unix seconds */
+u32  vfs_nodes_free(void);
+bool vfs_room(fs_node_t *at, u32 more, u32 size);            /* do so many more bytes last, in a file of that size? */
+bool vfs_home_space(u64 *total, u64 *free_bytes);            /* of the disk /home is on; false: in memory only */
+void vfs_home_batch(bool on);                                /* on: many changes, written together by vfs_home_settle */
+bool vfs_home_settle(void);                                  /* true: there was something to write */
 int  vfs_write_atomic(fs_node_t *f, const char *data, u32 len);
 int  home_file_write_atomic(const char *name, const char *data, u32 len);   /* ~/<name> */
 u32  vfs_node_count(void);

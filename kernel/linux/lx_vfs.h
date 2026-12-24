@@ -6,7 +6,8 @@
  *   /        the CareOS-Linux disk (read-only), or an empty root
  *            with the installed programs in its folder /apps over it (lx_fs_apps.c)
  *   /home, /root, /apps   folders of that disk that take writes
- *   /careos  the CareOS VFS (read-only), where CareOS's own files appear
+ *   /careos  the CareOS VFS, where CareOS's own files appear: a person's
+ *            programs change what is in that person's home, nothing else
  * plus tmpfs and synthesized /dev /proc /sys /etc (later tasks). */
 #ifndef CAREOS_LX_VFS_H
 #define CAREOS_LX_VFS_H
@@ -125,6 +126,7 @@ lx_node_t *lx_fs_apps_new(lx_node_t *root, lx_node_t *apps);   /* installed prog
 void lx_apps_tidy(void);
 u64  lx_home_size(void);                   /* blocks of the whole disk */
 lx_node_t *lx_fs_careos_root(void);        /* the CareOS VFS root */
+bool lx_care_tick(bool desktop);           /* does what programs asked of CareOS's files; desktop: from the desktop's own loop. true: something to redraw */
 lx_node_t *lx_fs_empty_dir(void);          /* an empty directory (root without a disk) */
 bool lx_is_mountpoint(const char *canon);
 int  lx_walk_at(const cred_t *c, const char *base, u64 base_dev, u64 base_ino, const char *path, u32 flags,

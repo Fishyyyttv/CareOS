@@ -16,9 +16,13 @@ one() {
   mem=$(sed -n 's/^# mem //p' "$Q/$n.txt")
   li=$(sed -n 's/^# linux //p' "$Q/$n.txt"); lin=(-drive file=$LI/${li:-careos-linux.img},format=raw,if=virtio,snapshot=$(grep -q '^# keep' "$Q/$n.txt" && echo off || echo on)); grep -q '^# ahci' "$Q/$n.txt" && lin=(-drive file=$LI/${li:-careos-linux.img},format=raw,if=none,id=lxd,snapshot=on -device ide-hd,drive=lxd,bus=ahci0.1); grep -q '^# nolinux' "$Q/$n.txt" && lin=()      # a machine without the Linux disk
   cad=$B/careos.img; if grep -q '^# ext2' "$Q/$n.txt"; then cad=$Q/$n.ext2; rm -f $cad; truncate -s 160M $cad; mkfs.ext2 -q -F -O ^resize_inode -b 1024 -I 128 -L CareOS $cad 159000; printf 'mkdir /home\nmkdir /home/user\n%s\n' "$(sed -n 's/^# put /write qa\/linux\/desk\//p' "$Q/$n.txt")" | debugfs -w -f - $cad > /dev/null 2>&1; fi   # CareOS's own disk as `make` makes it
+  own=$(sed -n 's/^# disk \([^ ]*\).*/\1/p' "$Q/$n.txt"); csnap=on      # "# disk NAME [fresh]": CareOS's disk stays for the next script that names it
+  if [ -n "$own" ]; then csnap=off
+    if grep -q '^# disk .* fresh' "$Q/$n.txt"; then if [ "$cad" = $B/careos.img ]; then truncate -s 0 $Q/$own.disk; truncate -s 64M $Q/$own.disk; else cp --sparse=always $cad $Q/$own.disk; fi; fi
+    cad=$Q/$own.disk; fi
   snd=(); grep -qE '^# (tone |record)' "$Q/$n.txt" && { rm -f $Q/$n.wav; snd=(-audiodev wav,id=snd,path=$Q/$n.wav -device AC97,audiodev=snd); }      # what the speakers would play
   qemu-system-x86_64 -m ${mem:-2048}M -smp ${CPUS:-6} -accel kvm -cpu host -drive file=$B/careos.iso,format=raw,if=none,id=iso,readonly=on -device virtio-blk-pci,drive=iso,bootindex=0 -no-reboot -serial "file:$log" -vga std -display none -machine pc,usb=off \
-    -device ahci,id=ahci0 -drive file=$cad,format=raw,if=none,id=cad,snapshot=on -device ide-hd,drive=cad,bus=ahci0.0 "${lin[@]}" "${snd[@]}" \
+    -device ahci,id=ahci0 -drive file=$cad,format=raw,if=none,id=cad,snapshot=$csnap -device ide-hd,drive=cad,bus=ahci0.0 "${lin[@]}" "${snd[@]}" \
     -netdev user,id=net0,guestfwd=tcp:10.0.2.100:80-cmd:'bash qa/linux/page.sh' -device e1000,netdev=net0 -fw_cfg name=opt/careos/wlqa,file="$Q/$n.txt" -monitor "unix:$Q/$n.sock,server,nowait" > "$Q/$n.qemu" 2>&1 &
   pid=$!; python3 qa/linux/wlshots.py "$log" "$Q/$n.sock" "$SRC/shots" $pid & sp=$!
   for i in $(seq $(( ${T:-75} * 4 ))); do sleep 0.25; grep -aq '^\[wl-qa\] done' "$log" 2>/dev/null && break; kill -0 $pid 2>/dev/null || break; done

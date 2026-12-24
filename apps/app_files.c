@@ -385,6 +385,18 @@ static void fm_go(window_t *w, fs_node_t *d, bool record) {
     }
 }
 
+/* A Linux program changed what dir holds; leaves: the file or folder about to go. */
+void files_outside(fs_node_t *dir, fs_node_t *leaves) {
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        window_t *w = wm_get_window(i);
+        if (!w || !w->active || w->app != APP_FILES || !w->fm_dir) continue;
+        if (leaves && w->fm_dir == leaves) fm_go(w, dir, false);
+        else if (w->fm_dir != dir) continue;
+        if (leaves) { fstate_t *s = fst(w); if (s) s->selm = 0; w->fm_sel = FM_NONE; }      /* the places after it change */
+        wm_touch(w);
+    }
+}
+
 static void fm_back(window_t *w, bool forward) {
     fstate_t *s = fst(w);
     if (!s) return;

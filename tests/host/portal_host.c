@@ -9,7 +9,7 @@
 static int s_fd; static u32 s_id; static bool s_no, s_never;
 static i64 o_send(const u8 *b, u32 n) { ssize_t r = send(s_fd, b, n > 7 ? 7 : n, MSG_NOSIGNAL); return r < 0 ? -1 : r; }
 static void o_ask(const po_ask_t *a) {
-    printf("ask save=%d many=%d folder=%d title=%s accept=%s name=%s kind=%s pats=", a->save, a->many, a->folder, a->title, a->accept, a->name, a->kind);
+    printf("ask save=%d many=%d folder=%d title=%s accept=%s name=%s kind=%s at=%s pats=", a->save, a->many, a->folder, a->title, a->accept, a->name, a->kind, a->at);
     for (const char *p = a->pats; *p; p++) putchar(*p == '\n' ? '|' : *p);
     putchar('\n'); fflush(stdout);
     s_id = a->id; s_no = !strcmp(a->title, "cancel"); s_never = !strcmp(a->title, "never");

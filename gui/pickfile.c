@@ -266,7 +266,7 @@ bool pickfile(const pick_t *p, char *out, u32 cap) {
                 }
             }
         }
-        if (accept && take(out, cap)) ok = done = true;
+        if (accept && vfs_changes() == seen_changes && take(out, cap)) ok = done = true;      /* what was clicked may be gone: see below first */
         if (!done && p->over && p->over()) done = true;
         if (done) break;
         if (vfs_changes() != seen_changes) {                /* something came or went: a node may be gone */

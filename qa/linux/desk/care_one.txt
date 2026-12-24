@@ -1,0 +1,6 @@
+# disk keep fresh
+# What a Linux program saved is there after a restart (care_two).
+start /usr/bin/bash -c "cd /careos/home/user; mkdir -p Documents/proj; cd Documents/proj; seq 300 > one.txt; echo x > two; mv two three"
+over 20000
+there Documents/proj/one.txt 1092
+wait 1500

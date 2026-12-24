@@ -10,6 +10,7 @@
 #define NAME     "org.freedesktop.portal.Desktop"
 #define CHOOSER  "org.freedesktop.portal.FileChooser"
 #define REQUEST  "org.freedesktop.portal.Request"
+#define VERSION  4u                                         /* 4: a folder to begin in, for opening too. VS Code takes no less */
 #define OBJ      "/org/freedesktop/portal/desktop"
 
 enum { CALL = 1, REPLY = 2, ERROR = 3, SIGNAL = 4 };
@@ -137,7 +138,10 @@ static void options(rd_t *r, po_ask_t *a, char *token, u32 cap) {
         if (eq(k, "handle_token") && eq(t, "s")) copy(token, cap, rstr(r));
         else if (eq(k, "accept_label") && eq(t, "s")) copy(a->accept, sizeof a->accept, rstr(r));
         else if (eq(k, "current_name") && eq(t, "s")) copy(a->name, sizeof a->name, rstr(r));
-        else if (eq(k, "multiple") && eq(t, "b")) a->many = r32(r) != 0;
+        else if (eq(k, "current_folder") && eq(t, "ay")) {
+            u32 m = r32(r); const u8 *b = rget(r, m);
+            if (b && m && m <= sizeof a->at && !b[m - 1]) copy(a->at, sizeof a->at, (const char *)b);
+        } else if (eq(k, "multiple") && eq(t, "b")) a->many = r32(r) != 0;
         else if (eq(k, "directory") && eq(t, "b")) a->folder = r32(r) != 0;
         else if (eq(k, "current_filter") && eq(t, "(sa(us))")) { filter(r, a); chosen = true; }
         else if (eq(k, "filters") && eq(t, "a(sa(us))")) {
@@ -226,11 +230,13 @@ static void called(const char *path, const char *iface, const char *m, const cha
     if (eq(iface, "org.freedesktop.DBus.Properties") && (eq(m, "Get") || eq(m, "GetAll"))) {
         const char *i = rstr(r), *p = *m && m[3] ? "" : rstr(r); wr_t *b = body();
         if (r->bad || !eq(i, CHOOSER)) { refuse(from, serial, "org.freedesktop.DBus.Error.UnknownInterface", "CareOS does not have that"); return; }
-        if (m[3]) { w32(b, 0); u32 at = b->n; wal(b, 8); u32 s = b->n; wstr(b, "version"); wsig(b, "u"); w32(b, 3); set32(b, at - 4, b->n - s); emit(REPLY, from, serial, 0, 0, 0, 0, "a{sv}", b); return; }
+        if (m[3]) { w32(b, 0); u32 at = b->n; wal(b, 8); u32 s = b->n; wstr(b, "version"); wsig(b, "u"); w32(b, VERSION); set32(b, at - 4, b->n - s); emit(REPLY, from, serial, 0, 0, 0, 0, "a{sv}", b); return; }
         if (!eq(p, "version")) { refuse(from, serial, "org.freedesktop.DBus.Error.UnknownProperty", "CareOS does not have that"); return; }
-        wsig(b, "u"); w32(b, 3); emit(REPLY, from, serial, 0, 0, 0, 0, "v", b);
+        wsig(b, "u"); w32(b, VERSION); emit(REPLY, from, serial, 0, 0, 0, 0, "v", b);
         return;
     }
+    /* A program says which one it is. */
+    if (eq(iface, "org.freedesktop.host.portal.Registry") && eq(m, "Register") && eq(sig, "sa{sv}")) { emit(REPLY, from, serial, 0, 0, 0, 0, 0, 0); return; }
     if (eq(iface, "org.freedesktop.DBus.Peer") && eq(m, "Ping")) { emit(REPLY, from, serial, 0, 0, 0, 0, 0, 0); return; }
     if (eq(iface, "org.freedesktop.DBus.Introspectable") && eq(m, "Introspect")) {
         wr_t *b = body();

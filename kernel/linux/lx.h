@@ -73,6 +73,7 @@ typedef int32_t i32; typedef int64_t i64;
 #define LX_EXDEV   18
 #define LX_ENOSPC  28
 #define LX_ENOTEMPTY 39
+#define LX_ESTALE 116
 #define LX_ELOOP   40
 #define LX_ENODATA 61
 #define LX_EOPNOTSUPP 95

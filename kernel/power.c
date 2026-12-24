@@ -22,6 +22,7 @@ extern void lx_home_stop(void);
 /* Common orderly-shutdown steps (log, filesystem clean flag, quiesce DMA). */
 static void power_prepare(void) {
     lx_home_stop();      /* what Linux programs wrote */
+    vfs_home_settle();
     klog_flush();
     ext2_mark_clean();   /* orderly shutdown: set VALID_FS so next boot skips fsck */
     __asm__ volatile("cli");

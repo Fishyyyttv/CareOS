@@ -4,6 +4,7 @@ clean
 start /usr/lib/firefox-esr/firefox-esr http://10.0.2.100/full
 windows 1 30000
 wait 4000
+title Window - Mozilla Firefox
 mark
 click 500 400
 wait 1500

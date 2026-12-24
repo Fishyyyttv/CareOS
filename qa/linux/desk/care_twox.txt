@@ -1,0 +1,10 @@
+# disk keepx
+# ext2
+# want kept 1092 one.txt three .
+# want changed one.txt sub \.
+start /usr/bin/bash -c "cd /careos/home/user/Documents; [ \"$(cat proj/one.txt)\" = \"$(seq 300)\" ] && echo kept $(stat -c %s proj/one.txt) $(ls proj | tr '\n' ' ') ."
+over 20000
+start /usr/bin/bash -c "cd /careos/home/user/Documents/proj; echo more-lines >> one.txt && mv three four && mkdir sub && mv four sub/ && echo changed $(ls | tr '\\n' ' ')."
+over 20000
+there Documents/proj/one.txt 1103
+there Documents/proj/sub/four 2

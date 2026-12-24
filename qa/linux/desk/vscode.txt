@@ -1,0 +1,58 @@
+# mem 4096
+# linux vsc-linux.img
+# "Open Folder" in VS Code is CareOS's own window, and what is made in a CareOS folder is there.
+# want picked: /careos/home/user/Documents/CodeTest$
+# want picked: /careos/home/user/Documents/CodeTest/hello.cl
+# never Read-only|EROFS
+start /usr/bin/bash -c "mkdir -p /careos/home/user/Documents/CodeTest; exec /usr/local/bin/code --verbose --disable-workspace-trust --skip-welcome /careos/home/user/Documents"
+windows 1 60000
+wait 20000
+keydown 1D
+key 25
+keyup 1D
+wait 300
+keydown 1D
+key 18
+keyup 1D
+wait 3000
+picker 1
+shot vscode1
+pick Documents
+tap
+wait 600
+pick CodeTest
+tap
+wait 300
+pick ok
+tap
+picker 0
+wait 11000
+shot vscode2
+click 600 500
+wait 500
+keydown 1D
+key 31
+keyup 1D
+wait 2000
+type print 1
+wait 500
+keydown 1D
+key 1F
+keyup 1D
+wait 2500
+picker 1
+type hello.cl
+shot vscode3
+pick ok
+tap
+picker 0
+there Documents/CodeTest/hello.cl 7
+wait 1500
+type 234
+wait 300
+keydown 1D
+key 1F
+keyup 1D
+there Documents/CodeTest/hello.cl 10
+wait 1000
+shot vscode4

@@ -11,6 +11,7 @@ typedef struct {
     u32  id;
     bool save, many, folder;                                /* a name to save as; several files; a folder instead of a file */
     char title[128], accept[64], name[256];                 /* accept: the button; name: proposed, when saving */
+    char at[512];                                           /* the folder to begin in, when it said one */
     char kind[64], pats[2048];                              /* "Images", and one to a line "*.png" or "image/png"; empty: any file */
 } po_ask_t;
 typedef struct {

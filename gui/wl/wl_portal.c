@@ -61,6 +61,8 @@ static void show(const po_ask_t *a) {
     ksprintf(dir, "%s/%s", home, a->save ? "Downloads" : "Pictures");
     if (!a->save && s_last[0] && !kstrncmp(s_last, home, (u32)kstrlen(home))) kstrcpy(dir, s_last);
     else if (!a->save && !po_fits(a->pats, "x.png", "image/png")) kstrcpy(dir, home);
+    bool ours = !kstrncmp(a->at, "/careos/home/", 13) && kstrlen(a->at) < FS_PATH_MAX;      /* it works in CareOS's folders */
+    if (ours) { fs_node_t *d = vfs_resolve_path(a->at + 7); if (d && d->type == FS_DIR) kstrcpy(dir, a->at + 7); else ours = false; }
     static char title[64]; u32 tn = 0;                      /* "File Upload - what the page is called - Mozilla Firefox": the first part will do */
     for (const char *t = a->title; *t && tn < sizeof title - 1 && !(t != a->title && t[0] == ' ' && (t[1] == '-' || (u8)t[1] == 0xE2)); t++) title[tn++] = *t;
     title[tn] = 0;
@@ -76,6 +78,8 @@ static void show(const po_ask_t *a) {
         out[n] = 0;
         u32 e = 0; for (u32 i = 0; got[i] && got[i] != '\n'; i++) if (got[i] == '/') e = i;
         if (!a->folder && e && e < sizeof s_last) { kmemcpy(s_last, got, e); s_last[e] = 0; }
+    } else if (ok && ours && !kstrncmp(got, home, (u32)kstrlen(home)) && got[kstrlen(home)] == '/') {      /* it saves there itself */
+        ksprintf(out, "/careos%s", got);
     } else if (ok) {
         char *s = kstrrchr(got, '/');
         if (s) { *s = 0; if (!lx_dl_save(s_uid, got[0] ? got : "/", s + 1, out, sizeof out)) { out[0] = 0; notify_push_ex(APP_NONE, "Not saved", "There is no Linux disk to save through.", 0, 0, 0); } }

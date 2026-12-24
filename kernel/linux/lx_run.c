@@ -279,6 +279,7 @@ static int run(const char *name, int argc, char **argv, const char *input, const
         if (left && *left) break;
         if (!left && timer_ms() - t0 >= LX_RUN_BUDGET_MS) { timed_out = true; break; }
         lx_reap_dead();
+        lx_care_tick(false);
         task_yield();
     }
     u32 st = root->status;

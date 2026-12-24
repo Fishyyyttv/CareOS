@@ -1060,7 +1060,7 @@ static i64 put_statfs(u64 dev, u64 ubuf) {
     u64 freep = pmm_free_count();
     if (dev == 0x0810) { s.type = 0xEF53; s.flags = 1; s.blocks = lx_home_size(); }        /* ext2, read-only (ST_RDONLY) */
     else if (dev == LX_DEV_HOME) { s.type = 0xEF53; s.blocks = lx_home_size(); s.bfree = s.bavail = lx_home_room(); }     /* the same disk, writable */
-    else if (dev == 0x0801) { s.type = 0xEF53; s.flags = 1; s.blocks = 16384; }          /* CareOS's files, read-only */
+    else if (dev == 0x0801) { u64 all = 64u << 20, fr = 0; vfs_home_space(&all, &fr); s.type = 0xEF53; s.namelen = FS_NAME_MAX - 1; s.blocks = all / 4096; s.bfree = s.bavail = fr / 4096; }      /* CareOS's files */
     else if (dev == 0x0016) s.type = 0x9fa0;                                             /* proc */
     else if (dev == 0x0017) { s.type = 0x62656572; s.flags = 1; }                        /* sysfs */
     else if (dev == 0x0018) { s.type = 0xEF53; s.flags = 1; }                            /* /etc */
